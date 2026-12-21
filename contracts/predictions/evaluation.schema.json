@@ -148,7 +148,23 @@
     "tests_ref": {"type":"string","minLength":1,"pattern":"\\S"},
     "review_ref": {"type":"string","minLength":1,"pattern":"\\S"}
   },
+  "if": {"properties": {"effective_sessions": {"maximum": 1}}},
+  "then": {
+    "properties": {
+      "net_return": {"properties": {"status": {"const": "UNAVAILABLE"}}},
+      "controls": {"properties": {
+        "zero_return": {"$ref":"#/$defs/no_test"},
+        "previous_volatility": {"$ref":"#/$defs/no_test"},
+        "market_beta": {"$ref":"#/$defs/no_test"},
+        "zero_prediction": {"$ref":"#/$defs/no_test"},
+        "ofi_only": {"$ref":"#/$defs/no_test"},
+        "g_equal_one": {"$ref":"#/$defs/no_test"}
+      }},
+      "new_factor": {"properties": {"comparison_without_factor": {"$ref":"#/$defs/no_test"}}}
+    }
+  },
   "$defs": {
+    "no_test": {"type":"object","required":["status"],"properties":{"status":{"const":"UNAVAILABLE"}}},
     "comparison": {
       "oneOf": [
         {"$ref":"#/$defs/tested"},
@@ -175,7 +191,7 @@
       "properties": {
         "status": {"const":"MEASURED"},
         "baseline_version": {"type":"string","minLength":1,"pattern":"\\S"},
-        "paired_sessions": {"type":"integer","minimum":1},
+        "paired_sessions": {"type":"integer","minimum":2},
         "mean_log_score_delta_nats_day": {"type":"number"},
         "t": {"type":"number"},
         "p_raw": {"type":"number","minimum":0,"maximum":1},

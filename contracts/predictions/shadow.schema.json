@@ -21,6 +21,10 @@
     "production_changed",
     "audit_ref"
   ],
+  "if": {"properties": {"effective_sessions": {"maximum": 1}}},
+  "then": {"properties": {"paired_scores": {
+    "required": ["status"], "properties": {"status": {"const": "UNAVAILABLE"}}
+  }}},
   "properties": {
     "shadow_run_id": {"type":"string","minLength":1,"pattern":"\\S"},
     "object_kind": {"enum":["COLUMN","RULE","MODEL","FACTOR"]},
@@ -63,7 +67,7 @@
           "additionalProperties": false,
           "required": ["paired_sessions","mean_log_score_delta_nats_day","t","rollback_alarm"],
           "properties": {
-            "paired_sessions": {"type":"integer","minimum":1},
+            "paired_sessions": {"type":"integer","minimum":2},
             "mean_log_score_delta_nats_day": {"type":"number"},
             "t": {"type":"number"},
             "rollback_alarm": {"type":"boolean"}

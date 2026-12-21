@@ -9,6 +9,6 @@
 | D144–217、249–297，Q24–31、R09 | [行情](../../contracts/markets/README.md)、[预测](../../contracts/predictions/README.md) | session、bar、flow、cost、features、forecast。固定六分钟、延迟、停发、代理、成本 | R02、市场权限、延迟实测与净收益 |
 | D219–246，Q32–35、R12 | [评估](../../contracts/predictions/README.md) | candidates、training、evaluation、shadow。职责、样本外、基准与影子 | 真 OFI、收益检验、晋级 |
 | P 调度及交付，Q02–03、Q37–38、R10 | [交换](../../contracts/communicate/README.md) | 信封、task、review、change、quality、fault、view。逐类注册、只读、故障恢复 | 页面、监控、预算实控和真实备份 |
-| P 三道门，Q39、R13 | [核验](evidence/README.md)、[案例](../../tests/regression/README.md)、[恢复](recovery.md)、[回滚](rollback.md) | 元结构、版本、真实 Git 对象和缺口 | 案例 v1 已冻结，PR 未合并，不宣称正式回滚 |
+| P 三道门，Q39、R13 | [核验](evidence/README.md)、[案例](../../tests/regression/README.md)、[恢复](recovery.md)、[回滚](rollback.md) | 元结构、版本、真实 Git 对象和缺口 | 案例 v1 已冻结。隔离演练按 M0-17 验收，原仓撤销未执行 |
 
 证据范围见[结构检查](../../tests/contracts/README.md)。字段间的运算、可见时序、权限和数据真实性均需额外验证。

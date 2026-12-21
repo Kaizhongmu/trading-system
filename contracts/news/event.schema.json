@@ -93,7 +93,7 @@
     "same_tier_conflict": {"type": "boolean"},
     "review_reasons": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
     "review_status": {"enum": ["pending", "passed", "rejected"]},
-    "review_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "review_ref": {"anyOf": [{"type": "string", "minLength": 1, "pattern": "\\S"},{"type": "null"}]},
     "reviewed_at": {"anyOf": [{"type": "string", "format": "date-time"},{"type": "null"}]},
     "model_eligible": {"type": "boolean"}
   },
@@ -129,7 +129,7 @@
       "then": {"properties": {"reviewed_at": {"type": "null"}}},
       "else": {
         "properties": {
-          "review_ref": {"type": "string", "minLength": 1},
+          "review_ref": {"type": "string", "minLength": 1, "pattern": "\\S"},
           "reviewed_at": {"type": "string", "format": "date-time"}
         }
       }

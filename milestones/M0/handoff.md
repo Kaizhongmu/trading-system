@@ -1,5 +1,7 @@
 # M0 交接
 
+新增专业监工按 [M0-15 至 M0-17](../../DECISIONS.md)工作，先读[裁决记录](supervision.md)。检查最新提交在 PR 中的自测、隔离演练与独立 QA 三项证据。不得把旧候选退回意见误认为最终结果。
+
 1. 检查公开仓库、milestone/M0-contracts 分支和首个 PR 的最新提交。读取根目录三份记忆、[原件索引](../../docs/design/README.md)、[验收单](acceptance.md)和[未决项](defects.md)。如设计或权限变动，先向 Mu 核对。
 2. 从 [README](../../README.md) 进入各域契约。按[复核步骤](../../tests/contracts/README.md)重查结构，按[恢复](recovery.md)和[回滚](rollback.md)比较 Git 对象。保留 PR 中所有初审、异议和变更记录。
 3. 保留已冻结的 v1 五组案例及预期。扩充须重新获得授权并增加版本。R01–05 保留，待 Mu 明确逐项决定。未批额度不得用 token 换算。接近用量限制时先停并通知。

@@ -1,6 +1,6 @@
 # M0 结构复核
 
-仓库根目录运行以下离线命令，使用 Python 3 和 jsonschema 4.16。开启断言。仅检查契约文件本身、关键边界的结构表示、编号和引用。不构造新闻、行情、评分或假回归样本。真实业务交叉约束见各域 README。对实例做校验时还须开启日期及时间格式检查。
+仓库根目录运行以下离线命令，使用 Python 3 和 jsonschema 4.16.0。格式检查依赖 rfc3339-validator 0.1.4 和 rfc3986-validator 0.1.1。请在隔离测试环境准备依赖。开启断言。仅检查契约文件本身、关键边界的结构表示、编号和引用。不构造新闻、行情、评分或假回归样本。真实业务交叉约束见各域 README。以下命令分别报告结构检查与格式探针。只枚举有限条件和标量，不能当作真实载荷或回归记录。每次实际校验也必须显式使用同一 format_checker。
 
 ```sh
 python3 - <<'PY'
@@ -10,7 +10,10 @@ from urllib.parse import unquote
 import json
 import re
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
+from itertools import product
+
+formats = Counter()
 
 
 def unique_pairs(items):
@@ -26,6 +29,8 @@ def walk(node, root):
         for item in node:
             walk(item, root)
     elif isinstance(node, dict):
+        if isinstance(node.get("format"), str):
+            formats[node["format"]] += 1
         if "$ref" in node:
             assert node["$ref"].startswith("#/")
             target = root
@@ -73,14 +78,87 @@ rule = next(r for r in article["allOf"] if r["if"].get("required") == ["pending_
 assert rule["then"]["properties"]["admission"] == {"const": "pending"}
 assert rule["then"]["properties"]["duplicate_of"] == {"type": "null"}
 change = schemas["communicate.change"]
-gate = next(r for r in change["allOf"] if r["if"]["properties"] == {
-    "kind": {"const": "parameter"}, "decision": {"const": "approved"}
-})
+# Evaluate just the published conditional clauses, without fabricating business samples.
+def accepts(schema, field_projection):
+    return Draft202012Validator(schema).is_valid(field_projection)
+
+
+def branch_fields(clause, selectors):
+    branch = "then" if accepts(clause["if"], selectors) else "else"
+    return clause.get(branch, {}).get("properties", {})
+
+
+parameter_kinds = {"parameter", "weights", "window", "slot"}
+gate, = change["allOf"]
+assert set(gate["if"]["properties"]["kind"]["enum"]) == parameter_kinds
 assert {"decision", "kind", "regression_ref"} <= set(change["required"])
-evidence = Draft202012Validator(gate["then"]["properties"]["regression_ref"])
-assert all(not evidence.is_valid(value) for value in (None, "", "  ", "\t"))
-assert evidence.is_valid("tests/regression/README.md")
-print("C04 pending relation and approved parameter evidence rules checked")
+for kind, decision in product(parameter_kinds, change["properties"]["decision"]["enum"]):
+    fields = branch_fields(gate, {"kind": kind, "decision": decision})
+    assert ("regression_ref" in fields) == (decision == "approved")
+    for ref in (None, "", " ", "\t", "tests/regression/README.md"):
+        allowed = accepts(change["properties"]["regression_ref"], ref)
+        allowed &= accepts(fields.get("regression_ref", {}), ref)
+        assert allowed == (ref == "tests/regression/README.md" or
+                           (decision != "approved" and ref is None))
+
+for key, field in (("change", "mu_approval_ref"), ("review", "released_ref"),
+                   ("fault", "mu_approval_ref"), ("fault", "recovery_ref")):
+    ref_schema = schemas["communicate." + key]["then"]["properties"][field]
+    assert all(not accepts(ref_schema, value) for value in (None, "", " ", "\t"))
+
+for precision, scope, linked in product(article["properties"]["time_precision"]["enum"],
+                                        article["properties"]["evidence_level"]["enum"], (False, True)):
+    selectors = {"time_precision": precision, "evidence_level": scope}
+    if linked:
+        selectors["pending_relation"] = {}
+    possible = set(article["properties"]["admission"]["enum"])
+    # Restrict the admission field using rules that consume these selectors.
+    for clause in article["allOf"]:
+        fields = branch_fields(clause, selectors)
+        if "admission" in fields:
+            possible = {v for v in possible if accepts(fields["admission"], v)}
+    if linked or precision != "exact":
+        assert possible == {"pending"}
+    elif scope != "body":
+        assert possible == {"lead"}
+    else:
+        assert "evidence" in possible
+
+exchange = {"NYSE": "NYSE", "Nasdaq": "NASDAQ"}
+assert set(schemas["news.company"]["properties"]["exchange"]["enum"]) == set(exchange) | {"unlisted"}
+assert set(schemas["markets.session"]["properties"]["exchange"]["enum"]) == set(exchange.values())
+assert len(exchange) == len(set(exchange.values()))
+
+route = next(r for r in env["allOf"] if r["if"]["properties"].get("message_type")
+             == {"const": "predictions.forecast"})["then"]
+assert set(route["properties"]["status"]["enum"]) == {"READY", "DEGRADED", "NO_PREDICTION"}
+for status in ("READY", "DEGRADED"):
+    fields = branch_fields(route, {"status": status})
+    factor = fields["versions"]["properties"]["factor"]
+    assert not any(accepts(factor, val) for val in (None, "", " "))
+    refs = fields["input_snapshot_refs"]
+    assert not accepts(refs, []) and not accepts(refs, [" "])
+assert not branch_fields(route, {"status": "NO_PREDICTION"})
+print("18 admission conditions, 80 change checks, reference, exchange and forecast rules verified")
+# Inferential branches require at least two paired trading days.
+evaluation = schemas["predictions.evaluation"]
+shadow = schemas["predictions.shadow"]
+for field in (evaluation["$defs"]["tested"]["properties"]["paired_sessions"],
+              shadow["properties"]["paired_scores"]["oneOf"][0]["properties"]["paired_sessions"]):
+    assert not accepts(field, 0) and not accepts(field, 1) and accepts(field, 2)
+for spec in (evaluation, shadow):
+    assert accepts(spec["if"], {"effective_sessions": 1})
+    assert not accepts(spec["if"], {"effective_sessions": 2})
+checks = evaluation["then"]["properties"]
+assert checks["net_return"]["properties"]["status"] == {"const": "UNAVAILABLE"}
+controls = evaluation["properties"]["controls"]["oneOf"]
+assert set(checks["controls"]["properties"]) == set().union(*(
+    set(row["required"]) - {"part"} for row in controls))
+assert all(v == {"$ref":"#/$defs/no_test"} for v in checks["controls"]["properties"].values())
+assert evaluation["$defs"]["no_test"]["properties"]["status"] == {"const":"UNAVAILABLE"}
+assert shadow["then"]["properties"]["paired_scores"]["required"] == ["status"]
+assert shadow["then"]["properties"]["paired_scores"]["properties"]["status"] == {"const":"UNAVAILABLE"}
+print("Trading-day inference boundaries verified")
 print("Schemas", len(schemas), "registered payloads", len(kinds))
 
 registry = json.loads(Path("config/parameters/registry.json").read_text(), object_pairs_hook=unique_pairs)
@@ -125,5 +203,21 @@ for path in Path(".").rglob("*.md"):
             assert Path.cwd() in target.parents and target.is_file(), (path, dest)
             links += 1
 print("Cases 5, local links", links)
+checker = FormatChecker()
+missing = set(formats) - set(checker.checkers)
+if missing:
+    raise SystemExit("BLOCKED: missing format checks " + str(sorted(missing)))
+probes = {
+    "date": (["2024-02-29"], ["2026-02-30"]),
+    "date-time": (["2024-02-29T09:30:00-05:00", "2024-02-29T14:30:00Z"],
+                  ["2026-02-30T00:00:00Z", "2024-02-29T14:30:00", "2024-02-29T25:90:00Z"]),
+    "uri": (["https://www.nyse.com/trade/hours-calendars"], ["relative/path", "not a uri"]),
+}
+for fmt in formats:
+    validator = Draft202012Validator({"type": "string", "format": fmt}, format_checker=checker)
+    good, bad = probes[fmt]
+    assert all(validator.is_valid(v) for v in good), fmt
+    assert not any(validator.is_valid(v) for v in bad), fmt
+print("Format probes passed", dict(formats))
 PY
 ```

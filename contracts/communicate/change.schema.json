@@ -65,7 +65,8 @@
       "anyOf": [
         {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         {
           "type": "null"
@@ -84,7 +85,8 @@
       "anyOf": [
         {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         },
         {
           "type": "null"
@@ -126,16 +128,31 @@
   "allOf": [
     {
       "if": {
-        "required": ["kind", "decision"],
+        "required": [
+          "kind",
+          "decision"
+        ],
         "properties": {
-          "kind": {"const": "parameter"},
-          "decision": {"const": "approved"}
+          "kind": {
+            "enum": [
+              "parameter",
+              "weights",
+              "window",
+              "slot"
+            ]
+          },
+          "decision": {
+            "const": "approved"
+          }
         }
       },
       "then": {
         "required": ["regression_ref"],
         "properties": {
-          "regression_ref": {"type": "string", "pattern": "\\S"}
+          "regression_ref": {
+            "type": "string",
+            "pattern": "\\S"
+          }
         }
       }
     }
@@ -151,7 +168,8 @@
     "properties": {
       "mu_approval_ref": {
         "type": "string",
-        "minLength": 1
+        "minLength": 1,
+        "pattern": "\\S"
       },
       "effective_session": {
         "type": "string",

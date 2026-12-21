@@ -92,6 +92,7 @@
     },
     {
       "if": {
+        "not": {"required": ["pending_relation"]},
         "properties": {"time_precision": {"const": "exact"}, "evidence_level": {"enum": ["headline", "lead"]}}
       },
       "then": {"properties": {"admission": {"const": "lead"}}}

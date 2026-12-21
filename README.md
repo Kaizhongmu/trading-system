@@ -4,6 +4,8 @@
 
 ## M0 审阅入口
 
+[专业监工流程](docs/governance/supervision.md) · [独立审查、依据与修复单](milestones/M0/supervision.md) · [项目调度说明](AGENTS.md)
+
 | 需要了解的内容 | 入口 |
 |---|---|
 | 当前授权、尚待裁决的五项和建造者代选 | [决策台账](DECISIONS.md) · [Q、R 明细](docs/review/03-待确认事项.md) |
