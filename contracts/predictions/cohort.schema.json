@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "阶段一 · 同类先验",
+  "description": "同一主分类去重后估计，排除 start。估计误差、拟合诊断和样本外表现按版本追踪。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cohort_id",
+    "category_id",
+    "list_version",
+    "window_start",
+    "window_end",
+    "observed_sessions",
+    "fit_report_ref",
+    "member_ids",
+    "mean_bps",
+    "variance_bps2",
+    "beta_market",
+    "beta_sector",
+    "volatility_bps",
+    "uncertainty_ref",
+    "exclusions_ref",
+    "review_ref"
+  ],
+  "properties": {
+    "cohort_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "category_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "list_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "window_start": {"type":"string","format":"date"},
+    "window_end": {"type":"string","format":"date"},
+    "observed_sessions": {"type":"integer","minimum":1},
+    "fit_report_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "member_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type":"string","minLength":1,"pattern":"\\S"},
+      "uniqueItems": true
+    },
+    "mean_bps": {"type":"number"},
+    "variance_bps2": {"type":"number","minimum":0},
+    "beta_market": {"type":"number"},
+    "beta_sector": {"type":"number"},
+    "volatility_bps": {"type":"number","minimum":0},
+    "uncertainty_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "exclusions_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "review_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+  }
+}

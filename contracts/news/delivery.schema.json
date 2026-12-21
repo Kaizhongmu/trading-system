@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent 3 日交付清单及复核请求 · D52–84、Q02–03、R06",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "list_version",
+    "target_session",
+    "as_of",
+    "coverage_windows",
+    "page2_delta_ref",
+    "event_delta_ref",
+    "quality_ref",
+    "review_request_id",
+    "source_coverage",
+    "merged_count",
+    "backfill_count",
+    "new_event_count",
+    "revised_event_count",
+    "missing_fields",
+    "coverage"
+  ],
+  "properties": {
+    "list_version": {"type": "string", "minLength": 1},
+    "target_session": {"type": "string", "format": "date"},
+    "as_of": {"type": "string", "format": "date-time"},
+    "coverage_windows": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["start_at", "end_at", "scope"],
+        "properties": {
+          "start_at": {"type": "string", "format": "date-time"},
+          "end_at": {"type": "string", "format": "date-time"},
+          "scope": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "page2_delta_ref": {"type": "string", "minLength": 1},
+    "event_delta_ref": {"type": "string", "minLength": 1},
+    "quality_ref": {"type": "string", "minLength": 1},
+    "review_request_id": {"type": "string", "minLength": 1},
+    "source_coverage": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requested_source",
+          "actual_channel",
+          "status",
+          "article_count",
+          "missing_reasons",
+          "fallback"
+        ],
+        "properties": {
+          "requested_source": {"type": "string", "minLength": 1},
+          "actual_channel": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+          "status": {"enum": ["complete", "partial", "unavailable"]},
+          "article_count": {"type": "integer", "minimum": 0},
+          "missing_reasons": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+          "fallback": {"type": "boolean"}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"status": {"const": "complete"}}},
+            "then": {
+              "properties": {"actual_channel": {"type": "string", "minLength": 1}, "missing_reasons": {"maxItems": 0}}
+            },
+            "else": {"properties": {"missing_reasons": {"minItems": 1}}}
+          },
+          {
+            "if": {"properties": {"status": {"const": "unavailable"}}},
+            "then": {"properties": {"article_count": {"const": 0}}}
+          },
+          {
+            "if": {"properties": {"fallback": {"const": true}}},
+            "then": {"properties": {"actual_channel": {"type": "string", "minLength": 1}}}
+          },
+          {
+            "if": {"properties": {"status": {"const": "partial"}}},
+            "then": {"properties": {"actual_channel": {"type": "string", "minLength": 1}}}
+          }
+        ]
+      }
+    },
+    "merged_count": {"type": "integer", "minimum": 0},
+    "backfill_count": {"type": "integer", "minimum": 0},
+    "new_event_count": {"type": "integer", "minimum": 0},
+    "revised_event_count": {"type": "integer", "minimum": 0},
+    "missing_fields": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "coverage": {"enum": ["complete", "partial", "unavailable"]}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"coverage": {"const": "complete"}}},
+      "then": {
+        "properties": {
+          "missing_fields": {"maxItems": 0},
+          "source_coverage": {"items": {"properties": {"status": {"const": "complete"}}}}
+        }
+      },
+      "else": {"properties": {"missing_fields": {"minItems": 1}}}
+    },
+    {
+      "if": {"properties": {"coverage": {"const": "unavailable"}}},
+      "then": {
+        "properties": {
+          "source_coverage": {"items": {"properties": {"status": {"const": "unavailable"}}}},
+          "new_event_count": {"const": 0},
+          "revised_event_count": {"const": 0}
+        }
+      }
+    }
+  ]
+}

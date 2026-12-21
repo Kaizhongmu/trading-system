@@ -1,0 +1,525 @@
+{
+  "version": "0.1.0",
+  "mode": "review_only",
+  "production_enabled": false,
+  "mu_reserved": [
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05"
+  ],
+  "parameters": [
+    {
+      "id": "S01",
+      "name": "独立评分者数量",
+      "status": "validation_start",
+      "validation_text": "3 人盲评，同模型不能算 3 份独立证据",
+      "production_value": null
+    },
+    {
+      "id": "S02",
+      "name": "方向分歧极差阈值",
+      "status": "validation_start",
+      "validation_text": "0.6，记复核率",
+      "production_value": null
+    },
+    {
+      "id": "S03",
+      "name": "强度分歧极差阈值",
+      "status": "validation_start",
+      "validation_text": "0.3，记复核率",
+      "production_value": null
+    },
+    {
+      "id": "S04",
+      "name": "每月分层抽查事件数",
+      "status": "validation_start",
+      "validation_text": "max(50, 月事件数×10%)，按可信度分层，不足全查",
+      "production_value": null
+    },
+    {
+      "id": "S05",
+      "name": "公告或 SEC 可信度权重",
+      "status": "validation_start",
+      "validation_text": "1，仅先验",
+      "production_value": null
+    },
+    {
+      "id": "S06",
+      "name": "主流媒体权重",
+      "status": "validation_start",
+      "validation_text": "0.8，仅先验",
+      "production_value": null
+    },
+    {
+      "id": "S07",
+      "name": "本人社交账号权重",
+      "status": "validation_start",
+      "validation_text": "0.5，仅先验",
+      "production_value": null
+    },
+    {
+      "id": "S08",
+      "name": "二手转述权重",
+      "status": "validation_start",
+      "validation_text": "0.2，仅先验",
+      "production_value": null
+    },
+    {
+      "id": "S09",
+      "name": "方向中性带半宽",
+      "status": "validation_start",
+      "validation_text": "0.05",
+      "production_value": null
+    },
+    {
+      "id": "S10",
+      "name": "Agent 1 回看周数",
+      "status": "validation_start",
+      "validation_text": "3 周",
+      "production_value": null
+    },
+    {
+      "id": "S11",
+      "name": "A3 日线均线长度",
+      "status": "validation_start",
+      "validation_text": "20 日为主，10 日可辅助",
+      "production_value": null
+    },
+    {
+      "id": "S12",
+      "name": "A3 日量比参照天数",
+      "status": "validation_start",
+      "validation_text": "20 日同时段",
+      "production_value": null
+    },
+    {
+      "id": "S13",
+      "name": "文献系数保留比例",
+      "status": "validation_start",
+      "validation_text": "已发表 0.42，未发表/本地 0.74，仅迫于单值时 0.45。超折后 2 倍 review",
+      "production_value": null
+    },
+    {
+      "id": "S14",
+      "name": "周变动复核门槛",
+      "status": "validation_start",
+      "validation_text": "2 个后验标准差",
+      "production_value": null
+    },
+    {
+      "id": "S15",
+      "name": "评分精度映射斜率",
+      "status": "validation_start",
+      "validation_text": "斜率 0.10，乘子截断 [0.8,1.2]",
+      "production_value": null
+    },
+    {
+      "id": "S16",
+      "name": "内生性监测回看",
+      "status": "validation_start",
+      "validation_text": "60 日，监测两组相关",
+      "production_value": null
+    },
+    {
+      "id": "S17",
+      "name": "内生性相关门槛",
+      "status": "validation_start",
+      "validation_text": "0.3，另报 FDR 校正显著性",
+      "production_value": null
+    },
+    {
+      "id": "S18",
+      "name": "单日最少有效公司",
+      "status": "validation_start",
+      "validation_text": "20 家",
+      "production_value": null
+    },
+    {
+      "id": "S19",
+      "name": "监测窗最低有效日占比",
+      "status": "validation_start",
+      "validation_text": "75%",
+      "production_value": null
+    },
+    {
+      "id": "S20",
+      "name": "触发后评分影响保留率",
+      "status": "validation_start",
+      "validation_text": "0.5，仅影子",
+      "production_value": null
+    },
+    {
+      "id": "S21",
+      "name": "conformal 目标覆盖",
+      "status": "validation_start",
+      "validation_text": "80% 与 90%，90% 主评",
+      "production_value": null
+    },
+    {
+      "id": "S22",
+      "name": "conformal 回看",
+      "status": "validation_start",
+      "validation_text": "120 日，ACI 自适应，每日报实际覆盖",
+      "production_value": null
+    },
+    {
+      "id": "S23",
+      "name": "q_sigma 历史窗",
+      "status": "validation_start",
+      "validation_text": "252 日",
+      "production_value": null
+    },
+    {
+      "id": "S24",
+      "name": "事件估计历史长度",
+      "status": "validation_start",
+      "validation_text": "当时可用全部成熟历史，加时间衰减，按 regime 与年代分段",
+      "production_value": null
+    },
+    {
+      "id": "S25",
+      "name": "ATR 回看",
+      "status": "validation_start",
+      "validation_text": "14 根，Wilder 平滑，仅已闭 bar",
+      "production_value": null
+    },
+    {
+      "id": "S26",
+      "name": "盘中 MA 长度",
+      "status": "validation_start",
+      "validation_text": "10 根",
+      "production_value": null
+    },
+    {
+      "id": "S27",
+      "name": "时段 z 参照窗",
+      "status": "conflict",
+      "validation_text": null,
+      "production_value": null
+    },
+    {
+      "id": "S28",
+      "name": "缩尾分位拟合窗",
+      "status": "validation_start",
+      "validation_text": "252 日",
+      "production_value": null
+    },
+    {
+      "id": "S29",
+      "name": "未确认反转信号保留率",
+      "status": "validation_start",
+      "validation_text": "0.25，样本外调档",
+      "production_value": null
+    },
+    {
+      "id": "S30",
+      "name": "“无主导”概率极差上限",
+      "status": "validation_start",
+      "validation_text": "最大概率 <0.6 且极差 ≤0.15",
+      "production_value": null
+    },
+    {
+      "id": "S31",
+      "name": "滚动训练窗",
+      "status": "validation_start",
+      "validation_text": "252 日",
+      "production_value": null
+    },
+    {
+      "id": "S32",
+      "name": "单折样本外长度",
+      "status": "validation_start",
+      "validation_text": "10 日",
+      "production_value": null
+    },
+    {
+      "id": "S33",
+      "name": "按日隔离的额外间隔",
+      "status": "validation_start",
+      "validation_text": "先剔除所有重叠样本，额外 embargo 1 日",
+      "production_value": null
+    },
+    {
+      "id": "S34",
+      "name": "最少样本外有效日",
+      "status": "validation_start",
+      "validation_text": "≥60 有效日。新因子 t>2 只初筛，晋级 t≥3 或 FDR q<0.10",
+      "production_value": null
+    },
+    {
+      "id": "S35",
+      "name": "旧因子复检间隔",
+      "status": "validation_start",
+      "validation_text": "每 5 日",
+      "production_value": null
+    },
+    {
+      "id": "S36",
+      "name": "往返滑点压力档",
+      "status": "validation_start",
+      "validation_text": "同股同时段历史中位，另报第 75 百分位压力档，缺真实样本不编值",
+      "production_value": null
+    },
+    {
+      "id": "S37",
+      "name": "回滚主指标",
+      "status": "validation_start",
+      "validation_text": "配对 log score 差（新减旧）",
+      "production_value": null
+    },
+    {
+      "id": "S38",
+      "name": "回滚观察窗",
+      "status": "validation_start",
+      "validation_text": "10 个有效交易日",
+      "production_value": null
+    },
+    {
+      "id": "S39",
+      "name": "影子回滚劣化判据",
+      "status": "validation_start",
+      "validation_text": "差均值 <0 且 t<−2 且绝对幅度 >0.005 nats/日，三者同时满足才触发影子回滚报警",
+      "production_value": null
+    },
+    {
+      "id": "S40",
+      "name": "人工入口、总控和 communicate 单次控制回执",
+      "status": "validation_start",
+      "validation_text": "2 秒",
+      "production_value": null
+    },
+    {
+      "id": "S41",
+      "name": "上述控制回执重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S42",
+      "name": "Skill1 每来源",
+      "status": "validation_start",
+      "validation_text": "5 分",
+      "production_value": null
+    },
+    {
+      "id": "S43",
+      "name": "Skill1 每来源重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S44",
+      "name": "Skill2、Skill3 单方向或单公司研究",
+      "status": "validation_start",
+      "validation_text": "15 分，超时标不完整",
+      "production_value": null
+    },
+    {
+      "id": "S45",
+      "name": "研究任务重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S46",
+      "name": "Agent 3 汇总、评分、事件、观测及当期标签整批",
+      "status": "validation_start",
+      "validation_text": "60 分整批，七源超时记缺口及降级来源",
+      "production_value": null
+    },
+    {
+      "id": "S47",
+      "name": "Agent 3 各子任务重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S48",
+      "name": "review 每批",
+      "status": "validation_start",
+      "validation_text": "10 分",
+      "production_value": null
+    },
+    {
+      "id": "S49",
+      "name": "review 请求重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S50",
+      "name": "阶段一清洗、阶段一训练、阶段二基线、响应估计各任务",
+      "status": "validation_start",
+      "validation_text": "30 分",
+      "production_value": null
+    },
+    {
+      "id": "S51",
+      "name": "上述各任务重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S52",
+      "name": "阶段三读取今日盘前快照、夜间更新各任务",
+      "status": "validation_start",
+      "validation_text": "3 分",
+      "production_value": null
+    },
+    {
+      "id": "S53",
+      "name": "三的各任务重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S54",
+      "name": "实时数据转换内部警戒点",
+      "status": "validation_start",
+      "validation_text": "7 秒",
+      "production_value": null
+    },
+    {
+      "id": "S55",
+      "name": "实时预测内部警戒点",
+      "status": "validation_start",
+      "validation_text": "1 秒",
+      "production_value": null
+    },
+    {
+      "id": "S56",
+      "name": "实时页刷新内部警戒点",
+      "status": "validation_start",
+      "validation_text": "1 秒",
+      "production_value": null
+    },
+    {
+      "id": "S57",
+      "name": "实时链各模块重试",
+      "status": "validation_start",
+      "validation_text": "0",
+      "production_value": null
+    },
+    {
+      "id": "S58",
+      "name": "实时数据、预测、发布各自最迟超时点",
+      "status": "validation_start",
+      "validation_text": "20 秒",
+      "production_value": null
+    },
+    {
+      "id": "S59",
+      "name": "Learning、Training、日评估、研究复核、影子评分各批",
+      "status": "validation_start",
+      "validation_text": "30 分",
+      "production_value": null
+    },
+    {
+      "id": "S60",
+      "name": "上述各批重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S61",
+      "name": "Page 1、Page 2 及质量查询每次",
+      "status": "validation_start",
+      "validation_text": "5 秒",
+      "production_value": null
+    },
+    {
+      "id": "S62",
+      "name": "上述查询重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S63",
+      "name": "备份、回放、恢复、回滚演练各批",
+      "status": "validation_start",
+      "validation_text": "30 分",
+      "production_value": null
+    },
+    {
+      "id": "S64",
+      "name": "上述各批重试",
+      "status": "validation_start",
+      "validation_text": "1",
+      "production_value": null
+    },
+    {
+      "id": "S65",
+      "name": "每晚 订阅用量 上限",
+      "status": "pending",
+      "validation_text": null,
+      "production_value": null
+    },
+    {
+      "id": "S66",
+      "name": "每环 订阅用量 上限",
+      "status": "pending",
+      "validation_text": null,
+      "production_value": null
+    },
+    {
+      "id": "S67",
+      "name": "每晚本机 CPU 上限",
+      "status": "validation_start",
+      "validation_text": "4 核时",
+      "production_value": null
+    },
+    {
+      "id": "S68",
+      "name": "每环本机 CPU 上限",
+      "status": "validation_start",
+      "validation_text": "40 核时",
+      "production_value": null
+    },
+    {
+      "id": "S69",
+      "name": "开盘前排程预留",
+      "status": "validation_start",
+      "validation_text": "30 分钟，仅检查，不开新训练",
+      "production_value": null
+    },
+    {
+      "id": "S70",
+      "name": "预测日志保留",
+      "status": "conflict",
+      "validation_text": null,
+      "production_value": null
+    },
+    {
+      "id": "S71",
+      "name": "每日备份保留",
+      "status": "conflict",
+      "validation_text": null,
+      "production_value": null
+    },
+    {
+      "id": "S72",
+      "name": "备份位置",
+      "status": "conflict",
+      "validation_text": null,
+      "production_value": null
+    },
+    {
+      "id": "S73",
+      "name": "备份加密方式",
+      "status": "validation_start",
+      "validation_text": "独立加密归档，Mu 保管恢复凭据",
+      "production_value": null
+    }
+  ]
+}

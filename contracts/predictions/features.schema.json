@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "盘中转换 · 已闭格特征",
+  "description": "R02 未决时禁用受影响的标准化结果。slot_end 标记信息边界，所用最后一格必须已闭合。标签不得传入本载荷。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "feature_snapshot_id",
+    "instrument_id",
+    "target_session",
+    "slot_minutes",
+    "slot_end",
+    "prior_card_id",
+    "last_bar_start",
+    "last_bar_end",
+    "received_at",
+    "available_at",
+    "market_snapshot_ref",
+    "rule_version",
+    "transform_audit_ref",
+    "ofi_mode",
+    "order_flow_quality_ref",
+    "realized_overnight_bps",
+    "r_sofar_bps",
+    "factors",
+    "flag_updates"
+  ],
+  "properties": {
+    "feature_snapshot_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "instrument_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "target_session": {"type":"string","format":"date"},
+    "slot_minutes": {"enum":[1,2,3,6]},
+    "slot_end": {"type":"string","format":"date-time"},
+    "prior_card_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "last_bar_start": {"type":"string","format":"date-time"},
+    "last_bar_end": {"type":"string","format":"date-time"},
+    "received_at": {"type":"string","format":"date-time"},
+    "available_at": {"type":"string","format":"date-time"},
+    "market_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "rule_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "transform_audit_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "ofi_mode": {"enum":["TRUE_OFI","SIGNED_VOLUME_PROXY","MISSING"]},
+    "order_flow_quality_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "realized_overnight_bps": {"type":"number"},
+    "r_sofar_bps": {"type":"number"},
+    "factors": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["factor_id","source_bar_end","effective_from","value"],
+        "properties": {
+          "factor_id": {"type":"string","minLength":1,"pattern":"\\S"},
+          "source_bar_end": {"type":"string","format":"date-time"},
+          "effective_from": {"type":"string","format":"date-time"},
+          "value": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["transform","raw","z","r02_decision_ref","reference_ref"],
+                "properties": {
+                  "transform": {"const":"WINSOR_Z"},
+                  "raw": {"type":"number"},
+                  "z": {"type":"number"},
+                  "r02_decision_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+                  "reference_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["transform","raw","centered","reference_ref"],
+                "properties": {
+                  "transform": {"const":"CENTER_BINARY"},
+                  "raw": {"type":"boolean"},
+                  "centered": {"type":"number","minimum":-1,"maximum":1},
+                  "reference_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["transform","reason"],
+                "properties": {
+                  "transform": {"const":"MISSING"},
+                  "reason": {"type":"string","minLength":1,"pattern":"\\S"}
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "flag_updates": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["flag","review_ref","approved_at","effective_from"],
+        "properties": {
+          "flag": {"type":"string","minLength":1,"pattern":"\\S"},
+          "review_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+          "approved_at": {"type":"string","format":"date-time"},
+          "effective_from": {"type":"string","format":"date-time"}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "往返成本与缺样本状态",
+  "type": "object",
+  "properties": {
+    "instrument_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time_bucket": {
+      "type": "string",
+      "minLength": 1
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "spread_bps": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "entry_slippage_bps": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exit_slippage_bps": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sample_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sample_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cost_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "method": {
+      "enum": [
+        "historical_median",
+        "stress_p75",
+        "unavailable"
+      ]
+    },
+    "round_trip_bps": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "missing_reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "instrument_id",
+    "time_bucket",
+    "as_of",
+    "spread_bps",
+    "entry_slippage_bps",
+    "exit_slippage_bps",
+    "sample_count",
+    "sample_ref",
+    "cost_version",
+    "method",
+    "round_trip_bps",
+    "missing_reason"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "method": {
+        "const": "unavailable"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "round_trip_bps": {
+        "type": "null"
+      },
+      "missing_reason": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "spread_bps": {
+        "type": "number",
+        "minimum": 0
+      },
+      "entry_slippage_bps": {
+        "type": "number",
+        "minimum": 0
+      },
+      "exit_slippage_bps": {
+        "type": "number",
+        "minimum": 0
+      },
+      "sample_count": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "sample_ref": {
+        "type": "string",
+        "minLength": 1
+      },
+      "round_trip_bps": {
+        "type": "number",
+        "minimum": 0
+      },
+      "missing_reason": {
+        "type": "null"
+      }
+    }
+  }
+}

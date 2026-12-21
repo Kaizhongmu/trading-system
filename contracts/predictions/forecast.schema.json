@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "盘中输出 · 六分钟合计预测或停发",
+  "description": "一次仅一个 [t,t+6min) 合计预测。停发分支不能携带预测值。信封另记版本、快照、状态与失败原因。",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instrument_id",
+        "target_session",
+        "slot_minutes",
+        "slot_end",
+        "kind",
+        "forecast_id",
+        "prior_card_id",
+        "feature_snapshot_id",
+        "horizon_minutes",
+        "horizon_end",
+        "issued_at",
+        "latency_ms",
+        "quality_ref",
+        "ofi_mode",
+        "drift_bps",
+        "g",
+        "g_branch",
+        "contributions",
+        "r_hat_bps",
+        "r_hat_percent",
+        "sigma_6min_bps",
+        "p_up",
+        "cost"
+      ],
+      "properties": {
+        "instrument_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "target_session": {"type":"string","format":"date"},
+        "slot_minutes": {"enum":[1,2,3,6]},
+        "slot_end": {"type":"string","format":"date-time"},
+        "kind": {"const":"PREDICTION"},
+        "forecast_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "prior_card_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "feature_snapshot_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "horizon_minutes": {"const":6},
+        "horizon_end": {"type":"string","format":"date-time"},
+        "issued_at": {"type":"string","format":"date-time"},
+        "latency_ms": {"type":"number","minimum":0,"maximum":10000},
+        "quality_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+        "ofi_mode": {"enum":["TRUE_OFI","SIGNED_VOLUME_PROXY","MISSING"]},
+        "drift_bps": {"type":"number"},
+        "g": {"type":"number","minimum":0.5,"maximum":2},
+        "g_branch": {"type":"string","minLength":1,"pattern":"\\S"},
+        "contributions": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["factor_id","contribution_bps"],
+            "properties": {
+              "factor_id": {"type":"string","minLength":1,"pattern":"\\S"},
+              "contribution_bps": {"type":"number"}
+            }
+          }
+        },
+        "r_hat_bps": {"type":"number"},
+        "r_hat_percent": {"type":"number"},
+        "sigma_6min_bps": {"type":"number","exclusiveMinimum":0},
+        "p_up": {"type":"number","minimum":0,"maximum":1},
+        "cost": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["round_trip_cost_bps","cost_ref","outcome","direction"],
+              "properties": {
+                "round_trip_cost_bps": {"type":"number","minimum":0},
+                "cost_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+                "outcome": {"const":"BELOW_COST"},
+                "direction": {"const":"NONE"}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["round_trip_cost_bps","cost_ref","outcome","direction"],
+              "properties": {
+                "round_trip_cost_bps": {"type":"number","minimum":0},
+                "cost_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+                "outcome": {"const":"COVERED"},
+                "direction": {"enum":["UP","DOWN"]}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["outcome","reason","direction"],
+              "properties": {
+                "outcome": {"const":"UNKNOWN"},
+                "reason": {"type":"string","minLength":1,"pattern":"\\S"},
+                "direction": {"const":"NONE"}
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instrument_id",
+        "target_session",
+        "slot_minutes",
+        "slot_end",
+        "kind",
+        "reason_codes",
+        "observed_at",
+        "affected_scope",
+        "quality_ref"
+      ],
+      "properties": {
+        "instrument_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "target_session": {"type":"string","format":"date"},
+        "slot_minutes": {"enum":[1,2,3,6]},
+        "slot_end": {"type":"string","format":"date-time"},
+        "kind": {"const":"NO_PREDICTION"},
+        "reason_codes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type":"string","minLength":1,"pattern":"\\S"},
+          "uniqueItems": true
+        },
+        "observed_at": {"type":"string","format":"date-time"},
+        "affected_scope": {"enum":["INSTRUMENT","ALL"]},
+        "quality_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+      }
+    }
+  ]
+}

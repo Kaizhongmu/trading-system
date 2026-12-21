@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "阶段二 · 事件响应",
+  "description": "每组的 h 按数组位置 k=0…10 保存当天增量。禁止累计入模。R01 决策引用需核实门槛和回退顺序，数组缺值不能补零。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "response_id",
+    "instrument_id",
+    "category_id",
+    "event_type",
+    "direction_group",
+    "surprise_group",
+    "as_of",
+    "r01_decision_ref",
+    "mature_sessions",
+    "cohort_event_count",
+    "instrument_event_count",
+    "history_weight_version",
+    "segment_report_ref",
+    "response"
+  ],
+  "properties": {
+    "response_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "instrument_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "category_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "event_type": {"type":"string","minLength":1,"pattern":"\\S"},
+    "direction_group": {"type":"string","minLength":1,"pattern":"\\S"},
+    "surprise_group": {"type":"string","minLength":1,"pattern":"\\S"},
+    "as_of": {"type":"string","format":"date-time"},
+    "r01_decision_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "mature_sessions": {"type":"integer","minimum":0},
+    "cohort_event_count": {"type":"integer","minimum":0},
+    "instrument_event_count": {"type":"integer","minimum":0},
+    "history_weight_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "segment_report_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["joint_fit_ref","mode","scale","scale_variance","h_on","h_id"],
+          "properties": {
+            "joint_fit_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+            "mode": {"enum":["FITTED","POOLED"]},
+            "scale": {"type":"number"},
+            "scale_variance": {"type":"number","minimum":0},
+            "h_on": {"$ref":"#/$defs/increments"},
+            "h_id": {"$ref":"#/$defs/increments"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode","reason","decay_rule_ref","initial_amplitude_ref"],
+          "properties": {
+            "mode": {"const":"DECAY"},
+            "reason": {"type":"string","minLength":1,"pattern":"\\S"},
+            "decay_rule_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+            "initial_amplitude_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "increments": {
+      "type": "array",
+      "minItems": 11,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["increment_bps","variance_bps2","eligible_events"],
+            "properties": {
+              "increment_bps": {"type":"number"},
+              "variance_bps2": {"type":"number","minimum":0},
+              "eligible_events": {"type":"integer","minimum":1}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["unavailable_reason","eligible_events"],
+            "properties": {
+              "unavailable_reason": {"type":"string","minLength":1,"pattern":"\\S"},
+              "eligible_events": {"type":"integer","minimum":0}
+            }
+          }
+        ]
+      },
+      "maxItems": 11
+    }
+  }
+}

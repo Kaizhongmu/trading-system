@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Skill3 公司研究快照 · D16–48、Q08–10",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "company_id",
+    "company_name",
+    "list_version",
+    "category_ids",
+    "primary_category_id",
+    "origin",
+    "membership",
+    "instrument_id",
+    "symbol",
+    "exchange",
+    "instrument_type",
+    "trading_status",
+    "adr_liquidity_ref",
+    "transmission",
+    "research_as_of",
+    "conclusion",
+    "product_route",
+    "barriers",
+    "failure_conditions",
+    "incumbent_comparison",
+    "native_comparison",
+    "quarters",
+    "guidance_history_ref",
+    "valuation",
+    "analyst_snapshot",
+    "institutional_holdings",
+    "bull_case_refs",
+    "bear_case_refs",
+    "insider_transaction_refs",
+    "risks",
+    "evidence",
+    "missing_fields"
+  ],
+  "properties": {
+    "company_id": {"type": "string", "minLength": 1},
+    "company_name": {"type": "string", "minLength": 1},
+    "list_version": {"type": "string", "minLength": 1},
+    "category_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "primary_category_id": {"type": "string", "minLength": 1},
+    "origin": {"enum": ["selection", "manual", "transmission"]},
+    "membership": {"enum": ["regular", "start", "benchmark"]},
+    "instrument_id": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "symbol": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "exchange": {"enum": ["NYSE", "Nasdaq", "unlisted"]},
+    "instrument_type": {"enum": ["common", "ADR", "unlisted"]},
+    "trading_status": {"enum": ["active", "halted", "unlisted"]},
+    "adr_liquidity_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "transmission": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["related_instrument_id", "link", "mechanism", "evidence_refs"],
+          "properties": {
+            "related_instrument_id": {"type": "string", "minLength": 1},
+            "link": {"enum": ["supply_chain", "customer", "competitor", "regulation", "technology_bottleneck"]},
+            "mechanism": {"type": "string", "minLength": 1},
+            "evidence_refs": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string", "minLength": 1},
+              "uniqueItems": true
+            }
+          }
+        },
+        {"type": "null"}
+      ]
+    },
+    "research_as_of": {"type": "string", "format": "date-time"},
+    "conclusion": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "product_route": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "barriers": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "failure_conditions": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "incumbent_comparison": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "native_comparison": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "quarters": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "period_end",
+          "disclosed_at",
+          "currency",
+          "revenue",
+          "growth_pct",
+          "gross_margin_pct",
+          "operating_margin_pct",
+          "free_cash_flow",
+          "debt",
+          "cash",
+          "sbc_pct",
+          "source_ref"
+        ],
+        "properties": {
+          "period_end": {"type": "string", "format": "date"},
+          "disclosed_at": {"type": "string", "format": "date-time"},
+          "currency": {"type": "string", "minLength": 1},
+          "revenue": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "growth_pct": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "gross_margin_pct": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "operating_margin_pct": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "free_cash_flow": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "debt": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "cash": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "sbc_pct": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "source_ref": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "guidance_history_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "valuation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["as_of", "ps", "pe", "peg", "rule40_pct", "peer_comparison"],
+      "properties": {
+        "as_of": {"type": "string", "format": "date"},
+        "ps": {"anyOf": [{"type": "number"},{"type": "null"}]},
+        "pe": {"anyOf": [{"type": "number"},{"type": "null"}]},
+        "peg": {"anyOf": [{"type": "number"},{"type": "null"}]},
+        "rule40_pct": {"anyOf": [{"type": "number"},{"type": "null"}]},
+        "peer_comparison": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]}
+      }
+    },
+    "analyst_snapshot": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["as_of", "rating_distribution_ref", "mean_target", "currency"],
+          "properties": {
+            "as_of": {"type": "string", "format": "date"},
+            "rating_distribution_ref": {"type": "string", "minLength": 1},
+            "mean_target": {"anyOf": [{"type": "number"},{"type": "null"}]},
+            "currency": {"type": "string", "minLength": 1}
+          }
+        },
+        {"type": "null"}
+      ]
+    },
+    "institutional_holdings": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["quarter_end", "disclosed_at", "change_ref"],
+        "properties": {
+          "quarter_end": {"type": "string", "format": "date"},
+          "disclosed_at": {"type": "string", "format": "date-time"},
+          "change_ref": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "bull_case_refs": {
+      "type": "array",
+      "minItems": 0,
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true,
+      "maxItems": 3
+    },
+    "bear_case_refs": {
+      "type": "array",
+      "minItems": 0,
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true,
+      "maxItems": 3
+    },
+    "insider_transaction_refs": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["plan", "source_ref"],
+        "properties": {
+          "plan": {"enum": ["10b5-1", "outside", "unknown"]},
+          "source_ref": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "risks": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["impact_rank", "risk", "check_metric", "threshold", "horizon_quarters", "invalidation"],
+        "properties": {
+          "impact_rank": {"type": "integer", "minimum": 1},
+          "risk": {"type": "string", "minLength": 1},
+          "check_metric": {"type": "string", "minLength": 1},
+          "threshold": {"type": "string", "minLength": 1},
+          "horizon_quarters": {"type": "integer", "minimum": 1, "maximum": 2},
+          "invalidation": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field", "kind", "source_ref", "source_date", "available_at"],
+        "properties": {
+          "field": {"type": "string", "minLength": 1},
+          "kind": {"enum": ["fact", "issuer", "third_party"]},
+          "source_ref": {"type": "string", "minLength": 1},
+          "source_date": {"type": "string", "format": "date"},
+          "available_at": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "missing_fields": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"membership": {"const": "benchmark"}}},
+      "then": {
+        "properties": {
+          "exchange": {"const": "unlisted"},
+          "instrument_type": {"const": "unlisted"},
+          "trading_status": {"const": "unlisted"},
+          "instrument_id": {"type": "null"},
+          "symbol": {"type": "null"}
+        }
+      },
+      "else": {
+        "properties": {
+          "exchange": {"enum": ["NYSE", "Nasdaq"]},
+          "instrument_type": {"enum": ["common", "ADR"]},
+          "trading_status": {"enum": ["active", "halted"]},
+          "instrument_id": {"type": "string", "minLength": 1},
+          "symbol": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"membership": {"const": "start"}}},
+      "then": {"properties": {"transmission": {"type": "object"}, "origin": {"const": "transmission"}}}
+    },
+    {
+      "if": {"properties": {"instrument_type": {"const": "ADR"}, "trading_status": {"const": "active"}}},
+      "then": {"properties": {"adr_liquidity_ref": {"type": "string", "minLength": 1}}}
+    },
+    {
+      "if": {"properties": {"missing_fields": {"maxItems": 0}}},
+      "then": {
+        "properties": {
+          "quarters": {"minItems": 4},
+          "risks": {"minItems": 3},
+          "bull_case_refs": {"minItems": 3},
+          "bear_case_refs": {"minItems": 3},
+          "conclusion": {"type": "string", "minLength": 1},
+          "failure_conditions": {"minItems": 1}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"origin": {"const": "transmission"}}},
+      "then": {"properties": {"transmission": {"type": "object"}}}
+    }
+  ]
+}

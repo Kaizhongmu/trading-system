@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "独立标签存储 · D76、Q14–16、R08",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "instrument_id",
+    "event_revision",
+    "event_session_type",
+    "first_affected_session",
+    "k",
+    "trading_date",
+    "partial",
+    "overnight",
+    "intraday",
+    "volume_ratio",
+    "gap_flag",
+    "missing_fields",
+    "market_ref",
+    "sector_ref",
+    "beta_snapshot_ref",
+    "price_snapshot_ref",
+    "adjustment_version",
+    "matured_at",
+    "backfill_version"
+  ],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 1},
+    "instrument_id": {"type": "string", "minLength": 1},
+    "event_revision": {"type": "integer", "minimum": 1},
+    "event_session_type": {"enum": ["premarket", "intraday", "postmarket", "overnight", "closed"]},
+    "first_affected_session": {"type": "string", "format": "date"},
+    "k": {"type": "integer", "minimum": 0, "maximum": 10},
+    "trading_date": {"type": "string", "format": "date"},
+    "partial": {"type": "boolean"},
+    "overnight": {
+      "oneOf": [
+        {"$ref": "#/$defs/segment"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "reason"],
+          "properties": {"state": {"const": "not_applicable"}, "reason": {"const": "pre_event"}}
+        }
+      ]
+    },
+    "intraday": {"$ref": "#/$defs/segment"},
+    "volume_ratio": {"anyOf": [{"type": "number", "minimum": 0},{"type": "null"}]},
+    "gap_flag": {"anyOf": [{"type": "boolean"},{"type": "null"}]},
+    "missing_fields": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "market_ref": {"type": "string", "minLength": 1},
+    "sector_ref": {"type": "string", "minLength": 1},
+    "beta_snapshot_ref": {"type": "string", "minLength": 1},
+    "price_snapshot_ref": {"type": "string", "minLength": 1},
+    "adjustment_version": {"type": "string", "minLength": 1},
+    "matured_at": {"type": "string", "format": "date-time"},
+    "backfill_version": {"type": "string", "minLength": 1}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"event_session_type": {"const": "intraday"}, "k": {"const": 0}}},
+      "then": {
+        "properties": {"partial": {"const": true}, "overnight": {"properties": {"state": {"const": "not_applicable"}}}}
+      },
+      "else": {"properties": {"partial": {"const": false}, "overnight": {"$ref": "#/$defs/segment"}}}
+    },
+    {
+      "if": {"properties": {"volume_ratio": {"type": "null"}}},
+      "then": {"properties": {"missing_fields": {"contains": {"const": "volume_ratio"}}}}
+    },
+    {
+      "if": {"properties": {"gap_flag": {"type": "null"}}},
+      "then": {"properties": {"missing_fields": {"contains": {"const": "gap_flag"}}}}
+    }
+  ],
+  "$defs": {
+    "segment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "start_at", "end_at", "residual_bps", "reason"],
+      "properties": {
+        "state": {"enum": ["observed", "unobservable"]},
+        "start_at": {"anyOf": [{"type": "string", "format": "date-time"},{"type": "null"}]},
+        "end_at": {"anyOf": [{"type": "string", "format": "date-time"},{"type": "null"}]},
+        "residual_bps": {"anyOf": [{"type": "number"},{"type": "null"}]},
+        "reason": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "observed"}}},
+          "then": {
+            "properties": {
+              "start_at": {"type": "string", "format": "date-time"},
+              "end_at": {"type": "string", "format": "date-time"},
+              "residual_bps": {"type": "number"},
+              "reason": {"type": "null"}
+            }
+          },
+          "else": {
+            "properties": {
+              "start_at": {"type": "null"},
+              "end_at": {"type": "null"},
+              "residual_bps": {"type": "null"},
+              "reason": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

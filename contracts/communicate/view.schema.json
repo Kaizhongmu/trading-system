@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "只读页面快照索引",
+  "type": "object",
+  "properties": {
+    "page": {
+      "enum": [
+        "page_1",
+        "page_2",
+        "real_time"
+      ]
+    },
+    "published_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "quality_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "list_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "weight_preview_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode": {
+      "enum": [
+        "ready",
+        "degraded",
+        "stale",
+        "unavailable"
+      ]
+    },
+    "forecast_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "notice_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "page",
+    "published_at",
+    "bindings",
+    "quality_ref",
+    "list_version",
+    "weight_preview_ref",
+    "mode",
+    "forecast_ref",
+    "notice_refs"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "page": {
+        "const": "real_time"
+      },
+      "mode": {
+        "enum": [
+          "ready",
+          "degraded"
+        ]
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "forecast_ref": {
+        "type": "string",
+        "minLength": 1
+      },
+      "weight_preview_ref": {
+        "type": "null"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "forecast_ref": {
+        "type": "null"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "page": {
+            "not": {
+              "const": "page_1"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "weight_preview_ref": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

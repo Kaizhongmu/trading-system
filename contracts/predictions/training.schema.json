@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Training · 离线候选版本",
+  "description": "同一 Part 1 快照只改变一个候选。仅记录检验结论与影子提议，此消息不允许上线。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "run_id",
+    "part1_snapshot_ref",
+    "feature_snapshot_ref",
+    "training_window_ref",
+    "rule_version",
+    "candidate_model_version",
+    "task",
+    "coefficients",
+    "g",
+    "training_sessions",
+    "training_observations",
+    "uncertainty_ref",
+    "g_diagnostics_ref",
+    "evaluation_id",
+    "review_ref",
+    "disposition",
+    "reason"
+  ],
+  "properties": {
+    "run_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "part1_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "feature_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "training_window_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "rule_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "candidate_model_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "task": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","candidate_id","without_candidate_model_version"],
+          "properties": {
+            "kind": {"const":"FORWARD_TEST"},
+            "candidate_id": {"type":"string","minLength":1,"pattern":"\\S"},
+            "without_candidate_model_version": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","comparison_ref"],
+          "properties": {
+            "kind": {"enum":["RETRAIN","RECHECK"]},
+            "comparison_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        }
+      ]
+    },
+    "coefficients": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trend","range_bound","event"],
+      "properties": {
+        "trend": {"$ref":"#/$defs/coefficients"},
+        "range_bound": {"$ref":"#/$defs/coefficients"},
+        "event": {"$ref":"#/$defs/coefficients"}
+      }
+    },
+    "g": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode","table_version","table_ref","validation_ref"],
+          "properties": {
+            "mode": {"const":"LOOKUP"},
+            "table_version": {"type":"string","minLength":1,"pattern":"\\S"},
+            "table_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+            "validation_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode","value","reason"],
+          "properties": {
+            "mode": {"const":"FALLBACK"},
+            "value": {"const":1},
+            "reason": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        }
+      ]
+    },
+    "training_sessions": {"type":"integer","minimum":1},
+    "training_observations": {"type":"integer","minimum":1},
+    "uncertainty_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "g_diagnostics_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "evaluation_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "review_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "disposition": {"enum":["HOLD","REJECT","PROPOSE_SHADOW","CONTINUE_SHADOW"]},
+    "reason": {"type":"string","minLength":1,"pattern":"\\S"}
+  },
+  "$defs": {
+    "coefficients": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["factor_id","weight_bps","uncertainty_ref"],
+        "properties": {
+          "factor_id": {"type":"string","minLength":1,"pattern":"\\S"},
+          "weight_bps": {"type":"number"},
+          "uncertainty_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+        }
+      }
+    }
+  }
+}

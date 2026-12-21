@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Learning · 夜间候选",
+  "description": "新因子候选每日 0–3 个。空清单也要交接。形态档位、组合提案与失效预警分别记账。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "session",
+    "part1_receipt_ref",
+    "current_rules_version",
+    "rejection_history_ref",
+    "new_factors",
+    "threshold_changes",
+    "combination_changes",
+    "failure_warnings"
+  ],
+  "properties": {
+    "session": {"type":"string","format":"date"},
+    "part1_receipt_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "current_rules_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "rejection_history_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "new_factors": {"type":"array","minItems":0,"items":{"$ref":"#/$defs/candidate"},"maxItems":3},
+    "threshold_changes": {"type":"array","minItems":0,"items":{"$ref":"#/$defs/candidate"}},
+    "combination_changes": {"type":"array","minItems":0,"items":{"$ref":"#/$defs/candidate"}},
+    "failure_warnings": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["factor_id","review_ref","reason","proposal"],
+        "properties": {
+          "factor_id": {"type":"string","minLength":1,"pattern":"\\S"},
+          "review_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+          "reason": {"type":"string","minLength":1,"pattern":"\\S"},
+          "proposal": {"type":"string","minLength":1,"pattern":"\\S"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_id",
+        "name",
+        "formula",
+        "evidence",
+        "direction_and_mechanism",
+        "regimes_and_sessions",
+        "expected_correlation",
+        "required_data",
+        "difference",
+        "expected_gain",
+        "falsification_condition",
+        "thresholds"
+      ],
+      "properties": {
+        "candidate_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "name": {"type":"string","minLength":1,"pattern":"\\S"},
+        "formula": {"type":"string","minLength":1,"pattern":"\\S"},
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["work","year","chapter_or_page","applicability"],
+            "properties": {
+              "work": {"type":"string","minLength":1,"pattern":"\\S"},
+              "year": {"type":"integer","minimum":1},
+              "chapter_or_page": {"type":"string","minLength":1,"pattern":"\\S"},
+              "applicability": {"type":"string","minLength":1,"pattern":"\\S"}
+            }
+          }
+        },
+        "direction_and_mechanism": {"type":"string","minLength":1,"pattern":"\\S"},
+        "regimes_and_sessions": {"type":"string","minLength":1,"pattern":"\\S"},
+        "expected_correlation": {"type":"string","minLength":1,"pattern":"\\S"},
+        "required_data": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type":"string","minLength":1,"pattern":"\\S"},
+          "uniqueItems": true
+        },
+        "difference": {"type":"string","minLength":1,"pattern":"\\S"},
+        "expected_gain": {"type":"string","minLength":1,"pattern":"\\S"},
+        "falsification_condition": {"type":"string","minLength":1,"pattern":"\\S"},
+        "thresholds": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status","loose","central","strict"],
+              "properties": {
+                "status": {"const":"DEFINED"},
+                "loose": {"type":"string","minLength":1,"pattern":"\\S"},
+                "central": {"type":"string","minLength":1,"pattern":"\\S"},
+                "strict": {"type":"string","minLength":1,"pattern":"\\S"}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status","reason"],
+              "properties": {
+                "status": {"const":"NOT_APPLICABLE"},
+                "reason": {"type":"string","minLength":1,"pattern":"\\S"}
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent 3 逐股新增列 · D63–71、Q10、Q16",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "instrument_id",
+    "membership",
+    "list_version",
+    "as_of",
+    "category_id",
+    "start_score_ref",
+    "news",
+    "upcoming_refs",
+    "market_structure",
+    "observations",
+    "observed_inferences",
+    "historical_match",
+    "invalidation_checks",
+    "missing_fields"
+  ],
+  "properties": {
+    "instrument_id": {"type": "string", "minLength": 1},
+    "membership": {"enum": ["regular", "start"]},
+    "list_version": {"type": "string", "minLength": 1},
+    "as_of": {"type": "string", "format": "date-time"},
+    "category_id": {"type": "string", "minLength": 1},
+    "start_score_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "news": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["article_ref", "credibility", "event_revision_ref", "direction", "reason"],
+        "properties": {
+          "article_ref": {"type": "string", "minLength": 1},
+          "credibility": {"enum": ["official", "media", "first_party_social", "secondary"]},
+          "event_revision_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+          "direction": {"anyOf": [{"type": "number", "minimum": -1, "maximum": 1},{"type": "null"}]},
+          "reason": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"direction": {"type": "null"}}},
+            "then": {"properties": {"reason": {"type": "null"}}},
+            "else": {
+              "properties": {
+                "reason": {"type": "string", "minLength": 1},
+                "event_revision_ref": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        ]
+      }
+    },
+    "upcoming_refs": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "market_structure": {"anyOf": [{"$ref": "#/$defs/inference"},{"type": "null"}]},
+    "observations": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "trading_date",
+          "volume_ratio",
+          "return_bps",
+          "gap_bps",
+          "open_position",
+          "close_position",
+          "after_hours_bps",
+          "ma_distance_sigma",
+          "pattern_text",
+          "snapshot_ref",
+          "missing_fields"
+        ],
+        "properties": {
+          "trading_date": {"type": "string", "format": "date"},
+          "volume_ratio": {"anyOf": [{"type": "number", "minimum": 0},{"type": "null"}]},
+          "return_bps": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "gap_bps": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "open_position": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1},{"type": "null"}]},
+          "close_position": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1},{"type": "null"}]},
+          "after_hours_bps": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "ma_distance_sigma": {"anyOf": [{"type": "number"},{"type": "null"}]},
+          "pattern_text": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+          "snapshot_ref": {"type": "string", "minLength": 1},
+          "missing_fields": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+        }
+      }
+    },
+    "observed_inferences": {"type": "array", "minItems": 0, "items": {"$ref": "#/$defs/inference"}},
+    "historical_match": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sample_count", "mode", "summary", "confidence", "matching_rule_ref", "sample_set_ref"],
+      "properties": {
+        "sample_count": {"type": "integer", "minimum": 0},
+        "mode": {"enum": ["none", "weak", "inference"]},
+        "summary": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+        "confidence": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 1},{"type": "null"}]},
+        "matching_rule_ref": {"type": "string", "minLength": 1},
+        "sample_set_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"sample_count": {"const": 0}}},
+          "then": {
+            "properties": {"mode": {"const": "none"}, "summary": {"type": "null"}, "confidence": {"type": "null"}}
+          }
+        },
+        {
+          "if": {"properties": {"sample_count": {"enum": [1,2]}}},
+          "then": {
+            "properties": {
+              "mode": {"const": "weak"},
+              "confidence": {"type": "null"},
+              "sample_set_ref": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"sample_count": {"minimum": 3}}},
+          "then": {
+            "properties": {
+              "mode": {"enum": ["none", "inference"]},
+              "sample_set_ref": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"mode": {"const": "inference"}}},
+          "then": {
+            "properties": {
+              "summary": {"type": "string", "minLength": 1},
+              "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"mode": {"const": "none"}}},
+          "then": {"properties": {"summary": {"type": "null"}, "confidence": {"type": "null"}}}
+        }
+      ]
+    },
+    "invalidation_checks": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["condition_ref", "state", "evidence_refs", "alert_ref", "reassessment_request_ref"],
+        "properties": {
+          "condition_ref": {"type": "string", "minLength": 1},
+          "state": {"enum": ["triggered", "clear", "unknown"]},
+          "evidence_refs": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+          "alert_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+          "reassessment_request_ref": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"state": {"const": "triggered"}}},
+            "then": {
+              "properties": {
+                "evidence_refs": {"minItems": 1},
+                "alert_ref": {"type": "string", "minLength": 1},
+                "reassessment_request_ref": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        ]
+      }
+    },
+    "missing_fields": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"membership": {"const": "start"}}},
+      "then": {"properties": {"start_score_ref": {"type": "string", "minLength": 1}}},
+      "else": {"properties": {"start_score_ref": {"type": "null"}}}
+    },
+    {
+      "if": {"properties": {"observations": {"maxItems": 1}}},
+      "then": {"properties": {"missing_fields": {"minItems": 1}}}
+    }
+  ],
+  "$defs": {
+    "inference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["explanation", "confidence", "evidence_refs"],
+      "properties": {
+        "explanation": {"type": "string", "minLength": 1},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "evidence_refs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      }
+    }
+  }
+}
