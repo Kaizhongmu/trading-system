@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent 2 单股评分快照 · D41–48、Q09–10、R11",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "instrument_id",
+    "membership",
+    "list_version",
+    "company_snapshot_ref",
+    "score_version",
+    "weight_version",
+    "mode",
+    "effective_session",
+    "scores",
+    "rule40_pct",
+    "rationales",
+    "weights",
+    "contributions",
+    "missing_fields",
+    "provisional",
+    "covered_weight",
+    "total",
+    "provisional_interval",
+    "rank",
+    "precision_eligible"
+  ],
+  "properties": {
+    "instrument_id": {"type": "string", "minLength": 1},
+    "membership": {"enum": ["regular", "start"]},
+    "list_version": {"type": "string", "minLength": 1},
+    "company_snapshot_ref": {"type": "string", "minLength": 1},
+    "score_version": {"type": "string", "minLength": 1},
+    "weight_version": {"type": "string", "minLength": 1},
+    "mode": {"enum": ["preview", "effective"]},
+    "effective_session": {"type": "string", "format": "date"},
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["barrier", "growth", "profitability", "maturity", "demand_fit", "rule40"],
+      "properties": {
+        "barrier": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 5},{"type": "null"}]},
+        "growth": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 5},{"type": "null"}]},
+        "profitability": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 5},{"type": "null"}]},
+        "maturity": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 5},{"type": "null"}]},
+        "demand_fit": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 5},{"type": "null"}]},
+        "rule40": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 5},{"type": "null"}]}
+      }
+    },
+    "rule40_pct": {"anyOf": [{"type": "number"},{"type": "null"}]},
+    "rationales": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["barrier", "growth", "profitability", "maturity", "demand_fit", "rule40"],
+      "properties": {
+        "barrier": {"type": "string", "minLength": 1},
+        "growth": {"type": "string", "minLength": 1},
+        "profitability": {"type": "string", "minLength": 1},
+        "maturity": {"type": "string", "minLength": 1},
+        "demand_fit": {"type": "string", "minLength": 1},
+        "rule40": {"type": "string", "minLength": 1}
+      }
+    },
+    "weights": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["barrier", "growth", "profitability", "maturity", "demand_fit", "rule40"],
+      "properties": {
+        "barrier": {"type": "number", "minimum": 0, "maximum": 1},
+        "growth": {"type": "number", "minimum": 0, "maximum": 1},
+        "profitability": {"type": "number", "minimum": 0, "maximum": 1},
+        "maturity": {"type": "number", "minimum": 0, "maximum": 1},
+        "demand_fit": {"type": "number", "minimum": 0, "maximum": 1},
+        "rule40": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "contributions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["barrier", "growth", "profitability", "maturity", "demand_fit", "rule40"],
+      "properties": {
+        "barrier": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 5},{"type": "null"}]},
+        "growth": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 5},{"type": "null"}]},
+        "profitability": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 5},{"type": "null"}]},
+        "maturity": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 5},{"type": "null"}]},
+        "demand_fit": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 5},{"type": "null"}]},
+        "rule40": {"anyOf": [{"type": "number", "minimum": 0, "maximum": 5},{"type": "null"}]}
+      }
+    },
+    "missing_fields": {
+      "type": "array",
+      "minItems": 0,
+      "items": {"enum": ["barrier", "growth", "profitability", "maturity", "demand_fit", "rule40"]},
+      "uniqueItems": true
+    },
+    "provisional": {"type": "boolean"},
+    "covered_weight": {"type": "number", "minimum": 0, "maximum": 1},
+    "total": {"anyOf": [{"type": "number", "minimum": 1, "maximum": 5},{"type": "null"}]},
+    "provisional_interval": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lower", "upper"],
+          "properties": {
+            "lower": {"type": "number", "minimum": 1, "maximum": 5},
+            "upper": {"type": "number", "minimum": 1, "maximum": 5}
+          }
+        },
+        {"type": "null"}
+      ]
+    },
+    "rank": {"anyOf": [{"type": "integer", "minimum": 1},{"type": "null"}]},
+    "precision_eligible": {"type": "boolean"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"membership": {"const": "start"}}},
+      "then": {"properties": {"rank": {"type": "null"}, "precision_eligible": {"const": false}}}
+    },
+    {
+      "if": {"properties": {"mode": {"const": "preview"}}},
+      "then": {"properties": {"precision_eligible": {"const": false}}}
+    },
+    {
+      "if": {"properties": {"provisional": {"const": true}}},
+      "then": {
+        "properties": {
+          "provisional_interval": {"type": "object"},
+          "rank": {"type": "null"},
+          "total": {"type": "null"},
+          "precision_eligible": {"const": false},
+          "missing_fields": {"minItems": 1}
+        }
+      },
+      "else": {
+        "properties": {
+          "provisional_interval": {"type": "null"},
+          "total": {"type": "number", "minimum": 1, "maximum": 5},
+          "covered_weight": {"const": 1},
+          "missing_fields": {"maxItems": 0}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"membership": {"const": "regular"}, "provisional": {"const": false}}},
+      "then": {"properties": {"rank": {"type": "integer", "minimum": 1}}}
+    },
+    {
+      "if": {"properties": {"rule40_pct": {"type": "null"}}},
+      "then": {"properties": {"scores": {"properties": {"rule40": {"type": "null"}}}}}
+    },
+    {
+      "if": {"properties": {"missing_fields": {"contains": {"const": "barrier"}}}},
+      "then": {
+        "properties": {
+          "scores": {"properties": {"barrier": {"type": "null"}}},
+          "contributions": {"properties": {"barrier": {"type": "null"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "scores": {"properties": {"barrier": {"type": "integer", "minimum": 1, "maximum": 5}}},
+          "contributions": {"properties": {"barrier": {"type": "number"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"missing_fields": {"contains": {"const": "growth"}}}},
+      "then": {
+        "properties": {
+          "scores": {"properties": {"growth": {"type": "null"}}},
+          "contributions": {"properties": {"growth": {"type": "null"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "scores": {"properties": {"growth": {"type": "integer", "minimum": 1, "maximum": 5}}},
+          "contributions": {"properties": {"growth": {"type": "number"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"missing_fields": {"contains": {"const": "profitability"}}}},
+      "then": {
+        "properties": {
+          "scores": {"properties": {"profitability": {"type": "null"}}},
+          "contributions": {"properties": {"profitability": {"type": "null"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "scores": {"properties": {"profitability": {"type": "integer", "minimum": 1, "maximum": 5}}},
+          "contributions": {"properties": {"profitability": {"type": "number"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"missing_fields": {"contains": {"const": "maturity"}}}},
+      "then": {
+        "properties": {
+          "scores": {"properties": {"maturity": {"type": "null"}}},
+          "contributions": {"properties": {"maturity": {"type": "null"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "scores": {"properties": {"maturity": {"type": "integer", "minimum": 1, "maximum": 5}}},
+          "contributions": {"properties": {"maturity": {"type": "number"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"missing_fields": {"contains": {"const": "demand_fit"}}}},
+      "then": {
+        "properties": {
+          "scores": {"properties": {"demand_fit": {"type": "null"}}},
+          "contributions": {"properties": {"demand_fit": {"type": "null"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "scores": {"properties": {"demand_fit": {"type": "integer", "minimum": 1, "maximum": 5}}},
+          "contributions": {"properties": {"demand_fit": {"type": "number"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"missing_fields": {"contains": {"const": "rule40"}}}},
+      "then": {
+        "properties": {
+          "scores": {"properties": {"rule40": {"type": "null"}}},
+          "contributions": {"properties": {"rule40": {"type": "null"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "scores": {"properties": {"rule40": {"type": "integer", "minimum": 1, "maximum": 5}}},
+          "contributions": {"properties": {"rule40": {"type": "number"}}}
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "业务复核回执",
+  "type": "object",
+  "properties": {
+    "review_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reviewer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subject": {
+      "enum": [
+        "daily_delivery",
+        "intraday_event",
+        "event_dispute",
+        "research",
+        "release"
+      ]
+    },
+    "input_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "verdict": {
+      "enum": [
+        "accepted",
+        "rejected",
+        "pending"
+      ]
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "missing_fields": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "rework_scope": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "reviewed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "released_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "review_id",
+    "reviewer",
+    "subject",
+    "input_refs",
+    "verdict",
+    "evidence_refs",
+    "missing_fields",
+    "rework_scope",
+    "reviewed_at",
+    "released_ref"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "verdict": {
+        "const": "accepted"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "released_ref": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "released_ref": {
+        "type": "null"
+      }
+    }
+  }
+}

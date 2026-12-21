@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "阶段二 · 个股基线",
+  "description": "日频与盘中自由度分开核算。δ_i 与 alpha_id_bps 为同一个量。R04 裁决前不得发布依赖该裁决的基线。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "baseline_id",
+    "instrument_id",
+    "cohort_id",
+    "category_id",
+    "list_version",
+    "window_start",
+    "window_end",
+    "observed_sessions",
+    "fit_report_ref",
+    "r04_decision_ref",
+    "effective_sessions",
+    "daily_free_parameters",
+    "effective_bars",
+    "intraday_free_parameters",
+    "alpha_on_bps",
+    "alpha_id_bps",
+    "beta_market",
+    "beta_sector",
+    "sigma_on_bps",
+    "har",
+    "score_weighting",
+    "endogeneity_report_ref",
+    "precision_audit_ref",
+    "change_report_ref"
+  ],
+  "properties": {
+    "baseline_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "instrument_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "cohort_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "category_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "list_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "window_start": {"type":"string","format":"date"},
+    "window_end": {"type":"string","format":"date"},
+    "observed_sessions": {"type":"integer","minimum":1},
+    "fit_report_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "r04_decision_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "effective_sessions": {"type":"integer","minimum":0},
+    "daily_free_parameters": {"type":"integer","minimum":0},
+    "effective_bars": {"type":"integer","minimum":0},
+    "intraday_free_parameters": {"type":"integer","minimum":0},
+    "alpha_on_bps": {"$ref":"#/$defs/parameter"},
+    "alpha_id_bps": {"$ref":"#/$defs/parameter"},
+    "beta_market": {"$ref":"#/$defs/parameter"},
+    "beta_sector": {"$ref":"#/$defs/parameter"},
+    "sigma_on_bps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["estimate","posterior_variance"],
+      "properties": {"estimate":{"type":"number","minimum":0},"posterior_variance":{"type":"number","minimum":0}}
+    },
+    "har": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rv_basis","rv_1_bps2","rv_5_bps2","rv_22_bps2","variance_share_ref","window_audit_ref"],
+          "properties": {
+            "rv_basis": {"const":"RV_5MIN"},
+            "rv_1_bps2": {"type":"number","minimum":0},
+            "rv_5_bps2": {"type":"number","minimum":0},
+            "rv_22_bps2": {"type":"number","minimum":0},
+            "variance_share_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+            "window_audit_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rv_basis",
+            "range_1_bps2",
+            "range_5_bps2",
+            "range_22_bps2",
+            "variance_share_ref",
+            "window_audit_ref"
+          ],
+          "properties": {
+            "rv_basis": {"const":"RANGE_PROXY"},
+            "range_1_bps2": {"type":"number","minimum":0},
+            "range_5_bps2": {"type":"number","minimum":0},
+            "range_22_bps2": {"type":"number","minimum":0},
+            "variance_share_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+            "window_audit_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        }
+      ]
+    },
+    "score_weighting": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","score_snapshot_ref","mapping_version","multiplier"],
+          "properties": {
+            "status": {"const":"APPLIED"},
+            "score_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+            "mapping_version": {"type":"string","minLength":1,"pattern":"\\S"},
+            "multiplier": {"type":"number","minimum":0.8,"maximum":1.2}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","reason","multiplier"],
+          "properties": {
+            "status": {"const":"NOT_USED"},
+            "reason": {"type":"string","minLength":1,"pattern":"\\S"},
+            "multiplier": {"const":1}
+          }
+        }
+      ]
+    },
+    "endogeneity_report_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "precision_audit_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "change_report_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+  },
+  "allOf": [
+    {
+      "if": {"properties":{"effective_sessions":{"exclusiveMaximum":10}}},
+      "then": {"properties":{"daily_free_parameters":{"const":0}}}
+    },
+    {
+      "if": {"properties":{"effective_bars":{"exclusiveMaximum":10}}},
+      "then": {"properties":{"intraday_free_parameters":{"const":0}}}
+    }
+  ],
+  "$defs": {
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["estimate","posterior_variance"],
+      "properties": {"estimate":{"type":"number"},"posterior_variance":{"type":"number","minimum":0}}
+    }
+  }
+}

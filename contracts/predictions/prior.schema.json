@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "阶段三 · 目标交易日只读先验卡",
+  "description": "首个可知时刻不得晚于信息截止。盘前使用实际交易日标识。不得用目标日真实跳空，需核验 R05 才能处理周末排程。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "prior_card_id",
+    "instrument_id",
+    "target_session",
+    "cutoff_at",
+    "premarket_session",
+    "half_day",
+    "baseline_id",
+    "response_refs",
+    "agent3_review_ref",
+    "structure_snapshot_ref",
+    "events_snapshot_ref",
+    "previous_close",
+    "mu_on_bps",
+    "mu_id_bps",
+    "sigma_day_bps",
+    "q_sigma",
+    "variance_shares",
+    "regime",
+    "event_flags",
+    "flag_available_at",
+    "calibration",
+    "cold_start",
+    "iv_mode",
+    "rv_basis",
+    "method_report_ref",
+    "premarket_snapshot_ref"
+  ],
+  "properties": {
+    "prior_card_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "instrument_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "target_session": {"type":"string","format":"date"},
+    "cutoff_at": {"type":"string","format":"date-time"},
+    "premarket_session": {"type":"string","format":"date"},
+    "half_day": {"type":"boolean"},
+    "baseline_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "response_refs": {
+      "type": "array",
+      "minItems": 0,
+      "items": {"type":"string","minLength":1,"pattern":"\\S"},
+      "uniqueItems": true
+    },
+    "agent3_review_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "structure_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "events_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "previous_close": {"type":"number","exclusiveMinimum":0},
+    "mu_on_bps": {"type":"number"},
+    "mu_id_bps": {"type":"number"},
+    "sigma_day_bps": {"type":"number","exclusiveMinimum":0},
+    "q_sigma": {"type":"number","minimum":0,"maximum":1},
+    "variance_shares": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bucket_start","bucket_end","share"],
+        "properties": {
+          "bucket_start": {"type":"string","format":"date-time"},
+          "bucket_end": {"type":"string","format":"date-time"},
+          "share": {"type":"number","minimum":0,"maximum":1}
+        }
+      }
+    },
+    "regime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trend","range_bound","event"],
+      "properties": {
+        "trend": {"type":"number","minimum":0,"maximum":1},
+        "range_bound": {"type":"number","minimum":0,"maximum":1},
+        "event": {"type":"number","minimum":0,"maximum":1}
+      }
+    },
+    "event_flags": {
+      "type": "array",
+      "minItems": 0,
+      "items": {"type":"string","minLength":1,"pattern":"\\S"},
+      "uniqueItems": true
+    },
+    "flag_available_at": {"type":"string","format":"date-time"},
+    "calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method","version","intervals"],
+      "properties": {
+        "method": {"const":"ACI"},
+        "version": {"type":"string","minLength":1,"pattern":"\\S"},
+        "intervals": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target","coverage_80","coverage_90"],
+            "properties": {
+              "target": {"type":"string","minLength":1,"pattern":"\\S"},
+              "coverage_80": {"$ref":"#/$defs/interval"},
+              "coverage_90": {"$ref":"#/$defs/interval"}
+            }
+          }
+        }
+      }
+    },
+    "cold_start": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mature_sessions","h_status","g_status","factor_shadow_sessions"],
+      "properties": {
+        "mature_sessions": {"type":"integer","minimum":0},
+        "h_status": {"type":"string","minLength":1,"pattern":"\\S"},
+        "g_status": {"type":"string","minLength":1,"pattern":"\\S"},
+        "factor_shadow_sessions": {"type":"integer","minimum":0}
+      }
+    },
+    "iv_mode": {"enum":["ON","OFF"]},
+    "rv_basis": {"enum":["RV_5MIN","RANGE_PROXY"]},
+    "method_report_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "premarket_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+  },
+  "$defs": {
+    "interval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lower_bps","upper_bps","lower_price","upper_price"],
+      "properties": {
+        "lower_bps": {"type":"number"},
+        "upper_bps": {"type":"number"},
+        "lower_price": {"type":"number","exclusiveMinimum":0},
+        "upper_price": {"type":"number","exclusiveMinimum":0}
+      }
+    }
+  }
+}

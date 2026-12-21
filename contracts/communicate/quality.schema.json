@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "每日数据质量与冷启动声明",
+  "type": "object",
+  "properties": {
+    "report_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "session_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "missing_fields": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "source_coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "channel": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "covered",
+              "partial",
+              "unavailable",
+              "not_approved"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "source_id",
+          "channel",
+          "state",
+          "count",
+          "gap"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "deduplicated": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "merged": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "backfilled": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "revisions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "age_slots": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "latency_report_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "usage_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mature_event_days": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "h_state": {
+      "type": "string",
+      "minLength": 1
+    },
+    "g_state": {
+      "type": "string",
+      "minLength": 1
+    },
+    "shadow_days": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rv_mode": {
+      "type": "string",
+      "minLength": 1
+    },
+    "iv_status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ofi_mode": {
+      "type": "string",
+      "minLength": 1
+    },
+    "alerts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "report_id",
+    "session_date",
+    "missing_fields",
+    "source_coverage",
+    "deduplicated",
+    "merged",
+    "backfilled",
+    "revisions",
+    "age_slots",
+    "latency_report_ref",
+    "usage_ref",
+    "mature_event_days",
+    "h_state",
+    "g_state",
+    "shadow_days",
+    "rv_mode",
+    "iv_status",
+    "ofi_mode",
+    "alerts"
+  ],
+  "additionalProperties": false
+}

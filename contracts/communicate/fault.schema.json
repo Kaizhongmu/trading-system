@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "拒绝、超时、缺失、熔断与恢复事件",
+  "type": "object",
+  "properties": {
+    "incident_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope": {
+      "enum": [
+        "instrument",
+        "source",
+        "batch",
+        "all"
+      ]
+    },
+    "affected_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "reason_codes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "detected_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "notified_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_valid_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "gap",
+        "degraded",
+        "paused",
+        "circuit_open",
+        "awaiting_confirmation",
+        "cleared"
+      ]
+    },
+    "latency_ms": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "was_tripped": {
+      "type": "boolean"
+    },
+    "recovery_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mu_approval_ref": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "incident_id",
+    "scope",
+    "affected_refs",
+    "reason_codes",
+    "detected_at",
+    "notified_at",
+    "last_valid_at",
+    "state",
+    "latency_ms",
+    "was_tripped",
+    "recovery_ref",
+    "mu_approval_ref"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "was_tripped": {
+        "const": true
+      },
+      "state": {
+        "const": "cleared"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "recovery_ref": {
+        "type": "string",
+        "minLength": 1
+      },
+      "mu_approval_ref": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "评估 · 真实样本外结果",
+  "description": "仅供评估。缺真实 OFI 不得在 OFI 基准中报告代理成绩。检验通过与生产批准分开。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "evaluation_id",
+    "target",
+    "window_start",
+    "window_end",
+    "model_version",
+    "split_ref",
+    "exclusion_report_ref",
+    "cluster",
+    "distribution",
+    "effective_sessions",
+    "observations",
+    "log_score_nats",
+    "coverage_80",
+    "coverage_90",
+    "uncertainty_ref",
+    "calibration_report_ref",
+    "controls",
+    "net_return",
+    "new_factor",
+    "family_id",
+    "test_count",
+    "adjustment",
+    "tests_ref",
+    "review_ref"
+  ],
+  "properties": {
+    "evaluation_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "target": {"type":"string","minLength":1,"pattern":"\\S"},
+    "window_start": {"type":"string","format":"date"},
+    "window_end": {"type":"string","format":"date"},
+    "model_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "split_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "exclusion_report_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "cluster": {"const":"TRADING_DAY"},
+    "distribution": {"const":"GAUSSIAN"},
+    "effective_sessions": {"type":"integer","minimum":1},
+    "observations": {"type":"integer","minimum":1},
+    "log_score_nats": {"type":"number"},
+    "coverage_80": {"type":"number","minimum":0,"maximum":1},
+    "coverage_90": {"type":"number","minimum":0,"maximum":1},
+    "uncertainty_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "calibration_report_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "controls": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["part","zero_return","previous_volatility","market_beta"],
+          "properties": {
+            "part": {"const":"PART1"},
+            "zero_return": {"$ref":"#/$defs/comparison"},
+            "previous_volatility": {"$ref":"#/$defs/comparison"},
+            "market_beta": {"$ref":"#/$defs/comparison"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["part","zero_prediction","market_beta","ofi_only","g_equal_one"],
+          "properties": {
+            "part": {"const":"PART2"},
+            "zero_prediction": {"$ref":"#/$defs/comparison"},
+            "market_beta": {"$ref":"#/$defs/comparison"},
+            "ofi_only": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["mode","result"],
+                  "properties": {"mode":{"const":"TRUE_OFI"},"result":{"$ref":"#/$defs/tested"}}
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["status","reason"],
+                  "properties": {
+                    "status": {"const":"UNAVAILABLE"},
+                    "reason": {"type":"string","minLength":1,"pattern":"\\S"}
+                  }
+                }
+              ]
+            },
+            "g_equal_one": {"$ref":"#/$defs/comparison"}
+          }
+        }
+      ]
+    },
+    "net_return": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "cost_version",
+            "net_bps_per_day",
+            "p_negative",
+            "pressure_75_bps_per_day",
+            "execution_audit_ref"
+          ],
+          "properties": {
+            "status": {"const":"MEASURED"},
+            "cost_version": {"type":"string","minLength":1,"pattern":"\\S"},
+            "net_bps_per_day": {"type":"number"},
+            "p_negative": {"type":"number","minimum":0,"maximum":1},
+            "pressure_75_bps_per_day": {"type":"number"},
+            "execution_audit_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","reason"],
+          "properties": {"status":{"const":"UNAVAILABLE"},"reason":{"type":"string","minLength":1,"pattern":"\\S"}}
+        }
+      ]
+    },
+    "new_factor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {"status":{"const":"NOT_APPLICABLE"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","candidate_id","comparison_without_factor"],
+          "properties": {
+            "status": {"const":"CANDIDATE"},
+            "candidate_id": {"type":"string","minLength":1,"pattern":"\\S"},
+            "comparison_without_factor": {"$ref":"#/$defs/comparison"}
+          }
+        }
+      ]
+    },
+    "family_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "test_count": {"type":"integer","minimum":1},
+    "adjustment": {"const":"BY"},
+    "tests_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "review_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+  },
+  "$defs": {
+    "comparison": {
+      "oneOf": [
+        {"$ref":"#/$defs/tested"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","reason"],
+          "properties": {"status":{"const":"UNAVAILABLE"},"reason":{"type":"string","minLength":1,"pattern":"\\S"}}
+        }
+      ]
+    },
+    "tested": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "baseline_version",
+        "paired_sessions",
+        "mean_log_score_delta_nats_day",
+        "t",
+        "p_raw",
+        "q_adjusted"
+      ],
+      "properties": {
+        "status": {"const":"MEASURED"},
+        "baseline_version": {"type":"string","minLength":1,"pattern":"\\S"},
+        "paired_sessions": {"type":"integer","minimum":1},
+        "mean_log_score_delta_nats_day": {"type":"number"},
+        "t": {"type":"number"},
+        "p_raw": {"type":"number","minimum":0,"maximum":1},
+        "q_adjusted": {"type":"number","minimum":0,"maximum":1}
+      }
+    }
+  }
+}

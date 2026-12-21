@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "逐事件最优档和代理成交输入",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "best_quotes"
+        },
+        "instrument_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "venue_scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exchange_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "available_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "bid_price": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "ask_price": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "bid_size": {
+          "type": "number",
+          "minimum": 0
+        },
+        "ask_size": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "instrument_id",
+        "venue_scope",
+        "source_ref",
+        "exchange_at",
+        "sequence",
+        "available_at",
+        "bid_price",
+        "ask_price",
+        "bid_size",
+        "ask_size"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "trade"
+        },
+        "instrument_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "venue_scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exchange_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "available_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "price": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "size": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "proxy_method": {
+          "const": "tick_rule"
+        }
+      },
+      "required": [
+        "kind",
+        "instrument_id",
+        "venue_scope",
+        "source_ref",
+        "exchange_at",
+        "sequence",
+        "available_at",
+        "price",
+        "size",
+        "proxy_method"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

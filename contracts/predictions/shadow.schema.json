@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "影子评估 · 版本对照与报警",
+  "description": "同一输入双路记账，缺失交易日不计入。影子操作不得修改正式版。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "shadow_run_id",
+    "object_kind",
+    "candidate_version",
+    "control",
+    "input_snapshot_ref",
+    "window_start",
+    "window_end",
+    "effective_sessions",
+    "missing_sessions",
+    "evaluation_refs",
+    "paired_scores",
+    "shadow_action",
+    "reason",
+    "production_changed",
+    "audit_ref"
+  ],
+  "properties": {
+    "shadow_run_id": {"type":"string","minLength":1,"pattern":"\\S"},
+    "object_kind": {"enum":["COLUMN","RULE","MODEL","FACTOR"]},
+    "candidate_version": {"type":"string","minLength":1,"pattern":"\\S"},
+    "control": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode","version"],
+          "properties": {"mode":{"const":"STABLE"},"version":{"type":"string","minLength":1,"pattern":"\\S"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode","baseline_set_ref","safe_mode"],
+          "properties": {
+            "mode": {"const":"FIRST_RELEASE"},
+            "baseline_set_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+            "safe_mode": {"const":"NO_PREDICTION"}
+          }
+        }
+      ]
+    },
+    "input_snapshot_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+    "window_start": {"type":"string","format":"date"},
+    "window_end": {"type":"string","format":"date"},
+    "effective_sessions": {"type":"integer","minimum":0},
+    "missing_sessions": {"type":"array","minItems":0,"items":{"type":"string","format":"date"},"uniqueItems":true},
+    "evaluation_refs": {
+      "type": "array",
+      "minItems": 0,
+      "items": {"type":"string","minLength":1,"pattern":"\\S"},
+      "uniqueItems": true
+    },
+    "paired_scores": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["paired_sessions","mean_log_score_delta_nats_day","t","rollback_alarm"],
+          "properties": {
+            "paired_sessions": {"type":"integer","minimum":1},
+            "mean_log_score_delta_nats_day": {"type":"number"},
+            "t": {"type":"number"},
+            "rollback_alarm": {"type":"boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","reason"],
+          "properties": {"status":{"const":"UNAVAILABLE"},"reason":{"type":"string","minLength":1,"pattern":"\\S"}}
+        }
+      ]
+    },
+    "shadow_action": {"enum":["CONTINUE","ALERT","ADJUST","RETIRE","ROLLBACK","REQUEST_MU_REVIEW"]},
+    "reason": {"type":"string","minLength":1,"pattern":"\\S"},
+    "production_changed": {"const":false},
+    "audit_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+  }
+}

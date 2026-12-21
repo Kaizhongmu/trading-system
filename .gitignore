@@ -1,0 +1,36 @@
+# 本地配置、凭据与操作系统文件
+.DS_Store
+.env
+.env.*
+*.key
+*.pem
+*.p12
+.secrets/
+credentials*
+.venv/
+__pycache__/
+# 受控数据、原件、样本与运行日志
+/private/
+/local/
+/data/
+/raw/
+/backups/
+/snapshots/
+/logs/
+/samples/
+/artifacts/
+*.db
+*.db-*
+*.sqlite*
+*.parquet
+*.feather
+*.csv
+*.jsonl
+*.log
+*.zip
+*.docx
+*.epub
+*.pdf
+*.xlsx
+*.pkl
+*.joblib
