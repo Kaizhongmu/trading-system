@@ -63,6 +63,24 @@ assert stop["properties"]["kind"]["const"] == "NO_PREDICTION"
 assert stop["additionalProperties"] is False
 assert not {"r_hat_bps", "r_hat_percent", "p_up", "cost", "direction"} & stop["properties"].keys()
 assert schemas["news.label"]["properties"]["k"]["maximum"] == 10
+article = schemas["news.article"]
+relation = article["properties"]["pending_relation"]
+assert relation["additionalProperties"] is False
+assert set(relation["required"]) == {"group_ref", "actor_ref", "action_ref"}
+assert "direction" not in article["properties"] and "intensity" not in article["properties"]
+assert {"direction", "intensity", "blind_ballot_refs"} <= set(schemas["news.event"]["required"])
+rule = next(r for r in article["allOf"] if r["if"].get("required") == ["pending_relation"])
+assert rule["then"]["properties"]["admission"] == {"const": "pending"}
+assert rule["then"]["properties"]["duplicate_of"] == {"type": "null"}
+change = schemas["communicate.change"]
+gate = next(r for r in change["allOf"] if r["if"]["properties"] == {
+    "kind": {"const": "parameter"}, "decision": {"const": "approved"}
+})
+assert {"decision", "kind", "regression_ref"} <= set(change["required"])
+evidence = Draft202012Validator(gate["then"]["properties"]["regression_ref"])
+assert all(not evidence.is_valid(value) for value in (None, "", "  ", "\t"))
+assert evidence.is_valid("tests/regression/README.md")
+print("C04 pending relation and approved parameter evidence rules checked")
 print("Schemas", len(schemas), "registered payloads", len(kinds))
 
 registry = json.loads(Path("config/parameters/registry.json").read_text(), object_pairs_hook=unique_pairs)

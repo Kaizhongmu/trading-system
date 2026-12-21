@@ -60,11 +60,31 @@
       }
     },
     "duplicate_of": {"anyOf": [{"type": "string", "minLength": 1},{"type": "null"}]},
+    "pending_relation": {
+      "description": "仅用于待核条目。同一事项共享 group_ref，各条独立保留主体与动作，不能据此赋分或合并。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group_ref", "actor_ref", "action_ref"],
+      "properties": {
+        "group_ref": {"type": "string", "pattern": "\\S"},
+        "actor_ref": {"type": "string", "pattern": "\\S"},
+        "action_ref": {"type": "string", "pattern": "\\S"}
+      }
+    },
     "admission": {"enum": ["lead", "pending", "evidence"]},
     "coverage": {"enum": ["complete", "partial"]},
     "missing_fields": {"type": "array", "minItems": 0, "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
   },
   "allOf": [
+    {
+      "if": {"required": ["pending_relation"]},
+      "then": {
+        "properties": {
+          "admission": {"const": "pending"},
+          "duplicate_of": {"type": "null"}
+        }
+      }
+    },
     {
       "if": {"properties": {"time_precision": {"const": "exact"}}},
       "then": {"properties": {"published_at": {"type": "string", "format": "date-time"}}},

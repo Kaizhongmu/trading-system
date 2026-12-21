@@ -123,6 +123,23 @@
     "version"
   ],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "required": ["kind", "decision"],
+        "properties": {
+          "kind": {"const": "parameter"},
+          "decision": {"const": "approved"}
+        }
+      },
+      "then": {
+        "required": ["regression_ref"],
+        "properties": {
+          "regression_ref": {"type": "string", "pattern": "\\S"}
+        }
+      }
+    }
+  ],
   "if": {
     "properties": {
       "decision": {
