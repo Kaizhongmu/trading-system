@@ -122,7 +122,9 @@ def _point(events, weights, instrument_id, sign):
     estimate = fsum(weights[a] * values[a] for a in events) / total
     obs = {a: sign * by_id[instrument_id] for a, by_id in events.items()
            if instrument_id in by_id}
-    return _number(estimate), obs
+    count = len(events)
+    error = fsum((weights[a] * (values[a] - estimate) / total) ** 2 for a in events)
+    return _number(estimate), obs, _number(count / (count - 1) * error)
 
 
 def fit_response(rows, *, as_of, sessions, approved, group, instrument_id, direction_sign,
@@ -184,8 +186,8 @@ def _curve(points, audit, instrument_id, sign, previous):
                 values[parent] = {i: v for i, (_, v) in records.items()}
             if min(weights.values()) <= 0:
                 return dict(result, reason="WEIGHT_UNDERFLOW")
-            estimate, observed = _point(values, weights, instrument_id, sign)
-            point["increment_bps"] = estimate
+            estimate, observed, error = _point(values, weights, instrument_id, sign)
+            point.update(increment_bps=estimate, variance_bps2=error)
             usable.update(events)
             for parent, value in observed.items():
                 if estimate:
@@ -204,4 +206,14 @@ def _curve(points, audit, instrument_id, sign, previous):
         if not xx:
             return dict(result, reason="NO_SCALE_SUPPORT")
         raw = xy / xx
-    return dict(result, **response_scale(n, raw), raw_scale=raw, status="ok", reason=None)
+    scaling = response_scale(n, raw)
+    scale_variance = 0.
+    if raw is not None:
+        # Condition on the common curve. Sum scores within parent before
+        # squaring, retaining the pre-clamp uncertainty after shrinkage.
+        scores = (fsum(w * x * (y - raw * x) / len(p) for w, x, y in p)
+                  for p in pairs.values())
+        scale_variance = _number(n / (n - 1) * scaling["weight"] ** 2
+                                 * fsum((s / xx) ** 2 for s in scores))
+    return dict(result, **scaling, raw_scale=raw, scale_variance=scale_variance,
+                status="ok", reason=None)

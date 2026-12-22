@@ -1,5 +1,11 @@
 # 项目决策台账
 
+## RUN-01.6　周度、日签与盘中输入
+
+依控制设计 D118–130、Q12–23、Q25–33 和 RUN-01 复核后实施[参数表](config/parameters/README.md)。R01 的 10 日统计已验整库，15 个独立公告按六维组、时段和日龄分别核。出现未解的同一收益段重叠时停止，缺获核的历史振幅不据相对衰减倍数发卡。方差用[按簇估计](https://cameron.econ.ucdavis.edu/research/Cameron_Miller_JHR_2015_February.pdf)的条件形式，R04 标准差估计用[一阶误差传播](https://www.itl.nist.gov/div898/handbook/mpc/section5/mpc55.htm)。这些近似依赖残差假设，同日跨公告相关和目标参与组形状会影响误差，不能用作独立证据或置信保证。
+
+周度和每日分开复核，最终签件包含原始交付、复核链和周封套。M1 留停牌行，阶段三只停受影响目标。按 [ACI](https://arxiv.org/abs/2106.00170) 分别校准前收至开盘、前收至收盘，冷启动单独积累事前冻结点误差。日内只读当时有效的先验，逐格复查期限。指数故障按全局留存，个股故障局部留存，历史不足单独记缺口。见[方法与交接](milestones/M2/weekly-daily.md)与[缺陷记录](docs/defects.md)。
+
 ## RUN-01.5 同窗历史复验
 
 - 选用明确标明免费且免注册的 [FirstRate Data 样件](https://firstratedata.com/free-intraday-data)，依[许可](https://firstratedata.com/about/license)限本机私用。只用无关研究候选的独立示例组。其他需要凭据的源及保留范围未证实的来源不接入。

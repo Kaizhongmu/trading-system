@@ -1,0 +1,79 @@
+{
+  "version": "RUN-01.6",
+  "base": "RUN-01.1",
+  "mode": "shadow",
+  "T07": {
+    "half_life_sessions": 252
+  },
+  "T09": {
+    "iv_off_width": 1.1
+  },
+  "T14": {
+    "aci_gamma": 0.005
+  },
+  "S22": {
+    "window_sessions": 120,
+    "coverages": [
+      0.8,
+      0.9
+    ],
+    "primary": 0.9
+  },
+  "T08": {
+    "event_cap": 2.5,
+    "earnings": 1.8,
+    "macro": 1.3,
+    "expiry": 1.15
+  },
+  "T10": {
+    "intensity": 0.8
+  },
+  "T11": {
+    "high_volatility": 0.9
+  },
+  "T12": {
+    "pre_sigma_ratio": 1.5
+  },
+  "T30": {
+    "priority": [
+      0.1,
+      0.1,
+      0.8
+    ],
+    "news": [
+      0.2,
+      0.2,
+      0.6
+    ],
+    "trend": [
+      0.6,
+      0.3,
+      0.1
+    ],
+    "range": [
+      0.3,
+      0.6,
+      0.1
+    ],
+    "uniform": [
+      0.3333333333333333,
+      0.3333333333333333,
+      0.3333333333333333
+    ]
+  },
+  "D129": {
+    "phi": 0.15
+  },
+  "T22": {
+    "one_sided": 0.05
+  },
+  "S31": {
+    "sessions": 252
+  },
+  "credibility": {
+    "official": 1,
+    "media": 0.8,
+    "first_party_social": 0.5,
+    "secondary": 0.2
+  }
+}

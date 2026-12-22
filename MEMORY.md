@@ -1,5 +1,7 @@
 # 接手必读
 
+**RUN-01.6 影子输入**　[PR #37](https://github.com/Kaizhongmu/trading-system/pull/37) 已合并，RUN-01.5 指向 9e30fbb，受验 b346fc9。公开 1,169 项和五个仓外案例通过。历史四档仅验证聚合、标签窗口及时钟，独立复核一致。接续[周度和每日](milestones/M2/weekly-daily.md)及[因子复算](milestones/M3/factor-delivery.md)。新路径在普通交易日可做隔离计算，研究台无权由展示记录签发。真实计分仍 0 日，未签真实先验，短市缺同长历史。
+
 **RUN-01.5 分钟同步核验**　[PR #36](https://github.com/Kaizhongmu/trading-system/pull/36) 已合并，RUN-01.4 指向 f624d08，受验 33c3227。公开 1,152 项通过，另有五个本机案例。研究版 v3 已在 Mac 上打开，手动刷新入口与受控新包已验。接续[调整价同步回放](milestones/M6/split-replay.md)，只核受控样件，未接实时源，真实影子有效日仍为零。
 
 **RUN-01.4 Mac 运行**　[PR #35](https://github.com/Kaizhongmu/trading-system/pull/35) 已合并，RUN-01.3 指向 bce0c35，受验 34fcd9a。公开 1,108 项通过，另有五项本机受控检查。当前接续[研究台与显式刷新](milestones/M6/manual-update.md)。真实运行及刷新已核，应用启动后可查总览、逐日跟踪、停报与公司详情。盘口、完整分钟、正式分数、有效日及独立恢复仍需分别取得证据。

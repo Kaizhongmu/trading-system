@@ -11,7 +11,8 @@ from math import fsum, isfinite, prod
 
 from .core import ET, canonical, check, decode, digest, instant, validate
 from .delivery import Snapshot, assemble
-from .events import direction_group
+from .events import (BlindBallot, EventKey, _audit_votes, check_event_clock, direction_group,
+                     verify_point)
 from .sessions import trading_days
 
 
@@ -134,6 +135,52 @@ def _match_revision(event, pending):
           "STALE_OR_CHANGED_EVENT")
 
 
+def admission_digest(event, reference):
+    """An earlier admission must resolve independently to this reviewed revision."""
+    return digest(canonical(["daily-admission-v1", reference, event]))
+
+
+def _admissions(data, as_of, reviewed_at, admissions, ballots, delivery):
+    by_day = {row["session_date"]: row for row in data["sessions"]}
+    required = {}
+    stock = data["baseline"]["instrument_id"]
+    company = decode(delivery["company_snapshots"][stock].raw)
+    latest = _latest(decode(delivery["events"].raw)["rows"], stock)
+    check({r["event"]["event_id"] for r in data["records"]} == set(ballots), "VOTE_COVERAGE")
+    for record in data["records"]:
+        event = record["event"]
+        validate("news.event", event)
+        day = instant(event["first_published_at"]).astimezone(ET).date().isoformat()
+        check(day in by_day, "EVENT_CALENDAR")
+        check_event_clock(event, session=by_day[day], as_of=as_of)
+        check(event["reviewed_at"] and max(instant(event["effective_from"]),
+              instant(event["reviewed_at"])) <= reviewed_at, "EVENT_AFTER_REVIEW")
+        check(len(event["blind_ballot_refs"]) == 3 and
+              all(k.strip() for k in event["blind_ballot_refs"]), "BALLOT_COUNT")
+        parent, child = EventKey(company["company_id"], event["event_type"],
+                                 event["first_public_window_ref"], event["source_document_id"]).ids()
+        check(child == event["event_id"] and (event["parent_event_id"] == parent or
+              (event["parent_event_id"] is None and event["event_type"] not in ("earnings", "guidance"))),
+              "EVENT_IDENTITY")
+        votes = ballots[child]
+        check(set(votes) == {"verified_at", "ballots"} and
+              set(votes["ballots"]) == set(event["blind_ballot_refs"]), "VOTE_REFS")
+        ready = instant(votes["verified_at"])
+        check(instant(event["revised_at"] or event["first_known_at"]) <= ready, "VOTE_SOURCE")
+        if child in latest:
+            first_ready = verify_point(latest[child], articles=delivery["articles"], as_of=as_of,
+                                       points=delivery["points"])
+            check(first_ready <= ready, "VOTE_BEFORE_POINT")
+        _audit_votes(event, {k: BlindBallot(**v) for k, v in votes["ballots"].items()},
+                     ready, instant(event["available_at"]))
+        previous = record["previous_admission_ref"]
+        if previous is not None:
+            check(type(previous) is str and previous.strip() and previous not in required,
+                  "PRIOR_ADMISSION")
+            required[previous] = admission_digest(event, previous)
+    check(admissions == required, "ADMISSION_BINDING")
+
+
 def _events(records, baseline, dates, cutoff, run, weights, changes):
     latest = _latest(changes, baseline["instrument_id"])
     sums, seen, refs = [], set(), set()
@@ -246,6 +293,12 @@ def _review_digest(review_raw, manifest, fingerprints, inputs_raw, reconciliatio
                              reconciliation]))
 
 
+def delivery_ref(batch, manifest, reconciliation):
+    """Content address the exact Agent 3 release, including its independent reconciliation."""
+    return "sha256:" + digest(canonical(["daily-delivery-v1", batch.run_id,
+                                         manifest, reconciliation]))
+
+
 def _reviewed(delivery_inputs, review, inputs, signed, run):
     """signed is the external verifier's map keyed by (Batch, review ref, input ref).
 
@@ -272,10 +325,28 @@ def _reviewed(delivery_inputs, review, inputs, signed, run):
           and required <= set(receipt["input_refs"])
           and instant(delivery_inputs["frozen_at"]) <= instant(receipt["reviewed_at"]) <= run,
           "REVIEW_REQUIRED")
-    return decode(inputs.raw)
+    data = decode(inputs.raw)
+    check(receipt["released_ref"] == delivery_ref(batch, manifest, reconciliation)
+          and manifest["review_request_id"] in receipt["input_refs"], "REVIEW_RELEASE")
+    baseline = data["baseline"]
+    key = baseline["instrument_id"]
+    check(key in delivery_inputs["company_snapshots"]
+          and decode(delivery_inputs["company_snapshots"][key].raw)["primary_category_id"]
+          == baseline["category_id"], "DAILY_CATEGORY")
+    company = decode(delivery_inputs["company_snapshots"][key].raw)
+    check(company["trading_status"] == "active" and company["membership"] == "regular"
+          and company["exchange"] in {"NYSE", "Nasdaq"} and
+          (company["instrument_type"] == "common" or
+           company["instrument_type"] == "ADR" and company["adr_liquidity_ref"].strip()),
+          "TRADING_ELIGIBILITY")
+    changes = decode(delivery_inputs["events"].raw)["rows"]
+    check(_latest(changes, key).keys() <= {rec["event"]["event_id"] for rec in data["records"]},
+          "INCOMPLETE_DAILY_EVENTS")
+    return data
 
 
-def daily_update(*, delivery_inputs, review, inputs, signed, run_at):
+def daily_update(*, delivery_inputs, review, inputs, signed, run_at, admission_reviews=None,
+                 ballot_reviews=None):
     """Compute one diagnostic update from the locally authenticated source bundle.
 
     The bound input snapshot holds the stage-two baseline, calendar, resolved
@@ -289,6 +360,9 @@ def daily_update(*, delivery_inputs, review, inputs, signed, run_at):
     batch = delivery_inputs["batch"]
     cutoff = instant(batch.as_of)
     days = trading_days(data["sessions"], batch.as_of)
+    _admissions(data, batch.as_of, instant(decode(review.raw)["reviewed_at"]),
+                {} if admission_reviews is None else admission_reviews,
+                {} if ballot_reviews is None else ballot_reviews, delivery_inputs)
     target = decode(delivery_inputs["calendar"].raw)
     check(len(days) >= 4 and days[-1] == batch.target_session
           and target in data["sessions"] and run < instant(target["open_at"]), "PRIOR_SESSION")

@@ -225,6 +225,25 @@ def verify_point(event, *, articles: EvidenceIndex, as_of: str, points):
     return ready
 
 
+def check_event_clock(event, *, session, as_of):
+    """Recheck the immutable release clock on both admission and daily reuse."""
+    first = instant(event["first_published_at"])
+    known = instant(event["first_known_at"])
+    available = instant(event["available_at"])
+    cutoff = instant(as_of)
+    check(first <= known <= cutoff and available <= instant(event["effective_from"]), "事件时序倒置")
+    period = classify(event["first_published_at"], session, as_of)
+    later = period == "closed" or first >= instant(session["close_at"])
+    check(period == event["session_type"]
+          and event["first_affected_session"] == session["next_session" if later else "session_date"],
+          "首发时段或首个受影响交易日不符")
+    if event["consensus"] is not None:
+        base = event["consensus"]
+        _refs(base["source_ref"], base["comparison_ref"])
+        check(instant(base["as_of"]) < first, "一致预期不早于公开首发")
+    return available
+
+
 def audit_event(key: EventKey, event: dict, *, articles: EvidenceIndex,
                 ballots: dict, session: dict, as_of: str, points=None):
     """核对未签发的候选版本，返回复核触发项和边界。as_of 限定事实而非计算时间。"""
@@ -240,20 +259,7 @@ def audit_event(key: EventKey, event: dict, *, articles: EvidenceIndex,
         check(event["parent_event_id"] == parent, "母事件引用错误")
     _refs(event["instrument_id"], event["list_version"], event["point_in_time_evidence_ref"],
           event["scoring_version"], event["reason"])
-    first = instant(event["first_published_at"])
-    known = instant(event["first_known_at"])
-    available = instant(event["available_at"])
-    cutoff = instant(as_of)
-    check(first <= known <= cutoff and available <= instant(event["effective_from"]), "事件时序倒置")
-    period = classify(event["first_published_at"], session, as_of)
-    later = period == "closed" or first >= instant(session["close_at"])
-    check(period == event["session_type"]
-          and event["first_affected_session"] == session["next_session" if later else "session_date"],
-          "首发时段或首个受影响交易日不符")
-    if event["consensus"] is not None:
-        base = event["consensus"]
-        _refs(base["source_ref"], base["comparison_ref"])
-        check(instant(base["as_of"]) < first, "一致预期不早于公开首发")
+    available = check_event_clock(event, session=session, as_of=as_of)
     ready = verify_point(event, articles=articles, as_of=as_of, points=points)
     if event["revision"] > 1:
         _refs(event["revision_reason"], event["prior_revision_ref"])
