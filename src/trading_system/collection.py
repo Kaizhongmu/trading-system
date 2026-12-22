@@ -124,6 +124,7 @@ class _ObservedViews:
         self._disputed = set()
         self._seen = self._initial_positions = None
         self.response_error = None
+        self.reserved_origins = frozenset()
 
     def _for_source(self, seen, initial):
         """Keep each approval sheet local but share the foreground's observation history."""

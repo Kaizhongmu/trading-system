@@ -342,6 +342,44 @@ class Publishers(TestCase):
                             b.begin((2,))
                         self.assertIsNone(b.finish()[1])
 
+    def test_disordered_or_already_occupied_choices_cannot_age_into_a_valid_wait(self):
+        for cause in ("reverse", "repeat", "approve"):
+            for late in ("select", "approve", "neither"):
+                with self.subTest(cause=cause, late=late):
+                    self.now = 10
+                    b = self.runbook(("p0", "p1", "p2"))
+                    self.complete(b, 0)
+                    other = replace(ITEMS[1], origin="other", title="extra", target_ref="t-extra")
+                    self.start(b, 1, tails=(item(1, title=other.title, target_ref=other.target_ref),))
+                    calls = []
+                    proofs = frozenset((r.publisher, r.title, r.target_ref, r.version_ref)
+                                       for r in (ITEMS[1], other))
+
+                    def answer(groups, stage):
+                        calls.append(stage)
+                        if late == stage:
+                            self.now = 310
+                        row = replace(ITEMS[1], origin="0") if cause == "repeat" else ITEMS[1]
+                        table = [(g, task(r, screen_ref=None)) for g, r in zip(groups, (row, other))]
+                        return table[::-1] if cause == ("reverse" if stage == "select" else "approve") else table
+
+                    info = b.sequence(verified=proofs, select=lambda g: answer(g, "select"),
+                                      approve=lambda g: answer(g, "approve"))
+                    # An otherwise valid late selection never asks for an approval.
+                    pure = cause == "approve" and late == "select"
+                    self.assertEqual(info["foreground_halted"], not pure)
+                    if cause != "approve":
+                        self.assertEqual(calls, ["select"])
+                    if late in calls:
+                        self.assertEqual(info["status"], "SOURCE_TIMEOUT")
+                        self.assertEqual(info["response_error"] is None, pure)
+                    b.finish_source()
+                    if pure:
+                        self.complete(b, 2)
+                        self.assertIsNotNone(b.finish()[1])
+                    else:
+                        self.assertIsNone(b.finish()[1])
+
     def test_rejected_inner_packets_stay_rejected_after_deadline(self):
         for cause in ("empty", "type", "order"):
             self.now = 10

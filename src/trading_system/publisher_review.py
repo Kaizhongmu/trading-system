@@ -147,6 +147,7 @@ class PublisherReview:
             except _InvalidClock:
                 return _info(self._set("INVALID_CLOCK", True))
             self._control = packet._guard.views = self._views.begin(i)
+            self._control.reserved_origins = frozenset(self._origins)
             packet._routes = _ScreenResults(self._groups[s])
             packet._actions = self._actions[s]
             packet._intents = frozenset(self._screens)

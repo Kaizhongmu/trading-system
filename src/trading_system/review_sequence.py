@@ -38,7 +38,7 @@ def _sequence(packet, *, verified, select, approve):
             return dict(report, status="APPROVAL_MISMATCH"), None
         reason, positions, targets, permissions = _authorized(
             packet, allowed, select, approve, ordered=True)
-        if reason in ("CANCELLED", "APPROVAL_MISMATCH") and guard.views._seen is not None:
+        if reason in ("CANCELLED", "APPROVAL_MISMATCH", "DUPLICATE_ORIGIN") and guard.views._seen is not None:
             guard.views.response_error = reason
         guard.check()
         if reason:
