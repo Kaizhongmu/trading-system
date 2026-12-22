@@ -37,7 +37,8 @@ def request(target, *, host="127.0.0.1:4321", method="GET", extra="", provider=N
 class Preview(TestCase):
     def test_root_and_read_only_files(self):
         for path in ("/", "/index.html", "/daily.html", "/base.css", "/daily.css",
-                     "/shell.js", "/research.js", "/rank.js", "/daily.js"):
+                     "/shell.js", "/research.js", "/rank.js", "/daily.js",
+                     "/live.html", "/live.js", "/live_guard.js", "/live.css"):
             status, headers, data = request(path)
             self.assertEqual(status, 200, path)
             self.assertTrue(data)
@@ -52,6 +53,17 @@ class Preview(TestCase):
             self.assertEqual(headers.get_content_type(), "application/json")
             self.assertEqual(headers["Cache-Control"], "no-store")
             self.assertEqual(json.loads(data), unavailable(page))
+
+    def test_only_stop_projection_can_reach_live_tab(self):
+        for target in ("/live_panel.js", "/live_metrics.js", "/snapshot/real_time?stock=x"):
+            self.assertEqual(request(target)[0], 404)
+        with patch.object(preview.views, "project") as research:
+            for provider in (None, lambda _: {"page": "real_time"},
+                             lambda _: dict.fromkeys(("view", "packets", "manifest", "verified_digest"))):
+                status, _, data = request("/snapshot/real_time", provider=provider)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(data), preview.live_view.unavailable())
+            research.assert_not_called()
 
     def test_exact_paths_and_no_error_echo(self):
         output = StringIO()

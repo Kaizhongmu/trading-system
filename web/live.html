@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>盘中预测 · 交易研究</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="live.css">
+<script defer src="live_guard.js"></script>
+<script defer src="live.js"></script>
+<script defer src="shell.js"></script>
+</head>
+<body data-page="real_time">
+<header class="topbar">
+  <div class="bound row">
+    <a class="brand" href="index.html"><svg viewBox="0 0 32 32" width="31" height="31" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#377bff"/><path fill="#fff" d="M7 17l4-4v11H7zm7-6 4-4v17h-4zm7 4 4-4v13h-4z"/></svg>交易研究</a>
+    <nav aria-label="主导航">
+      <a href="index.html">研究总览</a>
+      <a href="daily.html">每日跟踪</a>
+      <a href="live.html" aria-current="page">盘中预测</a>
+    </nav>
+    <div class="top-end"><span class="clock"></span><button type="button" id="status"><i></i><span>数据状态</span></button></div>
+  </div>
+</header>
+<main class="bound">
+  <div class="heading"><div><h1>盘中预测</h1><p>每格结束后，查看接下来 6 分钟的合计涨跌。</p></div><div id="snapshot" class="muted">尚未接入快照</div></div>
+  <div id="notice" hidden></div>
+  <div id="root"><div class="live-layout">
+    <section class="panel focus">
+      <div class="panel-head"><h2>关注股票</h2><select id="stock" aria-label="选择关注股票" disabled><option>等待名单</option></select></div>
+      <div class="paused" role="status">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></svg>
+        <div><strong id="pause-title">当前停发</strong><p id="pause-detail">尚未接入经复核的盘中数据。</p></div>
+      </div>
+      <div class="metrics">
+        <div><span>预计涨跌</span><strong id="return">—</strong><small id="percent">对数收益 · bps</small></div>
+        <div><span>上涨概率</span><strong id="probability">—</strong><small>概率 · %</small></div>
+        <div><span>预测波动率</span><strong id="sigma">—</strong><small>6 分钟 · bps</small></div>
+      </div>
+      <div class="costline"><span>往返成本　<b id="cost">暂无数据</b></span><span id="direction">无方向提示</span></div>
+    </section>
+    <aside class="panel readiness">
+      <div class="panel-head"><h2>运行状态</h2><span class="pill" id="level">未评级</span></div>
+      <dl><div><dt>事件库已成熟天数</dt><dd id="days">待核</dd></div>
+        <div><dt>事件响应曲线 h</dt><dd id="response">待核</dd></div>
+        <div><dt>门控系数 g</dt><dd id="gate">待核</dd></div>
+        <div><dt>因子影子进度</dt><dd id="shadow">待核</dd></div></dl>
+      <button type="button" class="link" id="explain">查看停发规则 ↗</button>
+    </aside>
+  </div>
+  <section class="panel timeline">
+    <div class="panel-head"><h2>预测窗口</h2><span class="muted" id="slot-label">默认 2 分钟一格</span></div>
+    <div class="scale">
+      <div class="past"><span>已结束的行情</span></div><div class="future"><span>合计预测 · 6 分钟</span></div>
+    </div>
+    <div class="marks"><span id="start-time">格末 t</span><span id="end-time">t + 6 分钟</span></div>
+  </section>
+  <section class="panel effects">
+    <div class="panel-head"><h2>因子贡献</h2><span class="muted" id="flow">单位 bps</span></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>因子</th><th>贡献</th><th>贡献类型</th></tr></thead>
+    <tbody id="factors"></tbody></table></div>
+    <div class="empty"><strong>本格暂无可展示的贡献</strong><p>停发时清空上个窗口的数值。</p></div>
+  </section></div>
+  <noscript>请启用 JavaScript 查看本地研究页。</noscript>
+  <footer>仅供研究 · 美东时间 ET <span>只读模式</span></footer>
+</main>
+<dialog id="detail" aria-labelledby="detail-title">
+  <div class="panel-head"><h2 id="detail-title"></h2><button class="close" type="button" aria-label="关闭">×</button></div>
+  <div class="detail-body"></div>
+</dialog>
+</body>
+</html>

@@ -6,17 +6,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
-from . import views
+from . import live_view, views
 from .core import ET, canonical
 
 _WEB = Path(__file__).resolve().parents[2] / "web"
 _STATIC = {"/" + filename: filename for filename in (
     "index.html", "daily.html", "base.css", "daily.css", "shell.js",
     "research.js", "rank.js", "daily.js",
+    "live.html", "live.js", "live_guard.js", "live.css",
 )}
 _STATIC["/"] = "index.html"
 _MIME = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
-_PAGES = {"/snapshot/" + name: name for name in ("page_1", "page_2")}
+_PAGES = {"/snapshot/" + name: name for name in ("page_1", "page_2", "real_time")}
 
 
 def _snapshot(page, provider):
@@ -25,12 +26,14 @@ def _snapshot(page, provider):
         try:
             args = provider(page)
             if type(args) is dict and set(args) == {"view", "packets", "manifest", "verified_digest"}:
-                result = views.project(page=page, as_of=datetime.now(ET).isoformat(), **args)
+                now = datetime.now(ET).isoformat()
+                result = (live_view.project(as_of=now, **args) if page == "real_time"
+                          else views.project(page=page, as_of=now, **args))
                 return canonical(result)
         except Exception:
             # A failed read cannot keep a previous result visible or expose private inputs.
             pass
-    return canonical(views.unavailable(page))
+    return canonical(live_view.unavailable() if page == "real_time" else views.unavailable(page))
 
 
 class _Preview(ThreadingHTTPServer):
