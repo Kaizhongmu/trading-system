@@ -1,5 +1,10 @@
 # 项目决策台账
 
+## RUN-01.5 同窗历史复验
+
+- 选用明确标明免费且免注册的 [FirstRate Data 样件](https://firstratedata.com/free-intraday-data)，依[许可](https://firstratedata.com/about/license)限本机私用。只用无关研究候选的独立示例组。其他需要凭据的源及保留范围未证实的来源不接入。
+- [拆股口径](milestones/M1/split-sample.md)以样件规格为准，禁止猜测为原价。以官方双日历和[完整常规日](milestones/M3/split-windows.md)核[同步回放](milestones/M6/split-replay.md)。限制和候选见[参数表](config/parameters/README.md)。不改生产阈值或业务契约。
+
 ## RUN-01.4 本机刷新和投影核验
 
 - 研究总览、每日跟踪和停报共享已验证的只读运行包。总览调权仅作预览。每日保留默认区间和权重覆盖。正式研究和盘中模型保持独立。每轮生成新目录，保留旧材料，不改试阅截止。
