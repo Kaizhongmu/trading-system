@@ -1,6 +1,8 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/skill1-fiscal-drafts，接续[草稿 #24](https://github.com/Kaizhongmu/trading-system/pull/24) 的 7689a91。先看[财季签前核对](milestones/M1/fiscal-drafts.md)。独立核准各字段原用途，整批收尾后只给对应接收人一份核对稿。未签不入业务。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 perf/skill1-hold-results，接续[草稿 #25](https://github.com/Kaizhongmu/trading-system/pull/25) 的 65af861。先看[单屏原位复核](milestones/M1/held-screen.md)。仅有连续性实证才可免审批后重搜。原位仍须全屏复查和票后实查。现场声明或视图在本段结束前失核须撤回前刊，已到期也不放过。没有实机耗时结论。
+
+财季签前核对批接续[草稿 #24](https://github.com/Kaizhongmu/trading-system/pull/24) 的 7689a91。先看[财季签前核对](milestones/M1/fiscal-drafts.md)。独立核准各字段原用途，整批收尾后只给对应接收人一份核对稿。未签不入业务。
 
 原件分源封存批基于[草稿 #23](https://github.com/Kaizhongmu/trading-system/pull/23) 的 b980ff4。先看[原件分源封存](milestones/M1/field-seals.md)。各来源只在自己原时限内保留已核的唯一位置，全批收尾再核冲突。只做离线工程。
 

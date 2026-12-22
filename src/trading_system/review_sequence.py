@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from .collection import _ClockFault
 from .core import check
-from .discovery import _Expired, _InvalidClock, inspect_screen
+from .discovery import _Expired, _InvalidClock, _LostSurface, _inspect_screen
 from .headline_handoff import _authorized, _same_reader
 from .headlines import HeadlineReview, _valid_before
 from .search_batch import SearchBatch
@@ -75,6 +75,7 @@ class _Sequence:
         self._options = dict(packet._options, unique_revision=True, batch_ref=packet._batch_ref)
         self._starts = starts
         self._used = packet._screens | packet._intents
+        self._hold = packet._hold
         self._scopes = scopes
         self._routes = (tuple((key[2], group) for group, key in allowed.items())
                         if packet._routes is not None else ())
@@ -114,6 +115,13 @@ class _Sequence:
 
     def inspect(self, positions, *, search, observe, bindings, reuse_first=False):
         """One fresh focus, complete result surface and independent binding by global position."""
+        return self._start(positions, search, observe, bindings, reuse_first, here=None)
+
+    def inspect_here(self, positions, *, approved_hold, before, observe, bindings, reuse_first=False):
+        """Stay on the one original results surface. Verify it anew before any binding."""
+        return self._start(positions, before, observe, bindings, reuse_first, here=(approved_hold,))
+
+    def _start(self, positions, search, observe, bindings, reuse_first, *, here):
         with self._access():
             check(not self._failure and self._idle(), "SEQUENCE_PENDING")
             i = len(self._inspections)
@@ -122,29 +130,64 @@ class _Sequence:
                   "SEQUENCE_ORDER")
             check(all(callable(f) for f in (search, observe, bindings))
                   and type(reuse_first) is bool, "SEQUENCE_INPUT")
+            guard = self._guard
+            watch = guard.watch = self._hold if here is not None else None
             try:
-                return self._inspect(positions, search, observe, bindings, reuse_first)
+                result = self._inspect(positions, search, observe, bindings, reuse_first, here)
+                if watch is not None and not watch.intact():
+                    status = result["status"]
+                    return self._stop("AX_MISMATCH" if status == "inspected" else status, halt=True)
+                return result
             except _Expired:
-                g = self._guard
-                return self._stop("BATCH_TIMEOUT" if g.last >= g.batch_end else "SOURCE_TIMEOUT")
+                reason = "BATCH_TIMEOUT" if guard.last >= guard.batch_end else "SOURCE_TIMEOUT"
+                return self._stop(reason, halt=watch is not None and not watch.intact())
+            except _LostSurface:
+                return self._stop("AX_MISMATCH", halt=True)
             except (_InvalidClock, _ClockFault):
                 return self._stop("INVALID_CLOCK", halt=True)
             except BaseException:
                 self._stop("INTERRUPTED", halt=True)
                 raise
+            finally:
+                if watch is not None:
+                    if self._failure and len(self._inspections) > i:
+                        info = self._inspections[i]
+                        info.update(status=self._failure, offered=False,
+                                    foreground_halted=self._batch._queue._ax_halted)
+                    watch.release()
+                    guard.watch = None
 
-    def _inspect(self, positions, search, observe, bindings, reuse_first):
+    def _inspect(self, positions, search, observe, bindings, reuse_first, here):
         batch, guard = self._batch, self._guard
         q = batch._queue
         origins = tuple(batch._targets[i].origin for i in positions)
         first = batch._targets[positions[0]]
+        hold, self._hold = self._hold, None
+        if here is None:
+            hold = None
+        else:
+            # Check the supplied approval even when its arrival exhausted
+            # the budget. Never silently switch to a search after losing it.
+            try:
+                check(hold is not None and len(self._scopes) == 1 and not self._inspections
+                      and hold.screen_ref in self._used, "HOLD_SCOPE")
+                hold.approve(here[0])
+            except Exception:
+                q._ax_halted = True
+                guard.check()
+                return self._stop("AX_MISMATCH")
         guard.check()
         before = guard.last
         try:
-            focus = search()
+            if hold is None:
+                focus = search()
+                valid = _valid_before(focus, first, self._options, None)
+            else:
+                focus = hold.before(search())
+                valid = hold.matches(focus)
         except Exception:
-            focus = None
-        if not _valid_before(focus, first, self._options, None) or not guard.views.unused(focus):
+            valid = False
+        if not valid or not guard.views.claim(focus):
             q._ax_halted = True  # Already returned. Check this even at the deadline.
             guard.check()
             return self._stop("AX_MISMATCH")
@@ -152,6 +195,8 @@ class _Sequence:
         elapsed = guard.last - before
 
         def fresh():
+            if hold is not None:
+                return hold.observe(observe())
             view, cards = _observation_pair(observe())
             check(view.screen_ref not in self._used, "OLD_REVIEW_SCREEN")
             self._used.add(view.screen_ref)
@@ -174,11 +219,13 @@ class _Sequence:
                 copied.append(replace(t))
             return tuple(copied)
 
-        scan = inspect_screen(batch._targets, batch._approved, origins, search_view=focus,
-                              observe=fresh, bindings=bind, starts=self._starts,
-                              missing=batch._missing, ambiguous=batch._ambiguous,
-                              clock=guard, options=self._options)
+        scan = _inspect_screen(batch._targets, batch._approved, origins, search_view=focus,
+                               observe=fresh, bindings=bind, starts=self._starts,
+                               missing=batch._missing, ambiguous=batch._ambiguous,
+                               clock=guard, options=self._options, hold=hold, claimed=True)
         info = dict(scan.report, search_seconds=elapsed, offered=False)
+        if hold is not None:
+            info.update(in_place=True, before_seconds=elapsed, search_seconds=None)
         self._inspections.append(info)
         if info["status"] != "inspected":
             return self._stop(info["status"], halt=info["foreground_halted"])
@@ -297,6 +344,6 @@ class _Sequence:
             self._routes = ()
             self._packet._positions_ready = self._failure is None
             result = None if self._failure else self._batch
-            self._batch = self._guard = self._live = None
+            self._batch = self._guard = self._live = self._hold = None
             self._used.clear()
             return report, result

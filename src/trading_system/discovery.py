@@ -13,6 +13,10 @@ class _Expired(Exception):
     pass
 
 
+class _LostSurface(ValueError):
+    pass
+
+
 class _InvalidClock(ValueError):
     pass
 
@@ -35,6 +39,7 @@ class _Guard:
         if type(clock) is _Guard:
             self.source_end = min(self.source_end, clock.source_end)
             self.batch_end = min(self.batch_end, clock.batch_end)
+        self.watch = clock.watch if type(clock) is _Guard else None
         self.cards = 0
         self._review_timing = None
         self.empty = False
@@ -56,6 +61,8 @@ class _Guard:
     def check(self):
         if self() >= min(self.source_end, self.batch_end):
             raise _Expired
+        if self.watch is not None and not self.watch.intact():
+            raise _LostSurface("AX_SURFACE")
 
     def foreground_failed(self, cause):
         # A source timeout alone says nothing about the state of another
@@ -145,15 +152,19 @@ def _surface(view, first, options, *, search):
                                  query=first.query, screen=view.screen_ref))
 
 
-def _match(chosen, search_view, observe, guard, options):
+def _match(chosen, search_view, observe, guard, options, *, hold=None, claimed=False):
     first = chosen[0]
-    check(guard.views.claim(search_view) and _surface(search_view, first, options, search=True),
-          "AX_SEARCH")
+    # A sequence claims a returned observation before its first deadline
+    # check, so a timed-out source cannot lend the same object to the next.
+    check((guard.views.owns(search_view) if claimed else guard.views.claim(search_view))
+          and _surface(search_view, first, options, search=hold is None)
+          and (hold is None or hold.matches(search_view)), "AX_SEARCH")
     guard.check()
     # Validate the returned identity even if observation used the last
     # instant. Do not touch its card stream until the new deadline check.
     view, cards = _observation_pair(observe())
     check(guard.views.claim(view) and _surface(view, first, options, search=False)
+          and (hold is None or hold.matches(view))
           and all(t.screen_ref is None or t.screen_ref == view.screen_ref for t in chosen),
           "AX_SURFACE")
     tracked, selectors = set(), {}
@@ -172,6 +183,8 @@ def _match(chosen, search_view, observe, guard, options):
     matched = _locate(screen_ref=view.screen_ref, query=first.query,
                       cards=observed, targets=wanted, selectors=selectors,
                       unique_revision=options["unique_revision"])
+    if hold is not None:
+        check(hold.matches(search_view) and hold.matches(view), "AX_SURFACE")
     guard.check()
     return matched
 
@@ -213,6 +226,14 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     Callers supply the actual selected search field observed before submission,
     a fresh results observer and (optionally) a separate final binding reader.
     """
+    return _inspect_screen(targets, approved, origins, search_view=search_view, observe=observe,
+                           bindings=bindings, starts=starts, missing=missing, ambiguous=ambiguous,
+                           clock=clock, options=options, hold=None)
+
+
+def _inspect_screen(targets, approved, origins, *, search_view, observe, bindings, starts,
+                    missing, ambiguous, clock, options, hold, claimed=False):
+    """The ordinary API always requires the search field. Only a sealed sequence may resume."""
     check(callable(observe) and (bindings is None or callable(bindings)), "DISCOVERY_OBSERVER")
     chosen = _scope(targets, approved, origins, missing, ambiguous, starts, options)
     first = chosen[0]
@@ -230,7 +251,7 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     try:
         # _match validates the supplied search field before checking
         # time, then checks time before the first provider call.
-        matched = _match(chosen, search_view, observe, guard, options)
+        matched = _match(chosen, search_view, observe, guard, options, hold=hold, claimed=claimed)
         scanned = guard.last
         if timing is not None:
             timing.end(scanned)
@@ -249,7 +270,11 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     except Exception as exc:
         # A provider failure still invalidates the foreground if the same
         # observation also exceeded its deadline. A pure timeout does not.
-        halted = error == "AX_MISMATCH" and guard.foreground_failed(exc)
+        if isinstance(exc, _LostSurface) or (hold is not None and not hold.intact()):
+            error = "AX_MISMATCH"
+            halted = True
+        else:
+            halted = error == "AX_MISMATCH" and guard.foreground_failed(exc)
         now = guard()
         if now >= guard.batch_end:
             error = "BATCH_TIMEOUT"

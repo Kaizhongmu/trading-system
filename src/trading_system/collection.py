@@ -166,6 +166,18 @@ class _ObservedViews:
         self._captures.add(ref)
         return True
 
+    def claim_hold(self, hold):
+        """Claims span every publisher, including a source that ended on time-out."""
+        from .held_screen import ScreenHold
+
+        if type(hold) is not ScreenHold or self._live.get(id(hold)) is hold:
+            return False
+        self._live[id(hold)] = hold
+        return True
+
+    def owns(self, view):
+        return type(view) is AXView and self._live.get(id(view)) is view
+
     def unused(self, view):
         return type(view) is AXView and self._live.get(id(view)) is not view
 
