@@ -33,16 +33,31 @@ def _fourier(means, count, target):
     return z0 + a * (sin(t) - x0) + b * (cos(t) - y0)
 
 
+def _weights(rule):
+    window = rule["sessions"]
+    # Trading-day age zero is the most recent closed observation. No infinite tail.
+    decay = tuple(2 ** (-age / rule["half_life_sessions"]) for age in reversed(range(window)))
+    total = fsum(decay)
+    return tuple(w / total for w in decay)
+
+
+def centered_flag(current, history, rule):
+    """Caller supplies exactly the previous same-length dates, with holes in place."""
+    window = rule["sessions"]
+    check(len(history) <= window and type(current) is bool
+          and all(x is None or type(x) is bool for x in history), "FLAG_REFERENCE")
+    if len(history) != window or None in history:
+        return None
+    return int(current) - _average(history, _weights(rule))
+
+
 def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary):
     """Normalize one closed slot. See milestones/M6/live-clock.md for the active weights."""
     check(type(binary) is bool and type(series_ref) is str and series_ref.strip(), "REFERENCE")
     live = live_settings()
     rule = live["R02"]
     window = rule["sessions"]
-    # Trading-day age zero is the most recent closed observation. No infinite tail.
-    decay = tuple(2 ** (-age / rule["half_life_sessions"]) for age in reversed(range(window)))
-    total = fsum(decay)
-    weights = tuple(w / total for w in decay)
+    weights = _weights(rule)
     sessions = tuple(sessions)
     dates = trading_days(sessions, fit_at)
     calendar = {s["session_date"]: s for s in sessions}

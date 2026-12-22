@@ -242,6 +242,22 @@
     });
   }
 
+  function validDepth(h) {
+    const rows = h.depth;
+    if (!midpointClock(h.depth_at) || !Array.isArray(rows) || rows.length !== 414 || !validTrack(rows,true)) return false;
+    return rows.every((r,i) => {
+      if (![r.intervals,r.train_days,r.base_only].every(count) || r.train_days > Math.min(252,Math.max(0,i-1)) ||
+          r.issued + r.base_only + r.unavailable > 177 || r.high !== null || r.intervals > r.scored ||
+          typeof r.short !== "boolean" || (r.short && (r.issued || r.base_only))) return false;
+      if (r.updated !== null && r.updated !== r.version) return false;
+      if (r.scored ? !Number.isFinite(r.depth_gain) : r.depth_gain !== null) return false;
+      if (r.intervals ? !(count(r.p80) && count(r.p90) && r.p80 <= r.p90 && r.p90 <= r.intervals)
+          : r.p80 !== null || r.p90 !== null) return false;
+      return r.version ? r.phase === "development" && r.train_days >= 60 && r.through && r.through <= rows[i-2].day :
+        r.phase === "warmup" && r.through === null && !r.issued && !r.base_only;
+    });
+  }
+
   function readReplay() {
     const template = document.querySelector?.("template#replay-data");
     if (!template) return null;
@@ -256,6 +272,9 @@
         try {
           if (!validMidpoint(h)) delete h.midpoint;
         } catch { delete h.midpoint; }
+        try {
+          if (!validDepth(h)) delete h.depth;
+        } catch { delete h.depth; }
         return h;
       }
     } catch { /* A malformed optional supplement must not break the company pages. */ }
@@ -348,6 +367,13 @@
       labels.push("市场中间价");
       switches.setAttribute("data-midpoint","true");
     }
+    const tracks = [history.daily,history.minute];
+    if (history.midpoint) tracks.push(history.midpoint);
+    if (history.depth) {
+      labels.push("挂量校准");
+      tracks.push(history.depth);
+      switches.setAttribute("data-depth","true");
+    }
     const trackButtons = labels.map((label,i) => action("toggle",label,() => {
       if (!active() || track === i) return;
       track = i;
@@ -375,14 +401,14 @@
     timeline.append(title,progress,rail);
     const disclaimer = node("p","status");
     view.append(timeline,body,disclaimer);
-    function rows() { return [history.daily,history.minute,history.midpoint][track]; }
+    function rows() { return tracks[track]; }
     function move(i) {
       if (!active() || !Number.isInteger(i) || i < 0 || i >= rows().length) return;
       cursor = i;
       render();
     }
     function render() {
-      const minute = track === 1, midpoint = track === 2;
+      const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
       const stageName = key => midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
@@ -391,13 +417,17 @@
       const warm = prefix.filter(r => r.phase === "warmup").length;
       const updated = prefix.filter(r => r.updated).length;
       trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === track)));
-      const time = midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
+      const time = depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
       when.title = when.dateTime = time.dateTime;
       when.textContent = time.textContent;
       disclaimer.textContent = midpoint ?
         "单独核算市场报价中间价。市场与自身比较不适用 β 对照。缺少当时的实收版本，不能据此确认实时可用性。" :
         "两个样本的时期和名单不同，分开核算。均用原价，缺少当时的实收版本和有时间凭据的新闻。冻结验证沿用已看过的历史样本，只能检查时间顺序，不能充当新的独立验证。";
       intro.textContent = midpoint ? "研究用报价中间价 · 与实际成交价有别 · 每 2 分钟估计未来 6 分钟收益" : minute ? "历史样件 · 每 2 分钟估计未来 6 分钟合计收益" : "日线样本 · 按交易日核对原价收益";
+      if (depth) {
+        disclaimer.textContent = "同一市场 ETF 的隔离研究。二值挂量只用格末五秒的时权比较，不能当作真实订单流。历史观察不计真实影子日。";
+        intro.textContent = "每两分钟预测随后六分钟 · 固定四项价格特征，比较加入挂量前后";
+      }
       slider.max = String(series.length-1);
       slider.value = String(cursor);
       slider.setAttribute("aria-valuetext",day.day+" "+stageName(day.phase));
@@ -413,14 +443,16 @@
         development:"先固定预测，再用收盘结果核分。"}[day.phase];
       const score = node("div","scorecard");
       const line = node("div","stage-note");
-      line.append(node("b","",note));
+      line.append(node("b","",depth && day.short ? "短市单列，不参与常规时段拟合。" : depth && day.version && !day.issued ? "当日缺配对输入，保留缺口。" : note));
       if (stage) line.append(node("span","",stageName(stage)+"累计 · "+sum.days+" 个已核交易日 · 截至 "+span[span.length-1].day));
       score.append(line);
       if (midpoint) score.append(node("p","quality",
         "S57 · 样本已查看，隔离异常后重跑。冻结期只复核固定模型，不能作为独立验证。"));
+      if (depth) score.append(node("p","quality",
+        "区间按时点单独校准，需满 120 个已成熟误差。配对只统计有挂量和去掉挂量都可评估的时点。"));
       if (stage || day.issued) {
-        score.append(measures("当日",day,midpoint));
-        if (stage) score.append(measures(stageName(stage)+"累计",sum,midpoint));
+        score.append(measures("当日",day,midpoint || depth));
+        if (stage) score.append(measures(stageName(stage)+"累计",sum,midpoint || depth));
         score.append(node("p","explain","命中只看实际非零结果。MAE 为平均绝对误差，RMSE 为均方根误差。差值均为模型减零预测，误差差为负、对数分差为正时模型较好。"));
       }
       body.append(score);
@@ -450,9 +482,20 @@
         row.append(node("span","",label),node("b","",value));
         info.append(row);
       }
-      pair(midpoint ? "预测 / 已核 / 缺结果" : "已发 / 已核 / 缺结果",day.issued+" / "+day.scored+" / "+(day.issued-day.scored));
-      pair(minute || midpoint ? "缺档停算格数" : "缺数据标的数",day.unavailable);
-      if (midpoint) {
+      pair(depth ? "配对 / 已核 / 缺结果" : midpoint ? "预测 / 已核 / 缺结果" : "已发 / 已核 / 缺结果",day.issued+" / "+day.scored+" / "+(day.issued-day.scored));
+      pair(minute || midpoint || depth ? "缺档停算格数" : "缺数据标的数",day.unavailable);
+      if (depth) {
+        pair("训练日 / 仅对照预测格",day.train_days+" / "+day.base_only);
+        pair("当日加入挂量的对数分差",signed(day.depth_gain,6));
+        const delta = sum.days ? span.reduce((n,r) => n+(r.depth_gain ?? 0),0)/sum.days : null;
+        pair("累计加入挂量的对数分差",signed(delta,6));
+        const intervals = span.reduce((n,r) => n+r.intervals,0);
+        const coverage = k => ratio(span.reduce((n,r) => n+(r[k] ?? 0),0),intervals);
+        pair("已校准格 · 当日 / 累计",day.intervals+" / "+intervals);
+        pair("当日 80% / 90% 覆盖率",ratio(day.p80,day.intervals)+" · "+ratio(day.p90,day.intervals));
+        pair("累计 80% / 90% 覆盖率",coverage("p80")+" · "+coverage("p90"));
+        info.append(node("small","","挂量分差以四项价格模型为对照。校准覆盖只用已有区间的配对格。末次训练截止到前两个交易日或更早。"));
+      } else if (midpoint) {
         const fractions = ["p80","p90"].map(k => day.scored ? day[k]+" / "+day.scored : "—");
         pair("当天 80% / 90% 区间命中",fractions.join("　·　"));
         if (stage) {
@@ -481,7 +524,7 @@
       panels.append(graph,info);
       const versions = node("div","versions");
       for (const [label,value] of [["当日预测版本",day.version],["训练数据截至",day.through],
-        ["收盘训练版本",day.updated],["累计收盘拟合",updated+" 次"]]) {
+        [depth ? "新启用版本" : "收盘训练版本",day.updated],[depth ? "累计配对拟合" : "累计收盘拟合",updated+" 次"]]) {
         const box = node("div","version");
         box.append(node("small","",label),node("b","",value ?? "—"));
         versions.append(box);

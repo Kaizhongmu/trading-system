@@ -248,3 +248,34 @@ assert.match(totals(),/冻结验证累计1 条已核/);
 active = false;
 find("toggle")[2].onclick();
 assert.equal(get("date").textContent,"2001-02-05");
+
+// Keep the calibration denominator and the narrower factor contrast independent.
+active = true;
+const depth = Array.from({length:414},(_,i) => {
+  const r = {...blank,day:dayAt(i),intervals:0,depth_gain:null,base_only:0,train_days:0,short:false};
+  return i < 412 ? r : {...r,...scored,version:"f".repeat(12),updated:null,day:dayAt(i),
+    train_days:120,through:dayAt(i-2),depth_gain:i === 412 ? -0.3 : 0.1,intervals:i-412,
+    p80:i === 412 ? null : 0,p90:i === 412 ? null : 1,issued:3,scored:2};
+});
+const fourth = {...third,depth,depth_at:"2004-06-15T14:30:00Z"};
+for (const patch of [{intervals:3},{train_days:59},{depth_gain:null},{through:dayAt(412)},
+                      {short:true},{p80:2},{p90:null},{version:null},{updated:"d".repeat(12)}]) {
+  mountReport({...fourth,depth:[...depth.slice(0,-1),{...depth.at(-1),...patch}]});
+  select(4);
+  assert.deepEqual(trackNames(),["日线","分钟","市场中间价"]);
+}
+mountReport(fourth);
+select(4);
+assert.deepEqual(trackNames(),["日线","分钟","市场中间价","挂量校准"]);
+find("toggle")[3].onclick();
+assert.match(get("coverage").textContent,/累计加入挂量的对数分差-0.100000/);
+assert.match(get("coverage").textContent,/累计 80% \/ 90% 覆盖率0.0% · 100.0%/);
+assert.equal(get("time").title,fourth.depth_at);
+move(412);
+assert.match(get("coverage").textContent,/累计 80% \/ 90% 覆盖率— · —/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity/);
+mountReport({...fourth,midpoint:null});
+select(4);
+assert.deepEqual(trackNames(),["日线","分钟","挂量校准"]);
+find("toggle")[2].onclick();
+assert.match(get("coverage").textContent,/已校准格/);
