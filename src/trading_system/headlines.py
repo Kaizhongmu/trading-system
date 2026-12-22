@@ -142,12 +142,13 @@ class HeadlineReview:
             check(_surface(view, plan, self._options, search=False)
                   and view.screen_ref not in self._screens, "AX_SURFACE")
             self._guard.check()
+            scope = plan.scope
             for i, card in enumerate(self._guard.stream(cards, ())):
-                self._index.add(position, i, plan.scope, card)
+                self._index.add(position, i, scope, card)
             self._guard.check()
             self._screens.add(view.screen_ref)
             self._before.append(search_view)
-            self._previous = (plan.scope, view)
+            self._previous = (scope, view)
             return "scanned"
         except Exception as exc:
             return self._stop(exc)
@@ -198,12 +199,16 @@ class HeadlineReview:
                 self._guard.check()
                 check(type(identity) is tuple and len(identity) == 4
                       and all(type(v) is str and v.strip() for v in identity), "HEADLINE_PROOFS")
-            groups = self._index.finish(verified=verified, check_time=self._guard.check)
+            if submit is None:
+                groups = self._index.finish(verified=verified, check_time=self._guard.check)
+            else:
+                groups, allowed = self._index.finish_transfer(
+                    verified=verified, check_time=self._guard.check)
             self._guard.check()
             report = dict(out, status="review", **groups)
             if submit is None:
                 return report, None
-            return submit(report)
+            return submit(report, allowed)
         except (_Expired, _InvalidClock) as exc:
             reason = self._stop(exc)
             return dict(out, status=reason, foreground_halted=self._halted), None

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 
 from .collection import AXView, _batch_deadline, _deadline, _number, _present
 from .core import check
-from .targets import _observation_pair, _results_surface, locate
+from .targets import _locate, _observation_pair, _results_surface
 from .triage import Target, _planned
 
 
@@ -133,13 +133,18 @@ def _match(chosen, search_view, observe, guard, options):
           "AX_SURFACE")
     guard.check()
     guard.screen = view.screen_ref
-    tracked = {t.target_ref for t in chosen if t.target_ref is not None}
+    tracked, selectors = set(), {}
+    for t in chosen:
+        if t.target_ref is not None:
+            tracked.add(t.target_ref)
+        pattern = t.target_ref is not None, t.version_ref is not None
+        selectors.setdefault((t.publisher, t.title), set()).add(pattern)
     wanted = (dict(origin=t.origin, publisher=t.publisher, title=t.title, state_ref=t.state_ref,
                    target_ref=t.target_ref, version_ref=t.version_ref) for t in chosen)
     guard.check()
-    matched = locate(screen_ref=view.screen_ref, query=first.query,
-                     cards=guard.stream(cards, tracked), targets=wanted,
-                     unique_revision=options["unique_revision"])
+    matched = _locate(screen_ref=view.screen_ref, query=first.query,
+                      cards=guard.stream(cards, tracked), targets=wanted, selectors=selectors,
+                      unique_revision=options["unique_revision"])
     guard.check()
     return matched
 
