@@ -30,6 +30,55 @@ async function exercise(browser, raw, width, file) {
   const shot = async name => {
     if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS, name+"-"+width+".png")});
   };
+  if (desk.runtime) {
+    const pages = page.locator(".ov-tab"), total = desk.companies.length;
+    assert.equal(await pages.count(),4);
+    assert.equal(await page.locator(".layout").isVisible(),false);
+    assert.equal(await page.locator(".ov-company").count(),total);
+    await shot("overview");
+    const filter = page.locator(".ov-search");
+    await filter.fill("////");
+    assert.equal(await page.locator(".ov-company").count(),0);
+    await filter.fill("");
+    await page.locator(".ov-weights summary").click();
+    await page.locator(".ov-weight").first().fill("26");
+    assert.equal(await page.locator(".ov-status").getAttribute("data-invalid"),"true");
+    await page.locator(".ov-weight").nth(1).fill("14");
+    assert.equal(await page.locator(".ov-status").getAttribute("data-invalid"),"false");
+    await pages.nth(1).click();
+    await fits();
+    assert.equal(await page.locator(".ov-daily").count(),total);
+    assert.equal(await page.locator(".ov-daily .ov-metric").count(),6*total);
+    assert.equal(await page.locator(".ov-daily .ov-total").count(),total);
+    for (const item of await page.locator(".ov-daily time").all()) {
+      assert.match(await item.innerText(),/ET/u);
+      assert.ok(Number.isFinite(Date.parse(await item.getAttribute("title"))));
+    }
+    await shot("daily");
+    await page.locator(".ov-track").first().click();
+    assert.equal(await page.locator(".layout").isVisible(),true);
+    assert.equal(await page.locator(".switch [aria-pressed=true]").innerText(),"每日跟踪");
+    await pages.nth(2).click();
+    await fits();
+    assert.equal(await page.locator(".ov-stop").count(),total);
+    for (const [i,c] of desk.companies.entries()) {
+      const row = desk.runtime.companies[c.symbol];
+      const reason = await page.locator(".ov-stop").nth(i).textContent();
+      assert.ok(reason.includes(c.symbol));
+      if (row.forecast) {
+        assert.ok(row.forecast.reason_codes.every(code=>reason.includes(code)));
+      } else assert.ok(reason.includes("本轮未附"));
+    }
+    assert.equal(await page.locator(".ov-stop").evaluateAll(rows =>
+      rows.every(r=>!r.innerText.includes("NO_PREDICTION"))),true);
+    await shot("stops");
+    await pages.first().click();
+    assert.equal(await page.locator(".ov-weight").first().inputValue(),"25");
+    await page.locator(".ov-evidence").first().click();
+    assert.equal(await page.locator(".switch [aria-pressed=true]").innerText(),"原件索引");
+    await page.locator(".switch button").nth(4).click();
+    await page.evaluate(()=>scrollTo(0,0));
+  }
   await shot("review");
   const tab = label => page.getByRole("button",{name:label,exact:true});
   assert.equal(await page.locator(".switch [aria-pressed=true]").innerText(),desk.runtime?"每日跟踪":"研究摘要");
@@ -110,6 +159,7 @@ async function exercise(browser, raw, width, file) {
   assert.equal(await load(JSON.stringify(control)),false);
   assert.equal(await visible(),false);
   assert.equal(await page.locator(".company").count(),0);
+  assert.equal(await page.locator(".ov-view").count(),0);
   assert.equal(await load(raw),true);
   await page.locator(".top-end a").click();
   await page.locator("#w-barrier").waitFor();

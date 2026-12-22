@@ -1,5 +1,7 @@
 # 接手必读
 
+**RUN-01.4 Mac 运行**　[PR #35](https://github.com/Kaizhongmu/trading-system/pull/35) 已合并，RUN-01.3 指向 bce0c35，受验 34fcd9a。公开 1,108 项通过，另有五项本机受控检查。当前接续[研究台与显式刷新](milestones/M6/manual-update.md)。真实运行及刷新已核，应用启动后可查总览、逐日跟踪、停报与公司详情。盘口、完整分钟、正式分数、有效日及独立恢复仍需分别取得证据。
+
 **RUN-01.3 分钟验收**　[PR #34](https://github.com/Kaizhongmu/trading-system/pull/34) 已合并。RUN-01.2 指向 25567cb，受验 314cc9c。公开工程回归 1,087 项，另含五个本机受控案例。Mac v2 已实际打开，展示第二轮研究快照，独立监工核第三轮固定指纹并查旧账未改。接续[分钟历史验收](milestones/M6/minute-audit.md)，对应资料仅限内部试验。业务和影子均不计日。
 
 **RUN-01.2 运行交接**　[PR #33](https://github.com/Kaizhongmu/trading-system/pull/33) 8cea5e6 已合并，RUN-01.1 指向 6508553。受验版本在干净克隆通过 1,054 项，另有五个受控案例。当前接入[本机真实单次扫描](milestones/M6/desk.md)，已完成日线、研究评分复算、消息、停报与日志核对，Mac WebKit 及宽窄窗口验证通过。未获得连续有效日，待接足分钟记录、成熟样本及独立备份。下文是历次里程碑记录，旧授权覆盖规则见 DECISIONS.md。

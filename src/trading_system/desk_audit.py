@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from .core import canonical, check, decode, digest, instant
+from .projection_audit import verify_projection
 from .shadow_exchange import inspect_packet, private_dir, private_read, timestamp
 from .shadow_journal import Journal
 
@@ -80,7 +81,18 @@ def audit(folder: Path, pin: str):
           and all(ref == "review-" + digest(canonical(n)) for ref, n in server["notices"].items()),
           "REVIEW_BINDING")
     check(counts.get("predictions.forecast", 0) == receipt["withheld_now"], "STOP_COUNT")
+    try:
+        verify_projection(server, projection, receipt)
+    except (KeyError, IndexError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError("PROJECTION_SHAPE") from exc
     with exclusive(folder.parent) as journal:
-        journal.verify()
+        # anchored() has verified the chain. Compare its actual persisted bytes too.
+        expected = [canonical(packet) for packet in server["messages"]
+                    if packet["envelope"]["message_type"] in (
+                        "communicate.fault", "communicate.quality", "predictions.forecast", "communicate.view")]
+        with journal._open() as db:
+            actual = [body for body, in db.execute("SELECT body FROM receipts ORDER BY seq")
+                      if decode(body)["envelope"]["run_id"] == folder.name]
+        check(actual == expected, "JOURNAL_ARCHIVE")
     return dict(counts=counts, messages=len(messages), notices=len(refs), effective_sessions=0,
                 backup_verified=False)

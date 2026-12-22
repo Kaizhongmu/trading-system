@@ -89,6 +89,10 @@ for (const setTime of [
     },ok);
 }
 checkRun((r,run)=>run.as_of="2024-04-31T23:00:00Z",false);
+checkRun((r,run)=>{
+  run.companies.AAA = empty;
+  run.as_of = "2024-03-05T22:59:59.999999Z";
+},false);
 checkRun(r=>r.observed_at="2024-03-05T14:05:00Z",false);
 checkRun(r=>{
   r.observed_at="2024-03-05T14:05:00Z";

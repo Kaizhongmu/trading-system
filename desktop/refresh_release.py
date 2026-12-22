@@ -1,0 +1,173 @@
+"""Publish one pinned, still-current shadow projection and its local Mac app."""
+import ctypes
+from datetime import timedelta
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import stat
+import struct
+import sys
+import tempfile
+from time import perf_counter
+
+from trading_system.core import ET, canonical, check, decode, digest, instant
+from trading_system.desk_audit import audit
+from trading_system.shadow_exchange import private_dir, private_read, store_new, timestamp
+from . import build
+
+APP = "交易研究.app"
+
+
+def _publish(stage, target):
+    # Ordinary directory rename can silently replace an empty directory.
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(stage), os.fsencode(target)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(src, dst, 0x4)  # RENAME_EXCL
+    elif sys.platform == "linux":
+        result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise ValueError("NO_EXCLUSIVE_RENAME")
+    if result:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+BINARY = "Contents/MacOS/Research"
+ICON = "Contents/Resources/AppIcon.icns"
+PLIST = "Contents/Info.plist"
+WEB = {"Contents/Resources/Web/" + name: folder / name
+       for folder, names in ((build.WEB, build.ASSETS), (build.HERE, build.TRIAL))
+       for name in names}
+FILES = {BINARY, ICON, PLIST, *WEB}
+
+
+def _read_tree(fd, prefix, data):
+    names = {key[len(prefix):].split("/", 1)[0] for key in FILES if key.startswith(prefix)}
+    check(set(os.listdir(fd)) == names, "BUNDLE_LAYOUT")
+    for name in names:
+        key = prefix + name
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        if key not in FILES:
+            child = os.open(name, flags | os.O_DIRECTORY, dir_fd=fd)
+            try:
+                _read_tree(child, key + "/", data)
+            finally:
+                os.close(child)
+            continue
+        with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+                  and info.st_size > 0 and (key != BINARY or info.st_mode & stat.S_IXUSR),
+                  "BUNDLE_ENTRY")
+            data[key] = stream.read()
+            check(len(data[key]) == info.st_size, "BUNDLE_SIZE")
+
+
+def _verify_app(app, pin, report):
+    private_dir(app)
+    data = {}
+    fd = os.open(app, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _read_tree(fd, "", data)
+    finally:
+        os.close(fd)
+    check({k: digest(v) for k, v in data.items()} == report, "BUNDLE_FILES")
+    info = plistlib.loads(data[PLIST])
+    required = dict(CFBundleIdentifier="local.research.desk", CFBundleExecutable="Research",
+                    CFBundlePackageType="APPL", CFBundleShortVersionString="3.0",
+                    CFBundleVersion="3", ReviewBatch=pin["batch"], ReviewSHA256=pin["sha256"])
+    check(all(info.get(k) == v for k, v in required.items()), "BUNDLE_INFO")
+    return data
+
+
+def _unsigned(binary):
+    # Only a thin, native, unsigned MH_EXECUTE may be copied. Never strip signatures.
+    native = {"x86_64": 0x01000007, "arm64": 0x0100000c}.get(os.uname().machine)
+    check(len(binary) >= 32, "MACH_HEADER")
+    magic, cpu, _, kind, count, size = struct.unpack_from("<6I", binary)
+    check(magic == 0xfeedfacf and cpu == native and kind == 2 and count > 0
+          and 32 + size <= len(binary), "MACH_HEADER")
+    offset = 32
+    for _ in range(count):
+        check(offset + 8 <= 32 + size, "MACH_COMMAND")
+        cmd, length = struct.unpack_from("<II", binary, offset)
+        check(cmd != 0x1d and length >= 8 and length % 8 == 0, "SIGNED_OR_INVALID")
+        offset += length
+    check(offset == 32 + size, "MACH_COMMAND")
+
+
+def _template(template, current):
+    folder, manifest_pin, build_pin = template
+    private_dir(folder)
+    check(build_pin == current and type(manifest_pin) is str and len(manifest_pin) == 64
+          and {p.name for p in folder.iterdir()} == {APP, "review.json", "manifest.json"},
+          "TEMPLATE_SCOPE")
+    old = decode(private_read(folder / "manifest.json", manifest_pin))
+    check(old["schema"] == 1 and old["run_id"] == folder.name and old["app"] == APP
+          and old["mode"] == "shadow" and old["effective_sessions"] == 0
+          and old.get("build_pin", build_pin) == build_pin, "TEMPLATE_MANIFEST")
+    pin = build.read_pin(canonical(old["review"]))
+    private_read(folder / "review.json", pin["sha256"])
+    data = _verify_app(folder / APP, pin, old["files"])
+    _unsigned(data[BINARY])
+    icon = data[ICON]
+    check(icon[:4] == b"icns" and len(icon) > 8
+          and int.from_bytes(icon[4:8], "big") == len(icon), "TEMPLATE_ICON")
+    return data[BINARY], icon
+
+
+def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None) -> tuple[Path, dict]:
+    """Both paths must already exist. The caller supplies the independent receipt hash."""
+    private_dir(source)
+    private_dir(destination)
+    check(source.parent not in (destination, *destination.parents), "LEDGER_OUTPUT")
+    target = destination / source.name
+    check(not os.path.lexists(target), "RELEASE_EXISTS")
+    start_audit = perf_counter()
+    audit(source, receipt_pin)
+    seconds = dict(audit=perf_counter() - start_audit)
+    receipt = decode(private_read(source / "receipt.json", receipt_pin))
+    raw = private_read(source / "review.json", receipt["projection"])
+    review = decode(raw)
+    pin = build.read_pin(canonical(dict(batch=review["batch"], sha256=receipt["projection"])))
+    runtime = review["runtime"]
+    start = instant(review["as_of"]).astimezone(ET)
+    stop = instant(review["valid_until"])
+    sealed = instant(receipt["sealed"])
+    check(review["purpose"] == "candidate_review" and runtime["mode"] == "shadow"
+          and runtime["run_id"] == receipt["run_id"] == source.name
+          and type(runtime["effective_sessions"]) is int and runtime["effective_sessions"] == 0
+          and review["as_of"] == start.isoformat(timespec="seconds")
+          and review["valid_until"] == (start + timedelta(days=21)).isoformat()
+          and instant(review["as_of"]) <= instant(receipt["started"])
+          <= instant(runtime["as_of"]) <= sealed <= instant(timestamp()) < stop, "RELEASE_SCOPE")
+
+    stage = Path(tempfile.mkdtemp(prefix=".release-", dir=destination))
+    try:
+        store_new(stage / "review.json", raw)
+        started = perf_counter()
+        current = build.shell_pin()
+        shell = None if template is None else _template(template, current)
+        files = build.build(stage, pin.copy(), shell=shell, seconds=seconds)
+        seconds["build"] = perf_counter() - started - seconds["render"]
+        data = _verify_app(stage / APP, pin, files)
+        check(all(data[k] == path.read_bytes() for k, path in WEB.items()), "WEB_RESOURCE")
+        check(build.shell_pin() == current and (shell is None or shell == (data[BINARY], data[ICON])),
+              "SHELL_CHANGED")
+        manifest = dict(schema=1, run_id=source.name, mode="shadow", effective_sessions=0,
+                        receipt_sha256=receipt_pin, review=pin, as_of=review["as_of"],
+                        runtime_as_of=runtime["as_of"], valid_until=review["valid_until"],
+                        app=APP, files=files, seconds=seconds, build_pin=current,
+                        template_sha256=None if template is None else template[1])
+        store_new(stage / "manifest.json", canonical(manifest))
+        check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
+              and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")
+        private_dir(destination)
+        check(sealed <= instant(timestamp()) < stop, "RELEASE_EXPIRED")
+        _publish(stage, target)
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
+    return target, manifest

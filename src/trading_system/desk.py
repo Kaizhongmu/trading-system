@@ -14,6 +14,7 @@ from .desk_inputs import code_version, load_plan
 from .health import Signal, stopped
 from .hierarchical import fit_daily
 from .market_feed import load_latest
+from .refresh_sources import selected_daily
 from .shadow_exchange import Exchange, private_dir, store_new, timestamp
 from .slots import slot_schedule
 from .trading_clock import calendar_rows
@@ -47,7 +48,7 @@ def _prices(bus, data, calendars, stamp):
     companies, prices = data["groups"], data["prices"]
     refs, errors = {}, {}
     for symbol in (*companies, *data["funds"]):
-        receipt = load_latest(symbol, "1d", prices, as_of=stamp)
+        receipt = selected_daily(symbol, prices, stamp, data.get("refresh"))
         check(load_latest(symbol, "1m", prices, as_of=stamp)["error"]
               == "NO_FREE_MINUTE_SOURCE", "UPDATE_MINUTE_ROUTE")
         if receipt["status"] != "ok":
@@ -251,6 +252,12 @@ def _review(bus, data, scores, observations, models, quality, messages, errors, 
             packet = bus.receive(messages[symbol], "review", "predictions.forecast")
             forecast = _copy(packet, ("kind", "slot_end", "reason_codes"))
         issues = ["日线未复权，隔夜和收盘收益只作原价观察。", "新闻覆盖不全，留空不代表无事件。"]
+        if data.get("refresh"):
+            target = data["refresh"]["target_session"]
+            if symbol in errors:
+                issues.insert(0, target + " 日线本轮未通过，保留空白。")
+            else:
+                issues.insert(0, "本轮已核至 " + target + " 收盘。")
         if forecast and any(code.startswith("OBSERVED_AFTER_") for code in forecast["reason_codes"]):
             issues.append("本次观察时间已过十秒时限，仅登记缺口。")
         if symbol in prior:
@@ -278,8 +285,11 @@ def _review(bus, data, scores, observations, models, quality, messages, errors, 
     notices = ["本次为本机影子检查，展示封存时的研究结果，未接入连续报价。",
                "缺少已验证的分钟行情、先验卡和盘中模型，暂停六分钟预测。",
                "仅有本机日志，独立加密副本尚未核实。该日不计入有效日。"]
+    if data.get("refresh"):
+        notices.append("手动核验至 " + data["refresh"]["target_session"]
+                       + " 收盘，新闻和评分的封存截止未更新。")
     if errors:
-        notices.append("存在日线缺口，详见各标的。")
+        notices.append("存在日线缺口，涉及公司或参照指数。")
     return dict(run_id=bus.run_id, as_of=publish, mode="shadow", version=data["params"]["version"],
                 effective_sessions=report["shadow_days"], required_sessions=data["params"]["shadow_minimum"],
                 source="Market History", notices=notices, companies=companies)

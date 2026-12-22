@@ -24,7 +24,8 @@ class Desktop(unittest.TestCase):
                 self.assertNotIn("review.js", (folder / name).read_text(encoding="utf-8"))
             text = (folder / "review.html").read_text(encoding="utf-8")
             self.assertIn("connect-src 'none'", text)
-            script = (folder / "review.js").read_text(encoding="utf-8")
+            script = "\n".join((folder / n).read_text(encoding="utf-8")
+                               for n in ("review.js", "overview.js"))
             for forbidden in ("fetch(", "XMLHttpRequest", ".innerHTML", "eval(", "localStorage",
                               "sessionStorage", "navigator.sendBeacon", ".postMessage("):
                 self.assertNotIn(forbidden, script)

@@ -98,7 +98,15 @@ def load_plan(path, pin, now):
         directory, batch = plan["directory"]
         screen = review_symbols(inside(root, directory), batch,
                                 {s: s in funds for s in (*funds, *groups)}, as_of=now)
+    refreshed = None
+    if "refresh" in plan:
+        from .refresh_sources import bind_refresh
+        refreshed = bind_refresh(root, plan, [*groups, *funds], params["calendar_version"], now)
+        # If either the original capture or recheck failed, never display a pass.
+        if refreshed["directory"]["status"] != "screened":
+            screen = dict(status="unknown", rows=[], issues=refreshed["directory"]["issues"])
     return dict(params=params, plan=plan, review=review, scores=scores, groups=groups, screen=screen,
+                refresh=refreshed,
                 articles=articles, funds=sorted(funds), prices=private_dir(inside(root, plan["prices"])),
                 output=inside(root, plan["output"]), pin=pin)
 
@@ -111,6 +119,6 @@ def code_version():
     loaded = [Path(module.__file__).resolve() for name, module in list(sys.modules.items())
               if name == __package__ or name.startswith(__package__ + ".")]
     check(loaded and all(f.parent == here and f.suffix == ".py" for f in loaded), "MODULE_SCOPE")
-    selected = [here / "desk.py", root / "desktop/review_packet.py", *loaded,
+    selected = [here / "desk.py", here / "desk_refresh.py", root / "desktop/review_packet.py", *loaded,
                 *(root / "contracts").glob("*/*.schema.json")]
     return digest(canonical({str(p.relative_to(root)): digest(p.read_bytes()) for p in selected}))
