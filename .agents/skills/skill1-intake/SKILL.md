@@ -5,7 +5,7 @@ description: 交易系统的 Skill1 新闻与公告采集。Agent 1、2、3 有�
 
 # Skill1 共用采集
 
-先核本批来源、用途、截止、可用预算及允许的操作。当前 M1 只允许离线工程，旧研究件只能按原路由做本机 QA。此技能本身不操作界面、不联网、不触发定时任务。获准实际读报时另按本机 apple-news-reader 操作条件执行。公开仓不存请求、正文和原始日志。
+先核本批来源、用途、截止、可用预算及允许的操作。现有许可下只做离线工程，旧研究件只能按原路由做本机 QA。此技能本身不操作界面、不联网、不触发定时任务。获准实际读报时另按本机 apple-news-reader 操作条件执行。公开仓不存请求、正文和原始日志。
 
 ## 先集中任务
 
@@ -19,6 +19,12 @@ description: 交易系统的 Skill1 新闻与公告采集。Agent 1、2、3 有�
 2. 标准输入交 `PYTHONPATH=src python3 -B -m trading_system match`，字段为 screen_ref、cards、targets，可附 query。targets 各含 origin、publisher、title、state_ref，可加 target_ref、version_ref。只输入已有、获准的元数据。输出 matches 按原目标位置分组，missing 与 ambiguous 分列。没有唯一匹配就保持缺口，不能改选其他媒体或放宽题名。
 3. 需连续执行时在同一个受控进程中调用 [locate](../../../src/trading_system/targets.py)，把各组 requests 展平交 ReadQueue。前台从首次派票就传入已核的 ax_window_ref 和 ax_tab_ref。指定版时，卡片、详情与回执的 version_ref 均须与请求相同，错版或缺版在当前步骤停止，禁止先开错版再确认。初始无版本只对原已核快照有效。卡片或详情首次出现的可靠版本，从该步起约束后续核对和重试，缺失或矛盾即停前台。仅在回执见版时只作追溯，不能回写初始计划。每批共用一个协调者，显式传原批起点、原时限及本次许可的重试次数。仅在已获操作授权后按 take、confirm、complete 执行。每次操作前查当前焦点、频道、目标和快照。变屏后重定位。确认搜索框实际值再提交。卡片和文章分开核，后台新标签须核父标签。不能确认身份就停前台，保留其他通道进度。
 4. 每次操作记实际用时、原任务及各出处、实际渠道、失败原因和未完成项。只在原来源与整批截止内用 fail 重试可恢复的失败。重试沿用已核标签，不重新计算预算。进程丢失时先核独立回执及剩余时限，不能靠旧票继续操作。备用来源另记，禁止覆盖原缺口。
+
+## 核对缺口再交接
+
+- 以独立计划建立 [Target](../../../src/trading_system/triage.py)。获批范围由独立依据给出。派发前用 check_scope 对照完整任务与批准意图，只将返回值交队列。按计划的 fallback_for 明确指定备用和原任务的对应关系。同刊备用沿用原时限，原任务已确认失败且预算尚足才可派发。未独立确认的缺口不触发补证。
+- 用 reconcile 对齐计划、ReadQueue 的逐请求终态以及本屏 missing、ambiguous。历史回执只供诊断。超时即使有引用也保留失败，重试未发就过期仍保留已发生的尝试。summarize 只报工作量。同组读取一次，保留全部请求方。awaiting_registration 只表示等候登记。
+- Agent 3 用 [reconcile_sources](../../../src/trading_system/coverage.py) 核独立扫描凭证、登记版本及来源范围，再由 [preflight](../../../src/trading_system/delivery.py) 对齐实际日历、覆盖窗、两份增量和质量。未完成不报空，备用补证不改变原渠道失败，技术候选不能用于自动投递。
 
 ## 交接和修复
 

@@ -10,6 +10,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from math import isfinite
 from time import monotonic
+from types import MappingProxyType
 from typing import Iterable, Optional
 
 from .core import check
@@ -127,6 +128,21 @@ class Attempt:
     observed_version: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class ReadOutcome:
+    """One original request at a checkpoint, before registration or coverage checks."""
+
+    origin: str
+    status: str
+    reason: Optional[str]
+    record_ref: Optional[str]
+    attempt: int
+    publisher: str
+    channel: str
+    leader: str
+    request: ReadRequest
+
+
 def _number(v):
     return type(v) in (int, float) and isfinite(v)
 
@@ -140,7 +156,8 @@ class ReadQueue:
     """
 
     def __init__(self, requests, *, batch_started, batch_seconds,
-                 source_seconds, retries, ax_window_ref=None, ax_tab_ref=None, clock=monotonic):
+                 source_seconds, retries, ax_window_ref=None, ax_tab_ref=None,
+                 fallback_for=None, clock=monotonic):
         # Explicit caller budgets bounded by S42, S43, S46, S47. No production
         # configuration or implicit new budget on retry.
         check(_number(batch_seconds) and 0 < batch_seconds <= 60 * 60, "BATCH_LIMIT")
@@ -153,27 +170,56 @@ class ReadQueue:
         self._seconds = source_seconds
         self._retries = retries
         self._window = ax_window_ref
+        self._source_tab = ax_tab_ref
         self._deadlines, self._active, self._retried = {}, {}, set()
+        self._attempts = {}
         self._history = []
         # A late version can make a read fail. It never grants permission
         # to reuse the read across targets, screens or future batches.
         self._observed = {}
         self._lanes = {False: deque(), True: deque()}
         self._ax_busy = False
+        self._ax_halted = False
         # Finish a publisher before switching the foreground to another one.
         publishers = {}
-        for group in plan(requests):
+        self._requests = tuple(requests)
+        groups = plan(self._requests)
+        self._leaders = {r.origin: g.request.origin for g in groups for r in g.requests}
+        self._waiting = {}
+        self._bind_fallbacks(fallback_for)
+        for group in groups:
             r = group.request
             if r.ax:
                 check(_present(self._window), "AX_WINDOW_REQUIRED")
                 check(_present(ax_tab_ref), "AX_TAB_REQUIRED")
                 check(r.version_ref is not None or r.screen_ref is not None, "AX_SCOPE_REQUIRED")
+            parents = {self._leaders.get(self._fallback_for.get(o)) for o in group.origins}
+            check(len(parents) == 1, "MIXED_FALLBACK_GROUP")
+            parent = parents.pop()
+            if parent is not None:
+                self._waiting.setdefault(parent, []).append(group)
+            elif r.ax:
                 publishers.setdefault(r.publisher, []).append((group, 1, ax_tab_ref))
             else:
                 self._lanes[False].append((group, 1, None))
         for batch in publishers.values():
             self._lanes[True].extend(batch)
         self._now()
+
+    def _bind_fallbacks(self, links):
+        check(links is None or isinstance(links, dict), "FALLBACK_MAP")
+        self._fallback_for = MappingProxyType(dict(links or {}))
+        tasks = {r.origin: r for r in self._requests}
+        for origin, parent in self._fallback_for.items():
+            check(_present(parent) and origin in tasks and parent in tasks
+                  and parent not in self._fallback_for, "FALLBACK_PARENT")
+            source, alternate = tasks[parent], tasks[origin]
+            check(source.publisher == alternate.publisher and source.channel != alternate.channel
+                  and source.state_ref and source.state_ref == alternate.state_ref, "FALLBACK_SCOPE")
+
+    @property
+    def fallback_for(self):
+        return self._fallback_for
 
     def _now(self):
         now = self._clock()
@@ -185,10 +231,61 @@ class ReadQueue:
     def history(self) -> tuple[Attempt, ...]:
         return tuple(self._history)
 
+    def outcomes(self) -> dict[str, ReadOutcome]:
+        """Expire overdue work and fan the latest state out to every original origin.
+
+        Report the actual dispatch count, even if a queued retry was skipped.
+        Only an on-time read exposes a reference.
+        Successful reads still require separate source and evidence checks.
+        """
+        self.expire()
+        last = {entry.ticket.group.request.origin: entry for entry in self._history}
+        results = {}
+        for item in self._requests:
+            leader = self._leaders[item.origin]
+            ticket = self._active.get(leader)
+            entry = last.get(leader)
+            attempt = self._attempts.get(leader, 0)
+            reason = record_ref = None
+            if ticket is not None:
+                status = "active"
+            elif entry is None:
+                status = "queued"
+            else:
+                status, reason = entry.status, entry.reason
+                if status == "read":
+                    check(entry.ended < entry.ticket.deadline and _present(entry.record_ref)
+                          and reason is None and attempt > 0, "INVALID_READ_OUTCOME")
+                    record_ref = entry.record_ref
+            results[item.origin] = ReadOutcome(item.origin, status, reason, record_ref, attempt,
+                                               item.publisher, item.channel, leader, item)
+        return results
+
+    def _release_fallbacks(self, entry):
+        """Release only after a primary terminal gap, with the original deadline."""
+        if entry.status == "retry":
+            return
+        source = entry.ticket.group.request
+        for group in self._waiting.pop(source.origin, ()):
+            now = entry.ended
+            ax = group.request.ax
+            if entry.status == "read":
+                self._skip(group, now, "FALLBACK_NOT_NEEDED")
+            elif now >= entry.ticket.deadline:
+                self._skip(group, now, self._timeout(now))
+            elif source.origin not in self._attempts:
+                self._skip(group, now, "PRIMARY_NOT_ATTEMPTED")
+            elif ax and self._ax_halted:
+                self._skip(group, now, "AX_HALTED")
+            else:
+                self._lanes[ax].append((group, 1, self._source_tab if ax else None))
+
     def _skip(self, group, now, reason):
         deadline = self._deadlines.get(group.request.publisher, self._end)
         ticket = Ticket(group, 0, now, deadline, "skipped")
-        self._history.append(Attempt(ticket, now, "gap", reason, None))
+        entry = Attempt(ticket, now, "gap", reason, None)
+        self._history.append(entry)
+        self._release_fallbacks(entry)
 
     def take(self, *, ax: bool) -> Optional[Ticket]:
         """None means no dispatchable ticket on this lane, never empty coverage."""
@@ -207,6 +304,7 @@ class ReadQueue:
             stage = ("query" if r.query else "card") if ax else "read"
             ticket = Ticket(group, attempt, now, deadline, stage, tab_ref)
             self._active[r.origin] = ticket
+            self._attempts[r.origin] = attempt
             if ax:
                 self._ax_busy = True
             return ticket
@@ -238,9 +336,11 @@ class ReadQueue:
         entry = Attempt(ticket, now, status, reason, record_ref, self._observed.get(r.origin))
         self._history.append(entry)
         if halt_ax:
+            self._ax_halted = True
             lane = self._lanes[True]
             while lane:
                 self._skip(lane.popleft()[0], now, "AX_HALTED")
+        self._release_fallbacks(entry)
         return entry
 
     def expire(self):

@@ -1,0 +1,183 @@
+"""Agent 3 local assembly only. Never publish, approve, or read the label store.
+
+Pins come from the independent batch manifest after upstream checks. Each key
+is (Batch, kind, ref). The digest covers the exact supplied bytes. Delta rows
+are grouped in local {"rows": [...]} containers, not a new wire schema.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+from .core import ET, canonical, check, decode, digest, instant, validate
+from .sessions import validate_session
+
+
+@dataclass(frozen=True)
+class Batch:
+    run_id: str
+    list_version: str
+    target_session: str
+    as_of: str
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    ref: str
+    raw: bytes
+
+    def open(self, batch, kind, pins):
+        check(self.ref.strip() and pins.get((batch, kind, self.ref)) == digest(self.raw),
+              "SNAPSHOT_BINDING")
+        return decode(self.raw)
+
+
+def _rows(source, batch, kind, pins):
+    group = source.open(batch, kind, pins)
+    check(set(group) == {"rows"} and type(group["rows"]) is list, "DELTA_ROWS")
+    for row in group["rows"]:
+        validate(kind, row)
+        check(row["list_version"] == batch.list_version, "DELTA_LIST")
+    return group["rows"]
+
+
+def _clock(as_of, previous, target, frozen_at):
+    cutoff = instant(as_of)
+    local = cutoff.astimezone(ET)
+    day = date.fromisoformat(target)
+    check(day == date.fromisoformat(previous) + timedelta(days=1)
+          and day.weekday() in (1, 2, 3, 4), "R05_UNRESOLVED")
+    check(local.date().isoformat() == previous
+          and (local.hour, local.minute, local.second, local.microsecond) == (23, 59, 0, 0)
+          and cutoff <= instant(frozen_at), "BATCH_CLOCK")
+
+
+def _news_scope(preview, evidence, links, structural):
+    shown = set()
+    for ref, event_ref, direction in links:
+        check(ref in preview and direction is None, "OBSERVATION_NEWS")
+        check(event_ref is None or ref in evidence, "EVENT_SOURCE")
+        shown.add(ref)
+    check(set(structural) <= shown & evidence, "STRUCTURE_SOURCE")
+
+
+def _counts(keys, empty_verified):
+    seen = set()
+    new = 0
+    for event, instrument, revision in keys:
+        key = event, instrument, revision
+        check(event.strip() and instrument.strip() and type(revision) is int and revision >= 1,
+              "EVENT_KEY")
+        check(key not in seen, "REPEATED_EVENT")
+        seen.add(key)
+        new += revision == 1
+    check(empty_verified is (not seen), "EMPTY_UNVERIFIED")
+    return new, len(seen) - new
+
+
+def _membership(expected, observed):
+    check(expected and len(expected) == len(observed) and dict(observed) == expected,
+          "OBSERVATION_ROSTER")
+    check(all(key.strip() and membership in ("regular", "start")
+              for key, membership in expected.items()), "ROSTER_MEMBER")
+
+
+def _crosscheck(batch, coverage, windows, quality, counts):
+    from .coverage import Result
+
+    check(type(coverage) is Result and coverage.intact() and coverage.complete is True
+          and not coverage.blockers and coverage.delivery, "COVERAGE_INCOMPLETE")
+    check(Batch(coverage.run_id, coverage.list_version, coverage.target_session,
+                coverage.as_of) == batch, "CROSS_BATCH")
+    check(coverage.windows_hash == digest(canonical(windows)) and windows, "WINDOW_BINDING")
+    for row in windows:
+        check(instant(row["start_at"]) <= instant(row["end_at"]) <= instant(batch.as_of)
+              and row["scope"].strip(), "COVERAGE_WINDOW")
+    check(all(s["status"] == "complete" for s in coverage.delivery)
+          and sum(s["article_count"] for s in coverage.delivery) == len(coverage.article_refs),
+          "REGISTRATION_COUNT")
+    validate("communicate.quality", quality)
+    check(quality["session_date"] == batch.target_session and not quality["missing_fields"]
+          and quality["source_coverage"] == list(coverage.quality), "QUALITY_COVERAGE")
+    for key in ("deduplicated", "merged", "backfilled"):
+        check(type(counts.get(key)) is int and quality[key] == counts[key], "QUALITY_LEDGER")
+
+
+def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, quality: Snapshot,
+             calendar: Snapshot, pins, coverage, windows, members, verified_counts,
+             review_request_id, empty_verified=False):
+    """Build a candidate only from independently checked versions of all inputs.
+
+    members maps each approved instrument to its membership. verified_counts
+    is the independent aggregate ledger, never read-ticket statistics. Both
+    are bound by a separate pin for the local reconciliation receipt. Only
+    its counts may cross the offline label boundary.
+    """
+    check(batch.run_id.strip() and not batch.run_id.startswith("Q02-")
+          and batch.list_version.strip() and review_request_id.strip(), "BATCH_SCOPE")
+    refs = (page2.ref, events.ref, quality.ref, calendar.ref)
+    check(len(set(refs)) == len(refs), "SHARED_REFERENCE")
+    windows = list(windows)
+    receipt = canonical([members, verified_counts, empty_verified, review_request_id,
+                         windows, frozen_at, coverage.fingerprint, [(s.ref, digest(s.raw)) for s in
+                                     (page2, events, quality, calendar)]])
+    check(pins.get((batch, "reconciliation", review_request_id)) == digest(receipt),
+          "RECONCILIATION_PIN")
+    day = calendar.open(batch, "markets.session", pins)
+    validate_session(day, batch.as_of)
+    check(day["session_date"] == batch.target_session and day["session_type"] != "closed",
+          "TARGET_SESSION")
+    _clock(batch.as_of, day["previous_session"], batch.target_session, frozen_at)
+
+    report = quality.open(batch, "communicate.quality", pins)
+    _crosscheck(batch, coverage, windows, report, verified_counts)
+    observations = _rows(page2, batch, "news.observation", pins)
+    changes = _rows(events, batch, "news.event", pins)
+    _membership(members, [(v["instrument_id"], v["membership"]) for v in observations])
+    cutoff, freeze = instant(batch.as_of), instant(frozen_at)
+    sources_ready = instant(coverage.frozen_at)
+    check(cutoff <= sources_ready <= freeze, "COVERAGE_FREEZE")
+    for row in observations:
+        check(instant(row["as_of"]) == cutoff and not row["missing_fields"], "OBSERVATION_GAP")
+        _news_scope(coverage.preview_refs, coverage.evidence_refs,
+                    ((x["article_ref"], x["event_revision_ref"], x["direction"]) for x in row["news"]),
+                    (row["market_structure"] or {}).get("evidence_refs", ()))
+    for row in changes:
+        check(members.get(row["instrument_id"]) == row["membership"]
+              and row["review_status"] == "pending" and not row["model_eligible"]
+              and not row["is_backfill"], "EVENT_SCOPE")
+        check(set(row["article_refs"]) <= coverage.evidence_refs, "EVENT_SOURCE")
+        known = instant(row["first_known_at"])
+        revised = instant(row["revised_at"]) if row["revised_at"] else known
+        check(instant(row["first_published_at"]) <= known <= revised <= cutoff
+              <= sources_ready <= instant(row["available_at"]) <= instant(row["effective_from"]) <= freeze,
+              "EVENT_CLOCK")
+    new, revised = _counts(((v["event_id"], v["instrument_id"], v["revision"])
+                            for v in changes), empty_verified)
+    check(report["revisions"] == revised, "REVISION_COUNT")
+    candidate = dict(list_version=batch.list_version, target_session=batch.target_session,
+                     as_of=batch.as_of, coverage_windows=windows, page2_delta_ref=page2.ref,
+                     event_delta_ref=events.ref, quality_ref=quality.ref,
+                     review_request_id=review_request_id, source_coverage=list(coverage.delivery),
+                     merged_count=report["merged"], backfill_count=report["backfilled"],
+                     new_event_count=new, revised_event_count=revised,
+                     missing_fields=[], coverage="complete")
+    validate("news.delivery", candidate)
+    return decode(canonical(candidate))
+
+
+def preflight(**inputs):
+    """No normal empty result on a missing, ineligible or mismatched dependency."""
+    try:
+        candidate = assemble(**inputs)
+    except ValueError as error:
+        reason = str(error)
+        safe = {"R05_UNRESOLVED", "BATCH_CLOCK", "SNAPSHOT_BINDING", "RECONCILIATION_PIN",
+                "CROSS_BATCH", "COVERAGE_INCOMPLETE", "REGISTRATION_COUNT", "QUALITY_COVERAGE",
+                "QUALITY_LEDGER", "EMPTY_UNVERIFIED", "OBSERVATION_ROSTER", "EVENT_SCOPE",
+                "TARGET_SESSION", "REVISION_COUNT", "SHARED_REFERENCE", "REPEATED_EVENT"}
+        return {"blockers": (reason if reason in safe else "INVALID_INPUT",),
+                "candidate": None, "delivered": False}
+    except (TypeError, AttributeError, LookupError, OverflowError):
+        return {"blockers": ("INCOMPLETE_OR_INVALID_INPUT",), "candidate": None, "delivered": False}
+    return {"blockers": (), "candidate": candidate, "delivered": False}

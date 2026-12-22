@@ -88,17 +88,28 @@ class EvidenceIndex:
         self._cutoff = instant(cutoff)
         self._frozen = instant(frozen_at)
         self._payloads = {}
+        self._registrations = {}
         self.report = _preflight(items, cutoff=cutoff, frozen_at=frozen_at,
                                  verified_bodies=frozenset(verified_bodies),
                                  conflicts=frozenset(conflicts),
                                  authorized_sources=frozenset(authorized_sources),
-                                 cache=self._payloads)
+                                 cache=self._payloads, registrations=self._registrations)
 
     def _entry(self, ref, as_of):
         check(instant(as_of) == self._cutoff and ref in self._payloads, "NO_BOUND_EVIDENCE")
         sha, payload, available, effective, state = self._payloads[ref]
         check(digest(payload) == sha, "EVIDENCE_CHANGED")
         return decode(payload), max(available, effective, self._frozen), state
+
+    def freeze(self, as_of: str) -> str:
+        check(instant(as_of) == self._cutoff, "INDEX_CUTOFF")
+        return self._frozen.isoformat()
+
+    def registration(self, ref: str, as_of: str) -> dict:
+        """Historical QA counts only. Do not reopen old evidence for event scoring."""
+        check(instant(as_of) == self._cutoff and ref in self._registrations,
+              "NO_BOUND_REGISTRATION")
+        return dict(self._registrations[ref])
 
     def ready_at(self, ref: str, as_of: str):
         return self._entry(ref, as_of)[1]
@@ -114,7 +125,7 @@ class EvidenceIndex:
 
 
 def _preflight(items, *, cutoff: str, frozen_at: str, verified_bodies, conflicts,
-               authorized_sources, cache):
+               authorized_sources, cache, registrations):
     """Input tuples (envelope bytes, record bytes, expected ref). No delivery token.
 
     verified_bodies and conflicts are checked snapshot hashes from the caller's
@@ -154,6 +165,14 @@ def _preflight(items, *, cutoff: str, frozen_at: str, verified_bodies, conflicts
                             conflict=sha in conflicts)
         raw[identity] = (sha, payload, instant(msg["available_at"]), instant(msg["effective_from"]), state)
         result[identity] = (ref, state)
+        article_ref = "{}@{}".format(identity, row["revision"])
+        check(article_ref not in registrations, "DUPLICATE_REGISTRATION")
+        registrations[article_ref] = {
+            "article_ref": article_ref, "run_id": msg["run_id"],
+            "publisher": row["publisher"], "channel": row["channel"],
+            "source_record_ref": row["source_record_ref"], "coverage": row["coverage"],
+            "admission": state, "snapshot_hash": sha, "envelope_hash": seen[mid],
+        }
         history.append(row)
     relations(history)
     for identity, (ref, state) in result.items():

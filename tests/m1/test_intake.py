@@ -64,6 +64,8 @@ class Intake(unittest.TestCase):
         with self.assertRaises(ValueError):
             index.require("", t)
         with self.assertRaises(ValueError):
+            index.registration("", t)
+        with self.assertRaises(ValueError):
             prepare(b'{"requests":[]}')
 
     def test_plan_keeps_positions_and_no_content(self):
