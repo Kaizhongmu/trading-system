@@ -224,8 +224,11 @@ class HeadlineReview:
             self._metrics.end(self._guard.last)
             self._metrics.start(route + "_cards", self._guard.last)
             scope = plan.scope
+            initial = self._guard.views._initial_positions
             for i, card in enumerate(observed):
                 self._index.add(position, i, scope, card)
+                if initial is not None and card["publisher"] == plan.publisher:
+                    initial.append((card["target_ref"], (position, i)))
             self._guard.check()
             self._metrics.end(self._guard.last)
             self._metrics.counts["cards_fetched"] = self._guard.cards
