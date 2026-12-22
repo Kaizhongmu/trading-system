@@ -43,8 +43,16 @@ def relations(rows):
 
 
 def usable_claims(row) -> bool:
-    """After schema checks, reject whitespace in any supplied assertion or attribution."""
+    """After schema checks, require nonblank text wherever a value was supplied.
+
+    Partial control projections may omit metadata. Never fill or trim the
+    original registration, including a legitimately untranslated title.
+    """
     return ((row["summary"] is None or bool(row["summary"].strip()))
+            and all(row.get(key) is None or row[key].strip()
+                    for key in ("translated_title", "published_text", "duplicate_of"))
+            and all(v.strip() for v in row.get("domains") or ())
+            and all(v.strip() for v in row.get("missing_fields") or ())
             and all(v.strip() for v in row["facts"])
             and all(v["speaker"].strip() and v["opinion"].strip()
                     for v in row["attributed_opinions"]))

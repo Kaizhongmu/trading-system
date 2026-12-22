@@ -6,6 +6,8 @@
 
 公告和网页的派发与收件也按批准终表逐字段核，空位不能在派发时补。已有独立原件和字段许可时按[财报位置核查](statements.md)用 inspect_fields 消费同一 read 票，遇 DOCUMENT_CONFLICT 即使早先有匹配也停用。INVALID_CLOCK 停止全批新操作并核对最后的 checkpoint。
 
+若要对读到的材料做本机整理，创建 HeadlineReview 或工作单时传入同一 batch_ref。核终态后按[逐件整理](editorial.md)运行 editorial_work，阅读票、原件、整理许可与独立复核分开。不能由任务数推断已登记数。
+
 ## 冻结前减少交错的重复查询
 
 如果一份待定清单按甲、乙、甲三个搜索词排列，即使同一屏上可以读两篇甲，也可能重复输入。总控在尚未取得结果、派票或冻结顺序前，可将同一刊的独立请求交 [suggest](../../src/trading_system/search_order.py)。它只返回原始位置建议，默认保持原序。不跨出版者。

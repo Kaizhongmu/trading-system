@@ -34,6 +34,11 @@ class Receipt:
     view: Optional[AXView] = None
 
 
+def _batch_id(value):
+    check(value is None or (type(value) is str and value.strip()), "EDITORIAL_BATCH")
+    return value
+
+
 def _unclocked_sources(targets, approved, misses, starts):
     # Even a failed first scan spends the original publisher's time. Once
     # discovery has begun, changing channel cannot create a new budget.
@@ -62,7 +67,8 @@ class SearchBatch:
 
     def __init__(self, targets, requests, *, approved, source_started, batch_started,
                  source_seconds, batch_seconds, retries, ax_window_ref, ax_tab_ref,
-                 missing=(), ambiguous=(), clock=monotonic):
+                 missing=(), ambiguous=(), clock=monotonic, batch_ref=None):
+        self._batch_ref = _batch_id(batch_ref)
         check(type(targets) in (list, tuple) and all(type(t) is Target for t in targets),
               "ORDERED_TARGETS")
         self._targets = tuple(targets)
@@ -132,7 +138,8 @@ class SearchBatch:
     def from_discovery(cls, targets, *, approved, origins, search_view, observe,
                        source_started, batch_started, source_seconds, batch_seconds,
                        retries, ax_window_ref, ax_tab_ref, reuse_first=False, bindings=None,
-                       missing=(), ambiguous=(), clock=monotonic, unique_revision=False):
+                       missing=(), ambiguous=(), clock=monotonic, unique_revision=False,
+                       batch_ref=None):
         """Inspect the current screen once. Never opens a target from that snapshot.
 
         origins identifies the independently authorized current group. The
@@ -143,6 +150,7 @@ class SearchBatch:
         check(type(targets) in (tuple, list) and all(type(t) is Target for t in targets)
               and type(source_started) is dict and type(origins) in (tuple, list)
               and type(reuse_first) is bool and type(unique_revision) is bool, "DISCOVERY_SHEET")
+        _batch_id(batch_ref)
         starts = dict(source_started)
         options = dict(batch_started=batch_started, batch_seconds=batch_seconds,
                        source_seconds=source_seconds, retries=retries,
@@ -154,7 +162,8 @@ class SearchBatch:
         requests = _requests(scan.targets, scan.approved, starts, scan.missing,
                              scan.ambiguous, scan.held)
         batch = cls(scan.targets, requests, approved=scan.approved, source_started=starts,
-                    missing=scan.missing, ambiguous=scan.ambiguous, clock=scan.clock, **options)
+                    missing=scan.missing, ambiguous=scan.ambiguous, clock=scan.clock,
+                    batch_ref=batch_ref, **options)
         batch._held = scan.held
         batch._queue._unique_revision = unique_revision
         if reuse_first:
@@ -372,6 +381,26 @@ class SearchBatch:
                 check(now < deadline, self._queue._timeout(now))
 
             return _manifest(findings, self._field_hits, as_of, check_time)
+        finally:
+            self._busy = False
+
+    def editorial_work(self, requests, *, approved, originals, as_of):
+        """Review existing local reads only. No new search budget, dispatch or registration."""
+        check(not self._busy, "OBSERVATION_IN_PROGRESS")
+        check(self._batch_ref is not None, "EDITORIAL_BATCH")
+        self._busy = True
+        try:
+            findings, report = self._checkpoint()
+            check(not self._queue.clock_failed, "INVALID_CLOCK")
+            check(not {"active", "retry", "queued"}.intersection(report["by_request"]),
+                  "EDITORIAL_PENDING")
+            from .editorial_reads import _confirmed
+
+            pins = _confirmed(findings, self._queue.history)
+            from .editorial import _prepare
+
+            return _prepare(pins, requests, approved=approved, originals=originals,
+                            batch_ref=self._batch_ref, as_of=as_of)
         finally:
             self._busy = False
 

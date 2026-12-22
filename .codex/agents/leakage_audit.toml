@@ -14,5 +14,6 @@ developer_instructions = """
 按 milestones/M1/headlines.md 的 review_probe 查完整位置与私有绑定分离。查找表只用于当次观察，禁止跨包保留标题、查询词或核准键。
 按 milestones/M1/review-timing.md 查 packet.timing() 无标题、位置、查询与绝对时间。交接后工作单不能保留分拣统计对象，原版输出和业务权限不变。
 按 milestones/M1/shared-screen.md 审核 HeadlineReview.from_requests。完整分组和原申请映射仅在本机总控。positions_for(i) 只交本屏，不能复制其他屏、领域或岗位的材料。
+按 milestones/M1/editorial.md 核 editorial_work。核首次可见、原件可用、完成、签件与截止。隔离异件、异许可与已改结果，不得公开整理表、任务位置、摘要与本机原件。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

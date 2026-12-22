@@ -22,5 +22,6 @@ developer_instructions = """
 逐一打断选择、许可、重搜、观察、末卡与绑定，确认停前台、异常原样传播且无新增取时。
 按 milestones/M1/shared-screen.md 复验 HeadlineReview.from_requests 和 positions_for(i)。与人工计划对照，查二次搜索、滚动、末卡冲突、异常和一次许可。
 两个入口都实测旧对象重放与取时到期并发，核零观察、零位置及前台停用，同值新观察仍通过。
+按 milestones/M1/editorial.md 核 editorial_work。用 editorial_probe 手排各位置的值及签件，初核缺件、收尾换件与空白字段要核到关联行，查 M1 和 M4 两端。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
