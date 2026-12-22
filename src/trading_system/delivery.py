@@ -52,11 +52,16 @@ def _clock(as_of, previous, target, frozen_at):
           and cutoff <= instant(frozen_at), "BATCH_CLOCK")
 
 
-def _news_scope(preview, evidence, links, structural):
+def _news_scope(preview, evidence, links, structural, *, instrument, membership, changes):
     shown = set()
     for ref, event_ref, direction in links:
         check(ref in preview and direction is None, "OBSERVATION_NEWS")
-        check(event_ref is None or ref in evidence, "EVENT_SOURCE")
+        if event_ref is not None:
+            check(ref in evidence, "EVENT_SOURCE")
+            check(event_ref in changes, "UNRESOLVED_EVENT")
+            security, member, sources = changes[event_ref]
+            check((security, member) == (instrument, membership) and ref in sources,
+                  "EVENT_LINK")
         shown.add(ref)
     check(set(structural) <= shown & evidence, "STRUCTURE_SOURCE")
 
@@ -137,11 +142,16 @@ def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, qual
     cutoff, freeze = instant(batch.as_of), instant(frozen_at)
     sources_ready = instant(coverage.frozen_at)
     check(cutoff <= sources_ready <= freeze, "COVERAGE_FREEZE")
+    # _rows has already checked batch, list and raw delta pins. No unpinned
+    # historical event is an admissible substitute for a missing revision.
+    revisions = {digest(canonical(x)): (x["instrument_id"], x["membership"], x["article_refs"])
+                 for x in changes}
     for row in observations:
         check(instant(row["as_of"]) == cutoff and not row["missing_fields"], "OBSERVATION_GAP")
         _news_scope(coverage.preview_refs, coverage.evidence_refs,
                     ((x["article_ref"], x["event_revision_ref"], x["direction"]) for x in row["news"]),
-                    (row["market_structure"] or {}).get("evidence_refs", ()))
+                    (row["market_structure"] or {}).get("evidence_refs", ()),
+                    instrument=row["instrument_id"], membership=row["membership"], changes=revisions)
     for row in changes:
         check(members.get(row["instrument_id"]) == row["membership"]
               and row["review_status"] == "pending" and not row["model_eligible"]
@@ -175,7 +185,8 @@ def preflight(**inputs):
         safe = {"R05_UNRESOLVED", "BATCH_CLOCK", "SNAPSHOT_BINDING", "RECONCILIATION_PIN",
                 "CROSS_BATCH", "COVERAGE_INCOMPLETE", "REGISTRATION_COUNT", "QUALITY_COVERAGE",
                 "QUALITY_LEDGER", "EMPTY_UNVERIFIED", "OBSERVATION_ROSTER", "EVENT_SCOPE",
-                "TARGET_SESSION", "REVISION_COUNT", "SHARED_REFERENCE", "REPEATED_EVENT"}
+                "TARGET_SESSION", "REVISION_COUNT", "SHARED_REFERENCE", "REPEATED_EVENT",
+                "UNRESOLVED_EVENT", "EVENT_LINK", "EVENT_SOURCE", "COVERAGE_FREEZE"}
         return {"blockers": (reason if reason in safe else "INVALID_INPUT",),
                 "candidate": None, "delivered": False}
     except (TypeError, AttributeError, LookupError, OverflowError):

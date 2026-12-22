@@ -25,11 +25,17 @@ class DeliveryChecks(TestCase):
     def test_current_preview_and_eligible_evidence_differ(self):
         from trading_system.delivery import _news_scope
         preview, evidence = {"p", "e"}, {"e"}
-        _news_scope(preview, evidence, [("p", None, None), ("e", "v", None)], ["e"])
+        scope = dict(instrument="a", membership="regular", changes={"v": ("a", "regular", ("e",))})
+        _news_scope(preview, evidence, [("p", None, None), ("e", "v", None)], ["e"], **scope)
+        for changes in ({}, {"v": ("b", "regular", ("e",))}, {"v": ("a", "start", ("e",))},
+                        {"v": ("a", "regular", ("other",))}):
+            with self.assertRaises(ValueError):
+                _news_scope(preview, evidence, [("e", "v", None)], [], instrument="a",
+                            membership="regular", changes=changes)
         for ref, event, structural in (("old", None, []), ("p", "v", []),
                                        ("p", None, ["p"]), ("p", None, ["e"])):
             with self.assertRaises(ValueError):
-                _news_scope(preview, evidence, [(ref, event, None)], structural)
+                _news_scope(preview, evidence, [(ref, event, None)], structural, **scope)
 
     def test_revision_key_and_empty_gate(self):
         self.assertEqual(_counts([], True), (0, 0))

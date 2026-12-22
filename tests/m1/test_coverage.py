@@ -68,6 +68,18 @@ class SourceRows(TestCase):
         with self.assertRaises(ValueError):
             self.run_rows(read, read)
 
+    def test_receipt_belongs_to_one_shared_read(self):
+        b = replace(self.a, origin="b")
+        opts = dict(plan=[self.a, b], approved=[self.a, b], registrations={"x": ()})
+        primary = Finding(self.a, "awaiting_registration", "a", 1, record_ref="x")
+        shared = replace(primary, target=b)
+        result = self.run_rows(primary, shared, **opts)
+        self.assertIn("SCAN_UNVERIFIED", result.blockers)
+        for bad in (replace(shared, leader="b"), replace(shared, leader=""),
+                    replace(shared, record_ref="y")):
+            with self.assertRaisesRegex(ValueError, "RECEIPT_GROUP"):
+                self.run_rows(primary, bad, **opts)
+
     def test_scan_scope_and_pin(self):
         raw = canonical({"scope": "a", "complete": True})
         with self.assertRaisesRegex(ValueError, "SCAN_SCOPE"):

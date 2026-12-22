@@ -60,6 +60,8 @@ def _scan(receipt, scope):
 
 def _account(rows, registrations, evidence, run_id, as_of, used):
     refs, records, gaps = set(), set(), set()
+    owners, receipts = {}, {}
+    leaders = {f.target.origin for f in rows if f.target.origin == f.leader}
     for f in rows:
         record = f.record_ref
         if f.state != "awaiting_registration":
@@ -72,6 +74,8 @@ def _account(rows, registrations, evidence, run_id, as_of, used):
             gaps.add(reason)
             continue
         check(f.attempt > 0 and record and not f.reason, "UNCONFIRMED_READ")
+        check(f.leader and f.leader in leaders and owners.setdefault(record, f.leader) == f.leader
+              and receipts.setdefault(f.leader, record) == record, "RECEIPT_GROUP")
         if record not in registrations:
             gaps.add("REGISTRATION_UNVERIFIED")
             continue
