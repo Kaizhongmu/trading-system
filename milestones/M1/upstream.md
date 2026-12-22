@@ -76,6 +76,21 @@ python3 -B tests/contracts/statement_review.py "$@" --probes \
 
 按 R16-03，业务父批编号正确仍须复核唯一普通缺口。它须完整引用该批全部登记，最后一件就绪后才可形成，不能以索引代替。下一批的任何登记不得早于该缺口生效和 R15 编制两者中较晚的一项。等时允许，早一微秒、删除或伪造父批缺口均须拒收。并行研读不受此约束，业务阻断状态不变。
 
+## 本地汇总与交易所证据
+
+按 R21-01 至 03 将财季末与发行人绑定。不同股类分开验身份，共用同一主体的财务。旧报失效、后列、原始单位及观察时间保留。缺一项单季指引并不否定已披露实绩。依据 [SEC 非 GAAP 指引 102.07](https://www.sec.gov/rules-regulations/staff-guidance/corporation-finance-interpretations/non-gaap-financial-measures)说明项目计算和发行人定义的差别。汇总不发业务消息。
+
+R22 采用[独立离线检查](../../tests/contracts/eligibility_review.py)。目录原行、财务状态与个股可交易性分列，参阅 [Nasdaq 目录释义](https://www.nasdaqtrader.com/trader.aspx?id=symboldirdefs)和[停复牌代码](https://www.nasdaqtrader.com/trader.aspx?id=tradehaltcodes)。页面标记没有明确时区时不作交易时点。不同更新时刻的分页不能合并成同一时刻的证明。未命中、计划复牌、恢复报价均不得作为可交易依据。对照冻结协议，状态不明的上市证券不得填为未上市标杆。
+
+从各自独立回执取 R20、R21、R22 清单摘要，依次设置 PARENT、INDEX、EXPECTED。位置参数从 R1 到 R22 连续提供，包含两个非业务索引。先验 R20 之前的历史，逐件核 R21 及 R22。登记时间同时满足 R20 唯一缺口和 R21 编制下界。动态页面新观察不得沿用上一版时间。固定申报另验前件。
+
+```sh
+python3 -B tests/contracts/eligibility_review.py "$@" --probes \
+  --parent-sha256 "$PARENT" --index-sha256 "$INDEX" --manifest-sha256 "$EXPECTED"
+```
+
+技术复核只覆盖相应清单及固定提交。不同页和不同股类分别核实。若以后确有停牌证据，应保留该证券并标注其时点与适用范围，新增事实须另批处理。
+
 ## 复核与退出
 
 1. 使用[原检查环境](../../tests/contracts/README.md)跑完整结构检查、格式探针及授权的 [v1](../../tests/regression/README.md) 核验。在根目录运行 `python3 -B tests/contracts/score_preview.py` 检验 [32 组边界](../../tests/contracts/score_preview.py)。旧版信封仍拒绝新版。
