@@ -38,7 +38,14 @@ def research_code(n):
         return "Q02-0c7bd3e"
     if 9 <= n <= 14:
         return "Q02-70927c4"
+    if 16 <= n <= 20:
+        return "Q02-21ab7a1"
     raise ValueError("未核定研究版本")
+
+
+def business_parent(n):
+    # R15 是本机索引，没有业务信封。
+    return {2: None, 3: "Q02-R1", 16: "Q02-R14"}.get(n, f"Q02-R{n - 1}")
 
 
 def fingerprint(m, data):
@@ -49,7 +56,7 @@ def prior_message(n, key, m, data, schema, earlier, pinned=None):
     """早期精确时刻只作受控历史指针，不传递证据身份。"""
     check(n >= 2, "未经核定的前件类型")
     run = f"Q02-R{n}"
-    parent = {2: None, 3: "Q02-R1"}.get(n, f"Q02-R{n - 1}")
+    parent = business_parent(n)
     check(schema["envelope"].is_valid(m) and schema[ARTICLE].is_valid(data), "前件契约")
     check(m["message_type"] == ARTICLE and m["run_id"] == run
           and m["message_id"] == run + "/" + key and m["parent_run_id"] == parent
@@ -107,7 +114,7 @@ def prior_message(n, key, m, data, schema, earlier, pinned=None):
           and m["missing_fields"] == data["missing_fields"] == missing, "前件版本或缺项不符")
 
 
-def archive(roots, urls, schema, probes, early=None):
+def archive(roots, urls, schema, probes, early=None, *, index_digest=None):
     """本机清单仅验完整性。调用前须与各批独立交接中的摘要比对。"""
     history = defaultdict(list)
     tested = 0
@@ -116,6 +123,12 @@ def archive(roots, urls, schema, probes, early=None):
         for root, expected in zip(roots[1:3], early):
             check(digest(controlled(root, "SHA256SUMS")) == expected, "早期独立清单不符")
     for n, root in enumerate(roots, 1):
+        if n == 15:
+            check(15 <= len(roots) <= 19 and index_digest
+                  and digest(controlled(root, "SHA256SUMS")) == index_digest
+                  and all(not (root / d).exists() and not (root / d).is_symlink()
+                          for d in ("communicate", "records")), "索引不可作为业务批次")
+            continue
         required = {"方向确认.json"} if n == 3 else set()
         manifest(root, required)
         for key, (m, record) in load_batch(root).items():
@@ -208,7 +221,7 @@ def batch(pairs, index, raw, history, selection, schema, n):
     run = f"Q02-R{n}"
     for ref, (m, record) in pairs.items():
         kind = ARTICLE if ref in index else FAULT
-        envelope(ref, m, record, schema, run, f"Q02-R{n - 1}", kind)
+        envelope(ref, m, record, schema, run, business_parent(n), kind)
         for field in ("as_of", "ingested_at", "generated_at", "available_at", "effective_from"):
             time(m[field])
         check(m["versions"] == dict(code=research_code(n), data=ref,
