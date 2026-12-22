@@ -99,7 +99,8 @@ def recheck_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ti
             return None
         target = dict(origin=r.origin, state_ref=r.state_ref, title=r.title, publisher=r.publisher,
                       target_ref=r.target_ref, version_ref=r.version_ref)
-        result = locate(screen_ref=view.screen_ref, cards=cards, targets=[target], query=view.query)
+        fresh = queue._visible_cards(ticket, view, cards)
+        result = locate(screen_ref=view.screen_ref, cards=fresh, targets=[target], query=view.query)
         if not result.groups:
             return None
         match = result.groups[0].request

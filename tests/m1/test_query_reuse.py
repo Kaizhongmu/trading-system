@@ -293,6 +293,28 @@ class QueryReuse(unittest.TestCase):
                     self.assertIsNone(q.outcomes()["b"].record_ref)
                     self.assertIsNone(q.take(ax=True))
 
+    def test_wrong_window_or_deadline_stops_before_lazy_card_access(self):
+        for fault, count in (("wrong", 0), ("due", 0), ("midway", 1)):
+            q, ticket = self.pair()
+            visits = []
+
+            def cards():
+                for key in ("b", "a", "c"):
+                    visits.append(key)
+                    if fault == "midway":
+                        self.now = ticket.deadline
+                    yield visible(key)
+
+            def observe():
+                if fault == "due":
+                    self.now = ticket.deadline
+                return results(window_ref="other" if fault == "wrong" else "w"), cards()
+
+            self.assertIsNone(recheck_visible(q, ticket, observe=observe))
+            self.assertEqual(len(visits), count)
+            self.assertEqual(q.outcomes()["b"].reason,
+                             "AX_MISMATCH" if fault == "wrong" else "SOURCE_TIMEOUT")
+
     def test_visible_pinned_revision_must_be_present_and_consistent(self):
         b = request("b", version_ref="v")
         target, old = visible("b", version_ref="v"), visible("b", version_ref="u")

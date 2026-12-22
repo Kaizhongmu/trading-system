@@ -422,6 +422,23 @@ class ReadQueue:
         return (ticket.stage == "query" and now < ticket.deadline and not self._ax_halted
                 and self._last_search is not None and self._context(ticket) == self._last_search)
 
+    def _visible_cards(self, ticket, view, cards):
+        """Never touch a lazy AX card source after losing its verified surface."""
+        check(view.window_ref == self._window and not isinstance(cards, (str, bytes, dict)),
+              "AX_SURFACE")
+        active = self._active.get(ticket.group.request.origin)
+        check(active is not None and active.group is ticket.group and active.reused_query
+              and active.stage == "card" and self._current(active) < active.deadline, "AX_SCOPE")
+        iterator = iter(cards)
+        while True:
+            check(self._current(active) < active.deadline, "AX_DEADLINE")
+            try:
+                item = next(iterator)
+            except StopIteration:
+                return
+            check(self._current(active) < active.deadline, "AX_DEADLINE")
+            yield item
+
     def recheck(self, ticket: Ticket, *, observe) -> Optional[Ticket]:
         """Skip retyping only after successful adjacent work and a fresh card.
 

@@ -15,7 +15,7 @@ if ticket is not None and queue.can_recheck(ticket):
 从 trading_system.targets 导入 [recheck_visible](../../src/trading_system/targets.py)。示例中的 read_current_results 由获准前台适配方提供。它只读一次当前已选源标签，返回一对值。
 
 1. 当前 AXView 的 surface 为 results，须有前台窗口、原标签、发布方、未修改的完整搜索词和当屏标识。结果面不能冒用卡片、文章、父标签或仍在输入的搜索框。
-2. 当前完整可见卡片的元数据。每项含 publisher、title、target_ref，可选不可变 version_ref。屏幕标识需经前台方独立确认原结果集仍在，禁止从票中抄回。不能核到的目标不打开。
+2. 当前完整可见卡片的元数据。每项含 publisher、title、target_ref，可选不可变 version_ref。屏幕标识需经前台方独立确认原结果集仍在，禁止从票中抄回。先核窗口，优先提供按需迭代器，逐卡读前查原截止。已物化列表由前台自行在取数时核窗口和时限。不能核到的目标不打开。
 
 不符合复查前提时按原流程，在首次时限内走查询和卡片确认。若进入复查，旧票立即失效。返回空时先核故障，不允许再次使用原票。仅 open 新票允许按原核准步骤打开唯一卡。详情返回时仍用 complete 核原目标、来源、版本、证据范围、源标签或父标签和独立回执。reused_query 只用于统计。换批、重试、备用、缺少完整上下文或跨屏共享组禁用复用。异常中止前台不会改写其他通道回执。
 
