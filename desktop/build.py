@@ -61,8 +61,8 @@ def build(out, pin, *, testing=False, cache=None):
         resources(contents / "Resources" / "Web")
         info = dict(CFBundleDisplayName=label, CFBundleName=label, CFBundlePackageType="APPL",
                     CFBundleExecutable="Research", CFBundleIconFile="AppIcon", LSMinimumSystemVersion="13.0",
-                    CFBundleIdentifier="local.research.trial" + (".check" if testing else ""),
-                    CFBundleShortVersionString="1.0", CFBundleVersion="1",
+                    CFBundleIdentifier="local.research.shadow" + (".check" if testing else ""),
+                    CFBundleShortVersionString="2.0", CFBundleVersion="2",
                     NSHighResolutionCapable=True, NSPrincipalClass="NSApplication",
                     NSQuitAlwaysKeepsWindows=False, NSSupportsAutomaticTermination=False)
         if pin:

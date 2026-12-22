@@ -7,6 +7,7 @@ from math import isfinite
 
 from .core import ET, check, canonical, digest, instant, validate
 from .sessions import validate_session
+from .trading_clock import recorded_checkpoint
 
 
 def _text(value):
@@ -24,13 +25,16 @@ def _bind(receipt, *items):
 
 # S46, S48, S50, S52, S59. Each slot includes any permitted retry.
 def plan_night(*, now, session, weekly, prior_baseline_verified, agent3_reviewed,
-               verified_digest):
+               verified_digest, clock=None):
     """Budget maximum elapsed time only. An estimate never satisfies a dependency.
 
     Caller independently verifies the exact target calendar and prior receipts.
-    R05 is unresolved. No weekend schedule or premarket anchor is inferred.
+    Supply the recorded clock for RUN-01. Unversioned estimates are historical only.
     """
-    _bind(verified_digest, now, session, weekly, prior_baseline_verified, agent3_reviewed)
+    inputs = [now, session, weekly, prior_baseline_verified, agent3_reviewed]
+    if clock is not None:
+        inputs.append(clock)
+    _bind(verified_digest, *inputs)
     validate_session(session, now)
     check(session["session_type"] != "closed" and
           all(type(v) is bool for v in (weekly, prior_baseline_verified, agent3_reviewed)),
@@ -40,7 +44,11 @@ def plan_night(*, now, session, weekly, prior_baseline_verified, agent3_reviewed
     target = date.fromisoformat(session["session_date"])
     ordinary = target.weekday() in (1, 2, 3, 4) and previous + timedelta(days=1) == target
     cursor = instant(now)
-    if ordinary and not weekly:
+    point = None
+    if clock is not None or (target.year >= 2025 and "calendar_version" in session):
+        point = recorded_checkpoint(session, clock, as_of=now, latest=True)
+        check(not weekly or point.version == "friday", "WEEKLY_CHECKPOINT")
+    elif ordinary and not weekly:
         earliest = datetime.combine(previous, time(23, 59), ET).astimezone(cursor.tzinfo)
         check(not agent3_reviewed or cursor >= earliest, "EARLY_REVIEW")
         cursor = max(cursor, earliest)
@@ -61,25 +69,29 @@ def plan_night(*, now, session, weekly, prior_baseline_verified, agent3_reviewed
                                   ("baseline", "cohort"), ("response", "baseline")):
             add(task, 30, (dependency,))
         add("baseline_review", 10, ("baseline", "response"))
-    add("premarket_snapshot", 3, ("agent3_review",))
+    revision = point is not None and point.version == "v2"
+    add("premarket_snapshot", 3, ("agent3_review", "verified_v1") if revision
+        else ("agent3_review",))
     add("daily_prior", 3, ("premarket_snapshot", "baseline_review"))
     add("prior_review", 10, ("daily_prior",))
-    add("learning", 30, ("prior_review",))
-    add("training", 30, ("learning", "prior_review"))
-    add("evaluation", 30, ("training",))
-    add("shadow", 30, ("evaluation",))
+    if point is None or point.version == "v1":
+        add("learning", 30, ("prior_review",))
+        add("training", 30, ("learning", "prior_review"))
+        add("evaluation", 30, ("training",))
+        add("shadow", 30, ("evaluation",))
     gaps = []
-    if weekly or not ordinary:
+    if point is None and (weekly or not ordinary):
         gaps.append("R05_UNRESOLVED")
     if not weekly and not prior_baseline_verified:
         gaps.append("NO_REVIEWED_BASELINE")
     for task in tasks:
-        task["fits"] = instant(task["deadline"]) <= cut
+        deadline = instant(task["deadline"])
+        task["fits"] = deadline < instant(session["open_at"]) if revision else deadline <= cut
     if not tasks[-1]["fits"]:
-        gaps.append("DEFER_AT_RESERVE")
+        gaps.append("DEFER_AT_OPEN" if revision else "DEFER_AT_RESERVE")
     return dict(schedule=tasks, checks_only_from=cut.astimezone(ET).isoformat(), gaps=gaps,
                 first_deferred=next((r["task"] for r in tasks
-                                     if instant(r["deadline"]) > cut), None),
+                                     if not r["fits"]), None),
                 fallback="VERIFIED_VERSION_OR_NO_PREDICTION" if gaps else None,
                 notify=bool(gaps), dispatched=False)
 

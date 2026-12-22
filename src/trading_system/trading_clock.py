@@ -158,3 +158,19 @@ def premarket_inputs(point: Checkpoint, bars, *, instrument_id, kind, approved_s
         result.append(canonical(bar))
     check(result, "MISSING_PREMARKET")
     return tuple(result)
+
+
+def recorded_checkpoint(session, clock, *, as_of, latest=False):
+    """Offline recorded freeze bound by the caller's digest, never a live trigger."""
+    check(type(clock) is dict and set(clock) == {"sessions", "cutoff_at", "frozen_at"},
+          "CLOCK_REQUIRED")
+    cutoff, frozen = clock["cutoff_at"], clock["frozen_at"]
+    check(instant(frozen) <= instant(as_of) < instant(session["open_at"]), "FREEZE_ORDER")
+    plan = version_plan(date.fromisoformat(session["session_date"]), clock["sessions"],
+                        as_of=cutoff)
+    point = check_batch_clock(cutoff, session["previous_session"], session["session_date"], frozen)
+    check(session in clock["sessions"] and point in plan, "CHECKPOINT_SCOPE")
+    if latest:
+        check(point == next(p for p in reversed(plan) if instant(p.cutoff_at) <= instant(as_of)),
+              "STALE_CHECKPOINT")
+    return point

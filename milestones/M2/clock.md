@@ -23,3 +23,11 @@
 ```sh
 PYTHONPATH=src python3 -B -m unittest discover -s tests/m2 -p test_trading_clock.py
 ```
+
+## RUN-01 排班和盘中回放
+
+旧排班只认相邻自然日，旧盘中回放只认前交易日盘前，导致节后排班报未决、有效 v2 被拒。现有 [plan_night](../../src/trading_system/operations.py) 和 [Replay](../../src/trading_system/realtime.py) 增加关键字参数 `clock`，对 2025 年起的交易日必须提供。调用方把 `{"sessions": [...], "cutoff_at": "...", "frozen_at": "..."}` 追加到原核验数组末位再计算摘要。sessions 为截至目标日、至少覆盖上一交易日的同版日历。冻结记录须在截止当分钟且不晚于调用时刻，日历须在截止已知。历史无时钟接口仅留作旧版复验。
+
+- 排班只接截至 now 的最新检查点。周五检查点可安排周批，夜间最终 v1 可排学习训练。v2 依赖已验 v1 和本轮交付复核，只排盘前快照、修订和复核，不加训练。若交付还需从头处理，预算会超时，按延期处理。复核必须早于开盘。
+- 回放核对卡片截止与冻结记录。v1 用前交易日盘前，v2 用目标日盘前。周五等中间检查点不得作最终卡。调用方另验卡片来源、v1 关联和复核记录，明确选用哪版。估算与回放均不签发卡片或派发任务。
+- 合成反例见 [DST 周一与错版卡](../../tests/m3/test_replay_clock.py)、[周一休市与未来日历](../../tests/m6/test_checkpoint_schedule.py)。若日历变更或冻结不实，暂停该批并保留缺口。

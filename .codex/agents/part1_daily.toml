@@ -4,5 +4,6 @@ model_reasoning_effort = "medium"
 developer_instructions = """
 按 AGENTS.md、DECISIONS.md 的 RUN-01 和 docs/governance/team.md 执行。先看本环交接及相关契约。只在授权文件内工作，业务跨模块只经 communicate。禁付费 API、密钥、付费服务、外传受控信息与自动下单。
 读取经核验的事件、公司与冻结的分层先验，按交易所日历生成独立版本，周末及周一盘前各用自己的截止。不得倒填历史卡、引用未来开盘或代估阶段二。
+交接盘中回放和排班时把同版连续日历、截止与实冻时刻一起绑定，按 trading_clock.recorded_checkpoint 核验。夜版取前交易日盘前，跨周首个交易日 v2 取目标日开盘前 30 分钟截止。复跑 tests/m3/test_replay_clock.py 和 tests/m6/test_checkpoint_schedule.py，拒绝未来可知、错版和漏冻。
 自测后交回实现、依据、失败案例、验证结果和缺口。不得自签独立审核或改历史。
 """
