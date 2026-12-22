@@ -1,4 +1,4 @@
-"""Allow-listed, anonymous local projection of two independently pinned replays."""
+"""Allow-listed, anonymous local projection of independently pinned replays."""
 from __future__ import annotations
 
 from trading_system.core import canonical, check, decode, digest, instant
@@ -88,8 +88,56 @@ def _minutes(folder, trial):
     return rows
 
 
-def project(daily_folder, daily_pin, minute_folder, minute_pin):
+def _midpoint(folder, pin, plan_path, plan_pin):
+    """Allow only the repaired research version. Never promote the original run."""
+    plan = decode(private_read(plan_path, plan_pin))
+    trial = _files(folder, pin)
+    source = decode(private_read(folder/"protocol.json", trial["protocol"]))
+    check(source["plan"] == plan_pin and plan["study"] == "HIST-06" and plan["revision"] == 2
+          and plan["policy"] == trial["quality_revision"] == "S57"
+          and trial["scope"] == "MARKET_MIDQUOTE_ONLY" and trial["effective_sessions"] == 0
+          and trial["original_quarantined"] == plan["previous_run"]
+          and plan["independent_test"] is trial["independent_test"] is False
+          and instant(plan["locked_at"]) <= instant(timestamp()), "REPLAY_QUOTE_SCOPE")
+    rows = trial["days"]
+    check([r["day"] for r in rows] == plan["dates"] == sorted({r["day"] for r in rows})
+          and [r["phase"] for r in rows] == ["warmup"]*60+["embargo"]+["development"]*103
+          + ["embargo"]+["frozen"]*60, "REPLAY_QUOTE_BOUNDARY")
+    points = []
+    previous = None
+    for n, r in enumerate(rows):
+        review = _verify(folder, r)
+        doc = decode(private_read(folder/(r["day"]+".forecast.json"), r["forecast_sha256"]))
+        check(doc["day"] == r["day"] and doc["previous_review_sha256"] == previous
+              and doc["version"] == r["version"] and len(review["results"]) == r["issued"]
+              and r["scored"] == r["metrics"]["observations"]
+              and r["scored"] + r["missing_labels"] == r["issued"], "REPLAY_QUOTE_LINEAGE")
+        previous = r["review_sha256"]
+        if r["updated"]:
+            checkpoint = decode(private_read(folder/(r["day"]+".checkpoint.json"), r["checkpoint_sha256"]))
+            check(n < 164 and r["complete"] and r["updated"] == checkpoint["state"]["version"]
+                  == digest(canonical(checkpoint["state"]["model"]))
+                  and checkpoint["forecast_sha256"] == r["forecast_sha256"], "REPLAY_QUOTE_UPDATE")
+        if r["phase"] == "development":
+            private_read(folder/(r["day"]+".factors.json"), r["factors_sha256"])
+        if r["phase"] == "frozen":
+            check(r["version"] == trial["final_version"] and not r["updated"]
+                  and r["through"] == rows[165]["through"], "REPLAY_QUOTE_FREEZE")
+        if r["issued"]:
+            check(r["version"] and 0 < r["issued"] <= 177 and n >= 61
+                  and r["through"] <= rows[n-2]["day"], "REPLAY_QUOTE_CLOCK")
+        metrics = r["metrics"]
+        gain = metrics["differences"]["zero"]["mean_daily_log_gain_nats"]
+        bands = {"p"+k: metrics["model"]["covered_"+k] if r["scored"] else None
+                 for k in ("80","90")}
+        points.append(_row(dict(r, metrics=dict(metrics, mean_daily_log_gain_nats=gain), **bands)))
+    return dict(midpoint=points, midpoint_quality=trial["quality_revision"], midpoint_at=plan["locked_at"])
+
+
+def project(daily_folder, daily_pin, minute_folder, minute_pin, *, midpoint=None):
     """Use local pinned files only. Exclude prices, IDs, accounts and forecasts."""
     daily, trial = _files(daily_folder, daily_pin), _files(minute_folder, minute_pin)
+    extra = {} if midpoint is None else _midpoint(*midpoint)
     return canonical(dict(schema="HIST-03", run_at=daily["as_of"], eligible=False, day_credit=0,
-                          daily=_prepare(daily_folder, daily), minute=_minutes(minute_folder, trial)))
+                          daily=_prepare(daily_folder, daily), minute=_minutes(minute_folder, trial),
+                          **extra))
