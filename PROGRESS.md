@@ -1,6 +1,6 @@
 # 当前进度
 
-**M6-B01**　[M5 草稿](https://github.com/Kaizhongmu/trading-system/pull/6) 已通过工程复验。前五环原版本合计 279 项，独立副本恢复 201 件，回退树等于 M4。接续[离线影子与运行核验](milestones/M6/build.md)。修正严格检验的等号误报、同证据跨日计数、跨窗用量及恢复凭证问题。真实影子未开，不足以判定胜出或完成业务验收。
+**M6-B01**　[M5 草稿](https://github.com/Kaizhongmu/trading-system/pull/6) 已通过工程复验。前五环原版本合计 279 项，独立副本恢复 201 件，回退树等于 M4。接续[离线影子与运行核验](milestones/M6/build.md)。修正从两版分数相减到严格检验的等号误报、同证据跨日计数、跨窗用量及恢复凭证问题。真实影子未开，不足以判定胜出或完成业务验收。
 
 **M5-B01**　[M4 草稿](https://github.com/Kaizhongmu/trading-system/pull/5) 已通过工程复验。新增[盘中页](milestones/M5/build.md)与[使用手册](docs/manual/pages.md)，对齐已闭格时钟、成本和停发范围。三页已验直开和本机只读服务。独立恢复岗用本地技术提交在干净副本逐环演练 M1 至 M4，回退后文件、树、记忆及配置分别等于各自基线。未恢复真实业务库，未撤销原仓提交。
 

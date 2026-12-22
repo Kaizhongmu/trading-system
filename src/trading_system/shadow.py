@@ -90,6 +90,10 @@ def _true_ofi(mode, present):
     return mode == "TRUE_OFI"
 
 
+def _difference(candidate, control):
+    return Fraction(str(_number(candidate))) - Fraction(str(_number(control)))
+
+
 def _paired(observations, *, no_ofi):
     result = shadow_deterioration(observations)
     test, alarm = result["test"], result["shadow_alert"]
@@ -180,7 +184,7 @@ def assess(*, plan, ledger, sessions, as_of, verified_digest):
             if control is not None:
                 base = _leg(control, plan["comparisons"][name]["version"], *args)
                 # Subtract decimal inputs before passing daily values to S39.
-                series[name][day] = _number(float(Fraction(str(score)) - Fraction(str(base))))
+                series[name][day] = _difference(score, base)
     reports, windows = {}, {}
     for name in names:
         reports[name], windows[name] = _report(plan, name, days, series[name], entries,

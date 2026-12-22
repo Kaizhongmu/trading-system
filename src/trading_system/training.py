@@ -113,6 +113,13 @@ def _p_value(t, df):
     return _number(float(tail if t >= 0 else 1 - tail))
 
 
+def _daily_number(value):
+    """Carry exact paired differences through both the t and S39 amplitude checks."""
+    if type(value) is Fraction:
+        return value
+    return Fraction(str(_number(value)))
+
+
 def day_test(clusters, *, aggregation, alternative):
     """Paired test of independent daily aggregates, never count slots as days.
 
@@ -128,7 +135,7 @@ def day_test(clusters, *, aggregation, alternative):
         if not values or None in values:
             missing.append(day)
             continue
-        total = sum(Fraction(str(_number(v))) for v in values)
+        total = sum(_daily_number(v) for v in values)
         daily.append(total / len(values) if aggregation == "mean" else total)
     n = len(daily)
     summed = sum(daily)
@@ -163,13 +170,13 @@ def shadow_deterioration(daily_deltas):
         if delta is None:
             missing.append(day)
         else:
-            observed.append((day, _number(delta)))
+            observed.append((day, _daily_number(delta)))
     window = observed[-10:]
     test = day_test({d: (value,) for d, value in window}, aggregation="sum",
                     alternative="less")
     eligible = len(window) == 10 and test["status"] == "MEASURED"
     # Exact comparison of decimal inputs at the strict 0.005 nats/day boundary.
-    total = sum(Fraction(str(value)) for _, value in window)
+    total = sum(value for _, value in window)
     alarm = eligible and test["t"] < -2 and total < -10 * Fraction("0.005")
     return dict(test=test, window=tuple(d for d, _ in window), missing=tuple(missing),
                 eligible=eligible, shadow_alert=alarm, production_changed=False)

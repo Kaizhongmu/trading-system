@@ -3,7 +3,7 @@ from datetime import timedelta
 import unittest
 
 from trading_system.shadow import (
-    _FIRST, _controls, _index, _leg, _paired, _safe, _timeline, _true_ofi, assess,
+    _FIRST, _controls, _difference, _index, _leg, _paired, _safe, _timeline, _true_ofi, assess,
 )
 
 
@@ -47,6 +47,15 @@ class ShadowBoundaries(unittest.TestCase):
                         dict(receipt, log_score_nats_day=None)):
             with self.assertRaisesRegex(ValueError, "SHADOW_SAFE_MODE"):
                 _safe(invalid, "a")
+
+    def test_separate_legs_do_not_round_across_s39_amplitude(self):
+        # Cancellation at the exact threshold and each side, before float output.
+        for correction, expected in ((-2.8e-19, False), (-2.9e-19, False), (-2.7e-19, True)):
+            differences = [_difference(-0.003, 2.8e-19), _difference(-0.007, correction)] * 5
+            scores, alarm, _, _ = _paired(enumerate(differences), no_ofi=False)
+            self.assertLess(scores["t"], -2)
+            self.assertEqual(scores["rollback_alarm"], expected)
+            self.assertEqual(alarm, expected)
 
     def test_missing_days_never_form_a_window_or_test(self):
         gaps = [(d, None) for d in range(11)]
