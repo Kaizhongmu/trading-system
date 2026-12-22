@@ -1,5 +1,7 @@
 # 项目决策台账
 
+**LIVE-01.2 原价收盘和夜间缺口。** [日线收件](milestones/M1/close-receipts.md)取实际访问前后两份可用记录，区分旧窗口、同日缓存和当次新到。与只比最新日期相比，可识别同日旧记录修订、断源和错用缓存。绑定[同批手动更新、停报格及夜间原件](milestones/M6/close-log.md)，禁止用下载耗时推定源端延迟。美股日线[匿名访问范围](https://getmarkethistory.com/docs/quickstart/)和[本机使用权](https://getmarkethistory.com/docs/can-i/)仅按已核原价研究使用。SEC 的[受理与网页可得](https://www.sec.gov/about/webmaster-frequently-asked-questions)可能不同，不能用受理钟、签字日或假定的固定延迟补新闻首发。
+
 **LIVE-01.1 独立复审补正。** S41–43 按原时间验冻结和拍照顺序，按原返回核实正文。只补用量说明不能算新观察。初次待核包的源码标记和历史快照不改，重放源版本另记。两轮真实原件逐条核对，未发现需要撤销的计日。
 
 **LIVE-01.1　两路实测和待核交接。** 统一按请求和打开场次计失败，入口卡片、可读正文和准入分列。检索无命中、打开报错和拒访各自记录。总耗时按最早开始至最晚结束，另报采集窗口交叠与网页实际在途并集，不能从两批不同选题断言性能提升。正文同题但缺同时点原稿版本证据时只关联。按 [M0 待审交接](milestones/M1/route-intake.md)独立核对，采集时、首次可知时、QA 入账时分开，不倒填。数值与限制见[参数表](config/parameters/README.md)和[复验台账](docs/defects.md)。

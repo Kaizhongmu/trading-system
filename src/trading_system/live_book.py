@@ -22,7 +22,7 @@ _VERSION = "LIVE-01/local-receipts/1"
 _KINDS = frozenset({"daily_plan", "daily_anchor", "daily_outcome", "daily_gap",
                     "source_run", "news_run", "rehearsal", "safety", "checkpoint",
                     "registration", "accounting", "defect", "call_start", "call_finish",
-                    "call_gap", "meter_note", "backup_audit", "minute_gap"})
+                    "call_gap", "meter_note", "backup_audit", "minute_gap", "close_receipt"})
 _HEADER = "identity.json"
 
 

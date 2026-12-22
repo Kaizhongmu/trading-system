@@ -81,6 +81,22 @@ def _window(kind, data):
                   and instant(p["locked_at"]) <= instant(report["as_of"])
                   for p in data["plans"].values()), "DRAFT_CLOCK")
         return report["as_of"], session["open_at"]
+    if kind == "close_receipt":
+        result = data["audit"]
+        day = date.fromisoformat(result["target_session"])
+        available = result["calendar_available_at"]
+        previous, = calendar_rows(day, day, available_at=available)
+        next_day = date.fromisoformat(previous["next_session"])
+        upcoming, = calendar_rows(next_day, next_day, available_at=available)
+        check(data["status"] == "RAW_ONLY" and result["eligible"] is False
+              and result["adjusted"] is False and result["published_at"] is None
+              and all(type(x["day_credit"]) is int and x["day_credit"] == 0 for x in (data, result))
+              and result["close_at"] == previous["close_at"]
+              and result["next_open_at"] == upcoming["open_at"]
+              and instant(result["close_at"]) <= instant(result["started_at"])
+              <= instant(result["finished_at"]) <= instant(data["safety"]["synced_at"])
+              <= instant(result["observed_at"]), "CLOSE_CLOCK")
+        return result["observed_at"], upcoming["open_at"]
     if kind == "safety":
         return data["as_of"], None
     check(kind == "checkpoint", "SEAL_KIND")
