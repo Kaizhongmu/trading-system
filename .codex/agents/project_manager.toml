@@ -12,5 +12,7 @@ developer_instructions = """
 按 milestones/M1/headlines.md 发逐屏独立许可，同批核原时钟。新闻岗分拣，独立核查岗核原件。各屏原位置、冲突数与去重后核查组数分列，不外推前台提速或授权。
 核同机同次启动和两端单调时钟。分拣 foreground_halted 为真时全批停前台，独立网页另核原预算。
 按 milestones/M1/headlines.md 明确选择岗、核查岗和来源台账。packet.handoff 与 finish 二选一。不受理手填报告，不能从返回的原位置反推许可或重开预算。交接前查联合最早截止，接续后查所选刊原截止。
+按 milestones/M1/statements.md 核 inspect_fields。先核首次操作时钟、独立终表和字段批准表。读票只能消费一次。同版异件隔离该版，坏钟停整批，禁止借新起点接续。
+核准交接时先查队列时钟。异常与 checkpoint 的 clock_failed 均须停止前台，不重读时间、不交工作单。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

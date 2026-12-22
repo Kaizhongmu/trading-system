@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Optional
 
-from .collection import AXView, ReadQueue, ReadRequest, _number
+from .collection import AXView, ReadQueue, ReadRequest, _ClockFault, _number
 from .core import check
 from .discovery import inspect_screen
 from .search_timing import timing_summary
@@ -103,6 +103,8 @@ class SearchBatch:
             ax_window_ref=ax_window_ref, ax_tab_ref=ax_tab_ref, fallback_for=fallback, clock=clock)
         check(all(_number(s) and batch_started <= s <= self._queue._last
                   for s in source_started.values()), "SOURCE_START")
+        self._started_sources = frozenset(starts)
+        self._linked = {o for t in self._targets if t.fallback_for for o in (t.origin, t.fallback_for)}
         self._initial = None
         self._held = {}
         self._pending = {}
@@ -270,16 +272,75 @@ class SearchBatch:
                 value = None
             if step.stage == "query":
                 return self._step(q.confirm(ticket, value))
-            if (type(value) is not Receipt or type(value.record_ref) is not str
-                    or not value.record_ref.strip() or value.record_ref in self._receipts
-                    or (not ticket.group.request.ax and value.view is not None)):
-                q.fail(ticket, "UNVERIFIED_RECEIPT")
-                return None
-            self._receipts.add(value.record_ref)
-            q.complete(ticket, record_ref=value.record_ref, target_ref=value.target_ref,
-                       state_ref=value.state_ref, version_ref=value.version_ref, view=value.view)
+            self._accept_receipt(ticket, value)
             return None
         finally:
+            self._busy = False
+
+    def _accept_receipt(self, ticket, value):
+        if (type(value) is not Receipt or type(value.record_ref) is not str
+                or not value.record_ref.strip() or value.record_ref in self._receipts
+                or (not ticket.group.request.ax and value.view is not None)):
+            return self._queue.fail(ticket, "UNVERIFIED_RECEIPT")
+        self._receipts.add(value.record_ref)
+        return self._queue.complete(ticket, record_ref=value.record_ref, target_ref=value.target_ref,
+                                    state_ref=value.state_ref, version_ref=value.version_ref,
+                                    view=value.view)
+
+    def inspect_fields(self, step, *, requests, approved, read, extract):
+        """Consume one local statement read in place of advance. No amounts or registration.
+
+        Each request matches one of the step's original positions. The reader
+        supplies an independently observed SourceDocument, record and bytes.
+        The extractor supplies ordered cell identities from those same bytes.
+        """
+        from .statements import _FieldFailure, _inspect
+
+        check(not self._busy and type(step) is Step and step in self._pending
+              and step.stage == "read" and callable(read) and callable(extract), "INVALID_STEP")
+        ticket = self._pending[step]
+        # A field-authorization error cannot justify activating a web backup.
+        # Leave unsuitable tickets untouched for the ordinary operator.
+        check(ticket.group.request.publisher in self._started_sources
+              and self._linked.isdisjoint(ticket.group.origins), "FIELD_LANE")
+
+        def held(reason):
+            return dict(status=reason, positions=step.positions, matches=(), missing=(),
+                        ambiguous=(), delivered=False, coverage_verified=False)
+
+        q = self._queue
+        self._busy = True
+        del self._pending[step]
+        try:
+            if q.clock_failed:
+                return held("INVALID_CLOCK")
+            if q._conflict(ticket.group.request):
+                return held(q.fail(ticket, "DOCUMENT_CONFLICT").reason)
+
+            def check_time():
+                check(q._current(ticket) < ticket.deadline, "FIELD_TIMEOUT")
+
+            try:
+                targets = tuple(self._targets[i] for i in step.positions)
+                doc, record, report = _inspect(step.positions, targets, requests, approved, read,
+                                               extract, check_time, self._receipts,
+                                               lambda checksum: q._pin_document(ticket, checksum))
+            except _FieldFailure as exc:
+                if q.clock_failed:
+                    return held("INVALID_CLOCK")
+                return held(q.fail(ticket, exc.args[0]).reason)
+            except BaseException:
+                if not q.clock_failed:
+                    q.fail(ticket, "UNVERIFIED")
+                raise
+            attempt = q.complete(ticket, record_ref=record, target_ref=doc.target_ref,
+                                 state_ref=doc.state_ref, version_ref=doc.version_ref)
+            return report if attempt.status == "read" else held(attempt.reason)
+        except _ClockFault:
+            return held("INVALID_CLOCK")
+        finally:
+            if q.clock_failed:
+                self._pending.clear()
             self._busy = False
 
     def checkpoint(self):
@@ -289,6 +350,8 @@ class SearchBatch:
         active = {f.leader for f in findings if f.state == "active"}
         self._pending = {s: t for s, t in self._pending.items() if t.group.request.origin in active}
         report = summarize(findings)
+        if self._queue.clock_failed:
+            report["clock_failed"] = True
         # A successful primary suppresses its backup. Neither the suppressed
         # row nor a successful backup should change the primary failure count.
         report["primary_states"] = dict(Counter(f.state for f in findings if not f.target.fallback_for))

@@ -182,6 +182,14 @@ def _batch_deadline(batch_started, batch_seconds, source_seconds, retries):
     return _deadline(batch_started, batch_seconds)
 
 
+class _ClockFault(ValueError):
+    """No valid end timestamp exists for unfinished work."""
+
+
+def _document_id(request, observed=None):
+    return request.publisher, request.channel, request.target_ref, request.version_ref or observed
+
+
 class ReadQueue:
     """Single-owner dispatcher with one AX lane and independent non-AX tickets.
 
@@ -196,6 +204,9 @@ class ReadQueue:
         self._end = _batch_deadline(batch_started, batch_seconds, source_seconds, retries)
         self._unique_revision = False
         self._clock = clock
+        self._clock_failed = False
+        self._pinned_documents = {}
+        self._disputed = set()
         self._last = batch_started
         self._seconds = source_seconds
         self._retries = retries
@@ -268,11 +279,44 @@ class ReadQueue:
     def fallback_for(self):
         return self._fallback_for
 
+    @property
+    def clock_failed(self):
+        return self._clock_failed
+
     def _now(self):
-        now = self._clock()
-        check(_number(now) and now >= self._last, "CLOCK_REVERSED")
+        if self._clock_failed:
+            raise _ClockFault("INVALID_CLOCK")
+        try:
+            now = self._clock()
+            check(_number(now) and now >= self._last, "INVALID_CLOCK")
+        except Exception:
+            # Do not read a bad clock again, manufacture a finish time or
+            # accidentally enable a backup. Completed attempts stay intact.
+            self._clock_failed = True
+            self._active.clear()
+            self._waiting.clear()
+            for lane in self._lanes.values():
+                lane.clear()
+            self._ax_halted, self._ax_busy = True, False
+            self._last_search = self._planned_recheck = self._first_recheck = None
+            raise _ClockFault("INVALID_CLOCK") from None
         self._last = now
         return now
+
+    def _conflict(self, item):
+        if not self._disputed:
+            return False
+        # A version learned on the live receipt applies only to its original
+        # group, including aliases. It never changes the approved grouping.
+        version = self._observed.get(self._leaders[item.origin])
+        return _document_id(item, version) in self._disputed
+
+    def _pin_document(self, ticket, checksum):
+        """Called only after the read and the independent manifest agree."""
+        key = _document_id(ticket.group.request)
+        if self._pinned_documents.setdefault(key, checksum) != checksum:
+            self._disputed.add(key)
+        return key not in self._disputed
 
     @property
     def history(self) -> tuple[Attempt, ...]:
@@ -319,7 +363,12 @@ class ReadQueue:
             entry = last.get(leader)
             attempt = self._attempts.get(leader, 0)
             reason = record_ref = None
-            if ticket is not None:
+            if self._clock_failed and (entry is None or entry.status == "retry"):
+                status, reason = "gap", "INVALID_CLOCK"
+            elif self._conflict(item) and (
+                    entry is None or entry.status != "gap"):
+                status, reason = "gap", "DOCUMENT_CONFLICT"
+            elif ticket is not None:
                 status = "active"
             elif entry is None:
                 status = "queued"
@@ -343,6 +392,8 @@ class ReadQueue:
             ax = group.request.ax
             if entry.status == "read":
                 self._skip(group, now, "FALLBACK_NOT_NEEDED")
+            elif entry.reason == "DOCUMENT_CONFLICT":
+                self._skip(group, now, "DOCUMENT_CONFLICT")
             elif now >= entry.ticket.deadline:
                 self._skip(group, now, self._timeout(now))
             elif source.origin not in self._attempts:
@@ -373,6 +424,9 @@ class ReadQueue:
             now = self._now()
             group, attempt, tab_ref = lane.popleft()
             r = group.request
+            if self._conflict(r):
+                self._skip(group, now, "DOCUMENT_CONFLICT")
+                continue
             if r.publisher not in self._deadlines:
                 self._deadlines[r.publisher] = (self._end if now >= self._end else
                                                 min(self._end, _deadline(now, self._seconds)))
@@ -394,6 +448,8 @@ class ReadQueue:
         return "BATCH_TIMEOUT" if now >= self._end else "SOURCE_TIMEOUT"
 
     def _current(self, ticket):
+        if self._clock_failed:
+            raise _ClockFault("INVALID_CLOCK")
         check(isinstance(ticket, Ticket) and
               self._active.get(ticket.group.request.origin) is ticket, "STALE_TICKET")
         return self._now()
@@ -401,6 +457,9 @@ class ReadQueue:
     def ready(self, ticket: Ticket) -> bool:
         """Check this live ticket immediately before a handoff or observation."""
         now = self._current(ticket)
+        if self._conflict(ticket.group.request):
+            self._finish(ticket, now, "DOCUMENT_CONFLICT")
+            return False
         if now < ticket.deadline:
             return True
         self._finish(ticket, now, halt_ax=ticket.group.request.ax)
@@ -437,9 +496,16 @@ class ReadQueue:
 
     def expire(self):
         """Sweep abandoned workers and timed-out queued items at a checkpoint."""
-        now = self._now()
+        if self._clock_failed:
+            return
+        try:
+            now = self._now()
+        except _ClockFault:
+            return
         for ticket in tuple(self._active.values()):
-            if ticket.deadline <= now:
+            if self._conflict(ticket.group.request):
+                self._finish(ticket, now, "DOCUMENT_CONFLICT")
+            elif ticket.deadline <= now:
                 self._finish(ticket, now, halt_ax=ticket.group.request.ax)
         for lane in self._lanes.values():
             for _ in range(len(lane)):
@@ -608,6 +674,8 @@ class ReadQueue:
         except Exception:
             # No provider details cross into the attempt ledger.
             view = None
+        if self._clock_failed:
+            raise _ClockFault("INVALID_CLOCK") from None
         if isinstance(view, AXView) and (view.query_focused is not False or view.opened_from is not None):
             view = None
         if self._active.get(ticket.group.request.origin) is not card:
@@ -651,4 +719,6 @@ class ReadQueue:
         if (target_ref != r.target_ref or state_ref != r.state_ref
                 or not self._consistent(r, version_ref)):
             return self._finish(ticket, now, "CHANGED", record_ref, halt_ax=r.ax)
+        if self._conflict(r):
+            return self._finish(ticket, now, "DOCUMENT_CONFLICT")
         return self._finish(ticket, now, record_ref=record_ref)

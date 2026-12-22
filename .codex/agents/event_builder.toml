@@ -10,5 +10,6 @@ M1-B01 已获并行工程许可。与下游建造者完成整环技术验收，�
 按 milestones/M1/operator.md 追溯首扫和复查。核首扫未绑定与同屏未扫原因，原计划、独立终表及获准补充都要可追溯。没有尝试不能激活备用，超时不可报未中。
 按 milestones/M1/headlines.md 将仅见卡片与已登记事实分开。逐位置冲突交回原稿核查，不能将同题视为同一事件，不能据此定方向。
 按 milestones/M1/headlines.md 核 packet.handoff 原组与选择位置的归属，确认仅待登记，禁据交接判方向。
+按 milestones/M1/statements.md 核 inspect_fields。先核最终 checkpoint 中本版各组均无冲突。位置和已读票不当作事件依据，另核来源、可见时刻及登记。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

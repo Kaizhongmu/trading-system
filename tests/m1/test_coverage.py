@@ -40,6 +40,17 @@ class SourceRows(TestCase):
             scans[key] = raw, digest(raw)
         return dict(scans=scans, registrations={f.record_ref: () for f in rows})
 
+    def test_table_and_clock_faults_stay_distinct_without_provider_details(self):
+        for code in ("INVALID_CLOCK", "FIELD_PERMISSION", "DOCUMENT_READ", "ORIGINAL_MISMATCH",
+                     "DOCUMENT_CONFLICT", "TABLE_INCOMPLETE", "private"):
+            row = Finding(self.a, "gap", "a", 1, reason=code)
+            result = self.run_rows(row)
+            expected = "GAP" if code == "private" else code
+            self.assertEqual(set(result.blockers), {"SCAN_UNVERIFIED", expected})
+            self.assertFalse(result.evidence_refs)
+            self.assertEqual(result.delivery[0]["status"], "unavailable")
+            self.assertNotIn("private", str(result.quality))
+
     def test_coverage_binds_intent_actual_attempt_and_original_scan_bytes(self):
         def one(t, record="x", attempt=1, suffix=b""):
             row = Finding(t, "awaiting_registration", t.origin, attempt, record_ref=record)

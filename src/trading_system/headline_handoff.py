@@ -5,7 +5,9 @@ from dataclasses import dataclass, replace
 from functools import partial
 from types import MethodType, MethodWrapperType
 
+from .collection import _ClockFault
 from .core import check
+from .discovery import _InvalidClock
 from .headlines import HeadlineReview, _valid_before
 from .search_batch import SearchBatch
 from .targets import _observation_pair
@@ -120,12 +122,19 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
             check(view.screen_ref not in packet._screens, "OLD_REVIEW_SCREEN")
             return view, cards
 
-        batch = SearchBatch.from_discovery(
-            targets, approved=tuple(approved.values()), origins=tuple(t.origin for t in targets),
-            search_view=focus, observe=fresh, bindings=bindings, reuse_first=reuse_first,
-            source_started={first.publisher: packet._starts[first.publisher]},
-            clock=guard, unique_revision=True, **packet._options)
-        _, status = batch.checkpoint()
+        # A checkpoint can record a clock failure instead of throwing it.
+        # Propagate either result before sampling the parent clock again.
+        try:
+            batch = SearchBatch.from_discovery(
+                targets, approved=tuple(approved.values()), origins=tuple(t.origin for t in targets),
+                search_view=focus, observe=fresh, bindings=bindings, reuse_first=reuse_first,
+                source_started={first.publisher: packet._starts[first.publisher]},
+                clock=guard, unique_revision=True, **packet._options)
+            _, status = batch.checkpoint()
+        except _ClockFault:
+            raise _InvalidClock("DISCOVERY_CLOCK") from None
+        if status.get("clock_failed"):
+            raise _InvalidClock("DISCOVERY_CLOCK")
         initial = status["discovery"]
         packet._halted = initial["foreground_halted"]
         guard.check()

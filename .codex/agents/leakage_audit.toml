@@ -8,5 +8,6 @@ developer_instructions = """
 按 milestones/M1/operator.md 核首屏身份、原时钟、独立终表和版本变更。观察外层不得隐式遍历，计时和公开报告不得含查询、题名、路径或原回执。
 按 milestones/M1/headlines.md 核前缀、范围外卡片、异常和分拣结果，禁止外发标题与屏标识，未知版本不可跨屏共享，原时钟域不能借用。
 按 milestones/M1/headlines.md 核 packet.handoff 不外发临时身份、标题或内存索引。确认不同权限和目的不合并，审批、查询及核卡共用原时钟。
+按 milestones/M1/statements.md 核 inspect_fields。复核报告期末、披露、首次可用和截止的顺序。观察时刻不作披露，原文、字段和回执不得进入公开结果。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
