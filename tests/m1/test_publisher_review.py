@@ -9,6 +9,7 @@ from trading_system.ax_cards import AXCards, Element, ScreenPin
 from trading_system.ax_fields import AXNode, CardTable
 from trading_system.collection import AXView
 from trading_system.headlines import ScreenPlan
+from trading_system.held_screen import HeldScreen, ScreenHold
 from trading_system.publisher_review import PublisherReview
 from trading_system.screen_plan import ScreenRequest
 
@@ -108,6 +109,135 @@ class Publishers(TestCase):
         self.assertTrue(self.inspect(book, i)["offered"])
         self.read(book, i, **changes)
         self.assertEqual(book.finish_source()["status"], "complete")
+
+    @staticmethod
+    def headers(i):
+        return [ScreenHold("batch", str(i), "s", "mode", f"run-{i}", ITEMS[i].screen_ref, True)
+                for _ in range(4)]
+
+    def held_source(self, book, i, holds):
+        self.assertEqual(book.begin((i,))["status"], "started")
+        self.assertEqual(book.scan(i, search_view=focus(i),
+                                   observe=lambda: HeldScreen(*screen(i), holds[0])), "scanned")
+        self.assertEqual(self.select(book, i)["status"], "sequenced")
+
+    def held_inspect(self, book, i, holds, **changes):
+        return book.inspect_here((0,), **(dict(
+            approved_hold=holds[1], before=lambda: (screen(i)[0], holds[2]),
+            observe=lambda: HeldScreen(*screen(i), holds[3]),
+            bindings=lambda ids: [task(ITEMS[i])], reuse_first=True) | changes))
+
+    def test_held_foreground_loss_at_stream_end_or_binding_withdraws_prior_source(self):
+        for phase in ("approval", "before", "fresh", "initial", "end", "bind", "pure"):
+            for late in (False, True):
+                with self.subTest(phase=phase, late=late):
+                    self.now = 10
+                    book = self.runbook()
+                    self.complete(book, 0)
+                    holds = self.headers(1)
+                    before, later = screen(1)[0], screen(1)[0]
+
+                    def change(obj):
+                        if phase != "pure":
+                            vars(obj)["continuous" if type(obj) is ScreenHold else "frontmost"] = False
+                        if late:
+                            self.now = 310
+
+                    def rows():
+                        yield item(1)
+                        change(holds[0] if phase == "initial" else later)
+
+                    def start():
+                        if phase == "approval":
+                            change(holds[1])
+                        return before, holds[2]
+
+                    def observe():
+                        if phase == "before":
+                            change(before)
+                        return HeldScreen(later, rows() if phase == "end" else [item(1)], holds[3])
+
+                    def bind(positions):
+                        self.assertIn(phase, ("fresh", "bind", "pure"))
+                        change(later if phase == "fresh" else holds[3])
+                        return [task(ITEMS[1])]
+
+                    if phase == "initial":
+                        book.begin((1,))
+                        status = book.scan(1, search_view=focus(1),
+                                           observe=lambda: HeldScreen(later, rows(), holds[0]))
+                    else:
+                        self.held_source(book, 1, holds)
+                        result = self.held_inspect(book, 1, holds, before=start,
+                                                   observe=observe, bindings=bind)
+                        status = result["status"]
+                        if phase == "pure" and not late:
+                            self.assertTrue(result["offered"])
+                            self.read(book, 1)
+                        else:
+                            self.assertFalse(result.get("offered"))
+                    self.assertEqual(status, "SOURCE_TIMEOUT" if late else
+                                     "inspected" if phase == "pure" else "AX_MISMATCH")
+                    self.assertEqual(book.finish_source()["foreground_halted"], phase != "pure")
+                    info, batch = book.finish()
+                    if phase == "pure":
+                        self.assertEqual(batch.checkpoint()[0][0].record_ref, "record-0")
+                    else:
+                        self.assertTrue(info["foreground_halted"])
+                        self.assertIsNone(batch)
+
+    def test_expired_focus_claim_prevents_cross_publisher_replay(self):
+        for here in (False, True):
+            for later in ("initial", "before", "observe"):
+                with self.subTest(here=here, later=later):
+                    self.now = 10
+                    book = self.runbook()
+                    old, new = self.headers(0), self.headers(1)
+                    self.held_source(book, 0, old)
+                    reused = screen(0)[0] if here else focus(0)
+
+                    def last():
+                        self.now = 310
+                        return (reused, old[2]) if here else reused
+
+                    result = (self.held_inspect(book, 0, old, before=last)
+                              if here else self.inspect(book, 0, search=last))
+                    self.assertEqual(result["status"], "SOURCE_TIMEOUT")
+                    self.assertFalse(book.finish_source()["foreground_halted"])
+                    reused.__init__(**vars(screen(1)[0]))
+                    if later == "initial":
+                        book.begin((1,))
+                        status = book.scan(1, search_view=focus(1),
+                                           observe=lambda: HeldScreen(reused, [item(1)], new[0]))
+                    else:
+                        self.held_source(book, 1, new)
+                        changes = (dict(before=lambda: (reused, new[2])) if later == "before" else
+                                   dict(observe=lambda: HeldScreen(reused, [item(1)], new[3])))
+                        status = self.held_inspect(book, 1, new, **changes)["status"]
+                    self.assertEqual(status, "AX_MISMATCH")
+                    self.assertIsNone(book.finish()[1])
+
+    def test_held_declarations_cannot_be_reinitialized_across_sources(self):
+        for previous in range(4):
+            for current in range(4):
+                with self.subTest(previous=previous, current=current):
+                    book = self.runbook()
+                    old, new = self.headers(0), self.headers(1)
+                    self.held_source(book, 0, old)
+                    self.assertTrue(self.held_inspect(book, 0, old)["offered"])
+                    self.read(book, 0)
+                    self.assertEqual(book.finish_source()["status"], "complete")
+                    old[previous].__init__(**vars(new[current]))
+                    new[current] = old[previous]
+                    if current == 0:
+                        book.begin((1,))
+                        status = book.scan(1, search_view=focus(1),
+                                           observe=lambda: HeldScreen(*screen(1), new[0]))
+                    else:
+                        self.held_source(book, 1, new)
+                        status = self.held_inspect(book, 1, new)["status"]
+                    self.assertEqual(status, "AX_MISMATCH")
+                    self.assertIsNone(book.finish()[1])
 
     def test_explicit_unstarted_contiguous_declaration_and_single_owner(self):
         for name in ("draft", "untouched", "unstarted", "independent", "no_retries"):

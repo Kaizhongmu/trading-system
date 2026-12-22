@@ -204,6 +204,7 @@ class HeadlineReview:
             raise ValueError("HEADLINE_ORDER")
         plan = self._plans[position]
         self._metrics.counts["attempted_screens"] += 1
+        guard = self._guard
         try:
             # The operator has already supplied this observation. Validate
             # it even at cutoff, before asking for any new observation.
@@ -222,7 +223,8 @@ class HeadlineReview:
                 # authorized search. No old focus or scroll becomes a shortcut.
                 check(self._actions == ("search",) and len(self._plans) == 1 and position == 0,
                       "HOLD_SCOPE")
-                self._hold = _Hold(observed_screen, plan=plan, batch_ref=self._batch_ref)
+                self._hold = guard.watch = _Hold(observed_screen, plan=plan,
+                                                 batch_ref=self._batch_ref, history=guard.views)
                 view, cards = observed_screen.view, observed_screen.cards
             else:
                 view, cards = _observation_pair(observed_screen)
@@ -254,6 +256,14 @@ class HeadlineReview:
         except BaseException:
             self._fail("INTERRUPTED")
             raise
+        finally:
+            if guard.watch is not None:
+                # A simultaneous loss of the surface invalidates the whole
+                # foreground, even when expiry owns the diagnostic status.
+                if not guard.watch.intact():
+                    self._halted = True
+                guard.watch.release()
+                guard.watch = None
 
     def finish(self, *, verified=frozenset()):
         """Return only local review positions. Discard metadata even on failure.

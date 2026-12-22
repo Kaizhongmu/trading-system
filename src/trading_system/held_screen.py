@@ -1,4 +1,4 @@
-"""One live, uninterrupted results surface. No observation claims or card access."""
+"""One live, uninterrupted results surface. No AX view claims or card access."""
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
@@ -27,7 +27,7 @@ class HeldScreen:
 
 
 def _shape(value, cls):
-    if type(value) is not cls:
+    if type(value) is not cls or type(vars(value)) is not dict:
         return False
     names = vars(value).keys()
     return all(type(k) is str for k in names) and names == {f.name for f in fields(cls)}
@@ -45,9 +45,9 @@ def _valid(hold):
 class _Hold:
     """Single-use under the original review lock. The caller owns AX freshness and deadlines."""
 
-    __slots__ = ("_expected", "_surface", "_seen")
+    __slots__ = ("_expected", "_surface", "_seen", "_history", "_pending")
 
-    def __init__(self, value, *, plan, batch_ref):
+    def __init__(self, value, *, plan, batch_ref, history=None):
         from .headlines import ScreenPlan
 
         check(not hasattr(self, "_seen"), "HOLD_USED")
@@ -61,6 +61,8 @@ class _Hold:
         self._surface = AXView(plan.window_ref, plan.tab_ref, True, plan.publisher, "results",
                                screen_ref=self.screen_ref, query=plan.query)
         check(self.matches(value.view), "HOLD_SURFACE")
+        self._history, self._pending = history, []
+        self._remember(value.hold, value.view)
         self._seen = (ref(value.hold),)
 
     def __getstate__(self):
@@ -77,15 +79,30 @@ class _Hold:
         observed = vars(view)
         return all(type(observed[k]) is type(v) and observed[k] == v for k, v in vars(self._surface).items())
 
+    def _remember(self, hold, view):
+        if self._history is not None:
+            check(self._history.claim_hold(hold) is True, "HOLD_SCOPE")
+            self._pending.append((hold, view))
+
+    def intact(self):
+        """Recheck the original objects through the last callback of this phase."""
+        return all(_valid(hold) and hold == self._expected and (view is None or self.matches(view))
+                   for hold, view in self._pending)
+
+    def release(self):
+        """Drop phase-local references without clearing any replay or ordering checks."""
+        self._pending.clear()
+
     def _take(self, stage):
         # Leave the hold spent if any check fails, including a call out of order.
         seen, self._seen = self._seen, None
         check(seen is not None and len(seen) == stage, "HOLD_USED")
         return seen
 
-    def _confirm(self, seen, hold):
-        check(_valid(hold) and hold == self._expected
+    def _confirm(self, seen, hold, view=None):
+        check(self.intact() and _valid(hold) and hold == self._expected
               and all(previous() is not hold for previous in seen), "HOLD_SCOPE")
+        self._remember(hold, view)
         if len(seen) < 3:
             self._seen = (*seen, ref(hold))
 
@@ -95,11 +112,11 @@ class _Hold:
     def before(self, value):
         seen = self._take(2)
         check(type(value) is tuple and len(value) == 2 and self.matches(value[0]), "HOLD_SURFACE")
-        self._confirm(seen, value[1])
+        self._confirm(seen, value[1], value[0])
         return value[0]
 
     def observe(self, value):
         seen = self._take(3)
         check(_shape(value, HeldScreen) and self.matches(value.view), "HOLD_SURFACE")
-        self._confirm(seen, value.hold)
+        self._confirm(seen, value.hold, value.view)
         return value.view, value.cards

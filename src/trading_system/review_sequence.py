@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from .collection import _ClockFault
 from .core import check
-from .discovery import _Expired, _InvalidClock, _inspect_screen
+from .discovery import _Expired, _InvalidClock, _LostSurface, _inspect_screen
 from .headline_handoff import _authorized, _same_reader
 from .headlines import HeadlineReview, _valid_before
 from .search_batch import SearchBatch
@@ -130,16 +130,32 @@ class _Sequence:
                   "SEQUENCE_ORDER")
             check(all(callable(f) for f in (search, observe, bindings))
                   and type(reuse_first) is bool, "SEQUENCE_INPUT")
+            guard = self._guard
+            watch = guard.watch = self._hold if here is not None else None
             try:
-                return self._inspect(positions, search, observe, bindings, reuse_first, here)
+                result = self._inspect(positions, search, observe, bindings, reuse_first, here)
+                if watch is not None and not watch.intact():
+                    status = result["status"]
+                    return self._stop("AX_MISMATCH" if status == "inspected" else status, halt=True)
+                return result
             except _Expired:
-                g = self._guard
-                return self._stop("BATCH_TIMEOUT" if g.last >= g.batch_end else "SOURCE_TIMEOUT")
+                reason = "BATCH_TIMEOUT" if guard.last >= guard.batch_end else "SOURCE_TIMEOUT"
+                return self._stop(reason, halt=watch is not None and not watch.intact())
+            except _LostSurface:
+                return self._stop("AX_MISMATCH", halt=True)
             except (_InvalidClock, _ClockFault):
                 return self._stop("INVALID_CLOCK", halt=True)
             except BaseException:
                 self._stop("INTERRUPTED", halt=True)
                 raise
+            finally:
+                if watch is not None:
+                    if self._failure and len(self._inspections) > i:
+                        info = self._inspections[i]
+                        info.update(status=self._failure, offered=False,
+                                    foreground_halted=self._batch._queue._ax_halted)
+                    watch.release()
+                    guard.watch = None
 
     def _inspect(self, positions, search, observe, bindings, reuse_first, here):
         batch, guard = self._batch, self._guard
@@ -171,7 +187,7 @@ class _Sequence:
                 valid = hold.matches(focus)
         except Exception:
             valid = False
-        if not valid or not guard.views.unused(focus):
+        if not valid or not guard.views.claim(focus):
             q._ax_halted = True  # Already returned. Check this even at the deadline.
             guard.check()
             return self._stop("AX_MISMATCH")
@@ -206,7 +222,7 @@ class _Sequence:
         scan = _inspect_screen(batch._targets, batch._approved, origins, search_view=focus,
                                observe=fresh, bindings=bind, starts=self._starts,
                                missing=batch._missing, ambiguous=batch._ambiguous,
-                               clock=guard, options=self._options, hold=hold)
+                               clock=guard, options=self._options, hold=hold, claimed=True)
         info = dict(scan.report, search_seconds=elapsed, offered=False)
         if hold is not None:
             info.update(in_place=True, before_seconds=elapsed, search_seconds=None)

@@ -5,6 +5,7 @@ import pickle
 from unittest import TestCase
 from weakref import ref
 
+from trading_system.collection import _ObservedViews
 from trading_system.held_screen import HeldScreen, ScreenHold, _Hold
 
 if __package__:
@@ -33,6 +34,81 @@ def sequence(tokens, views):
 
 
 class HeldResults(TestCase):
+    def test_keep_only_the_live_phase_headers_until_release(self):
+        history = _ObservedViews()
+        token, view, cards = replace(TOKEN), replace(VIEW), Unread()
+        refs = ref(token), ref(view), ref(cards)
+        state = _Hold(HeldScreen(view, cards, token), plan=FIRST, batch_ref="b", history=history)
+        self.assertTrue(history.unused(view))
+        del token, view, cards
+        self.assertTrue(all(r() is not None for r in refs[:2]))
+        self.assertIsNone(refs[2]())
+        state.release()
+        self.assertTrue(all(r() is None for r in refs))
+
+        approval, before, final = (replace(TOKEN) for _ in range(3))
+        first, last, cards = replace(VIEW), replace(VIEW), Unread()
+        refs = tuple(map(ref, (approval, before, first, final, last, cards)))
+        state.approve(approval)
+        state.before((first, before))
+        state.observe(HeldScreen(last, cards, final))
+        self.assertTrue(history.unused(first) and history.unused(last))
+        del approval, before, first, final, last, cards
+        self.assertTrue(all(r() is not None for r in refs[:-1]))
+        self.assertIsNone(refs[-1]())
+        self.assertTrue(state.intact())
+        state.release()
+        state.release()
+        self.assertTrue(all(r() is None for r in refs))
+        with self.assertRaises(ValueError):
+            state.approve(replace(TOKEN))
+
+    def test_late_header_changes_include_approval_and_both_result_observations(self):
+        original, view = replace(TOKEN), replace(VIEW)
+        state = start(original, view, history=_ObservedViews())
+
+        def altered(value, key, bad):
+            original = vars(value)[key]
+            vars(value)[key] = bad
+            self.assertFalse(state.intact())
+            del vars(value)[key]
+            self.assertFalse(state.intact())
+            vars(value)[key] = original
+            self.assertTrue(state.intact())
+
+        altered(original, "continuous", 1)
+        altered(view, "frontmost", 1)
+        state.release()
+        vars(original)["session_ref"] = vars(view)["query"] = "other"
+        approval, before, final = (replace(TOKEN) for _ in range(3))
+        first, last = replace(VIEW), replace(VIEW)
+        state.approve(approval)
+        state.before((first, before))
+        state.observe(HeldScreen(last, Unread(), final))
+        for token in (approval, before, final):
+            altered(token, "session_ref", "other")
+        for observation in (first, last):
+            altered(observation, "query_focused", 0)
+        vars(approval)["extra"] = "other"
+        self.assertFalse(state.intact())
+
+    def test_original_and_later_declarations_cannot_cross_source_after_release(self):
+        history = _ObservedViews()
+        source = history._for_source({}, [])
+        tokens = [replace(TOKEN) for _ in range(4)]
+        state = start(tokens[0], history=source)
+        state.release()
+        state.approve(tokens[1])
+        state.before((replace(VIEW), tokens[2]))
+        state.observe(HeldScreen(replace(VIEW), Unread(), tokens[3]))
+        state.release()
+        next_source = history._for_source({}, [])
+        for token in tokens:
+            vars(token)["origin"] = SECOND.origin
+            with self.assertRaises(ValueError):
+                start(token, plan=SECOND, history=next_source)
+        self.assertTrue(start(replace(tokens[0]), plan=SECOND, history=next_source).intact())
+
     def test_does_not_read_or_retain_cards_and_preserves_exact_new_objects(self):
         cards, initial = Unread(), replace(VIEW)
         seen = ref(cards), ref(initial)
