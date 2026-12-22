@@ -8,6 +8,21 @@ from trading_system.core import instant
 
 
 class TransformTests(unittest.TestCase):
+    def test_horizon_specific_scaling_never_uses_daily_volatility(self):
+        t = "2000-01-01T10:00:00Z"
+        args = dict(instrument="i", slot_end=instant(t), frozen=instant(t))
+        raw = dict(momentum_5m_bps=1, momentum_15m_bps=-1, momentum_30m_bps=0)
+        row = dict(instrument_id="i", minutes=5, slot_end=t, available_at=t,
+                   reference_ref="r", sigma_bps=2)
+        scaled, refs = m._scaled_momentum(raw, {5: row, 15: dict(row, minutes=15,
+                                          sigma_bps=0)}, **args)
+        self.assertEqual(scaled, dict(momentum_5m=0.5, momentum_15m=None, momentum_30m=None))
+        self.assertEqual(refs, {"momentum_5m": "r"})
+        for change in ({"minutes": 15}, {"instrument_id": "x"},
+                       {"available_at": "2000-01-01T10:00:00.000001Z"}):
+            with self.assertRaisesRegex(ValueError, "MOMENTUM_SCOPE"):
+                m._scaled_momentum(raw, {5: dict(row, **change)}, **args)
+
     def test_same_position_half_day(self):
         start = instant("2026-11-27T09:30:00-05:00")
         close = instant("2026-11-27T13:00:00-05:00")

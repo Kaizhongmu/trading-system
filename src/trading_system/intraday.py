@@ -177,9 +177,32 @@ def _momentum(rows, width, *, from_open=False):
     return log_bps(start, rows[-1]["close"])
 
 
+def _scaled_momentum(raw, scales, *, instrument, slot_end, frozen):
+    """D292. Per-horizon sigmas in bps come from an independently audited mapping."""
+    result, refs = {}, {}
+    for n in (5, 15, 30):
+        key = f"momentum_{n}m"
+        value = raw[key + "_bps"]
+        result[key] = None
+        if value is None or scales is None or n not in scales:
+            continue
+        row = scales[n]
+        check(row["instrument_id"] == instrument and row["minutes"] == n
+              and instant(row["slot_end"]) == slot_end
+              and instant(row["available_at"]) <= frozen and row["reference_ref"].strip(),
+              "MOMENTUM_SCOPE")
+        sigma = row["sigma_bps"]
+        if sigma is not None:
+            check(_finite(sigma) and sigma >= 0, "MOMENTUM_SCALE")
+            if sigma > 0:
+                result[key] = value / sigma
+                refs[key] = row["reference_ref"]
+    return result, refs
+
+
 def raw_factors(equity, market, sector, *, slot_end, available_at, slot_minutes,
                 previous_close, sigma_day_bps, evening_ratio=None, volume_history=(),
-                benchmark_betas=None, position_basis=None):
+                benchmark_betas=None, position_basis=None, momentum_scales=None):
     """Use audited prior-card inputs and optional same-slot volume history only.
 
     Returns raw diagnostics. Availability of a raw field never confers model
@@ -212,6 +235,9 @@ def raw_factors(equity, market, sector, *, slot_end, available_at, slot_minutes,
     volume = fsum(r["volume"] for r in rows[-slot_minutes:])
     first_slot = len(rows) == slot_minutes
     raw = {f"momentum_{n}m_bps": _momentum(rows, n) for n in (5, 15, 30)}
+    scaled, scale_refs = _scaled_momentum(raw, momentum_scales, instrument=equity.instrument,
+                                          slot_end=end, frozen=frozen)
+    raw.update(scaled)
     raw.update(ma10_distance=_deviation(last, average, sigma_day_bps),
                vwap_distance=_deviation(last, vwap, sigma_day_bps),
                volume_ratio=volume_ratio(volume, tuple(volume_history)),
@@ -244,6 +270,7 @@ def raw_factors(equity, market, sector, *, slot_end, available_at, slot_minutes,
                 position=position, realized_overnight_bps=log_bps(previous_close, opened),
                 r_sofar_bps=log_bps(opened, last), post_reset_minutes=len(rows),
                 raw=raw, missing=tuple(k for k, v in raw.items() if v is None),
+                momentum_scale_refs=scale_refs,
                 candles=patterns, inputs=tuple(tuple(t._refs) for t in tapes),
                 blockers=("R02_UNRESOLVED",))
 
