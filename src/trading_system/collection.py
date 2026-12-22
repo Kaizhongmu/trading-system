@@ -1,0 +1,321 @@
+"""Skill1 pre-registration work sharing. No GUI access, network, cache or article data.
+
+Use one coordinator per batch. Workers receive read tickets and return references
+to checked local results. A recorded read is not evidence of article admission,
+source coverage, publication time or permission to deliver.
+"""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, replace
+from math import isfinite
+from time import monotonic
+from typing import Iterable, Optional
+
+from .core import check
+
+
+def _present(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+@dataclass(frozen=True)
+class ReadRequest:
+    """One intended read. References must come from the checked acquisition plan.
+
+    origin identifies each requesting task. target_ref identifies the exact
+    resource, never a subject, fuzzy title or stale row index. version_ref must
+    identify an immutable revision. state_ref binds purpose, required evidence
+    depth, observed changes, coverage window and cutoff. screen_ref identifies
+    a single verified snapshot, never the publisher or an entire search.
+    """
+
+    origin: str
+    publisher: str
+    channel: str
+    target_ref: str
+    version_ref: Optional[str] = None
+    state_ref: Optional[str] = None
+    screen_ref: Optional[str] = None
+    ax: bool = False
+    query: Optional[str] = None
+    title: Optional[str] = None
+
+    def __post_init__(self):
+        check(all(map(_present, (self.origin, self.publisher, self.channel,
+                                 self.target_ref))), "MISSING_READ_ID")
+        check(all(v is None or _present(v) for v in (
+            self.version_ref, self.state_ref, self.screen_ref, self.query, self.title
+        )), "BLANK_READ_METADATA")
+        check(type(self.ax) is bool, "AX_FLAG")
+        if self.channel == "apple_news":
+            object.__setattr__(self, "ax", True)
+        check(not self.ax or self.title is not None, "AX_TITLE_REQUIRED")
+
+    def key(self):
+        # No unversioned cross-screen hit. A new plan never inherits old hits.
+        if not self.state_ref or not (self.version_ref or self.screen_ref):
+            return (self.origin,)
+        return (self.publisher, self.channel, self.target_ref, self.version_ref,
+                self.state_ref, None if self.version_ref else self.screen_ref,
+                self.ax, self.query, self.title)
+
+
+@dataclass(frozen=True)
+class ReadGroup:
+    requests: tuple[ReadRequest, ...]
+
+    @property
+    def request(self):
+        return self.requests[0]
+
+    @property
+    def origins(self):
+        return tuple(r.origin for r in self.requests)
+
+
+def plan(requests: Iterable[ReadRequest]) -> tuple[ReadGroup, ...]:
+    """Group exact work in one pass, retaining all original requests in order."""
+    seen, groups = set(), {}
+    for request in requests:
+        check(isinstance(request, ReadRequest), "READ_REQUEST")
+        check(request.origin not in seen, "DUPLICATE_ORIGIN")
+        seen.add(request.origin)
+        groups.setdefault(request.key(), []).append(request)
+    return tuple(ReadGroup(tuple(group)) for group in groups.values())
+
+
+@dataclass(frozen=True)
+class AXView:
+    """Current observation. Use verified selected tab and actual AX container.
+
+    surface distinguishes the search field, a result card and an article
+    container, even when the selected tab and the title have not changed.
+    """
+
+    window_ref: str
+    tab_ref: str
+    frontmost: bool
+    publisher: str
+    surface: str
+    target_ref: Optional[str] = None
+    title: Optional[str] = None
+    screen_ref: Optional[str] = None
+    query: Optional[str] = None
+    query_focused: bool = False
+    opened_from: Optional[str] = None
+    version_ref: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Ticket:
+    group: ReadGroup
+    attempt: int
+    started: float
+    deadline: float
+    stage: str
+    tab_ref: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Attempt:
+    ticket: Ticket
+    ended: float
+    status: str
+    reason: Optional[str]
+    record_ref: Optional[str]
+
+
+def _number(v):
+    return type(v) in (int, float) and isfinite(v)
+
+
+class ReadQueue:
+    """Single-owner dispatcher with one AX lane and independent non-AX tickets.
+
+    Calls are serialized by the coordinator. A worker must respect the absolute
+    monotonic deadline and report interruptions. Only the failing group may
+    resume. The queue and its attempt ledger live for the original batch only.
+    """
+
+    def __init__(self, requests, *, batch_started, batch_seconds,
+                 source_seconds, retries, ax_window_ref=None, ax_tab_ref=None, clock=monotonic):
+        # Explicit caller budgets bounded by S42, S43, S46, S47. No production
+        # configuration or implicit new budget on retry.
+        check(_number(batch_seconds) and 0 < batch_seconds <= 60 * 60, "BATCH_LIMIT")
+        check(_number(source_seconds) and 0 < source_seconds <= 5 * 60, "SOURCE_LIMIT")
+        check(type(retries) is int and retries in (0, 1), "RETRY_LIMIT")
+        check(_number(batch_started), "BATCH_START")
+        self._clock = clock
+        self._last = batch_started
+        self._end = batch_started + batch_seconds
+        self._seconds = source_seconds
+        self._retries = retries
+        self._window = ax_window_ref
+        self._deadlines, self._active, self._retried = {}, {}, set()
+        self._history = []
+        self._lanes = {False: deque(), True: deque()}
+        self._ax_busy = False
+        # Finish a publisher before switching the foreground to another one.
+        publishers = {}
+        for group in plan(requests):
+            r = group.request
+            if r.ax:
+                check(_present(self._window), "AX_WINDOW_REQUIRED")
+                check(_present(ax_tab_ref), "AX_TAB_REQUIRED")
+                publishers.setdefault(r.publisher, []).append((group, 1, ax_tab_ref))
+            else:
+                self._lanes[False].append((group, 1, None))
+        for batch in publishers.values():
+            self._lanes[True].extend(batch)
+        self._now()
+
+    def _now(self):
+        now = self._clock()
+        check(_number(now) and now >= self._last, "CLOCK_REVERSED")
+        self._last = now
+        return now
+
+    @property
+    def history(self) -> tuple[Attempt, ...]:
+        return tuple(self._history)
+
+    def _skip(self, group, now, reason):
+        deadline = self._deadlines.get(group.request.publisher, self._end)
+        ticket = Ticket(group, 0, now, deadline, "skipped")
+        self._history.append(Attempt(ticket, now, "gap", reason, None))
+
+    def take(self, *, ax: bool) -> Optional[Ticket]:
+        """None means no dispatchable ticket on this lane, never empty coverage."""
+        check(type(ax) is bool, "AX_FLAG")
+        if ax and self._ax_busy:
+            return None
+        lane = self._lanes[ax]
+        while lane:
+            now = self._now()
+            group, attempt, tab_ref = lane.popleft()
+            r = group.request
+            deadline = self._deadlines.setdefault(r.publisher, min(self._end, now + self._seconds))
+            if now >= deadline:
+                self._skip(group, now, self._timeout(now))
+                continue
+            stage = ("query" if r.query else "card") if ax else "read"
+            ticket = Ticket(group, attempt, now, deadline, stage, tab_ref)
+            self._active[r.origin] = ticket
+            if ax:
+                self._ax_busy = True
+            return ticket
+        return None
+
+    def _timeout(self, now):
+        return "BATCH_TIMEOUT" if now >= self._end else "SOURCE_TIMEOUT"
+
+    def _current(self, ticket):
+        check(isinstance(ticket, Ticket) and
+              self._active.get(ticket.group.request.origin) is ticket, "STALE_TICKET")
+        return self._now()
+
+    def _finish(self, ticket, now, reason=None, record_ref=None, *, halt_ax=False,
+                retry_tab=None):
+        r = ticket.group.request
+        del self._active[r.origin]
+        if r.ax:
+            self._ax_busy = False
+        if now >= ticket.deadline:
+            reason = self._timeout(now)
+        status = "gap" if reason else "read"
+        if (not halt_ax and reason in ("LOADING", "INTERRUPTED", "TRANSIENT", "QUERY_ECHO")
+                and ticket.attempt <= self._retries and r.publisher not in self._retried):
+            self._retried.add(r.publisher)
+            self._lanes[r.ax].appendleft((ticket.group, ticket.attempt + 1,
+                                          ticket.tab_ref or retry_tab))
+            status = "retry"
+        entry = Attempt(ticket, now, status, reason, record_ref)
+        self._history.append(entry)
+        if halt_ax:
+            lane = self._lanes[True]
+            while lane:
+                self._skip(lane.popleft()[0], now, "AX_HALTED")
+        return entry
+
+    def expire(self):
+        """Sweep abandoned workers and timed-out queued items at a checkpoint."""
+        now = self._now()
+        for ticket in tuple(self._active.values()):
+            if ticket.deadline <= now:
+                self._finish(ticket, now, halt_ax=ticket.group.request.ax)
+        for lane in self._lanes.values():
+            for _ in range(len(lane)):
+                item = lane.popleft()
+                if now >= self._deadlines.get(item[0].request.publisher, self._end):
+                    self._skip(item[0], now, self._timeout(now))
+                else:
+                    lane.append(item)
+
+    def fail(self, ticket, reason: str) -> Attempt:
+        """Only explicitly transient faults retry. Unknown AX state stops the lane."""
+        check(_present(reason), "MISSING_FAILURE_REASON")
+        stop = ticket.group.request.ax and reason not in (
+            "LOADING", "TRANSIENT", "NOT_FOUND", "UNAVAILABLE", "PARTIAL"
+        )
+        return self._finish(ticket, self._current(ticket), reason, halt_ax=stop)
+
+    def _mismatch(self, ticket, view):
+        r = ticket.group.request
+        if not (isinstance(view, AXView) and view.frontmost is True
+                and view.window_ref == self._window and _present(view.tab_ref)
+                and view.publisher == r.publisher):
+            return "AX_MISMATCH"
+        if ticket.stage == "query":
+            if (view.surface != "search" or view.query_focused is not True
+                    or (ticket.tab_ref and ticket.tab_ref != view.tab_ref)):
+                return "AX_MISMATCH"
+            return None if view.query == r.query else "QUERY_ECHO"
+        if r.version_ref is not None and view.version_ref != r.version_ref:
+            return "AX_MISMATCH"
+        if (view.target_ref, view.title) != (r.target_ref, r.title):
+            return "AX_MISMATCH"
+        if ticket.stage == "card":
+            valid = (view.surface == "card"
+                     and (not ticket.tab_ref or ticket.tab_ref == view.tab_ref)
+                     and r.query == view.query
+                     and (not r.screen_ref or r.screen_ref == view.screen_ref))
+        else:
+            valid = (view.surface == "article" and
+                     ticket.tab_ref in (view.tab_ref, view.opened_from))
+        return None if valid else "AX_MISMATCH"
+
+    def confirm(self, ticket, view: AXView) -> Optional[Ticket]:
+        """Check the search field before Return and current card before opening.
+
+        A mismatch returns no authorization to act. Reuse of the prior ticket
+        is rejected even if a caller copies its fields.
+        """
+        now = self._current(ticket)
+        check(ticket.stage in ("query", "card"), "AX_STAGE")
+        reason = self._mismatch(ticket, view)
+        if reason:
+            self._finish(ticket, now, reason, halt_ax=reason == "AX_MISMATCH",
+                         retry_tab=view.tab_ref if reason == "QUERY_ECHO" else None)
+            return None
+        if now >= ticket.deadline:
+            self._finish(ticket, now)
+            return None
+        stage = "card" if ticket.stage == "query" else "open"
+        next_ticket = replace(ticket, stage=stage, tab_ref=view.tab_ref)
+        self._active[ticket.group.request.origin] = next_ticket
+        return next_ticket
+
+    def complete(self, ticket, *, record_ref, target_ref, version_ref, state_ref,
+                 view: Optional[AXView] = None) -> Attempt:
+        """Record only a local reference. A gap's record_ref is quarantined."""
+        now = self._current(ticket)
+        r = ticket.group.request
+        check(ticket.stage in ("open", "read"), "UNCONFIRMED_AX")
+        check(_present(record_ref), "READ_RECEIPT_REQUIRED")
+        if r.ax and self._mismatch(ticket, view):
+            return self._finish(ticket, now, "AX_MISMATCH", halt_ax=True)
+        if (target_ref != r.target_ref or state_ref != r.state_ref
+                or (r.version_ref is not None and version_ref != r.version_ref)):
+            return self._finish(ticket, now, "CHANGED", record_ref, halt_ax=r.ax)
+        return self._finish(ticket, now, record_ref=record_ref)
