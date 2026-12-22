@@ -6,8 +6,8 @@ from unittest.mock import patch
 import unittest
 
 from trading_system import forward_session as fs, live_book as book
-from trading_system.core import digest
-from trading_system.shadow_exchange import private_dir
+from trading_system.core import canonical, digest
+from trading_system.shadow_exchange import private_dir, store_new
 
 
 AT = "2026-12-22T13:40:01-05:00"
@@ -72,7 +72,7 @@ class Forward(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "REVISED_ANCHOR"):
             self.capture(True, source=revised)
         self.now = LATER
-        result = dict(entries={"X": dict(status="ok", reason=None, day_key="x",
+        result = dict(finished_at=LATER, entries={"X": dict(status="ok", reason=None, day_key="x",
                                           result=dict(mature=True))})
         with patch.object(fs, "mature_daily", return_value=result):
             def reconcile():
@@ -83,6 +83,50 @@ class Forward(unittest.TestCase):
             self.assertEqual(receipt["data"]["day_credit"], 0)
             with self.assertRaisesRegex(ValueError, "CONTROL_ALREADY_SETTLED"):
                 reconcile()
+
+    def test_freeze_cannot_follow_receipt_and_key_is_not_consumed(self):
+        ahead = "2026-12-22T13:40:02-05:00"
+        with self.assertRaisesRegex(ValueError, "BOOK_EARLY"):
+            self.capture(True, source=dict(captured(True), finished_at=ahead))
+        self.assertEqual(book.read(self.book, anchor=self.anchor), [])
+        self.now = ahead
+        self.assertEqual(self.seal(self.capture(True, source=dict(captured(True),
+                                                                 finished_at=ahead)))["kind"],
+                         "daily_anchor")
+
+    def test_preexisting_draft_seal_stays_readable_without_approval(self):
+        data = dict(report=dict(first_day=DAY, as_of=AT), plans=dict(one=dict(first_day=DAY,
+                    locked_at=AT)), calendar_available_at=AT, day_credit=0, valid_credit=False,
+                    status="DRAFT_SCOPE_FOR_INDEPENDENT_REVIEW", candidate_only=True,
+                    real_training_version=None)
+        for src in (dict(data, valid_credit=True), dict(data, real_training_version="v")):
+            with self.assertRaisesRegex(ValueError, "DRAFT_CLOCK"):
+                fs._confirmed(self.seals, self.book, anchor=self.anchor, kind="registration",
+                              identity="observe", data=src)
+        receipt = fs._confirmed(self.seals, self.book, anchor=self.anchor, kind="registration",
+                                identity="observe", data=data)
+        self.assertEqual(receipt["before"], END)
+        self.assertEqual(self.seal(receipt)["data"], data)
+
+    def test_outcome_and_slot_lower_bounds(self):
+        ahead = "2026-12-22T13:40:01.000001-05:00"
+        for kind, data in (("daily_outcome", dict(outcome=dict(finished_at=ahead))),
+                           ("daily_gap", dict(outcome=dict(finished_at=ahead))),
+                           ("safety", dict(as_of=ahead))):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "BOOK_EARLY"):
+                fs._confirmed(self.seals, self.book, anchor=self.anchor, kind=kind,
+                              identity="evidence", data=data)
+        self.assertEqual(book.read(self.book, anchor=self.anchor), [])
+
+    def test_replay_must_recover_window_from_observation_not_legacy_seal(self):
+        ahead = "2026-12-22T13:40:02-05:00"
+        self.anchor = book.append(self.book, anchor=self.anchor, kind="safety",
+                                  identity="earlier", data=dict(as_of=ahead))
+        old = dict(anchor=self.anchor, before=None, kind="safety", synced_at=ahead, in_time=True)
+        pin = store_new(self.seals / (self.anchor["head"] + ".seal"), canonical(old))
+        self.now = ahead
+        with self.assertRaisesRegex(ValueError, "SEAL_WINDOW"):
+            fs.verified_seal(self.seals, confirmation=dict(old, seal_pin=pin), book=self.book)
 
     def test_late_and_swapped_seal(self):
         original = self.capture(False)
@@ -121,6 +165,10 @@ class Forward(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "MISSED_CHECKPOINT"):
                 observe()
         with patch.object(tc, "_now", return_value=datetime.fromisoformat(self.now)):
+            self.now = "2026-12-22T23:58:59.999999-05:00"
+            with self.assertRaisesRegex(ValueError, "BOOK_EARLY"):
+                observe()
+            self.now = "2026-12-22T23:59:00-05:00"
             data = self.seal(observe())["data"]
             self.assertEqual((data["day_credit"], data["status"]), (0, "NO_PREDICTION"))
             with self.assertRaisesRegex(ValueError, "BOOK_DUPLICATE"):

@@ -1,5 +1,7 @@
 # LIVE-01 前瞻影子连续日
 
+**实发与审核的时序。** 影子审核件按 as_of ≤ reviewed_at ≤ generated_at ≤ ingested_at ≤ available_at ≤ effective_from ≤ 核算截止核对。未解析的父批及依赖均拒绝。实发号不能跨目标对应不同内容。隔夜和整日的昨日波动率对照与零收益对照均要求均值为零，盘中零预测也同样。失败项单独停计，系统日只取全部必要项的交集。对照明细和[只读报告](shadow-report.md)分开保存。
+
 [核算器](../../src/trading_system/live_streak.py)按 [LIVE-01](../../DECISIONS.md) 读取已独立核验的预登记和影子日志。它只计算天数、缺口和原影子警报，无写入、签字、发布或晋级入口。核算结果不能替代[变更审查](../../src/trading_system/change_review.py)。真实采集另外记账。原始日线诊断、回放、纯安全模式、控制运行不产生完整日。
 
 ## 空账初始化

@@ -1,5 +1,7 @@
 # 项目决策台账
 
+**LIVE-01 计日复核。** 选择逐笔重核、逐目标求交并生成[只读汇总](milestones/M6/shadow-report.md)。缺项时保留可核对的单项，禁止用其推定共同有效日。原始时钟不改写，回拨或迟到须分别留证。昨日波动率基准只改变尺度，均值固定为零。消息时间和边界见[计日契约](milestones/M6/live-streak.md)与[复验记录](docs/defects.md)。
+
 **LIVE-01 接入复验。** [运行台账](milestones/M6/forward-session.md)及[计日](milestones/M6/live-streak.md)执行下列优先级。八项参数选择与敏感性见[参数表](config/parameters/README.md)。匿名长窗必须与同一来源短窗[按原件核对](milestones/M1/history-panel.md)，审批仅覆盖闭市原价研究。[分钟收件](milestones/M3/minute-intake.md)未见授权或完整实收必须标缺，控制回执和缺真 OFI 都不作有效天。已定位的相邻复核见[缺陷 S24–33](docs/defects.md)。单次 token 基线按实际批任务在调用前预登记。首轮外部检索没有可归属到每次模型调用的用量，按批显式留缺，不能声称合格或达标。
 
 ## LIVE-01　2026-12-22 切换为真实接入与前瞻影子

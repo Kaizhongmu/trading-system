@@ -101,7 +101,8 @@ def _receipt(record, reg, session, cutoff, pins):
           and env["calendar_version"] == session["calendar_version"]
           and env["versions"]["model"] == reg["candidate_version"]
           and env["versions"]["rules"] == env["versions"]["parameter"] == "LIVE-01"
-          and env["depends_on"] == [] and not env["is_backfill"] and not env["missing_fields"] and not env["reason_codes"]
+          and env["parent_run_id"] is None and env["depends_on"] == []
+          and not env["is_backfill"] and not env["missing_fields"] and not env["reason_codes"]
           and env["payload_ref"] == "local:" + env["snapshot_hash"]
           and review["subject"] == "research" and review["verdict"] == "accepted"
           and not review["missing_fields"] and not review["rework_scope"], "LIVE_REVIEW")
@@ -111,9 +112,8 @@ def _receipt(record, reg, session, cutoff, pins):
               record["sample_set_ref"]] and released in review["evidence_refs"], "LIVE_BINDING")
     checked = instant(review["reviewed_at"])
     check(instant(session["close_at"]) <= instant(env["as_of"]) <= checked
-          <= instant(env["generated_at"]) <= instant(env["available_at"])
-          <= instant(env["effective_from"]) <= cutoff
-          and instant(env["as_of"]) <= instant(env["ingested_at"]) <= instant(env["generated_at"])
+          <= instant(env["generated_at"]) <= instant(env["ingested_at"])
+          <= instant(env["available_at"]) <= instant(env["effective_from"]) <= cutoff
           and (env["valid_until"] is None or cutoff < instant(env["valid_until"])), "LIVE_CLOCK")
     return env, review, head
 
@@ -143,7 +143,8 @@ def _leg(reg, record, samples, name, version, session, pins):
                   and leg["ofi_mode"] in ("MISSING", "TRUE_OFI", "SIGNED_VOLUME_PROXY"), "ISSUE_GRID")
             if name == "ofi_only" and leg["ofi_mode"] != "TRUE_OFI":
                 return None
-        check(name not in ("zero_return", "zero_prediction") or leg["mean_bps"] == 0, "ZERO_CONTROL")
+        check(name not in ("zero_return", "zero_prediction", "previous_volatility")
+              or leg["mean_bps"] == 0, "ZERO_CONTROL")
         scores.append(log_score(sample["actual_bps"], leg["mean_bps"], leg["sigma_bps"]))
         issued.append(stamp)
     score = fsum(scores) / (len(scores) if reg["aggregation"] == "mean" else 1)
@@ -181,8 +182,9 @@ def _day(record, reg, plan, session, cutoff, pins, used, issues, labels):
             if leg is not None:
                 ref = leg["issue_ref"]
                 _references(ref)
-                check(ref not in issues and ref not in day_issues, "REUSED_ISSUE")
-                day_issues[ref] = (day, symbol, end, name)
+                binding = (day, symbol, end, reg["target"], name, sample["input_ref"], _pin(leg))
+                check(ref not in day_issues and issues.get(ref, binding) == binding, "REUSED_ISSUE")
+                day_issues[ref] = binding
         _number(sample["actual_bps"])
         outcome = instant(sample["end"])
         if reg["part"] == "PART2":
@@ -228,9 +230,9 @@ def _day(record, reg, plan, session, cutoff, pins, used, issues, labels):
     return row, mature, reasons
 
 
-def _object(reg, records, sessions, days, as_of, pins, used, verified, labels):
+def _object(reg, records, sessions, days, as_of, pins, used, verified, labels, issues):
     plan = _plan(reg, days) if days else None
-    indexed, gaps, ledger, issues = {}, {}, [], {}
+    indexed, gaps, ledger = {}, {}, []
     for row in records:
         day = row.get("session_date")
         check(day in days and day not in indexed, "UNEXPECTED_OR_DUPLICATE_DAY")
@@ -289,13 +291,13 @@ def summarize(*, plans, records, first_day, through, as_of, calendar_available_a
     pending = [s["session_date"] for s in opened if instant(s["close_at"]) > now]
     sessions = [s for s in calendar if days and s["session_date"] <= days[-1]]
     verified = registry_pin(plans) in verified_pins
-    used, objects, labels = set(), {}, {}
+    used, objects, labels, issues = set(), {}, {}, {}
     for key, reg in sorted(plans.items()):
         inputs = {k: v for k, v in reg.items() if k != "method_ref"}
         check(reg == registration(**inputs) and reg["object_id"] == key and reg["first_day"] == first_day
               and instant(calendar_available_at) <= instant(reg["locked_at"]) <= now, "REGISTRATION")
         objects[key] = _object(reg, records.get(key, []), sessions, days, as_of,
-                               verified_pins, used, verified, labels)
+                               verified_pins, used, verified, labels, issues)
     covered = {r["target"] for r in objects.values()}
     missing = [t for targets in _TARGETS.values() for t in targets if t not in covered]
     scope = "UNVERIFIED_REGISTRY" if not verified else "INCOMPLETE_REGISTRY" if missing else "COMPLETE"

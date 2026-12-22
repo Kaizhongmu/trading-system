@@ -1,5 +1,7 @@
 # trading-system
 
+[打开本机影子对账说明](milestones/M6/shadow-report.md)可查当前连续天数、停报与空缺、原价日线核对和两路新闻覆盖。报告离线生成，不含原文和标的。
+
 ## LIVE-01　真实采集与前瞻影子
 
 [本机运行与对账](milestones/M6/forward-session.md)从受控来源、原始回执和实际运行时钟开始。先看[新闻双路](milestones/M1/news-routes.md)、[日线对账](milestones/M1/history-panel.md)和[基准预登记](milestones/M6/daily-capture.md)。[逐日核算](milestones/M6/live-streak.md)分别列出采集缺口、已成熟的基准、配对和三目标共同交易日。历史原价与停报记录不能替代真实预测。规则和参数见 [LIVE-01 时钟](milestones/M6/live-clock.md) 及[台账](DECISIONS.md)。本机只读研究，不发订单。

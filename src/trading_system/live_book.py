@@ -104,7 +104,7 @@ def read(root, *, anchor):
         return _read(root, *identity, anchor)
 
 
-def append(root, *, anchor, kind, identity, data, before=None):
+def append(root, *, anchor, kind, identity, data, before=None, not_before=None):
     """Serialize the writer, validate its *previous* external anchor and append one receipt."""
     check(kind in _KINDS and type(identity) is str and identity.strip()
           and type(data) is dict and data, "BOOK_INPUT")
@@ -115,6 +115,7 @@ def append(root, *, anchor, kind, identity, data, before=None):
         stamp = timestamp()
         check(instant(stamp) >= (instant(rows[-1]["recorded_at"]) if rows else start[1]),
               "BOOK_CLOCK")
+        check(not_before is None or instant(stamp) >= instant(not_before), "BOOK_EARLY")
         check(before is None or instant(stamp) < instant(before), "BOOK_LATE")
         seq = len(rows) + 1
         row = dict(seq=seq, recorded_at=stamp, kind=kind, key=key, data=data,

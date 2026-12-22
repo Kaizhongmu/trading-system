@@ -61,10 +61,38 @@ def _screen(inputs):
                 issues=fields["issues"], source_sealed_at=inputs["refresh"]["directory"]["sealed_at"])
 
 
-def _confirmed(root, book, *, anchor, kind, identity, data, before=None):
+def _window(kind, data):
+    """Recover the admissible half-open interval from the underlying observation."""
+    if kind in ("daily_plan", "daily_anchor"):
+        return data["frozen"]["finished_at"], data["frozen"]["open_at"]
+    if kind in ("daily_gap", "daily_outcome"):
+        return data["outcome"]["finished_at"], None
+    if kind == "registration":
+        # A sealed draft is a clock witness only, never an approved model or observer.
+        report = data["report"]
+        first = date.fromisoformat(report["first_day"])
+        session, = calendar_rows(first, first, available_at=data["calendar_available_at"])
+        check(session["open_at"] and data["status"] == "DRAFT_SCOPE_FOR_INDEPENDENT_REVIEW"
+              and data["candidate_only"] is True and data["valid_credit"] is False
+              and data["real_training_version"] is None and data["day_credit"] == 0
+              and instant(data["calendar_available_at"]) <= instant(report["as_of"])
+              and data["plans"] and all(p["first_day"] == report["first_day"]
+                  and instant(p["locked_at"]) <= instant(report["as_of"])
+                  for p in data["plans"].values()), "DRAFT_CLOCK")
+        return report["as_of"], session["open_at"]
+    if kind == "safety":
+        return data["as_of"], None
+    check(kind == "checkpoint", "SEAL_KIND")
+    cutoff = data["checkpoint"]["cutoff_at"]
+    return cutoff, (instant(cutoff) + timedelta(minutes=1)).isoformat()
+
+
+def _confirmed(root, book, *, anchor, kind, identity, data):
     """Seal completion *after* fsync. Missing/late confirmation never confers timeliness."""
     private_dir(root)
-    new = live_book.append(book, anchor=anchor, kind=kind, identity=identity, data=data, before=before)
+    lower, before = _window(kind, data)
+    new = live_book.append(book, anchor=anchor, kind=kind, identity=identity, data=data,
+                           not_before=lower, before=before)
     synced = timestamp()
     confirm = dict(anchor=new, synced_at=synced, before=before, kind=kind,
                    in_time=before is None or instant(synced) < instant(before))
@@ -82,7 +110,9 @@ def verified_seal(root, *, confirmation, book):
     record = decode(private_read(book / live_book._name(signed["anchor"]["count"]), key))
     check(record["seq"] == signed["anchor"]["count"] and record["kind"] == signed["kind"]
           and instant(record["recorded_at"]) <= instant(signed["synced_at"]), "SEAL_CLOCK")
-    before = signed["before"]
+    lower, before = _window(record["kind"], record["data"])
+    check(instant(lower) <= instant(record["recorded_at"]) and before == signed["before"]
+          and (before is None or instant(record["recorded_at"]) < instant(before)), "SEAL_WINDOW")
     check(signed["in_time"] is (before is None or instant(signed["synced_at"]) < instant(before)),
           "SEAL_DEADLINE")
     return record
@@ -124,7 +154,7 @@ def capture_controls(book, seals, *, anchor, path, pin, target, calendar_availab
     item = dict(scope=scope, frozen=frozen, frozen_sha256=_pin(frozen), changed_keys=changed,
                 plan_pin=pin, screening=_screen(inputs), day_credit=0)
     return _confirmed(seals, book, anchor=anchor, kind=kind,
-                      identity=_pin([scope, changed]), data=item, before=frozen["open_at"])
+                      identity=_pin([scope, changed]), data=item)
 
 
 def reconcile_controls(book, seals, *, anchor, confirmation, prices):
@@ -192,6 +222,5 @@ def night_gap(book, seals, *, anchor, target, calendar_available_at, input_pins,
     data = dict(checkpoint=vars(stamp), inputs=input_pins, calendar_available_at=calendar_available_at,
                 status="NO_PREDICTION", reasons=reasons, day_credit=0,
                 rule=decision_ref("R05"), version=live_settings()["version"])
-    before = (instant(stamp.cutoff_at) + timedelta(minutes=1)).isoformat()
     return _confirmed(seals, book, anchor=anchor, kind="checkpoint", identity=_pin(vars(stamp)),
-                      data=data, before=before)
+                      data=data)

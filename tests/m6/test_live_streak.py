@@ -48,7 +48,8 @@ class Streak(unittest.TestCase):
                          verified_pins=self.pins | {registry_pin(registry)})
 
     def record(self, reg, index, *, missing=(), mode="prospective", safe=True,
-               late=False, ofi="TRUE_OFI", bad_version=False, reuse=(), source=None, deps=()):
+               late=False, ofi="TRUE_OFI", bad_version=False, reuse=(), source=None, deps=(),
+               volatility_mean=0, parent=None, clock=(0, 0, 0, 0)):
         session = self.days[index]
         day = session["session_date"]
         label = reg["object_id"] + day
@@ -70,7 +71,8 @@ class Streak(unittest.TestCase):
                 if late and j == len(ends)//2 and name == "candidate":
                     stamp += timedelta(minutes=10) if daily else timedelta(microseconds=1)
                 leg = dict(version="wrong" if bad_version and name == "candidate" else version,
-                           issued_at=stamp.isoformat(), available_at=stamp.isoformat(), mean_bps=0,
+                           issued_at=stamp.isoformat(), available_at=stamp.isoformat(),
+                           mean_bps=volatility_mean if name == "previous_volatility" else 0,
                            sigma_bps=1, issue_ref=label + end + name, ofi_mode=None if daily else ofi)
                 if name in reuse:
                     leg["issue_ref"] = "shared-issue"
@@ -92,7 +94,7 @@ class Streak(unittest.TestCase):
         payload = dict(review_id="review-"+label, reviewer="qa", subject="research", input_refs=refs,
                        verdict="accepted", evidence_refs=[pin(record)], missing_fields=[], rework_scope=[],
                        reviewed_at=at, released_ref=pin(record))
-        env = dict(message_id="msg-"+label, run_id=label, parent_run_id=None, producer="qa",
+        env = dict(message_id="msg-"+label, run_id=label, parent_run_id=parent, producer="qa",
                    consumer="coordinator", message_type="communicate.review", schema_version="0.1.0",
                    payload_ref="local:"+pin(payload), snapshot_hash=pin(payload), as_of=at,
                    available_at=at, generated_at=at, ingested_at=at, effective_from=at, valid_until=None,
@@ -102,6 +104,8 @@ class Streak(unittest.TestCase):
                    input_snapshot_refs=refs, status="READY", reason_codes=[], missing_fields=[],
                    quality_ref=None, is_backfill=False, is_shadow=True,
                    review_ref=None, approval_ref=None, depends_on=list(deps))
+        for key, offset in zip(("generated_at", "ingested_at", "available_at", "effective_from"), clock):
+            env[key] = (instant(at) + timedelta(microseconds=offset)).isoformat()
         previous = self.journal.verify()["head"]
         receipt = self.journal.record(env, payload)
         self.pins.add(receipt["digest"])
@@ -159,6 +163,33 @@ class Streak(unittest.TestCase):
         result = self.report({"one": rows[::-1]}, self.a)["objects"]["one"]
         self.assertEqual(result["common"]["dates"], [START, "2026-11-30"])
         self.assertEqual(result["common"]["longest"], 1)
+
+    def test_nonzero_previous_volatility_never_counts_but_other_controls_remain(self):
+        rows = dict(one=[self.record(self.a, 1, volatility_mean=21), self.record(self.a, 2)],
+                    two=[self.record(self.b, i) for i in (1, 2)],
+                    three=[self.record(self.c, i) for i in (1, 2)])
+        report = self.report(rows, self.a, self.b, self.c)
+        self.assertEqual(report["system"]["dates"], [self.days[2]["session_date"]])
+        controls = report["objects"]["one"]["benchmarks"]
+        self.assertEqual(controls["previous_volatility"]["paired"]["total"], 1)
+        self.assertEqual(controls["zero_return"]["paired"]["total"], 2)
+        self.assertEqual(controls["market_beta"]["paired"]["total"], 2)
+
+    def test_conflicting_cross_object_issuance_or_missing_parent_fails(self):
+        rows = dict(one=[self.record(self.a, 0, reuse=["candidate"]), self.record(self.a, 1)],
+                    two=[self.record(self.b, i) for i in (0, 1)],
+                    three=[self.record(self.c, 0, reuse=["candidate"]),
+                           self.record(self.c, 1, parent="unresolved")])
+        report = self.report(rows, self.a, self.b, self.c)
+        self.assertEqual(report["system"]["total"], 0)
+        self.assertEqual(report["objects"]["three"]["common"]["total"], 0)
+
+    def test_review_is_generated_then_ingested_before_becoming_effective(self):
+        clocks = [(0, 1, 2, 2), (1, 0, 2, 2), (0, 2, 1, 2), (1, 2, 3, 4)]
+        rows = {p["object_id"]: [self.record(p, i, clock=c) for i, c in enumerate(clocks)]
+                for p in (self.a, self.b, self.c)}
+        report = self.report(rows, self.a, self.b, self.c)
+        self.assertEqual(report["system"]["dates"], [self.days[i]["session_date"] for i in (0, 3)])
 
     def test_cross_target_outcome_reuse_and_registry_pin(self):
         rows = dict(one=[self.record(self.a, 0, source="shared")],
