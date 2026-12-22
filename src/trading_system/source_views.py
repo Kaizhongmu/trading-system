@@ -21,6 +21,11 @@ class _SourceViews:
         self._positions.append(rows)
         return views
 
+    def occurrences(self, i):
+        """Initial in-scope positions only, private to the final reconciliation."""
+        check(type(i) is int and 0 <= i < len(self._positions), "SOURCE_POSITION")
+        return tuple(self._positions[i])
+
     def withdrawn(self, i):
         """Every in-scope occurrence in physical observation order, including unselected rows."""
         check(type(i) is int and 0 <= i < len(self._positions), "SOURCE_POSITION")

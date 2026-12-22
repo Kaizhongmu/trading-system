@@ -137,13 +137,21 @@ def shortlist(raw: bytes) -> dict:
     return _shortlist(raw, monotonic())
 
 
-def _mapping_command(parser):
+def _local_command(parser, command):
     # Only a complete static review may leave the process. Never pass an
     # input path, pasted value or library traceback to the terminal.
     try:
-        from .ax_input import review_input
+        from .ax_input import plan_input, review_input
+        from .screen_summary import ScreenPermissionError
 
-        report = review_input(sys.stdin.buffer.read())
+        raw = sys.stdin.buffer.read()
+        if command == "screen-plan":
+            try:
+                report = plan_input(raw)
+            except ScreenPermissionError as error:
+                parser.exit(1, f"SCREEN_PERMISSION at request {error.position}. No work dispatched.\n")
+        else:
+            report = review_input(raw)
         print(json.dumps(report, allow_nan=False))
     except KeyboardInterrupt:
         parser.exit(130, "Intake interrupted. No work dispatched.\n")
@@ -154,18 +162,20 @@ def _mapping_command(parser):
 def main():
     parser = SafeParser(
         prog="python -m trading_system", description=__doc__, allow_abbrev=False,
-        epilog="Use plan for known targets, match for one observed screen, shortlist for "
+        epilog="Use screen-plan before a search, plan for known targets, "
+               "match for one observed screen, shortlist for "
                "a timed metadata review and mapping-gaps for a complete static AX screen. "
                "Supply no file path or source material on the command line.")
     commands = {"plan": prepare, "match": match, "shortlist": shortlist}
-    parser.add_argument("command", choices=(*commands, "mapping-gaps"))
+    static = ("screen-plan", "mapping-gaps")
+    parser.add_argument("command", choices=(*commands, *static))
     # An extra --help must not turn an invalid local review into a successful run.
-    if len(sys.argv) > 2 and ("mapping-gaps" in sys.argv[1:]
+    if len(sys.argv) > 2 and (any(arg in static for arg in sys.argv[1:])
                               or sys.argv[1] not in commands and sys.argv[1] != "--"):
         parser.error("ARGUMENTS")
     args = parser.parse_args()
-    if args.command == "mapping-gaps":
-        return _mapping_command(parser)
+    if args.command in static:
+        return _local_command(parser, args.command)
     try:
         if args.command == "shortlist":
             if not _SHARED_MONOTONIC:

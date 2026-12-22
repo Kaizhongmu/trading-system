@@ -35,5 +35,6 @@ developer_instructions = """
 按 milestones/M1/held-screen.md 检查 inspect_here。初扫及原位核对各自到本段结束都要核声明和视图，绑定失核与截止重合也撤回前刊。禁跨刊重用已到期对象。用 held_probe 验原序和换序、7 次额外核准、焦点及前检分列、跨刊末行异版。测试静态空表或数量不符同时到期、不重设工单、不重用视图或凭据。
 按 milestones/M1/ax-gaps.md 核静态 mapping_gaps。以 ax_gap_probe 比零缺、单缺与多缺，另核尾行冲突、错序、原批准范围及畸形键。不得触发外来比较回调。
 按 milestones/M1/ax-input.md 只用本机 mapping-gaps。运行 test_ax_input_cli 对照同一函数，错命令、错尾和中断无可用结果。
+按 milestones/M1/desk.md 先查 screen-plan。以 desk_probe 比原序与逐动作。核空段、别名、滚动、撤回和原钟。未完成刊冲突数留空。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

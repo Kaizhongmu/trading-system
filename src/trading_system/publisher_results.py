@@ -5,14 +5,15 @@ from dataclasses import replace
 
 from .core import check
 from .editorial_reads import _confirmed
+from .source_accounting import _ledger
 from .triage import Finding, summarize
 
 
 class _SourceResults:
-    def __init__(self, batch_ref, blocks, views):
+    def __init__(self, batch_ref, blocks, views, *, plans, sources, groups):
         self._batch_ref = batch_ref
         findings, history, spans = [], [], []
-        for i, (outcome, routes, batch, targets) in enumerate(blocks):
+        for i, (outcome, routes, batch, targets, _) in enumerate(blocks):
             start = len(findings)
             if batch is None:
                 # A timed-out source may have finished some tickets before
@@ -30,6 +31,16 @@ class _SourceResults:
         self._spans = tuple(spans)
         self._rows = tuple(findings)
         self._pins = _confirmed(self._rows, history) if findings else {}
+        self._account = _ledger(blocks, plans=plans, groups=groups, sources=sources, views=views,
+                                spans=self._spans, rows=self._rows, pins=self._pins)
+
+    def accounting(self):
+        """Detached operator summary. Never send a cross-source report to an applicant."""
+        view = self._account
+        sources = tuple(s.copy() for s in view["sources"])
+        requests = tuple(dict(r, waiting=tuple(dict(row=n, cards=cards) for n, cards in r["waiting"]))
+                         for r in view["requests"])
+        return dict(view, sources=sources, requests=requests)
 
     def __getstate__(self):
         raise TypeError("LOCAL_SOURCE_RESULTS")

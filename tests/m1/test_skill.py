@@ -141,6 +141,17 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("milestones/M1/ax-input.md", body)
             self.assertIn("mapping-gaps", body)
 
+    def test_manual_desk_spans_the_same_order_until_settlement(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/desk.md"):
+            body = path.read_text(encoding="utf-8")
+            for part in ("screen-plan", "book.prompt()", "result.accounting()", "desk_probe"):
+                self.assertIn(part, body)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/desk.md", body)
+            self.assertIn("screen-plan", body)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

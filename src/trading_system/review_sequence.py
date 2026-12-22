@@ -54,6 +54,11 @@ def _sequence(packet, *, verified, select, approve):
             raise _InvalidClock("DISCOVERY_CLOCK")
         batch._queue._start_sequence(targets, starts, guard.views, scopes=scopes)
         series = _Sequence(packet, batch, scopes, starts, allowed)
+        if guard.views._seen is not None:
+            # Only a source ledger needs this cross-reference. Capture the
+            # approved subset in its actual order, not all eligible groups.
+            check(len(positions) == len(permissions), "SEQUENCE_SELECTION")
+            series._selected = tuple((replace(t), positions[k]) for k, t in enumerate(permissions))
         guard.check()
         packet._positions_ready = False
         return dict(report, status="sequenced", scopes=scopes), series
@@ -77,6 +82,7 @@ class _Sequence:
         self._used = packet._screens | packet._intents
         self._hold = packet._hold
         self._scopes = scopes
+        self._selected = ()
         self._routes = (tuple((key[2], group) for group, key in allowed.items())
                         if packet._routes is not None else ())
         self._inspections = []
