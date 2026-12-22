@@ -1,4 +1,4 @@
-"""Decode one authorized local static mapping review. No file, time or provider access."""
+"""Decode a local draft plan or an authorized static mapping review. No file, time or provider access."""
 from __future__ import annotations
 
 from .ax_cards import Element, ScreenPin
@@ -57,6 +57,25 @@ def _table(data):
 
     return _record(AuditTable, data, publishers=pairs, links=pairs,
                    share_actions=_array, save_actions=_array)
+
+
+def plan_input(raw: bytes) -> dict:
+    """Compile requests only. Never pass actual observations into a draft plan."""
+    from .screen_summary import ScreenPermissionError, screen_summary
+
+    try:
+        check(type(raw) is bytes, "SCREEN_INPUT")
+        data = decode(raw)
+        required = {"requests", "approved", "batch_ref", "draft", "untouched", "no_retries"}
+        check(required <= data.keys() <= required | {"independent", "unstarted"}, "SCREEN_INPUT")
+        _unicode(data)
+        for key in ("requests", "approved"):
+            data[key] = _array(data[key], _request)
+        return screen_summary(**data)
+    except ScreenPermissionError:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        raise ValueError("SCREEN_INPUT") from None
 
 
 def review_input(raw: bytes) -> dict:

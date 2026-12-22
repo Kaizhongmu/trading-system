@@ -308,7 +308,8 @@ class PublisherReview:
                      review=packet.timing(), sequence=diagnostic, foreground_halted=bool(self._fault),
                      response_error=self._control.response_error)
         self._reports.append(info)
-        self._blocks.append((status, packet._routes, batch, targets))
+        selected = series._selected if series is not None else ()
+        self._blocks.append((status, packet._routes, batch, targets, selected))
         self._packet = self._series = self._current = self._status = None
         return deepcopy(info)
 
@@ -320,6 +321,17 @@ class PublisherReview:
                 return self._settle()
             except _InvalidClock:
                 return _info(self._set("INVALID_CLOCK", True), foreground_halted=True)
+
+    def prompt(self):
+        """The next manual action only. No deadline check, ticket or approval."""
+        from .manual_prompt import _prompt
+
+        check(self._gate.acquire(False), "PUBLISHER_BUSY")
+        try:
+            check(not self._closed, "PUBLISHER_CLOSED")
+            return _prompt(self)
+        finally:
+            self._gate.release()
 
     def progress(self):
         """Passive diagnostics. Never measures or supplies a new clock."""
@@ -342,8 +354,9 @@ class PublisherReview:
             return _info(self._fault, foreground_halted=True)
 
     def _final(self):
-        result = _SourceResults(self._batch_ref, self._blocks, self._views)
-        projections = tuple(routes.read(i, status) for status, routes, _, _ in self._blocks
+        result = _SourceResults(self._batch_ref, self._blocks, self._views,
+                                plans=self._plans, sources=self._sources, groups=self._groups)
+        projections = tuple(routes.read(i, status) for status, routes, _, _, _ in self._blocks
                             for i in range(sum(map(len, routes.requests))))
         if self._sample() >= self._end:
             self._fault = "BATCH_TIMEOUT"

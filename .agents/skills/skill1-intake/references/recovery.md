@@ -87,5 +87,7 @@
 | 原位末行或绑定时失焦、撤回声明，或跨刊重用过期前检 | 保留原截止与失核标记，整单撤回。单纯超时可按原界限继续其他独立来源，同批视图或声明不可换刊重用 | test_publisher_review 比初扫、前检、末行、绑定、六组过期重放和十六组跨刊声明 |
 | 同一静态观察逐件修表，后面的缺项被第一项挡住 | [映射缺口](../../../../milestones/M1/ax-gaps.md)用 mapping_gaps 列出完整原位。仅诊断可用空 AuditTable。AX_CONFLICT 回原件核全组，不改原单或给读取权 | ax_gap_probe 与 test_ax_gaps、test_ax_inventory 对照两栏同缺、同版异件、首末冲突和已齐成本 |
 | 静态结果不能从本机原件直接核对或命令拒收 | [mapping-gaps](../../../../milestones/M1/ax-input.md) 只收一个 UTF-8 对象。核 query_focused、前台、独立原表、未知字段及重复键。中断或错误弃全部结果，不回显 | test_ax_input_cli 与 test_ax_input 核独立进程、同版函数、拒收和中断 |
+| 同屏请求反复执行、滚动前序错或未知下一步 | [总控工作台](../../../../milestones/M1/desk.md)的 screen-plan 先核两表原序。book.prompt() 须取自原实例，只有操作者可按原票行动，不能按预计数量跨段 | test_screen_summary、test_plan_input、test_manual_prompt、desk_probe 验联合原序、重试、无多余取时 |
+| 两种超时留同数回执但后刊行号错，申请重复计入总数 | 仅整单完整收尾后用 result.accounting() 核实际批准组、原位及总账区间。未完成来源冲突数留空，不传被扣行号，不作投递 | test_source_accounting、desk_probe 验多屏重复、跳项、原位遗漏和末刊撤回 |
 
 修复后在原交接追加缺陷、主责、改动、验证命令、失败探针、恢复点和仍未覆盖的情况。恢复前先确定剩余预算、失败范围和获准版本。没有独立回执时不复用进程退出前的成功状态。
