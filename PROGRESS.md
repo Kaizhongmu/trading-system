@@ -1,5 +1,7 @@
 # 当前进度
 
+**Skill1 逐卡开销**　[草稿 #29](https://github.com/Kaizhongmu/trading-system/pull/29) 的 d1645d6 已过 965 项和独立复验。[七刊逐卡核查](milestones/M1/held-cost.md) 每次 1,344 格，原位处理正常组中位数从 102.96 到 60.65 毫秒（3.11.1）、160.71 到 98.98 毫秒（3.9.6）。两路四场的动作、取时点、报告和结果均与父版一致。仅匿名本机测量。
+
 **Skill1 搜索工作台**　[草稿 #28](https://github.com/Kaizhongmu/trading-system/pull/28) 的 00ce621 已过 942 项和独立复验。[七刊匿名演练](milestones/M1/desk.md)从 42 份已核申请到 21 个物理屏、逐步提示与封账对照。第四刊审批或绑定时超时均留下 36 件，第五刊实际起点分别为第 18、24 行。依原组、原位和总账区间映射，未完成来源不报冲突数。5,408 个时钟读取点和原流程逐项一致，未测真实业务。
 
 **Skill1 静态检查命令**　[草稿 #27](https://github.com/Kaizhongmu/trading-system/pull/27) 的 552eae0 已过 932 项和独立复验。新增 [mapping-gaps](milestones/M1/ax-input.md)，通过本机标准输入调用同一核查。八格匿名子进程结果与函数一致。错尾和错命令不回显，解析或编码中断无结果。未涉及真实新闻或自动采集。

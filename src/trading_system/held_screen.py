@@ -42,10 +42,34 @@ def _valid(hold):
             and all(_text(v) for k, v in vars(hold).items() if k != "continuous"))
 
 
+def _expected(value):
+    """Compile trusted scalar fields once for this one continuous surface."""
+    data = vars(value)
+    return frozenset(data), tuple((name, type(v), v) for name, v in data.items())
+
+
+def _same(value, cls, expected):
+    """Re-read the entire live header. No observation or prior verdict is reused."""
+    if type(value) is not cls:
+        return False
+    current = vars(value)
+    names, checks = expected
+    if type(current) is not dict or len(current) != len(names):
+        return False
+    for key in current:
+        if type(key) is not str or key not in names:
+            return False
+    for name, kind, original in checks:
+        actual = current[name]
+        if type(actual) is not kind or actual != original:
+            return False
+    return True
+
+
 class _Hold:
     """Single-use under the original review lock. The caller owns AX freshness and deadlines."""
 
-    __slots__ = ("_expected", "_surface", "_seen", "_history", "_pending")
+    __slots__ = ("_expected", "_surface", "_seen", "_history", "_pending", "_screen")
 
     def __init__(self, value, *, plan, batch_ref, history=None):
         from .headlines import ScreenPlan
@@ -55,11 +79,13 @@ class _Hold:
         check(_shape(plan, ScreenPlan) and all(map(_text, vars(plan).values()))
               and plan.channel == "apple_news" and _text(batch_ref), "HOLD_PLAN")
         check(_shape(value, HeldScreen) and _valid(value.hold), "HOLD_HEADER")
-        self._expected = replace(value.hold)
-        check((self._expected.batch_ref, self._expected.origin, self._expected.state_ref)
+        initial = replace(value.hold)
+        check((initial.batch_ref, initial.origin, initial.state_ref)
               == (batch_ref, plan.origin, plan.state_ref), "HOLD_SCOPE")
-        self._surface = AXView(plan.window_ref, plan.tab_ref, True, plan.publisher, "results",
-                               screen_ref=self.screen_ref, query=plan.query)
+        self._screen = initial.screen_ref
+        self._expected = _expected(initial)
+        self._surface = _expected(AXView(plan.window_ref, plan.tab_ref, True, plan.publisher, "results",
+                                         screen_ref=self.screen_ref, query=plan.query))
         check(self.matches(value.view), "HOLD_SURFACE")
         self._history, self._pending = history, []
         self._remember(value.hold, value.view)
@@ -70,14 +96,11 @@ class _Hold:
 
     @property
     def screen_ref(self):
-        return self._expected.screen_ref
+        return self._screen
 
     def matches(self, view):
         """Also usable after iteration, without consuming another observation."""
-        if not _shape(view, AXView):
-            return False
-        observed = vars(view)
-        return all(type(observed[k]) is type(v) and observed[k] == v for k, v in vars(self._surface).items())
+        return _same(view, AXView, self._surface)
 
     def _remember(self, hold, view):
         if self._history is not None:
@@ -86,8 +109,12 @@ class _Hold:
 
     def intact(self):
         """Recheck the original objects through the last callback of this phase."""
-        return all(_valid(hold) and hold == self._expected and (view is None or self.matches(view))
-                   for hold, view in self._pending)
+        for hold, view in self._pending:
+            if not _same(hold, ScreenHold, self._expected):
+                return False
+            if view is not None and not self.matches(view):
+                return False
+        return True
 
     def release(self):
         """Drop phase-local references without clearing any replay or ordering checks."""
@@ -100,7 +127,7 @@ class _Hold:
         return seen
 
     def _confirm(self, seen, hold, view=None):
-        check(self.intact() and _valid(hold) and hold == self._expected
+        check(self.intact() and _same(hold, ScreenHold, self._expected)
               and all(previous() is not hold for previous in seen), "HOLD_SCOPE")
         self._remember(hold, view)
         if len(seen) < 3:

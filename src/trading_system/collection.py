@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, replace
+from json import JSONEncoder
 from math import isfinite
 from time import monotonic
 from types import MappingProxyType
@@ -109,6 +110,11 @@ class AXView:
     version_ref: Optional[str] = None
 
 
+# Match core.canonical for this fixed scalar tuple. Only encoder settings
+# survive across calls. Every observed identity is encoded and hashed anew.
+_IDENTITY_ENCODER = JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
 class _ObservedViews:
     """Remember a view only while it could still be returned by the operator.
 
@@ -143,7 +149,13 @@ class _ObservedViews:
             return row
         if self._seen is not None:
             # Compare exact identities without holding every unselected headline.
-            stamp = digest(canonical((row.get("publisher"), row.get("title"), row.get("version_ref"))))
+            identity = row.get("publisher"), row.get("title"), row.get("version_ref")
+            if (type(identity[0]) is str and type(identity[1]) is str
+                    and (identity[2] is None or type(identity[2]) is str)):
+                stamp = digest(_IDENTITY_ENCODER.encode(identity).encode("utf-8"))
+            else:
+                # Preserve the original stack and failure behavior for malformed containers.
+                stamp = digest(canonical(identity))
             if self._seen.setdefault(ref, stamp) != stamp:
                 self._disputed.add(ref)
         if self._editions is not None and ref in self._editions:

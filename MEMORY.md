@@ -1,6 +1,8 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/skill1-review-desk，接续[草稿 #28](https://github.com/Kaizhongmu/trading-system/pull/28) 的 00ce621。先按[总控工作台](milestones/M1/desk.md)跑 desk_probe，核七刊三种收尾。开工前核原申请，原单只读提示，完整封账后总控按批准位置对账。两种超时同样留 36 份回执，下一刊起点不同。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 perf/skill1-screen-checks，接续[草稿 #29](https://github.com/Kaizhongmu/trading-system/pull/29) 的 d1645d6。按[逐卡核查开销](milestones/M1/held-cost.md)用同一路径前后对照，任何提速都不能取消新观察和全屏核验。
+
+搜索工作台批接续[草稿 #28](https://github.com/Kaizhongmu/trading-system/pull/28) 的 00ce621。先按[总控工作台](milestones/M1/desk.md)跑 desk_probe，核七刊三种收尾。开工前核原申请，原单只读提示，完整封账后总控按批准位置对账。两种超时同样留 36 份回执，下一刊起点不同。
 
 本机核对命令批接续[草稿 #27](https://github.com/Kaizhongmu/trading-system/pull/27) 的 552eae0。授权方已有静态原件时见[本机检查命令](milestones/M1/ax-input.md)。只收标准输入，不能带路径、代签或发票。
 
