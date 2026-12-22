@@ -30,6 +30,29 @@ report = packet.finish(verified=checked_revisions)
 
 错窗、失焦、空屏、卡流不全或身份不明一律停前台。AX_MISMATCH 说明前台未核实，INCOMPLETE 说明尚有屏未完成。超时保留 SOURCE_TIMEOUT 或 BATCH_TIMEOUT，时钟异常为 INVALID_CLOCK。前台与超时分开记录。全局检查 foreground_halted，若为真则停派本批所有前台任务，包括源超时同时失焦、空屏或中断的情况。在 7779c6e 上，已交搜索框或滚动前视图失焦恰好遇到截止时，另一刊仍能领取前台任务。修复后先核手上已有的视图，再查时限。到期不调用新的观察者。只有单源超时时，其他来源仍查各自的原时限。联合分拣中的任一来源到期，本次不移交任何位置，不得交出早期前缀。其他获准工作独立核原时限。失败和交接时释放内部索引，不保证抹除进程内存，调用方仍负责保护和释放自己的副本。禁止回放旧签、重置原预算或把空清单算作覆盖完成。
 
+## 核查后直接交给工作单
+
+[同进程交接](../../src/trading_system/headline_handoff.py)解决了人工重抄位置和核定版本容易偏离原计划的问题。只在本次逐屏核查尚未结束时用 `packet.handoff` **替代** `packet.finish`。两种收尾方法只能选一次。全流程单一操作者。禁用旧命令输出、跨进程重建、复制工作单、用跨批的同位置回填或按每组另起时钟。
+
+```python
+report, batch = packet.handoff(
+    verified=checked_revisions,
+    select=read_target_sheet,
+    approve=read_independent_permission,
+    search=confirm_new_search,
+    observe=observe_current,
+    bindings=read_final_bindings,
+    reuse_first=True,
+)
+if report["status"] == "prepared":
+    step = batch.take(ax=True)
+```
+
+1. 分拣仍核全屏和尾部冲突。核查岗只见本包中目标与不可变版本唯一、独立核实、无冲突的临时组。每个组的 positions 包含本组全部原屏号和卡号。其他组只供按原计划独立复核。见多版不能猜新旧，晚到无版也不得沿用。
+2. select 和 approve 分别读取独立控制的目标表和许可表。各接收同一批组的元组，均返回若干对原组对象与完整 Target，按所选位置逐一匹配，可选子集。同一组只选一次，所选任务必须同刊、同查询、同用途。每个 Target 含独立 origin、apple_news、原发布方、原完整标题、资源、版本、查询与用途。不得夹带备用。新屏尚未观测，screen_ref 必须为空。核查岗不得据选择表自签。程序能拦截同一回调、同一绑定方法、无参包装和不一致的凭据，无法证明岗位与材料现实独立。
+3. 按[首扫流程](operator.md#首扫直接交给工作单)另取新搜索框与新结果面。必须重查当前窗签，禁回用分拣前的搜索框对象或任何旧屏标识。bindings 仅接收所选 Target 列表中需核准的原始位置，由核查岗返回当下另核准的完整 Target，补新屏。每次核卡、重试或免填复查遇到同目标其他版本，停止该项。独立指定既有版本的普通工作单保持原规则。
+4. 审批与绑定时间计入原时限。05e6e73 复现两处问题，现已删除可接手填报告的独立入口，禁止复制已交工作单。新屏取卡和绑定每步先核联合最早截止，成功交接后仍用所选刊原时限。selected_groups 与所选 Target 顺序相同，保留完整出处。prepared 表明至少一项已绑定，其他任务仍查 checkpoint。unbound 可读缺口，无可派任务。批准不符、无可交组、取消、超时与故障不给新工作单。操作结束即清理私有索引，申请失败不得再次消费本包。先核 foreground_halted，再查每项原因。只有通过新屏核卡、详情与回执后才有待登记项。
+
 ## 本机离线复核命令
 
 在仓库根用 `PYTHONPATH=src python3 -B -S -m trading_system shortlist`。macOS 计时端与命令端都需 Python 3.10 或以上，使用同机同次系统启动的 time.monotonic。早期版本在不同进程的原点不同，见[时钟文档](https://docs.python.org/3.10/library/time.html#time.monotonic)。3.9 的命令在读入前退出，请在原进程调用 HeadlineReview。禁止借用另一个解释器重算起点。
@@ -53,4 +76,6 @@ PYTHONPATH=src python3 -B -S tests/m1/headline_probe.py
 PYTHONPATH=src:tests/m1 python3 -B -S -m unittest test_card_index test_headlines test_headline_probe test_shortlist test_cli test_skill
 ```
 
-在 cf1fed2 没有确切标题时，直接建阅读目标会被 TARGET_ID 拒绝。此检查保留。新入口用 5 屏匿名元数据逐屏遍历各一次，34 个位置中 4 个超出来源范围，30 个获准位置中 9 个冲突，余下 21 个位置交核查。核定不可变版本数为 0、1、3 的三种情况分别形成 17、16、14 组。按独立逐项比对程序核对原位置和全部冲突，再验 686 种排列和授权组合。三组用的是同一批位置。未测实机时延、检索覆盖或正文读取量。恢复点为[草稿 #10](https://github.com/Kaizhongmu/trading-system/pull/10) 的 cf1fed2，停用本入口时继续走确切目标工作单。
+在 cf1fed2 没有确切标题时，直接建阅读目标会被 TARGET_ID 拒绝。此检查保留。新入口用 5 屏匿名元数据逐屏遍历各一次，34 个位置中 4 个超出来源范围，30 个获准位置中 9 个冲突，余下 21 个位置交核查。核定不可变版本数为 0、1、3 的三种情况分别形成 17、16、14 组。按独立逐项比对程序核对原位置和全部冲突，再验 686 种排列和授权组合。三组用的是同一批位置。未测实机时延、检索覆盖或正文读取量。分拣恢复点为[草稿 #10](https://github.com/Kaizhongmu/trading-system/pull/10) 的 cf1fed2，停用本入口时继续走确切目标工作单。
+
+交接对照用 `PYTHONPATH=src python3 -B -S tests/m1/handoff_probe.py`。独立两屏 12 个位置中有 7 个待核组、2 个冲突位置，只有 2 个组的 5 个位置满足交接。重新查询 1 次、首扫 1 次、独立绑定 2 项、分别复查 2 次，2 份详情及回执仅到待登记。批准错版或耗尽预算时未发起搜索。交接后到期或复查末卡新增另一版，未读详情。以上是匿名动作核对。停用交接入口时恢复到[草稿 #11](https://github.com/Kaizhongmu/trading-system/pull/11) 的 00a07de，按原分拣与独立阅读流程核准。

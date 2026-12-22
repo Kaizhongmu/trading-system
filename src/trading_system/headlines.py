@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import Lock
 from time import monotonic
 
 from .card_index import _CardIndex
@@ -71,23 +72,30 @@ class HeadlineReview:
         self._options = dict(batch_started=batch_started, batch_seconds=batch_seconds,
                              source_seconds=source_seconds, retries=retries,
                              ax_window_ref=plans[0].window_ref, ax_tab_ref=plans[0].tab_ref)
-        self._guard = _Guard(clock, min(source_started.values()), self._options)
+        self._starts = dict(source_started)
+        self._guard = _Guard(clock, min(self._starts.values()), self._options)
         now = self._guard()
         check(all(batch_started <= start <= now for start in source_started.values()),
               "SOURCE_START")
         self._index = _CardIndex()
         self._screens = set()
+        self._before = []
         self._previous = None
         self._error = None
         self._halted = False
-        self._busy = False
+        self._gate = Lock()
         self._closed = False
+
+    def __getstate__(self):
+        raise TypeError("PROCESS_LOCAL_REVIEW")
 
     def _drop(self):
         self._index = self._previous = self._guard = None
         self._screens.clear()
+        self._before.clear()
         self._plans = ()
         self._options.clear()
+        self._starts.clear()
 
     def _fail(self, reason):
         self._error = reason
@@ -97,7 +105,7 @@ class HeadlineReview:
         return reason
 
     def _stop(self, cause):
-        self._halted = self._guard.foreground_failed(cause)
+        self._halted = self._halted or self._guard.foreground_failed(cause)
         if isinstance(cause, _InvalidClock):
             return self._fail("INVALID_CLOCK")
         try:
@@ -112,13 +120,19 @@ class HeadlineReview:
 
     def scan(self, position, *, search_view, observe):
         """One original screen position. Never returns a partial shortlist."""
-        check(not self._busy and not self._closed and not self._error, "HEADLINE_INACTIVE")
+        check(self._gate.acquire(False), "HEADLINE_INACTIVE")
+        try:
+            check(not self._closed and not self._error, "HEADLINE_INACTIVE")
+            return self._scan(position, search_view, observe)
+        finally:
+            self._gate.release()
+
+    def _scan(self, position, search_view, observe):
         if not (type(position) is int and position == len(self._screens) < len(self._plans)
                 and callable(observe)):
             self._fail("HEADLINE_ORDER")
             raise ValueError("HEADLINE_ORDER")
         plan = self._plans[position]
-        self._busy = True
         try:
             # The operator has already supplied this observation. Validate
             # it even at cutoff, before asking for any new observation.
@@ -132,6 +146,7 @@ class HeadlineReview:
                 self._index.add(position, i, plan.scope, card)
             self._guard.check()
             self._screens.add(view.screen_ref)
+            self._before.append(search_view)
             self._previous = (plan.scope, view)
             return "scanned"
         except Exception as exc:
@@ -139,8 +154,6 @@ class HeadlineReview:
         except BaseException:
             self._fail("INTERRUPTED")
             raise
-        finally:
-            self._busy = False
 
     def finish(self, *, verified=frozenset()):
         """Return only local review positions. Discard metadata even on failure.
@@ -148,16 +161,38 @@ class HeadlineReview:
         verified contains separately established immutable revision identities
         (publisher, full title, target reference, revision). Defaults to none.
         """
-        check(not self._busy and not self._closed, "HEADLINE_INACTIVE")
-        self._closed = True
+        return self._seal(verified, None)[0]
+
+    def handoff(self, *, verified, select, approve, search, observe, bindings, reuse_first=False):
+        """Instead of finish, try one separately approved transfer in this process.
+
+        The two readers independently return (original group, Target) pairs.
+        Positions are provenance only. A fresh search and independent screen
+        binding remain mandatory. Returns (anonymous report, batch or None).
+        """
+        from .headline_handoff import _transfer
+
+        return _transfer(self, verified=verified, select=select, approve=approve,
+                         search=search, observe=observe, bindings=bindings, reuse_first=reuse_first)
+
+    def _seal(self, verified, submit):
+        check(self._gate.acquire(False), "HEADLINE_INACTIVE")
+        try:
+            check(not self._closed, "HEADLINE_INACTIVE")
+            self._closed = True
+            return self._finish(verified, submit)
+        finally:
+            self._gate.release()
+
+    def _finish(self, verified, submit):
         out = dict(groups=[], conflicts=[], coverage_verified=False, delivered=False,
                    foreground_halted=self._halted)
         try:
             if self._error:
-                return dict(out, status=self._error)
+                return dict(out, status=self._error), None
             self._guard.check()
             if len(self._screens) != len(self._plans):
-                return dict(out, status="INCOMPLETE")
+                return dict(out, status="INCOMPLETE"), None
             check(type(verified) is frozenset, "HEADLINE_PROOFS")
             for identity in verified:
                 self._guard.check()
@@ -165,9 +200,12 @@ class HeadlineReview:
                       and all(type(v) is str and v.strip() for v in identity), "HEADLINE_PROOFS")
             groups = self._index.finish(verified=verified, check_time=self._guard.check)
             self._guard.check()
-            return dict(out, status="review", **groups)
+            report = dict(out, status="review", **groups)
+            if submit is None:
+                return report, None
+            return submit(report)
         except (_Expired, _InvalidClock) as exc:
             reason = self._stop(exc)
-            return dict(out, status=reason, foreground_halted=self._halted)
+            return dict(out, status=reason, foreground_halted=self._halted), None
         finally:
             self._drop()
