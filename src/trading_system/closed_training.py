@@ -126,7 +126,7 @@ def _source(rows, pre):
     return source["data"]
 
 
-def fit(*, book, anchor, pre_path: Path, pre_pin, plan_path: Path, history_root: Path):
+def _panel(*, book, anchor, pre_path: Path, pre_pin, plan_path: Path, history_root: Path):
     """Verify the full book, then reproduce the prefix frozen before the experiment."""
     check(type(pre_pin) is str and len(pre_pin) == 64, "TRAIN_PIN")
     pre = decode(private_read(pre_path, pre_pin))
@@ -151,7 +151,7 @@ def fit(*, book, anchor, pre_path: Path, pre_pin, plan_path: Path, history_root:
     check(len(dates) == common["sessions"] == common["history_count"]
           and set(common["mask"]) <= {"1", "2"} and common["matched_count"] > 0
           and calendar[0]["calendar_version"] == common["calendar_version"], "TRAIN_CALENDAR")
-    closes = {}
+    bars = {}
     for s, rid in sorted(params["history_ids"].items()):
         report = panel["symbols"][s]
         check(not report["issues"] and report["matched"] == report["overlap"] > 0,
@@ -159,7 +159,17 @@ def fit(*, book, anchor, pre_path: Path, pre_pin, plan_path: Path, history_root:
         item = daily_history.load_history(history_root, rid, as_of=params["as_of"])
         check(item["sha256"] == report["history"]["sha256"] and item["symbol"] == s
               and [b["date"] for b in item["bars"]] == dates, "TRAIN_RECEIPT")
-        closes[s] = {b["date"]: b["close"] for b in item["bars"]}
+        bars[s] = {b["date"]: b for b in item["bars"]}
+    return pre, params, panel, groups, sessions, bars
+
+
+def fit(*, book, anchor, pre_path: Path, pre_pin, plan_path: Path, history_root: Path):
+    """Run the original experiment with its original window and evaluation rules."""
+    pre, params, panel, groups, sessions, bars = _panel(
+        book=book, anchor=anchor, pre_path=pre_path, pre_pin=pre_pin,
+        plan_path=plan_path, history_root=history_root)
+    common = panel["common"]
+    closes = {s: {d: b["close"] for d, b in rows.items()} for s, rows in bars.items()}
     result = _train(closes, groups, params["market"], params["sectors"], sessions, params["as_of"])
     return dict(result, protocol=pre, protocol_sha256=pre_pin, as_of=params["as_of"],
                 calendar_version=common["calendar_version"], panel_sha256=digest(canonical(panel)))

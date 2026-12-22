@@ -127,7 +127,7 @@ def _check_session(stamp, target_session):
 
 
 def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None,
-                   target_session=None) -> tuple[Path, dict]:
+                   target_session=None, replay=None) -> tuple[Path, dict]:
     """Both paths must already exist. The caller supplies the independent receipt hash."""
     private_dir(source)
     private_dir(destination)
@@ -164,10 +164,18 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
         started = perf_counter()
         current = build.shell_pin()
         shell = None if template is None else _template(template, current)
-        files = build.build(stage, pin.copy(), shell=shell, seconds=seconds)
+        history = None
+        extra = {}
+        if replay is not None:
+            from .replay_projection import project
+            daily, daily_sha, minute, minute_sha, projection_sha = replay
+            history = project(daily, daily_sha, minute, minute_sha)
+            check(digest(history) == projection_sha, "REPLAY_PROJECTION")
+            extra["history"] = history
+        files = build.build(stage, pin.copy(), shell=shell, seconds=seconds, **extra)
         seconds["build"] = perf_counter() - started - seconds["render"]
         data = _verify_app(stage / APP, pin, files)
-        check(all(data[k] == path.read_bytes() for k, path in WEB.items()), "WEB_RESOURCE")
+        check(all(data[k] == build.resource_bytes(path, history) for k, path in WEB.items()), "WEB_RESOURCE")
         check(build.shell_pin() == current and (shell is None or shell == (data[BINARY], data[ICON])),
               "SHELL_CHANGED")
         manifest = dict(schema=1, run_id=source.name, mode="shadow", effective_sessions=0,
@@ -175,6 +183,9 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
                         runtime_as_of=runtime["as_of"], valid_until=review["valid_until"],
                         app=APP, files=files, seconds=seconds, build_pin=current,
                         template_sha256=None if template is None else template[1])
+        if replay is not None:
+            manifest["replay"] = dict(schema="HIST-03", projection_sha256=projection_sha,
+                                      daily_sha256=daily_sha, minute_sha256=minute_sha, day_credit=0)
         store_new(stage / "manifest.json", canonical(manifest))
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
               and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")

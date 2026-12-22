@@ -35,7 +35,13 @@ def _one(bars, groups, market, sectors, dates, i, calendar_available_at):
     models = fit_window(bars, groups, market, sectors, window,
                         calendar_available_at=calendar_available_at)
     previous, day = dates[i-1:i+1]
+    labels = _labels(bars, market, sectors, previous, day, models)
+    return dict(first=window[0], through=window[-1], embargo=previous, day=day,
+                parameters=models, labels=labels)
 
+
+def _labels(bars, market, sectors, previous, day, models):
+    """Do not call until both the forecast and the target close are fixed."""
     def gap(symbol):
         return log_bps(bars[symbol][previous]["close"], bars[symbol][day]["open"])
 
@@ -54,8 +60,7 @@ def _one(bars, groups, market, sectors, dates, i, calendar_available_at):
                          residual_on=residual, intraday=intra,
                          residual_on_error=residual - m["alpha_on_bps"],
                          intraday_error=intra - m["alpha_id_bps"], residual_log_gain=delta)
-    return dict(first=window[0], through=window[-1], embargo=previous, day=day,
-                parameters=models, labels=labels)
+    return labels
 
 
 def _loss(labels, key):

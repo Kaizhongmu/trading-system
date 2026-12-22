@@ -1,6 +1,7 @@
 """Build a new, local macOS review bundle. No data, credentials, or external services."""
 import argparse
 from hashlib import sha256
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -36,14 +37,23 @@ def read_pin(data):
     return pin
 
 
-def resources(target):
+def resource_bytes(file, history=None):
+    data = file.read_bytes()
+    if history is None or file != HERE / "review.html":
+        return data
+    check(data.count(b"</body>") == 1 and type(history) is bytes and history)
+    payload = escape(history.decode("utf-8"), quote=True).encode("utf-8")
+    return data.replace(b"</body>", b'<template id="replay-data">'+payload+b'</template>\n</body>')
+
+
+def resources(target, *, history=None):
     target.mkdir(parents=True)
     for folder, names in ((WEB, ASSETS), (HERE, TRIAL)):
         check(not folder.is_symlink())
         for name in names:
             file = folder / name
             check(file.is_file() and not file.is_symlink())
-            (target / name).write_bytes(file.read_bytes())
+            (target / name).write_bytes(resource_bytes(file, history))
 
 
 SWIFT = ("xcrun", "swiftc", "-parse-as-library", "-module-cache-path")
@@ -63,7 +73,7 @@ def shell_pin():
     return sha256(json.dumps(recipe, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def build(out, pin, *, testing=False, cache=None, shell=None, seconds=None):
+def build(out, pin, *, testing=False, cache=None, shell=None, seconds=None, history=None):
     """The independent pin is supplied over stdin. The pack stays beside the app."""
     check(out.is_dir() and not out.is_symlink() and out.stat().st_uid == os.getuid()
           and not out.stat().st_mode & 0o077)
@@ -77,7 +87,11 @@ def build(out, pin, *, testing=False, cache=None, shell=None, seconds=None):
         executable = contents / "MacOS" / "Research"
         executable.parent.mkdir(parents=True)
         start = perf_counter()
-        resources(contents / "Resources" / "Web")
+        if history is None:
+            resources(contents / "Resources" / "Web")
+        else:
+            check(pin is not None)
+            resources(contents / "Resources" / "Web", history=history)
         info = dict(CFBundleDisplayName=label, CFBundleName=label, CFBundlePackageType="APPL",
                     CFBundleExecutable="Research", CFBundleIconFile="AppIcon", LSMinimumSystemVersion="13.0",
                     CFBundleIdentifier="local.research.desk" + (".check" if testing else ""),
