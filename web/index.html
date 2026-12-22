@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>研究总览 · 交易研究</title>
+<link rel="stylesheet" href="base.css">
+
+<script defer src="rank.js"></script>
+<script defer src="research.js"></script>
+<script defer src="shell.js"></script>
+</head>
+<body data-page="page_1">
+<header class="topbar">
+  <div class="bound row">
+    <a class="brand" href="index.html"><svg viewBox="0 0 32 32" width="31" height="31" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#377bff"/><path fill="#fff" d="M7 17l4-4v11H7zm7-6 4-4v17h-4zm7 4 4-4v13h-4z"/></svg>交易研究</a>
+    <nav aria-label="主导航">
+      <a href="index.html" aria-current="page">研究总览</a>
+      <a href="daily.html">每日跟踪</a>
+    </nav>
+    <div class="top-end"><span class="clock"></span><button type="button" id="status"><i></i><span>数据状态</span></button></div>
+  </div>
+</header>
+<main class="bound">
+  <div class="heading"><div><h1>研究总览</h1><p>查看分类新闻、趋势依据与公司评分。</p></div><div id="snapshot" class="muted">尚未接入快照</div></div>
+  <div id="notice" hidden></div>
+  <div id="root"><div class="grid">
+    <div class="stack">
+      <section class="panel" id="news">
+        <div class="panel-head"><h2><span class="icon"><svg viewBox="0 0 24 24"><path d="M4 4h13v16H6a2 2 0 0 1-2-2zM17 9h3v9a2 2 0 0 1-2 2h-1M8 8h5m-5 4h5m-5 4h3"/></svg></span>分类新闻</h2>
+        <select id="domain" aria-label="新闻领域"><option value="">全部领域</option></select></div>
+        <div class="filters"><div class="tabs" id="news-tabs"></div><input class="search" type="search" id="news-search" placeholder="搜索标题或来源" aria-label="搜索标题或来源"></div>
+        <div id="articles"></div>
+      </section>
+      <section class="panel" id="trends">
+        <div class="panel-head"><h2><span class="icon"><svg viewBox="0 0 24 24"><path d="M3 18l7-8 4 4 7-9m-7 0h7v7"/></svg></span>趋势研判</h2>
+        <select id="duration" aria-label="趋势周期"><option value="">全部周期</option><option value="short_term">短期热度</option><option value="structural">长期需求</option></select></div>
+        <div id="trend-list"></div>
+      </section>
+    </div>
+    <section class="panel weights">
+      <div class="panel-head"><h2>评分权重</h2><button class="link" id="reset">重置权重</button></div>
+      <div class="weight-hero"><div class="ring" role="img" aria-label="六项权重合计">
+        <div><strong id="total">100%</strong><small>合计</small></div></div>
+        <div><span id="state" class="pill">设计起点</span><p id="message" aria-live="polite">调整仅用于预览，不改变正式排名。</p></div></div>
+      <div id="controls"></div>
+    </section>
+  </div>
+  <section class="panel companies">
+    <div class="panel-head"><h2>公司研究<span id="ranking-mode"></span></h2>
+      <div class="tools"><div id="company-tabs" class="tabs"></div><input class="search" id="company-search" type="search" aria-label="搜索公司或代码" placeholder="搜索公司或代码"></div>
+    </div>
+    <div id="company-list"></div>
+  </section></div>
+  <noscript>请启用 JavaScript 查看本地研究页。</noscript>
+  <footer>仅供研究 · 美东时间 ET <span>只读模式</span></footer>
+</main>
+<dialog id="detail" aria-labelledby="detail-title">
+  <div class="panel-head"><h2 id="detail-title"></h2><button class="close" type="button" aria-label="关闭">×</button></div>
+  <div class="detail-body"></div>
+</dialog>
+</body>
+</html>

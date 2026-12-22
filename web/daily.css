@@ -1,0 +1,72 @@
+.daily .table-wrap { overflow-x: auto; }
+.daily .data-table { width: 100%; font-variant-numeric: tabular-nums; }
+.daily .data-table th, .daily .data-table td { white-space: nowrap; }
+.daily .data-table td.daily-gap, .daily p.daily-gap { color: #995317; }
+.daily .daily-hint { font-size: 13px; padding: 14px 20px; margin: 0; }
+.daily .empty { min-height: 245px; }
+.daily .empty::before {
+  content: "";
+  display: block;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  margin-bottom: 8px;
+  background:
+    linear-gradient(#3468d6, #3468d6) 12px 26px / 5px 9px no-repeat,
+    linear-gradient(#3468d6, #3468d6) 21px 18px / 5px 17px no-repeat,
+    linear-gradient(#3468d6, #3468d6) 30px 11px / 5px 24px no-repeat,
+    #edf3ff;
+}
+.daily-line { cursor: pointer; }
+.daily-line:hover, .daily-line:focus-within { background: #f3f7ff; }
+.daily-toggle {
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  color: #245bd6;
+}
+.daily-toggle::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 9px 2px 0;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.daily-toggle[aria-expanded=true]::before { transform: rotate(45deg); }
+.daily-line .muted { max-width: 200px; overflow-wrap: anywhere; white-space: normal; }
+.daily .data-table .daily-more > td {
+  padding: 0;
+  text-align: left;
+  background: #f7f9fc;
+  white-space: normal;
+}
+.daily-details {
+  padding: 8px 20px 20px;
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.daily-details p { margin: 5px 0; }
+.daily-details h3 { font-size: 14px; font-weight: 650; margin: 0 0 10px; }
+.daily-details .table-wrap { background: white; border-radius: 8px; }
+.daily-item + .daily-item { border-top: 1px solid #e3e8ef; padding-top: 12px; margin-top: 12px; }
+.daily-section { min-width: 0; padding-top: 16px; }
+.daily-analysis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+@media (max-width: 760px) {
+  .daily .panel-head { gap: 12px; }
+  .daily .tabs { max-width: 100%; overflow-x: auto; }
+  .daily .tab { white-space: nowrap; }
+  .daily .search { width: 100%; }
+  .daily-analysis { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .daily .data-table .daily-more > td { position: relative; }
+  .daily-details { position: sticky; left: 0; width: calc(100vw - 48px); min-width: 0; padding: 4px 14px 14px; }
+}

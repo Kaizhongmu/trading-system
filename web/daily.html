@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>每日跟踪 · 交易研究</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="daily.css">
+<script defer src="daily.js"></script>
+<script defer src="shell.js"></script>
+</head>
+<body data-page="page_2">
+<header class="topbar">
+  <div class="bound row">
+    <a class="brand" href="index.html"><svg viewBox="0 0 32 32" width="31" height="31" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#377bff"/><path fill="#fff" d="M7 17l4-4v11H7zm7-6 4-4v17h-4zm7 4 4-4v13h-4z"/></svg>交易研究</a>
+    <nav aria-label="主导航">
+      <a href="index.html">研究总览</a>
+      <a href="daily.html" aria-current="page">每日跟踪</a>
+    </nav>
+    <div class="top-end"><span class="clock"></span><button type="button" id="status"><i></i><span>数据状态</span></button></div>
+  </div>
+</header>
+<main class="bound">
+  <div class="heading"><div><h1>每日跟踪</h1><p>沿用正式排名，分列新闻、市场观测与推断。</p></div><div id="snapshot" class="muted">尚未接入快照</div></div>
+  <div id="notice" hidden></div>
+  <div id="root"></div>
+  <noscript>请启用 JavaScript 查看本地研究页。</noscript>
+  <footer>仅供研究 · 美东时间 ET <span>只读模式</span></footer>
+</main>
+<dialog id="detail" aria-labelledby="detail-title">
+  <div class="panel-head"><h2 id="detail-title"></h2><button class="close" type="button" aria-label="关闭">×</button></div>
+  <div class="detail-body"></div>
+</dialog>
+</body>
+</html>
