@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 
 from jsonschema import FormatChecker
 
@@ -217,7 +218,7 @@ def directory_rows(directory, roster, previous, old):
               and clock in source["version"] and clock in source["date_text"]
               and source["complete_file_read"] is False and source["full_file_sha256"] is None
               and source["footer_line"] == source["lines_reported"]
-              and time(saved["retrieval_ended_at"]) <= time(source["seen_at"]), "生成标记错误")
+              and time(saved["retrieval_ended_at"]) < time(source["seen_at"]), "生成标记错误")
         matched = {v["row"]: v["line"] for v in saved["matched"]}
         current = [x for x in directory["securities"] if x["source_id"] == name]
         check(len(matched) == source["observed_rows"] == source["same_target_row_text"] ==
@@ -274,8 +275,9 @@ def article_source(key, item, entry, file, position, raw, gap):
               and item["publisher"] == ("NYSE" if raw["url"] == NYSE else "Nasdaq Trader")
               and (update in item["published_text"] if update else
                    not re.search(r"\d", item["published_text"]))
-              and name in item["summary"] and raw["symbol_column"] in item["summary"]
-              and str(raw["visible_rows"]) in item["summary"], "分页、刷新或行数错配")
+              and item["summary"].startswith(
+                  f"{name} 的 {raw['symbol_column']} 列可读 {raw['visible_rows']} 行。"),
+              "分页、刷新或行数错配")
     else:
         check(item["published_text"] == raw["date_text"] and raw["published_at"] is None
               and all(item[k] == raw[k] for k in ("publisher", "channel", "title", "facts")),
@@ -351,7 +353,8 @@ def identity(row, security, covers, roster, history_refs, measured):
         check(history_refs[refs[2]][1]["duplicate_of"] == refs[0], "同件重读不能重复计证")
 
 
-def verify(current, roster, previous, old, archive, documents, selection, refs, schema, indexed, end):
+def verify(current, roster, previous, old, archive, documents, selection, refs, schema, indexed, end,
+           evidence):
     directory, halts, covers, report, index, pairs = current
     rows = directory_rows(directory, roster, previous, old)
     hits = pages(halts, roster)
@@ -370,6 +373,12 @@ def verify(current, roster, previous, old, archive, documents, selection, refs, 
     check(len(by_symbol) == 2, "缺少冲突核对")
     ready = messages(pairs, index, schema, selection, sources, indexed, end)
     measured = time(report["measured_at"])
+    for ref in refs:
+        prior_msg, prior_item = archive[ref]
+        observed = [time(p["observed_at"]) for p in halts["pages"]
+                    if p["url"].casefold() == prior_item["source_url"].casefold()]
+        check(observed and time(prior_item["first_seen_at"]) < min(observed)
+              and time(prior_msg["effective_from"]) <= measured, "历史页不可用或重复观察")
     history_refs = {**archive, **{msg["message_id"]: (msg, item) for msg, item in pairs.values()}}
     expected_refs = refs + [f"Q02-R4/核验/目录/{name}.json" for name in LISTS] + ["Q02-R5/" + OLD_HALTS]
     check(report["scope"] == "QA_ONLY" and report["business_use"] is False
@@ -382,6 +391,7 @@ def verify(current, roster, previous, old, archive, documents, selection, refs, 
     directory_ids = {e["id"]: key for key, e in index.items() if e["source_file"] == DIRECTORY}
     for row in report["rows"]:
         x = rows[row["symbol"]]
+        check(tuple(row["manual_evidence"]) == evidence[row["symbol"]], "替换了受验人工依据")
         identity(row, x, by_symbol, roster, history_refs, measured)
         check(row == dict(symbol=x["symbol"], cik=x["cik"], directory_name=x["directory_name"],
                           row=x["line"], source_clock=x["source_clock"], observed_at=x["seen_at"],
@@ -391,6 +401,42 @@ def verify(current, roster, previous, old, archive, documents, selection, refs, 
                           manual_evidence=row["manual_evidence"]), "逐股核对有误或擅自转正")
 
 
+def clock_probes(current, args):
+    count = 0
+    tick = timedelta(microseconds=1)
+    measured = time(current[3]["measured_at"])
+    for ref in args["refs"]:
+        msg, item = args["archive"][ref]
+        first = min(time(p["observed_at"]) for p in current[1]["pages"]
+                    if p["url"].casefold() == item["source_url"].casefold())
+        history = args["archive"].copy()
+        test = dict(args, archive=history)
+        history[ref] = (dict(msg, effective_from=measured.isoformat()), item)
+        verify(current, **test)
+        history[ref] = (dict(msg, effective_from=(measured + tick).isoformat()), item)
+        reject(lambda: verify(current, **test))
+        history[ref] = (msg, dict(item, first_seen_at=first.isoformat()))
+        reject(lambda: verify(current, **test))
+        count += 2
+    for pos, name in enumerate(LISTS):
+        prior = time(args["previous"][name]["retrieval_ended_at"])
+        for stamp in (prior, prior - tick):
+            trial = deepcopy(current)
+            value = stamp.isoformat()
+            trial[0]["sources"][pos]["seen_at"] = value
+            key = next(k for k, v in trial[4].items() if v["id"] == name)
+            trial[4][key]["seen_at"] = trial[5][key][1]["first_seen_at"] = value
+            for security in trial[0]["securities"]:
+                if security["source_id"] == name:
+                    security["seen_at"] = value
+            for row in trial[3]["rows"]:
+                if row["directory_ref"] == key:
+                    row["observed_at"] = value
+            reject(lambda: verify(trial, **args))
+            count += 1
+    return count
+
+
 def probes(current, args):
     _, halts, covers, report, index, _ = current
     first = next(iter(index))
@@ -398,6 +444,11 @@ def probes(current, args):
     old_item = args["archive"][args["refs"][0]][1]
     dual = next(i for i, row in enumerate(report["rows"]) if row["identity"] == "dual_class")
     conflict = next(i for i, row in enumerate(report["rows"]) if row["identity"] == "name_conflict")
+    case = report["rows"][conflict]
+    other = next(ref for ref, (msg, item) in args["archive"].items()
+                 if msg["run_id"] == "Q02-R5" and ref not in case["manual_evidence"]
+                 and item.get("channel") == "SEC EDGAR"
+                 and document(item["source_url"])[0] == case["cik"])
     edits = [
         ((0, "single_snapshot"), True),
         ((0, "securities", dual, "share_class"), None),
@@ -412,6 +463,7 @@ def probes(current, args):
         ((3, "rows", dual, "symbol"), report["rows"][0]["symbol"]),
         ((3, "rows", conflict, "identity"), "directory_only"),
         ((3, "rows", conflict, "manual_evidence"), []),
+        ((3, "rows", conflict, "manual_evidence", 1), other),
         ((3, "rows", 0, "eligibility"), True),
         ((3, "rows", 0, "trading_status"), "active"),
         ((3, "rows", 0, "effective_at"), report["measured_at"]),
@@ -433,6 +485,13 @@ def probes(current, args):
         check(obj[path[-1]] != value, "探针未生效")
         obj[path[-1]] = value
         reject(lambda: verify(trial, **args))
+    for pos in range(len(halts["pages"])):
+        trial = deepcopy(current)
+        sample = trial[1]["pages"][pos]
+        sample["visible_rows"] //= 10
+        check(sample["visible_rows"] > 0, "截短探针失效")
+        sample["symbols"] = sample["symbols"][:sample["visible_rows"]]
+        reject(lambda: verify(trial, **args))
     indexed, end = args["indexed"], args["end"]
     boundary = max(indexed, end)
     registration(indexed, end, boundary)
@@ -443,7 +502,7 @@ def probes(current, args):
     for ref in args["refs"]:
         msg, item = args["archive"][ref]
         reject(old_page, dict(msg, consumer="skill3"), item, args["schema"], item["source_url"])
-    return len(edits) + 3 + len(args["refs"])
+    return len(edits) + len(halts["pages"]) + 3 + len(args["refs"]) + clock_probes(current, args)
 
 
 def review(roots, expected, index_digest, parent_digest, run_probes=False):
@@ -460,6 +519,9 @@ def review(roots, expected, index_digest, parent_digest, run_probes=False):
     current = [local(roots[-1] / Path(name).parent, Path(name).name)
                for name in (DIRECTORY, HALTS, COVERS, RESULT, "登记索引.json")]
     current.append(load_batch(roots[-1]))
+    # 独立清单已核过逐股表。同一申报人的其他附件不能替代指定原件。
+    args["evidence"] = MappingProxyType({r["symbol"]: tuple(r["manual_evidence"])
+                                         for r in current[3]["rows"]})
     verify(current, **args)
     if run_probes:
         count = probes(current, args)
