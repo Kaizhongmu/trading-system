@@ -1,4 +1,4 @@
-"""Process-local headline triage. Only original positions leave the index."""
+"""Process-local headline triage. Only original positions leave the private review."""
 from __future__ import annotations
 
 from .core import check
@@ -44,5 +44,38 @@ class _CardIndex:
             key = (scope, identity, None if shared else position[0])
             groups.setdefault(key, []).append(position)
         result = dict(groups=list(groups.values()), conflicts=conflicts)
+        check_time()
+        return result
+
+    def eligible(self, *, groups, verified, check_time):
+        """Private comparison keys for a one-time handoff. Never serialize them."""
+        check(type(verified) is frozenset, "CARD_PROOFS")
+        # _names has one entry per observed (resource, revision), including
+        # other publishers. A missing revision or a second entry blocks reuse.
+        unique = {}
+        for ref, revision in self._names:
+            check_time()
+            unique[ref] = None if ref in unique else revision
+
+        # Reconstruct the full group from original positions. A subset or a
+        # mixture of scopes must not acquire a binding from its first card.
+        observed = {}
+        for position, scope, identity in self._positions:
+            check_time()
+            name = self._names[identity]
+            if name is None or unique[identity[0]] is None or name + identity not in verified:
+                continue
+            observed.setdefault(name + identity + scope[1:], []).append(position)
+
+        requested = set()
+        for group in groups:
+            check_time()
+            requested.add(tuple(group))
+        result = {}
+        for binding, positions in observed.items():
+            check_time()
+            key = tuple(positions)
+            if key in requested:
+                result[key] = binding
         check_time()
         return result

@@ -129,7 +129,7 @@ class SearchBatch:
     def from_discovery(cls, targets, *, approved, origins, search_view, observe,
                        source_started, batch_started, source_seconds, batch_seconds,
                        retries, ax_window_ref, ax_tab_ref, reuse_first=False, bindings=None,
-                       missing=(), ambiguous=(), clock=monotonic):
+                       missing=(), ambiguous=(), clock=monotonic, unique_revision=False):
         """Inspect the current screen once. Never opens a target from that snapshot.
 
         origins identifies the independently authorized current group. The
@@ -139,7 +139,7 @@ class SearchBatch:
         """
         check(type(targets) in (tuple, list) and all(type(t) is Target for t in targets)
               and type(source_started) is dict and type(origins) in (tuple, list)
-              and type(reuse_first) is bool, "DISCOVERY_SHEET")
+              and type(reuse_first) is bool and type(unique_revision) is bool, "DISCOVERY_SHEET")
         starts = dict(source_started)
         options = dict(batch_started=batch_started, batch_seconds=batch_seconds,
                        source_seconds=source_seconds, retries=retries,
@@ -147,12 +147,13 @@ class SearchBatch:
         scan = inspect_screen(tuple(targets), frozenset(approved), tuple(origins),
                               search_view=search_view, observe=observe, bindings=bindings,
                               starts=starts, missing=tuple(missing), ambiguous=tuple(ambiguous),
-                              clock=clock, options=options)
+                              clock=clock, options=dict(options, unique_revision=unique_revision))
         requests = _requests(scan.targets, scan.approved, starts, scan.missing,
                              scan.ambiguous, scan.held)
         batch = cls(scan.targets, requests, approved=scan.approved, source_started=starts,
                     missing=scan.missing, ambiguous=scan.ambiguous, clock=scan.clock, **options)
         batch._held = scan.held
+        batch._queue._unique_revision = unique_revision
         if reuse_first:
             offered = batch._queue._offer_first(scan.verified)
         else:

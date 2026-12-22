@@ -132,7 +132,8 @@ def _match(chosen, search_view, observe, guard, options):
                    target_ref=t.target_ref, version_ref=t.version_ref) for t in chosen)
     guard.check()
     matched = locate(screen_ref=view.screen_ref, query=first.query,
-                     cards=guard.stream(cards, tracked), targets=wanted)
+                     cards=guard.stream(cards, tracked), targets=wanted,
+                     unique_revision=options["unique_revision"])
     guard.check()
     return matched
 

@@ -9,11 +9,16 @@ CARD = dict(publisher="p", title="t", target_ref="r")
 PROOF = ("p", "t", "r", "v")
 
 
-def index_screens(*screens, verified=()):
+def build_index(*screens):
     index = _CardIndex()
     for i, (scope, cards) in enumerate(screens):
         for j, card in enumerate(cards):
             index.add(i, j, scope, card)
+    return index
+
+
+def index_screens(*screens, verified=()):
+    index = build_index(*screens)
     return index.finish(verified=frozenset(verified), check_time=lambda: None)
 
 
@@ -92,3 +97,61 @@ class CardIndexTests(unittest.TestCase):
 
             with self.assertRaises(TimeoutError):
                 index.finish(verified=frozenset(), check_time=expire)
+
+
+class HandoffIndexTests(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(CARD, version_ref="v")
+        self.proofs = frozenset([PROOF])
+
+    def evaluate(self, *screens):
+        index = build_index(*screens)
+        options = dict(verified=self.proofs, check_time=lambda: None)
+        before = index.finish(**options)
+        allowed = index.eligible(groups=before["groups"], **options)
+        self.assertEqual(before, index.finish(**options))
+        return allowed
+
+    def test_same_revision_separate_scopes_preserve_all_positions(self):
+        row = self.row
+        result = self.evaluate((SCOPE, [row, row]), (("p", "Q", "s"), [row]),
+                               (("p", "q", "S"), [row]), (SCOPE, [row]))
+        self.assertEqual(result, {((0, 0), (0, 1), (3, 0)): PROOF + ("q", "s"),
+                                  ((1, 0),): PROOF + ("Q", "s"),
+                                  ((2, 0),): PROOF + ("q", "S")})
+
+    def test_conflicting_or_unknown_revision_blocks_resource_across_scope(self):
+        other = dict(self.row, target_ref="another")
+        self.proofs |= {("p", "t", "r", "v2"), ("p", "t", "another", "v")}
+        for bad in (CARD, dict(self.row, version_ref="v2"), dict(self.row, title="T"),
+                    dict(self.row, publisher="other"), dict(CARD, publisher="other"),
+                    dict(self.row, publisher="other", version_ref="v2")):
+            a, b = (SCOPE, [self.row, other]), (("p", "Q", "s"), [bad])
+            binding = ("p", "t", "another", "v", "q", "s")
+            self.assertEqual(self.evaluate(a, b), {((0, 1),): binding})
+            self.assertEqual(self.evaluate(b, a), {((1, 1),): binding})
+
+    def test_unverified_single_screen_or_partial_group_is_not_eligible(self):
+        self.assertFalse(self.evaluate((SCOPE, [CARD, dict(self.row, target_ref="other")])))
+        index = build_index((SCOPE, [self.row, self.row]))
+        for groups in ([[(0, 0)]], [[(0, 1), (0, 0)]], [[(0, 0), (0, 1), (0, 2)]]):
+            self.assertFalse(index.eligible(groups=groups, verified=self.proofs,
+                                            check_time=lambda: None))
+
+    def test_handoff_rechecks_until_the_last_position_and_at_exit(self):
+        index = build_index((SCOPE, [self.row] * 100))
+        groups = index.finish(verified=self.proofs, check_time=lambda: None)["groups"]
+        opts = dict(groups=groups, verified=self.proofs)
+        checks = []
+        index.eligible(**opts, check_time=lambda: checks.append(1))
+        self.assertGreater(len(checks), 100)
+        for boundary in (1, 50, len(checks)):
+            ticks = []
+
+            def expire():
+                ticks.append(1)
+                if len(ticks) == boundary:
+                    raise TimeoutError
+
+            with self.assertRaises(TimeoutError):
+                index.eligible(**opts, check_time=expire)

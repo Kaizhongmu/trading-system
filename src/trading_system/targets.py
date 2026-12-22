@@ -28,7 +28,7 @@ def _fields(row, required):
 
 
 def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
-           query: Optional[str] = None) -> MatchPlan:
+           query: Optional[str] = None, unique_revision: bool = False) -> MatchPlan:
     """Index each observed card once. Exact publisher and full title are mandatory.
 
     Caller verifies the snapshot, source labels and target references. A target
@@ -38,7 +38,9 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
     """
     check(_text(screen_ref) and (query is None or _text(query)), "AX_SNAPSHOT")
     check(not isinstance(cards, (str, bytes, dict)), "AX_CARDS")
+    check(type(unique_revision) is bool, "REVISION_POLICY")
     index, names, conflicts = {}, {}, set()
+    first_versions = {}
     for card in cards:
         _fields(card, {"publisher", "title", "target_ref"})
         name = (card["publisher"], card["title"])
@@ -46,6 +48,12 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
         identity = (ref, version)
         if names.setdefault(identity, name) != name:
             conflicts.add(identity)
+        # A newly reviewed lead is transferable only while its revision is
+        # unique. Direct, independently specified edition lookups stay exact.
+        if unique_revision:
+            first = first_versions.setdefault(ref, version)
+            if first != version:
+                conflicts.update(((ref, first), identity))
         # At most four keys per card. A collision holds a marker, not a
         # potentially unbounded list to re-scan for every matching request.
         for target_id in (None, ref):
@@ -78,13 +86,16 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
     return MatchPlan(plan(hits), tuple(missing), tuple(ambiguous))
 
 
-def _match_visible(request: ReadRequest, cards: Iterable[dict]) -> Optional[tuple[str, Optional[str]]]:
+def _match_visible(request: ReadRequest, cards: Iterable[dict], *,
+                   unique_revision=False) -> Optional[tuple[str, Optional[str]]]:
     """Single known resource on a fresh surface. Still validate the entire scan.
 
     Only revisions of this resource can collide. Keep other names by revision
     even before the first hit. A conflicting name under a different revision
-    does not invalidate the hit. None is itself a possible observed revision.
+    does not invalidate a direct lookup. A lead handoff also rejects mixed
+    revisions. None is itself a possible observed revision.
     """
+    mixed = False
     matches, other_names = set(), set()
     required = {"publisher", "title", "target_ref"}
     for card in cards:
@@ -93,12 +104,13 @@ def _match_visible(request: ReadRequest, cards: Iterable[dict]) -> Optional[tupl
             continue
         version = card.get("version_ref")
         if request.version_ref is not None and version != request.version_ref:
+            mixed = True
             continue
         if card["publisher"] == request.publisher and card["title"] == request.title:
             matches.add(version)
         else:
             other_names.add(version)
-    if len(matches) != 1:
+    if len(matches) != 1 or (mixed and unique_revision):
         return None
     version = matches.pop()
     return None if version in other_names else (request.target_ref, version)
@@ -131,7 +143,8 @@ def _observed_card(queue: ReadQueue, ticket: Ticket, observe) -> Optional[AXView
     r = ticket.group.request
     if not _on_results(queue, ticket, view):
         return None
-    match = _match_visible(r, queue._visible_cards(ticket, view, cards))
+    match = _match_visible(r, queue._visible_cards(ticket, view, cards),
+                           unique_revision=queue._unique_revision)
     if match is None:
         return None
     ref, version = match

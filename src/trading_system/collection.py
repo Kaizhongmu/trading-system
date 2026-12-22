@@ -194,6 +194,7 @@ class ReadQueue:
                  source_seconds, retries, ax_window_ref=None, ax_tab_ref=None,
                  fallback_for=None, clock=monotonic, source_started=None):
         self._end = _batch_deadline(batch_started, batch_seconds, source_seconds, retries)
+        self._unique_revision = False
         self._clock = clock
         self._last = batch_started
         self._seconds = source_seconds
