@@ -134,10 +134,39 @@ def _midpoint(folder, pin, plan_path, plan_pin):
     return dict(midpoint=points, midpoint_quality=trial["quality_revision"], midpoint_at=plan["locked_at"])
 
 
-def project(daily_folder, daily_pin, minute_folder, minute_pin, *, midpoint=None):
+def _depth(folder, pin, plan_path, plan_pin):
+    from trading_system.depth_restore import restore
+
+    restored = restore(folder, pin, plan_path, plan_pin)
+    points = []
+    for r in restored["rows"]:
+        version = r["version"]
+        status = r["status"]
+        phase = "development" if version else "warmup"
+        x = _blank(r["day"], phase, version if r["refit"] else None)
+        x.update(version=version[:12] if version else None, through=r["through"],
+                 issued=r["paired"], scored=r["scored"], unavailable=status.get("NO_QUOTE",0),
+                 intervals=0, depth_gain=None, base_only=status.get("WITHOUT_ONLY",0),
+                 train_days=r["train_days"], short=bool(status.get("SHORT_SESSION_EXCLUDED")))
+        if r["daily"]:
+            sides = r["daily"]["sides"]
+            m, b = sides["model"], sides["zero"]
+            diffs = r["daily"]["differences"]
+            x.update(hits=m["correct"], votes=m["votes"], mae=m["mae_bps"], rmse=m["rmse_bps"],
+                     zero_mae=b["mae_bps"], zero_rmse=b["rmse_bps"], intervals=m["interval_count"],
+                     gain=diffs["zero"]["log_score"], depth_gain=diffs["without"]["log_score"])
+            if x["intervals"]:
+                x.update(p80=m["covered_80"], p90=m["covered_90"])
+        points.append(x)
+    return dict(depth=points, depth_at=restored["registered_at"])
+
+
+def project(daily_folder, daily_pin, minute_folder, minute_pin, *, midpoint=None, depth=None):
     """Use local pinned files only. Exclude prices, IDs, accounts and forecasts."""
     daily, trial = _files(daily_folder, daily_pin), _files(minute_folder, minute_pin)
     extra = {} if midpoint is None else _midpoint(*midpoint)
+    if depth is not None:
+        extra.update(_depth(*depth))
     return canonical(dict(schema="HIST-03", run_at=daily["as_of"], eligible=False, day_credit=0,
                           daily=_prepare(daily_folder, daily), minute=_minutes(minute_folder, trial),
                           **extra))

@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.9　历史市场报价与逐格校准。** [PR #47](https://github.com/Kaizhongmu/trading-system/pull/47) 已合并为 24f2852，标签 LIVE-01.8。本机已完成[隔离的有无配对训练](milestones/M6/depth-replay.md)，按日存档、按月复盘。原保留样本和实收账本未参与更新。目标股同期分钟组合、正式事件与签件仍缺，未晋级。
+
 **LIVE-01.8　按月复盘与报价复核。** [PR #46](https://github.com/Kaizhongmu/trading-system/pull/46) 已合并为 f5884d9，标签 LIVE-01.7。本机完成交易日程、历史新闻适用性和价格回放。按月保存曲线、缺口、版本及基准。档案中出现高价差与半值报价，原版已隔离，按 [S57](docs/defects.md) 重算并核对原日历和冻结范围。研究台增加可选的第三条研究轨道。未获得正式的同期名单、事件、盘前及个股市场板块分钟组合。实际未出个股预测，不计影子日。详见[验收交接](milestones/M6/system-replay.md)。
 
 **LIVE-01.7 历史逐日回放。** [PR #45](https://github.com/Kaizhongmu/trading-system/pull/45) 已合并为 7309966，标签 LIVE-01.6。已在本机实跑[按日训练与冻结核验](milestones/M6/replay.md)，复核末次收盘缺档、原有留出和交接件。日线与异期分钟样件均未证明相对零预测有优势。Mac 研究台增加可选回放页，正式预测、名单和前瞻计日不变。运行证据、日期和试算结果只在本机。

@@ -31,7 +31,7 @@ def _learning(card):
     return learning._rule_key(card)
 
 
-def _read_protocol(path, pin):
+def read_locked(path, pin):
     private_dir(path.parent)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
@@ -40,7 +40,11 @@ def _read_protocol(path, pin):
               and stat.S_IMODE(st.st_mode) == 0o400 and st.st_size <= 65536, "IDEA_PRIVATE")
         raw = stream.read(65537)
     check(digest(raw) == pin and len(raw) == st.st_size, "IDEA_PIN")
-    doc = decode(raw)
+    return decode(raw)
+
+
+def _read_protocol(path, pin):
+    doc = read_locked(path, pin)
     check(doc["schema"] == _SCHEMA and doc["source"] == "MINUTE-REPLAY-1"
           and doc["eligible"] is False and doc["day_credit"] == 0 and doc["scope"] == "SAMPLE_ONLY"
           and doc["development"] == [62,100] and doc["warmup"] == fit._MIN_DAYS == 60
@@ -79,8 +83,15 @@ def _fit(rows, extra):
     """Existing four-column estimator is fixed-width. Use its solver for the fifth column."""
     base = fit._fit(rows)
     x = [extra[d][i,t] for d,t,i,_,_ in rows]
+    return add_column(rows, base, x, _NAME, binary=False)
+
+
+def add_column(rows, base, x, name, *, binary):
+    """Use the original four-feature fit and the same training rows. Never z-score flags."""
+    check(type(binary) is bool and len(rows) == len(x), "IDEA_COLUMN")
     m = fit._mean(x)
-    s = sqrt(fit._mean([(v-m)**2 for v in x]))
+    check(min(x) != max(x), "IDEA_SCALE")
+    s = 1.0 if binary else sqrt(fit._mean([(v-m)**2 for v in x]))
     check(s > 0, "IDEA_SCALE")
     means, scales = base["means"]+[m], base["scales"]+[s]
     points = [r[3]+(v,) for r,v in zip(rows,x)]
@@ -91,7 +102,7 @@ def _fit(rows, extra):
         return fsum(u*v for u,v in zip(a,b))/len(rows)
     gram = [[cov(a,b)+(fit._RIDGE if i == j else 0) for j,b in enumerate(columns)]
             for i,a in enumerate(columns)]
-    model = dict(features=base["features"]+[_NAME], means=means, scales=scales, ridge=fit._RIDGE,
+    model = dict(features=base["features"]+[name], means=means, scales=scales, ridge=fit._RIDGE,
                  intercept_bps=center, weights_bps=fit._solve(gram,[cov(c,target) for c in columns]))
     model["sigma_bps"] = sqrt(fsum((r[4]-fit._predict(model,p))**2 for r,p in zip(rows,points))/len(rows))
     check(model["sigma_bps"] > 0, "IDEA_SIGMA")
@@ -130,12 +141,17 @@ def _score(pairs, results):
 
 
 def _night(history, card, previous):
+    return nightly(history, _NAME, _learning(card), previous)
+
+
+def nightly(history, name, rule_key, previous):
+    """Research review only. One preregistered contrast on paired dates."""
     report = training.day_test({d:(v["gain"],) for d,v in history.items()},
                                aggregation="mean",alternative="greater")
     zero = training.day_test({d:(v["zero"],) for d,v in history.items()},
                              aggregation="mean",alternative="greater")
-    family = training.family_tests([_NAME], {_NAME:report})
-    q = family["q_adjusted"].get(_NAME)
+    family = training.family_tests([name], {name:report})
+    q = family["q_adjusted"].get(name)
     count = report["paired_sessions"]
     observations = sum(v["n"] for v in history.values())
     screen = q is not None and training.factor_screen(count,report["t"],q)
@@ -157,7 +173,7 @@ def _night(history, card, previous):
                 t=report.get("t"),p_raw=report.get("p_raw"),q_adjusted=q,family=family,
                 test=report,zero_reference=zero,diagnostic=deterioration,replay_ten_days=count>=10,
                 s34_shortfall=max(0,60-count),factor_screen=screen,blockers=blockers,
-                learning=dict(rule_key=_learning(card),previous_review_sha256=previous,review_flag=action,
+                learning=dict(rule_key=rule_key,previous_review_sha256=previous,review_flag=action,
                               inspect_learning="NOT_RUN",formal_proposal=False,part1_receipt=False,
                               missing=["signed_manifest","rule_version","verified_evidence","rejection_history",
                                        "part1_receipt","historical_receipt_clock"],changes_applied=False),

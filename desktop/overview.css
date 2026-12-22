@@ -136,3 +136,8 @@
  .ov-tracks[data-midpoint=true]{display:grid;grid-template-columns:1fr 1fr 1.6fr;width:100%}
  .ov-tracks[data-midpoint=true] .ov-toggle{padding:7px 3px;font-size:13px}
 }
+.ov-tracks[data-depth=true] .ov-toggle{padding-inline:clamp(6px,1vw,14px)}
+@media(max-width:700px){
+ .ov-tracks[data-depth=true]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .ov-tracks[data-depth=true] .ov-toggle{padding:7px 3px;font-size:13px}
+}

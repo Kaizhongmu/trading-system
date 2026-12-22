@@ -65,14 +65,15 @@ def after(issued, labels, *, feedback, settings):
     return scored
 
 
-def aggregate(days):
+def aggregate(days, *, names=NAMES):
     """Mean log density within date, then equal weight per date. Pool squared errors."""
-    check(all(d and all(set(row) == set(NAMES) for row in d.values()) for d in days),
+    check(names in (NAMES, ("model", "without", "zero")), "CONTROL_NAMES")
+    check(all(d and all(set(row) == set(names) for row in d.values()) for d in days),
           "UNPAIRED_REPLAY")
     if not days:
         return None
     sides = {}
-    for name in NAMES:
+    for name in names:
         rows = [row[name] for d in days for row in d.values()]
         errors = [r["error_bps"] for r in rows]
         intervals = [r["hits"] for r in rows if r["hits"] is not None]
@@ -88,7 +89,7 @@ def aggregate(days):
                               for row in d.values()) for d in days),
         mae_bps=sides["model"]["mae_bps"]-sides[name]["mae_bps"],
         rmse_bps=sides["model"]["rmse_bps"]-sides[name]["rmse_bps"])
-        for name in NAMES[1:]}
+        for name in names[1:]}
     return dict(days=len(days), sides=sides, differences=differences)
 
 
