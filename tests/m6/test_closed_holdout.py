@@ -189,6 +189,27 @@ class HoldoutChecks(unittest.TestCase):
                 with ledger.locked(study, witness, seal, last):
                     self.fail("missing archived score")
 
+    def test_intermediate_index_required_even_when_all_results_remain(self):
+        from trading_system.shadow_exchange import timestamp
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            study, witness = root/"original", root/"witness"
+            study.mkdir(mode=0o700)
+            witness.mkdir(mode=0o700)
+            seal = pin(self.seal)
+            head = ledger.establish(study, witness, seal)
+            for i in range(2):
+                with ledger.locked(study, witness, seal, head) as (index, _):
+                    obj = dict(seal_sha256=seal, metrics=None, custody_pin=head,
+                               eligible=False, day_credit=0, checked_as_of=timestamp(), step=i)
+                    _, head = ledger.archive(study, witness, head, index, obj)
+            path = ledger._journal(witness, seal, 1)
+            path.rename(witness/"moved")
+            self.assertEqual(len(list(study.iterdir())), 2)
+            for current in (False, True):
+                with self.assertRaises(OSError):
+                    ledger._load(study, witness, seal, head, current=current)
+
     def test_prior_gap_adoption_and_orphan(self):
         from trading_system.shadow_exchange import timestamp
         seal = pin(self.seal)

@@ -79,6 +79,24 @@ def establish(folder: Path, witness: Path, seal: str, *, verified_gap=None):
     return _link(folder, witness, seal, None, entries)
 
 
+def _check_history(witness, index):
+    """Cumulative rows protect the results. Also require the entire witness chain."""
+    latest = index
+    while latest["previous"] is not None:
+        n = len(latest["entries"])
+        prior_pin = latest["previous"]
+        check(n > 0 and _valid(prior_pin), "HOLDOUT_CHAIN")
+        prior = decode(private_read(_journal(witness, latest["seal"], n-1), prior_pin))
+        check(prior["version"] == _VERSION and prior["seal"] == index["seal"]
+              and prior["locations"] == index["locations"]
+              and canonical(prior["entries"]) == canonical(latest["entries"][:-1])
+              and instant(prior["stored_at"]) <= instant(latest["entries"][-1]["at"])
+              <= instant(latest["stored_at"]), "HOLDOUT_CHAIN")
+        latest = prior
+    first = latest["entries"]
+    check(not first or (len(first) == 1 and first[0]["scored"] is False), "HOLDOUT_GENESIS")
+
+
 def _load(folder, witness, seal, pin, *, current):
     check(_valid(seal) and _valid(pin), "HOLDOUT_CUSTODY_PIN")
     files = sorted(witness.glob(seal+"-*.custody"))
@@ -91,6 +109,7 @@ def _load(folder, witness, seal, pin, *, current):
     entries = index["entries"]
     check(index["version"] == _VERSION and index["seal"] == seal
           and found == _journal(witness, seal, len(entries)), "HOLDOUT_CUSTODY_INDEX")
+    _check_history(witness, index)
     if current:
         check(index["locations"] == _dirs(folder, witness), "HOLDOUT_WRITE_LOCATION")
     expected, previous = set(), []
