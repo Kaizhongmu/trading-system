@@ -102,6 +102,31 @@ def _pool(series, recent, multiplier, *, scale=False):
     return value, audit
 
 
+def _segment_parameters(rows, instrument_id, peers, dates, recent, vectors, moments, multiplier):
+    """Pure R04 arithmetic on validated segment returns. No approval or score lookup."""
+    params = _slopes(vectors, moments, dates)
+    if params is None:
+        return None, None, "UNIDENTIFIED_FACTORS"
+
+    def values(i, days, intraday):
+        if intraday:
+            return tuple(rows[i, d].intraday[0] for d in days)
+        return tuple(y - params["beta_market"]["estimate"] * m
+                     - params["beta_sector"]["estimate"] * s
+                     for y, m, s in (rows[i, d].overnight for d in days))
+
+    precision = {}
+    for key in ("alpha_on_bps", "alpha_id_bps", "sigma_on_bps"):
+        intra = key == "alpha_id_bps"
+        pooled = _pool(tuple(values(i, dates, intra) for i in peers),
+                       values(instrument_id, recent, intra), multiplier,
+                       scale=key == "sigma_on_bps")
+        if pooled is None:
+            return None, None, "ZERO_VARIANCE"
+        params[key], precision[key] = pooled
+    return params, precision, None
+
+
 def fit_segment_baseline(panel, *, instrument_id, cohort_id, as_of, r04_decision_ref,
                          score_inputs=None, close_times=None):
     """Caller supplies an audited stage-one panel and optional early close instants."""
@@ -151,26 +176,10 @@ def fit_segment_baseline(panel, *, instrument_id, cohort_id, as_of, r04_decision
         panel=result["panel_digest"], peers=peers, dates=dates, segment="overnight",
         weighting="equal", moments=moments))), beta_residual_df=len(dates)-3,
         local_sigma_df=len(recent)-1)
-    params = _slopes(vectors, moments, dates)
-    if params is None:
-        return dict(result, reason="UNIDENTIFIED_FACTORS")
-
-    def values(i, days, intraday):
-        if intraday:
-            return tuple(rows[i, d].intraday[0] for d in days)
-        return tuple(y - params["beta_market"]["estimate"] * m
-                     - params["beta_sector"]["estimate"] * s
-                     for y, m, s in (rows[i, d].overnight for d in days))
-
-    precision = {}
-    for key in ("alpha_on_bps", "alpha_id_bps", "sigma_on_bps"):
-        intra = key == "alpha_id_bps"
-        pooled = _pool(tuple(values(i, dates, intra) for i in peers),
-                       values(instrument_id, recent, intra), weighting["multiplier"],
-                       scale=key == "sigma_on_bps")
-        if pooled is None:
-            return dict(result, reason="ZERO_VARIANCE")
-        params[key], precision[key] = pooled
+    params, precision, failure = _segment_parameters(
+        rows, instrument_id, peers, dates, recent, vectors, moments, weighting["multiplier"])
+    if failure:
+        return dict(result, reason=failure)
     result.update(parameters=params, precision=precision, common_daily_free_parameters=2,
                   reason="SINGLE_PEER" if len(peers) == 1 else None)
     if result["reason"] is None:

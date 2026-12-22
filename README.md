@@ -1,5 +1,7 @@
 # trading-system
 
+[隔夜与日内分段训练](milestones/M2/raw-segments.md)重用分层基线的计算逻辑，在已核历史原价上分别看隔夜残差和开盘至收盘误差。结果仅供回顾。
+
 [日线留出核验](milestones/M6/closed-holdout.md)可验证在收益区间开始前就已封存的独立研究参数，保留未来两次收盘的实际到达时钟。缺一档、版本冲突或标签尚未成熟时不给出分数。
 
 收盘后可在本机运行[日线滚动训练](milestones/M2/closed-training.md)和[六分钟样件评估](milestones/M6/history-fit.md)。两条入口只检查历史拟合与误差。真实训练文件、模型参数和回执保留在本机，前瞻计日仍须逐日核实。
