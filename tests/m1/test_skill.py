@@ -40,6 +40,17 @@ class SkillEntry(unittest.TestCase):
             body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
             self.assertIn("逐次实查 AXView", body)
 
+    def test_organizing_gaps_and_proposals_has_no_implicit_release(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/draft-checks.md"):
+            guide = path.read_text(encoding="utf-8")
+            for name in ("open_items", "check_drafts", "REVIEW_CLOCK"):
+                self.assertIn(name, guide)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            for name in ("milestones/M1/draft-checks.md", "open_items", "check_drafts"):
+                self.assertIn(name, body)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

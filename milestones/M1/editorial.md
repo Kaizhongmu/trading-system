@@ -37,6 +37,8 @@ mine = results.for_request(sheet_position)
 - 未交、空白、无有效签件、改值或时间不符分项留缺。只要缺一项便为 incomplete 且无 ready_at，保留其余已验字段。无确切首发为 pending_time，只有标题或导语为 lead，正文缺领域或正文整理权限为 partial_scope。checked_fields 只表明该行申请已核。ready_at 是最后一项复核时刻，不得回填首发或可知时刻。
 - 继续沿用原登记、原件、证据、权限与 communicate 规则。两种 summary 只给本机计数，registered 和 delivered 均为假。登记和页面复核拒绝纯空白译题、发布时间文本、领域、重复引用与缺项名称。可空字段的真实空值保持原状。不要靠裁剪替换原件或伪造翻译。
 
+核对后按[缺项清单和拟稿](draft-checks.md)用 results.open_items() 只看缺的步骤。即使未签也先核完成时刻。在同一 results 上用 check_drafts 各行独立对原件，不能传回可编辑副本。
+
 ## 复现与回退
 
 ```sh

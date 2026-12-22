@@ -226,6 +226,31 @@ class Editorial(TestCase):
         with self.assertRaisesRegex(ValueError, "EDITORIAL_REVIEW_CLOCK"):
             self.review(work, as_of=T[2])
 
+    def test_validate_completion_even_before_requesting_independent_review(self):
+        other = replace(WEB, origin="b")
+        row = replace(REQ, position=1, target=other, fields=FIELDS[:2])
+        work = self.plan(REQ, row, batch=self.completed(WEB, other))
+        answers0, checks = answers(work)
+        for invalid in (" ", "bad", None, "2000-01-01T12:00:02.999999Z",
+                        "2000-01-01T12:00:06.000001Z"):
+            for signed in (False, True):
+                replies = [replace(answers0[0], completed_at=invalid)] + answers0[1:]
+                with self.subTest(invalid=invalid, signed=signed):
+                    results = self.review(work, replies, checks if signed else checks[1:])
+                    self.assertEqual(results.summary()["gaps"], {"REVIEW_CLOCK": 2})
+                    for i in (0, 1):
+                        out = results.for_request(i)
+                        self.assertIsNone(out["ready_at"])
+                        self.assertEqual(out["values"]["domains"], VALUES["domains"])
+        for when in (T[3], T[6], "2000-01-01T07:00:06-05:00"):
+            replies = [replace(answers0[0], completed_at=when)] + answers0[1:]
+            self.assertEqual(self.review(work, replies, checks[1:]).summary()["gaps"],
+                             {"AWAITING_REVIEW": 2})
+            signed = [replace(checks[0], answer_sha256=answer_digest(replies[0]), reviewed_at=T[6])]
+            self.assertEqual(self.review(work, replies, signed + checks[1:]).summary()["gaps"], {})
+        bad = [replace(answers0[0], value="", completed_at=None)] + answers0[1:]
+        self.assertEqual(self.review(work, bad, checks[1:]).summary()["gaps"], {"INVALID_FIELD": 2})
+
     def test_blank_and_unattributed_fields_cannot_be_reviewed(self):
         work = self.plan()
         data = ((0, " "), (1, ("x", " ")), (1, ("x", "x")), (1, ["x"]),

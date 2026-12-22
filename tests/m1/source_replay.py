@@ -7,7 +7,8 @@ from pathlib import Path
 
 import press_review
 from archive_replay import LAST, _bytes, _load
-from trading_system.core import SafeParser, check, decode
+from trading_system.core import SafeParser, canonical, check, decode
+from trading_system.draft_original import load_original
 from trading_system.intake import audit_article
 
 
@@ -24,10 +25,17 @@ def _followup(roots, files):
         env = decode(raw)
         key = env["message_type"]
         check(key not in messages, "DUPLICATE_MESSAGE")
-        data = _bytes(files, root / "records" / path.name)
+        record = root / "records" / path.name
+        data = _bytes(files, record)
         if key == "news.article":
             row = audit_article(raw, data, expected_ref="records/" + path.name,
                                 route="qa", cutoff=env["as_of"], frozen_at=env["effective_from"])
+            # The same single QA version and independent file pin. No new receipt,
+            # processing permission, or claim that this is a complete revision chain.
+            identity, revision = env["versions"]["data"].rsplit("@", 1)
+            checked = load_original(data, sha256=files[record], article_id=identity,
+                                    revision=int(revision))
+            check(canonical(checked) == canonical(row), "QA_ORIGINAL_MISMATCH")
         else:
             row = decode(data)
         messages[key] = env, row

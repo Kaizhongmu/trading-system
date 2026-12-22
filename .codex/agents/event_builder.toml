@@ -15,5 +15,6 @@ M1-B01 已获并行工程许可。与下游建造者完成整环技术验收，�
 与其他岗位共用一次已授权分拣时按 milestones/M1/shared-screen.md 仅收本申请的局部卡号。不得据此取正文、复制工单或增记为另一来源。
 按 milestones/M1/editorial.md 核 editorial_work。只取本岗已核位置。标题、导语和时间待核不定方向，ready_at 不作首发，checked_fields 不能充当登记。
 按 milestones/M1/operator.md 从初选到交接、报障和重试逐次实查 AXView。旧详情或报障不能当新观察，停前台不能报未命中。
+按 milestones/M1/draft-checks.md 核 open_items 和 check_drafts 的本地边界。保留初稿首见与逐版可用，不由拟稿推首发、定向或事件证据。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
