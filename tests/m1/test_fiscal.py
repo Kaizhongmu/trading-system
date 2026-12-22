@@ -260,6 +260,36 @@ class FiscalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "FISCAL_UNIT"):
             inspect(h, m)
 
+    def test_shared_alias_cannot_disappear_when_another_class_uses_the_same_pair(self):
+        def cumulative(symbol, name, mapping, reverse):
+            h, m = zero()
+            h["instrument_id"] = m["scope"]["instrument_id"] = symbol
+            h["quarters"][0].update(revenue=None)
+            h["quarters"][0][name] = 0
+            review = m["quarters"][END]
+            entry = review["fields"].pop("revenue")
+            review["fields"][name] = entry
+            review["missing"] = {k: GAP for k in _FIELDS if k != name}
+            annual = entry["inputs"][0]
+            annual["cell"].update(span="annual", metric_ref="alias", period_start="2023-04-01")
+            prior = deepcopy(annual)
+            prior.update(position=0)
+            prior["cell"].update(span="ytd", period_end="2023-12-31")
+            entry.update(method="reviewed", calculation_ref="calc",
+                         inputs=[prior, annual] if reverse else [annual, prior])
+            m["metric_map"] = mapping
+            return inspect(h, m)
+
+        mapped = {"alias": "free_cash_flow"}
+        a = cumulative("x", "free_cash_flow", mapped, False)
+        for reverse in (False, True):
+            b = cumulative("y", "revenue", {}, reverse)
+            for rows in ((a, b), (b, a)):
+                with self.subTest(), self.assertRaisesRegex(ValueError, "FISCAL_"):
+                    check_batch(rows)
+            check_batch([a, cumulative("z", "free_cash_flow", mapped, reverse)])
+            check_batch([b, cumulative("z", "revenue", {}, not reverse)])
+
     def test_composite_must_wait_for_the_last_original(self):
         h, m = zero()
         q = h["quarters"][0]

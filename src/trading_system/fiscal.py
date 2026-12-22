@@ -31,8 +31,9 @@ def check_batch(checks):
             sha, pos = key
             check(columns.setdefault(key, cell) == cell
                   and positions.setdefault((sha, cell), pos) == pos, "FISCAL_AMBIGUOUS")
-            if direct is not None:
-                check(measures.setdefault(key, direct) == direct, "FISCAL_DIRECT_REUSE")
+            # A missing vendor mapping cannot borrow authority from another
+            # share class. Compare the explicit absence in either order.
+            check(measures.setdefault(key, direct) == direct, "FISCAL_DIRECT_REUSE")
 
 
 def _scope(company):
