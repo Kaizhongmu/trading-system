@@ -1,10 +1,10 @@
 """One verified AX snapshot, many exact target requests. No UI or network access."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Optional
 
-from .collection import ReadGroup, ReadRequest, plan
+from .collection import AXView, ReadGroup, ReadQueue, ReadRequest, Ticket, plan
 from .core import check
 
 
@@ -76,3 +76,34 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
                                 query=query))
     check(seen, "AX_TARGETS")
     return MatchPlan(plan(hits), tuple(missing), tuple(ambiguous))
+
+
+def recheck_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ticket]:
+    """Reinspect one current AX results surface without resubmitting a search.
+
+    Call only when can_recheck(ticket) holds. observe() must capture a fresh
+    (AXView, cards) from the selected source tab, with surface="results".
+    Never accept a stale index or an article body in lieu of a results view.
+    Identity, deadline and revision checks are shared with normal confirmation.
+    """
+    check(type(queue) is ReadQueue and callable(observe), "AX_OBSERVER")
+
+    def current_card():
+        view, cards = observe()
+        r = ticket.group.request
+        if not (isinstance(view, AXView) and view.surface == "results"
+                and view.frontmost is True and view.query_focused is False and view.screen_ref == r.screen_ref
+                and view.publisher == r.publisher and view.query == r.query
+                and view.tab_ref == ticket.tab_ref and view.opened_from is None
+                and view.target_ref is None and view.title is None and view.version_ref is None):
+            return None
+        target = dict(origin=r.origin, state_ref=r.state_ref, title=r.title, publisher=r.publisher,
+                      target_ref=r.target_ref, version_ref=r.version_ref)
+        result = locate(screen_ref=view.screen_ref, cards=cards, targets=[target], query=view.query)
+        if not result.groups:
+            return None
+        match = result.groups[0].request
+        return replace(view, surface="card", title=match.title, target_ref=match.target_ref,
+                       version_ref=match.version_ref)
+
+    return queue.recheck(ticket, observe=current_card)

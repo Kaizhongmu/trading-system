@@ -116,6 +116,7 @@ class Ticket:
     deadline: float
     stage: str
     tab_ref: Optional[str] = None
+    reused_query: bool = False
 
 
 @dataclass(frozen=True)
@@ -180,6 +181,7 @@ class ReadQueue:
         self._lanes = {False: deque(), True: deque()}
         self._ax_busy = False
         self._ax_halted = False
+        self._last_search = None
         # Finish a publisher before switching the foreground to another one.
         publishers = {}
         self._requests = tuple(requests)
@@ -281,6 +283,8 @@ class ReadQueue:
                 self._lanes[ax].append((group, 1, self._source_tab if ax else None))
 
     def _skip(self, group, now, reason):
+        if group.request.ax:
+            self._last_search = None
         deadline = self._deadlines.get(group.request.publisher, self._end)
         ticket = Ticket(group, 0, now, deadline, "skipped")
         entry = Attempt(ticket, now, "gap", reason, None)
@@ -333,6 +337,8 @@ class ReadQueue:
             self._lanes[r.ax].appendleft((ticket.group, ticket.attempt + 1,
                                           ticket.tab_ref or retry_tab))
             status = "retry"
+        if r.ax:
+            self._last_search = self._context(ticket) if status == "read" else None
         entry = Attempt(ticket, now, status, reason, record_ref, self._observed.get(r.origin))
         self._history.append(entry)
         if halt_ax:
@@ -396,6 +402,53 @@ class ReadQueue:
             valid = (view.surface == "article" and
                      ticket.tab_ref in (view.tab_ref, view.opened_from))
         return None if valid and self._consistent(r, view.version_ref) else "AX_MISMATCH"
+
+    def _context(self, ticket):
+        r = ticket.group.request
+        if (ticket.attempt != 1 or r.channel != "apple_news" or not r.query
+                or not r.screen_ref or not r.state_ref or ticket.tab_ref != self._source_tab):
+            return None
+        # A versioned read may serve several screens. That alone never
+        # authorizes reuse of a visible search across those screens.
+        if any(item.screen_ref != r.screen_ref or item.origin in self._fallback_for
+               for item in ticket.group.requests):
+            return None
+        return (self._window, ticket.tab_ref, r.publisher, r.channel, r.query,
+                r.screen_ref, r.state_ref)
+
+    def can_recheck(self, ticket: Ticket) -> bool:
+        """A hint to inspect the current result surface, never permission to open."""
+        now = self._current(ticket)
+        return (ticket.stage == "query" and now < ticket.deadline and not self._ax_halted
+                and self._last_search is not None and self._context(ticket) == self._last_search)
+
+    def recheck(self, ticket: Ticket, *, observe) -> Optional[Ticket]:
+        """Skip retyping only after successful adjacent work and a fresh card.
+
+        The foreground owner must observe a unique live match after this ticket
+        was issued. Do not pass a cached view. The callback performs no action.
+        Replacing the ticket before observation closes the old search path.
+        """
+        now = self._current(ticket)
+        check(ticket.stage == "query" and self._last_search is not None
+              and not self._ax_halted and self._context(ticket) == self._last_search
+              and callable(observe), "NO_CURRENT_SEARCH")
+        self._last_search = None
+        if now >= ticket.deadline:
+            self._finish(ticket, now)
+            return None
+        card = replace(ticket, stage="card", reused_query=True)
+        self._active[ticket.group.request.origin] = card
+        try:
+            view = observe()
+        except Exception:
+            # No provider details cross into the attempt ledger.
+            view = None
+        if isinstance(view, AXView) and (view.query_focused is not False or view.opened_from is not None):
+            view = None
+        if self._active.get(ticket.group.request.origin) is not card:
+            return None
+        return self.confirm(card, view)
 
     def confirm(self, ticket, view: AXView) -> Optional[Ticket]:
         """Check the search field before Return and current card before opening.
