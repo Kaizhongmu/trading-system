@@ -309,6 +309,60 @@ class Sequence(unittest.TestCase):
             self.assertIsNone(batch)
             self.assertNotIn("private", json.dumps(final))
 
+    def test_interruption_during_early_close_or_position_projection_cancels_everything(self):
+        from unittest.mock import patch
+
+        for phase in ("early", "projection"):
+            packet = self.plan()
+            _, series = self.seal(packet)
+            for i in ((0,) if phase == "early" else (0, 1)):
+                self.inspect(series, i)
+                self.read(series, i)
+            owner, method = ((series._batch, "checkpoint") if phase == "early"
+                             else (packet._routes, "dispute"))
+            with patch.object(owner, method, side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    series.finish()
+            with self.assertRaisesRegex(ValueError, "SEQUENCE_PENDING"):
+                self.inspect(series, 1)
+            self.assertIsNone(series.take(ax=True))
+            self.assertIsNone(series.finish()[1])
+            with self.assertRaisesRegex(ValueError, "REVIEW_UNFINISHED"):
+                packet.positions_for(0)
+
+    def test_interruption_in_final_checkpoint_is_permanent(self):
+        for signal in (KeyboardInterrupt, SystemExit, GeneratorExit):
+            with self.subTest(signal=signal):
+                calls = []
+                original = self.clock
+
+                def clock():
+                    if calls:
+                        calls.append(1)
+                        if len(calls) == 2:
+                            raise signal
+                    return original()
+
+                self.clock = clock
+                packet = self.plan()
+                _, series = self.seal(packet)
+                for i in (0, 1):
+                    self.inspect(series, i)
+                    self.read(series, i)
+                calls.append(0)
+                with self.assertRaises(signal):
+                    series.finish()
+                self.assertEqual(series.progress()["status"], "INTERRUPTED")
+                report, batch = series.finish()
+                self.assertTrue(report["foreground_halted"])
+                self.assertEqual(report["status"], "INTERRUPTED")
+                self.assertIsNone(batch)
+                self.assertNotIn("private", json.dumps(report))
+                with self.assertRaisesRegex(ValueError, "REVIEW_UNFINISHED"):
+                    packet.positions_for(0)
+                self.assertEqual(calls, [0, 1])
+                self.clock = original
+
     def test_every_clock_failure_from_selection_to_final_ledger_stops_without_prefix(self):
         def run():
             packet = self.plan()

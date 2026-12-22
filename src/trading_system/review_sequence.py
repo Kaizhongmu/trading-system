@@ -264,24 +264,34 @@ class _Sequence:
                 self._stop("CANCELLED", halt=bool(self._live))
             return self._report(self._failure)
 
+    def _settle(self):
+        if self._failure is None:
+            batch = self._batch
+            batch.checkpoint()
+            if batch._queue.clock_failed or batch._queue._ax_halted:
+                self._stop("INVALID_CLOCK" if batch._queue.clock_failed else "AX_HALTED", halt=True)
+            else:
+                if self._live and self._live[0] not in batch._pending:
+                    self._live = None
+                if not self._idle() or len(self._inspections) != len(self._scopes):
+                    return None
+        report = self._report(self._failure or "complete")
+        if self._failure is None and self._packet._routes is not None:
+            self._packet._routes.dispute(pos for ref, group in self._routes
+                                         if self._guard.views.disputed(ref) for pos in group)
+        return report
+
     def finish(self):
         """Reconcile once. Never give downstream work a prefix or a failed foreground."""
         with self._access():
-            if self._failure is None:
-                batch = self._batch
-                batch.checkpoint()
-                if batch._queue.clock_failed or batch._queue._ax_halted:
-                    self._stop("INVALID_CLOCK" if batch._queue.clock_failed else "AX_HALTED", halt=True)
-                else:
-                    if self._live and self._live[0] not in batch._pending:
-                        self._live = None
-                    check(self._idle() and len(self._inspections) == len(self._scopes),
-                          "SEQUENCE_UNFINISHED")
+            try:
+                report = self._settle()
+            except BaseException:
+                self._stop("INTERRUPTED", halt=True)
+                raise
+            # A premature request is recoverable. A failed check never is.
+            check(report is not None, "SEQUENCE_UNFINISHED")
             self._finished = True
-            report = self._report(self._failure or "complete")
-            if self._failure is None and self._packet._routes is not None:
-                self._packet._routes.dispute(pos for ref, group in self._routes
-                                             if self._guard.views.disputed(ref) for pos in group)
             self._routes = ()
             self._packet._positions_ready = self._failure is None
             result = None if self._failure else self._batch
