@@ -207,7 +207,7 @@
   }
   function logs(content,row,run) {
     const {model:m,forecast:f} = row;
-    const log = section("影子运行 · "+(f ? "未生成预测" : "无预测记录"),true);
+    const log = section("影子运行 · "+(f ? "未生成预测" : "本轮未附停报记录"),true);
     log.append(entry("p","",runTime(run.as_of)+" · "+run.version+" · "+run.run_id));
     if (f) log.append(entry("p","",(f.slot_end ? "时段截止 "+runTime(f.slot_end)+" · " : "")+
       f.kind+" "+f.reason_codes.join(" · ")));
@@ -260,12 +260,16 @@
         used.add(doc.id);
       }
     }
-    if (withRun) validateRun(data.runtime,symbols);
+    if (withRun) {
+      validateRun(data.runtime,symbols);
+      check(stamp(data.runtime.as_of).micros >= stamp(data.as_of).micros);
+    }
     return stop;
   }
 
-  let timer, until = 0;
+  let timer, until = 0, generation = 0;
   function clear() {
+    ++generation;
     clearTimeout(timer);
     until = 0;
     root.hidden = true;
@@ -309,6 +313,13 @@
     return part;
   }
   function mount(data) {
+    const version = generation;
+    function isActive() {
+      if (version !== generation) return false;
+      if (Date.now() < until) return true;
+      expire();
+      return false;
+    }
     const layout = entry("div","layout"), sidebar = entry("aside","panel");
     const header = entry("div","spread"), filter = entry("div","searchbox");
     const search = entry("input","search"), entries = entry("div","entries");
@@ -478,9 +489,18 @@
       }
       switchTo();
     }
-    search.oninput = () => { showMenu(); draw(); };
+    search.oninput = () => { if (isActive()) { showMenu(); draw(); } };
     showMenu();
     draw();
+    if (run && globalThis.ResearchOverview) globalThis.ResearchOverview.mount(root,layout,data,(symbol,i) => {
+      if (!isActive()) return;
+      search.value = "";
+      current = data.companies.find(c => c.symbol === symbol);
+      group = i;
+      showMenu();
+      draw();
+      article.scrollIntoView({block:"start"});
+    },isActive);
   }
 
   function accept(raw) {

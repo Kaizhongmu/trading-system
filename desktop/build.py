@@ -9,13 +9,14 @@ import re
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
 
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE.parent / "web"
 ASSETS = ("base.css", "daily.css", "live.css", "index.html", "daily.html", "live.html",
           "daily.js", "rank.js", "research.js", "live.js", "live_guard.js", "shell.js")
-TRIAL = ("review.html", "review.css", "review.js")
+TRIAL = ("review.html", "review.css", "review.js", "overview.css", "overview.js")
 
 
 def check(ok):
@@ -45,7 +46,24 @@ def resources(target):
             (target / name).write_bytes(file.read_bytes())
 
 
-def build(out, pin, *, testing=False, cache=None):
+SWIFT = ("xcrun", "swiftc", "-parse-as-library", "-module-cache-path")
+ICON = ("xcrun", "iconutil", "-c", "icns")
+MAIN = ("ReviewPack.swift", "Research.swift")
+
+
+def shell_pin():
+    """Fingerprint production inputs, excluding per-run output and cache paths."""
+    inputs = {}
+    for name in ("Icon.swift", *MAIN):
+        path = HERE / name
+        check(path.is_file() and not path.is_symlink())
+        inputs[name] = sha256(path.read_bytes()).hexdigest()
+    recipe = dict(platform=sys.platform, machine=os.uname().machine, swift=SWIFT,
+                  icon=ICON, main=MAIN, sources=inputs, testing=False)
+    return sha256(json.dumps(recipe, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def build(out, pin, *, testing=False, cache=None, shell=None, seconds=None):
     """The independent pin is supplied over stdin. The pack stays beside the app."""
     check(out.is_dir() and not out.is_symlink() and out.stat().st_uid == os.getuid()
           and not out.stat().st_mode & 0o077)
@@ -58,27 +76,36 @@ def build(out, pin, *, testing=False, cache=None):
         contents = stage / "Contents"
         executable = contents / "MacOS" / "Research"
         executable.parent.mkdir(parents=True)
+        start = perf_counter()
         resources(contents / "Resources" / "Web")
         info = dict(CFBundleDisplayName=label, CFBundleName=label, CFBundlePackageType="APPL",
                     CFBundleExecutable="Research", CFBundleIconFile="AppIcon", LSMinimumSystemVersion="13.0",
-                    CFBundleIdentifier="local.research.shadow" + (".check" if testing else ""),
-                    CFBundleShortVersionString="2.0", CFBundleVersion="2",
+                    CFBundleIdentifier="local.research.desk" + (".check" if testing else ""),
+                    CFBundleShortVersionString="3.0", CFBundleVersion="3",
                     NSHighResolutionCapable=True, NSPrincipalClass="NSApplication",
                     NSQuitAlwaysKeepsWindows=False, NSSupportsAutomaticTermination=False)
         if pin:
             info.update(ReviewSHA256=pin["sha256"], ReviewBatch=pin["batch"])
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-        cmd = ["xcrun", "swiftc", "-parse-as-library", "-module-cache-path",
-               str(cache or root / "Modules")]
-        icon, images = root / "icon", root / "App.iconset"
-        subprocess.run([*cmd, str(HERE / "Icon.swift"), "-o", str(icon)], check=True)
-        subprocess.run([str(icon), str(images)], check=True)
-        subprocess.run(["xcrun", "iconutil", "-c", "icns", str(images),
-                        "-o", str(contents / "Resources" / "AppIcon.icns")], check=True)
-        if testing:
-            cmd.extend(["-D", "DESK_TEST"])
-        subprocess.run([*cmd, str(HERE / "ReviewPack.swift"), str(HERE / "Research.swift"),
-                        "-o", str(executable)], check=True)
+        if seconds is not None:
+            seconds["render"] = perf_counter() - start
+        icns = contents / "Resources" / "AppIcon.icns"
+        if shell is None:
+            cmd = [*SWIFT, str(cache or root / "Modules")]
+            icon, images = root / "icon", root / "App.iconset"
+            subprocess.run([*cmd, str(HERE / "Icon.swift"), "-o", str(icon)], check=True)
+            subprocess.run([str(icon), str(images)], check=True)
+            subprocess.run([*ICON, str(images), "-o", str(icns)], check=True)
+            if testing:
+                cmd.extend(["-D", "DESK_TEST"])
+            subprocess.run([*cmd, *(str(HERE / name) for name in MAIN),
+                            "-o", str(executable)], check=True)
+        else:
+            check(not testing and pin and cache is None)
+            binary, image = shell
+            executable.write_bytes(binary)
+            executable.chmod(0o700)
+            icns.write_bytes(image)
         # Reserve the name exclusively. Never replace an existing app or follow a link.
         destination.mkdir(mode=0o700)
         contents.rename(destination / "Contents")
