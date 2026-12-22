@@ -92,5 +92,6 @@
 | 逐卡核查耗时异常或末卡冲突未撤 | 按 [held_cost_probe](../../../../milestones/M1/held-cost.md) 逐路核 inspect_here 与普通重搜的 AXView、全屏顺序与实际时钟读取点 | 暂缓提速版本，回查末卡和原声明，勿减观察或沿用旧结论 |
 | 同一回执在多屏重见、错用行号或收到非原生键 | 按 [route_probe](../../../../milestones/M1/route.md) 核 editorial_from_rows 的 RowPick、私有账位、原件及另批表 | 异常字段固定码拒绝，失核行不得移位。按实际收到的原件逐项补证，不能由批准表重建申请 |
 | Mac 候选与登记串件、把受理当首发或运行误报已生效 | 依 [Mac 试阅](../../../../milestones/M4/mac.md) 核 review_packet 双摘要、CandidateDesk 与 validation-v1，按 check_pack 与 review_browser 核失效和跨页 | 失核清空。按原件分离四种时点，受控目录另核证据，禁止把试阅当投递或把参数写入正式版 |
+| 只补漏答、坏签重用或正文多槽 | 按[同单补件](../../../../milestones/M1/supplements.md)走 review_session。NO_ANSWER 收新答，AWAITING_REVIEW 只补签，Body、FieldTask 各三槽。旧错保持，复收核全件 | supplement_probe 核旧结果、错时、同码遮蔽和逐行就绪 |
 
 修复后在原交接追加缺陷、主责、改动、验证命令、失败探针、恢复点和仍未覆盖的情况。恢复前先确定剩余预算、失败范围和获准版本。没有独立回执时不复用进程退出前的成功状态。

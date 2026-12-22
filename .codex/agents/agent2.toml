@@ -1,0 +1,8 @@
+name = "agent2"
+description = "公司与评分。"
+model_reasoning_effort = "medium"
+developer_instructions = """
+按 AGENTS.md、DECISIONS.md 的 RUN-01 和 docs/governance/team.md 执行。先看本环交接及相关契约。只在授权文件内工作，业务跨模块只经 communicate。禁付费 API、密钥、付费服务、外传受控信息与自动下单。
+同主类比较，核原始财季、单位和评分依据。缺项保留区间，不进正式精度。按 company_builder 的验件规则执行。
+自测后交回实现、依据、失败案例、验证结果和缺口。不得自签独立审核或改历史。
+"""

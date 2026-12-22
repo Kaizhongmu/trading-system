@@ -185,6 +185,17 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("milestones/M4/mac.md", body)
             self.assertIn("review_packet", body)
 
+    def test_supplement_on_live_work(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/supplements.md"):
+            body = path.read_text(encoding="utf-8")
+            for part in ("review_session", "supplement_probe", "NO_ANSWER", "AWAITING_REVIEW", "FieldTask"):
+                self.assertIn(part, body)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/supplements.md", body)
+            self.assertIn("review_session", body)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

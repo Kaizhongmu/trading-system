@@ -48,6 +48,10 @@ def _clock(as_of, previous, target, frozen_at):
     cutoff = instant(as_of)
     local = cutoff.astimezone(ET)
     day = date.fromisoformat(target)
+    if day.year >= 2025:
+        from .trading_clock import check_batch_clock
+        return check_batch_clock(as_of, previous, target, frozen_at)
+    # Historic, pre-calendar regression fixtures. No new business sessions here.
     check(day == date.fromisoformat(previous) + timedelta(days=1)
           and day.weekday() in (1, 2, 3, 4), "R05_UNRESOLVED")
     check(local.date().isoformat() == previous

@@ -31,10 +31,35 @@ async function exercise(browser, raw, width, file) {
     if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS, name+"-"+width+".png")});
   };
   await shot("review");
+  const tab = label => page.getByRole("button",{name:label,exact:true});
+  assert.equal(await page.locator(".switch [aria-pressed=true]").innerText(),desk.runtime?"每日跟踪":"研究摘要");
   for (let i = 0; i < desk.companies.length; i++) {
     const source = desk.companies[i];
     await page.locator(".company").nth(i).click();
     assert.equal(await page.locator(".name").evaluate((el,v)=>el.textContent.startsWith(v),source.symbol),true);
+    if (desk.runtime) {
+      const r = desk.runtime.companies[source.symbol];
+      await tab("每日跟踪").click();
+      await fits();
+      assert.equal(await page.locator(".observations").count(),Number(r.observations.length>0));
+      assert.equal(await page.locator(".news-url").count(),r.news.length);
+      assert.equal(await page.locator(".content a").count(),0);
+      const graph = page.locator(".day-chart svg");
+      const plotted = r.daily.length>1 && r.daily.every(d=>d.close!==null);
+      assert.equal(await graph.count(),Number(plotted));
+      if (plotted) {
+        await graph.hover({position:{x:0,y:10}});
+        assert.ok(await page.locator(".quote b").evaluate((el,v)=>el.textContent===v,r.daily[0].date));
+        await graph.press("ArrowRight");
+        assert.ok(await page.locator(".quote b").evaluate((el,v)=>el.textContent===v,r.daily[1].date));
+      }
+      await tab("运行日志").click();
+      await fits();
+      assert.equal(await graph.count(),0);
+      assert.equal(await page.locator(".diagnostics").count(),Number(Boolean(r.model)));
+      if (!i) await shot("log");
+      await tab("研究摘要").click();
+    }
     const first = page.locator(".context .origin").first();
     if (await first.count()) {
       const id = (await first.innerText()).match(/[A-Za-z]+\d+/u)?.[0];

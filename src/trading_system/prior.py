@@ -19,10 +19,23 @@ def _numbers(*values):
     check(all(type(v) in (float, int) and isfinite(v) for v in values), "PRIOR_NUMBER")
 
 
-def premarket_clock(day, observed_at, available_at, cutoff_at):
+def premarket_clock(day, observed_at, available_at, cutoff_at, *, checkpoint=None):
     observed, cutoff = instant(observed_at), instant(cutoff_at)
     local = observed.astimezone(ET)
-    check(day == local.date().isoformat() == cutoff.astimezone(ET).date().isoformat()
+    if checkpoint is None:
+        check(day == cutoff.astimezone(ET).date().isoformat(), "PREMARKET_CLOCK")
+    else:
+        from .trading_clock import check_batch_clock
+        from .trading_clock import calendar_rows
+        from datetime import date
+        target = date.fromisoformat(checkpoint.target_session)
+        linked, = calendar_rows(target, target, available_at=cutoff_at)
+        check(checkpoint == check_batch_clock(cutoff_at, linked["previous_session"],
+                                              checkpoint.target_session, cutoff_at)
+              and day == (checkpoint.target_session if checkpoint.version == "v2"
+                          else linked["previous_session"]) and observed < cutoff,
+              "PREMARKET_CLOCK")
+    check(day == local.date().isoformat()
           and time(4) <= local.time() < time(9, 30)
           and observed <= instant(available_at) <= cutoff, "PREMARKET_CLOCK")
 
@@ -289,7 +302,11 @@ def daily_update(*, delivery_inputs, review, inputs, signed, run_at):
     _structure(data["structure"], days, instrument, batch.list_version, cutoff, data["sessions"])
     pre = data["premarket"]
     check(pre["instrument_id"] == instrument and pre["snapshot_ref"].strip(), "PREMARKET_SCOPE")
-    premarket_clock(days[-2], pre["observed_at"], pre["available_at"], batch.as_of)
+    from .delivery import _clock
+    point = _clock(batch.as_of, days[-2], days[-1], delivery_inputs["frozen_at"])
+    premarket_day = days[-1] if point and point.version == "v2" else days[-2]
+    premarket_clock(premarket_day, pre["observed_at"], pre["available_at"], batch.as_of,
+                    checkpoint=point)
     changes = decode(delivery_inputs["events"].raw)["rows"]
     event_on, event_id, refs = _events(data["records"], baseline, days, cutoff, run,
                                        data["credibility"], changes)
@@ -320,7 +337,7 @@ def daily_update(*, delivery_inputs, review, inputs, signed, run_at):
     if q_sigma is None:
         blockers.append("INCOMPLETE_SIGMA_HISTORY")
     return dict(instrument_id=instrument, target_session=days[-1], cutoff_at=batch.as_of,
-                premarket_session=days[-2], half_day=target["session_type"] == "early_close",
+                premarket_session=premarket_day, half_day=target["session_type"] == "early_close",
                 baseline_id=baseline["baseline_id"], response_refs=refs,
                 agent3_review_ref=review.ref, premarket_snapshot_ref=pre["snapshot_ref"],
                 inputs_ref=inputs.ref, rv_basis=basis, q_sigma=q_sigma,
