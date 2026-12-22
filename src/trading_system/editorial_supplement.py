@@ -41,10 +41,18 @@ def _merge(task, prior, answer, approval, start, last, end, as_of):
     return new
 
 
+_SESSION_FACTORY = object()
+
+
 class _Session:
     """Single writer. A failed update publishes nothing and cannot enlarge any deadline."""
 
-    def __init__(self, work, answers, approvals, originals, as_of, content, registration, freeze):
+    def __init__(self, work, answers, approvals, originals, as_of, content, registration, freeze,
+                 *, _factory=None):
+        # Only review_session may initialize a fresh instance under the sheet lock.
+        check(_factory is _SESSION_FACTORY and not hasattr(self, "_lock")
+              and work._session_lock.locked() and not work._session_opened,
+              "EDITORIAL_SESSION_FACTORY")
         self._lock = Lock()
         self._work = work
         self._deadlines = tuple(map(_clock, (content, registration, freeze)))

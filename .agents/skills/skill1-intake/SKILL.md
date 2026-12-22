@@ -143,7 +143,7 @@ description: 交易系统的 Skill1 新闻与公告采集。Agent 1、2、3 有�
 - 从已封账的原结果或已结工作单按[总账转整理表](../../../milestones/M1/route.md)调用 editorial_from_rows。按真实回执位置和双键交 RowPick，独立原件每件一行，完整同序批准另给。禁止按屏、申请人或可见次数扩写。遇非原生键、异常字段或非法文本拒收，逐件缺口不补。用 route_probe 比两种超时和旧表。Mac 研究候选只供本机复核，旧材料不得转入。
 - 需要整理时从一开始给同一工作单指定 batch_ref。终态按[逐件整理](../../../milestones/M1/editorial.md)用 editorial_work 核对阅读成功、独立许可表、原件和整理开始时点。同回执、同件、同版、同用途和许可、同一方法及译题豁免才共用重叠字段。禁止凭同题合并或由回执推授权。同一稿件有明确版本，跨回执仍核原件摘要、原题及确切首发瞬间。确切首发不得晚于该版最早首见。未知或近似不能抹去冲突，也不能借用别行首发。
 - 按译题、领域和正文分项。只用订阅 Agent。复核原文中数值单位、条件、否定、事实和观点归属。标题和导语不能补正文。收尾重核原件，用 work.review 对签件和时间。缺一项保留其余已核结果，用 for_request 按整理行号取值。初缺、换件、无签、晚到各记缺口。用 editorial_probe 对照任务数和各人收到的位置。
-- 分轮用[同单补件](../../../milestones/M1/supplements.md)的 review_session。NO_ANSWER 才收答，AWAITING_REVIEW 只收原答补签。Body、FieldTask 恰三槽。每次 supplement 全核原件和签件，旧错不解锁，时点不倒写。用 supplement_probe 检查当次提交与原行。
+- 分轮用[同单补件](../../../milestones/M1/supplements.md)的 review_session。NO_ANSWER 才收答，AWAITING_REVIEW 只收原答补签。Body、FieldTask 恰三槽。每次 supplement 全核原件和签件，旧错不解锁，时点不倒写。用 supplement_probe 检查当次提交与原行。仅由 work.review_session 首次建会话，禁止重调构造器或另建实例延长截止。拒绝后核对原结果和三截止，仅在原期限内沿用原会话，逾期留缺。
 - checked_fields 不授予登记或投递，ready_at 不能顶替首发或首次可知。M1 登记与 M4 视图拒绝空白元数据。合法空值留空。
 
 ## 缺项与拟登记核对

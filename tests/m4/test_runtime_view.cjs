@@ -66,6 +66,51 @@ find("company")[1].onclick();
 assert.doesNotMatch(root.textContent,/MISSING|RAW_CLOSE/);
 tabs()[4].onclick();
 assert.equal(find("day-chart").length,0);
+function checkRun(change, expected) {
+  const copy = structuredClone(data);
+  change(copy.runtime.companies.AAA,copy.runtime);
+  assert.ok(load(data));
+  assert.equal(load(copy),expected);
+  if (!expected) assert.equal(root.textContent,"");
+}
+for (const setTime of [
+  (r,t)=>r.observed_at=t, (r,t)=>r.news[0].observed_at=t, (r,t)=>r.forecast.slot_end=t
+]) {
+  for (const t of [at,"2024-03-05T18:00:00.000000-05:00","2024-03-06T04:30:00.0+05:30"])
+    checkRun(r=>setTime(r,t),true);
+  for (const t of ["2024-03-05T23:00:00.000001Z","2024-03-05T18:00:00.000001-05:00",
+    "2024-02-30T23:00:00Z","2024-03-04T24:00:00Z","2024-03-05T22:00:00",
+    "2024-03-05T22:00:00.1234567Z","2024-03-05T22:00:00+00:60","2024-03-05T22:00:00+24:00"])
+    checkRun(r=>setTime(r,t),false);
+  for (const [suffix,ok] of [["123455",true],["123456",true],["123457",false]])
+    checkRun((r,run)=>{
+      run.as_of="2024-03-05T23:00:00.123456Z";
+      setTime(r,"2024-03-05T18:00:00."+suffix+"-05:00");
+    },ok);
+}
+checkRun((r,run)=>run.as_of="2024-04-31T23:00:00Z",false);
+checkRun(r=>r.observed_at="2024-03-05T14:05:00Z",false);
+checkRun(r=>{
+  r.observed_at="2024-03-05T14:05:00Z";
+  r.daily.pop();
+  r.observations[0].trading_date="2024-03-04";
+},true);
+for (const [date,before,close] of [
+  ["2024-03-05","20:59:59.999999","21:00:00"],
+  ["2024-03-11","19:59:59.999999","20:00:00"]
+]) {
+  for (const [hour,ok] of [[before,false],[close,true]]) {
+    for (const series of ["daily","observations","both"]) checkRun((r,run)=>{
+      run.as_of=date+"T23:00:00Z";
+      r.observed_at=date+"T"+hour+"Z";
+      r.daily[1].date=date;
+      r.observations[0].trading_date=date;
+      if (series !== "both") r[series]=[];
+    },ok);
+  }
+}
+checkRun(r=>r.observed_at="2024-03-06T01:00:00+04:00",true);
+checkRun(r=>r.observed_at="2024-03-06T00:59:59.999999+04:00",false);
 for (const mutate of [
   r=>r.daily.reverse(),r=>r.daily[0].close="1",r=>r.forecast.kind="SIGNAL",r=>r.model.weight=2,
   r=>r.news[0].url="file:///test",r=>r.observed_at="2099-01-01T00:00:00Z",

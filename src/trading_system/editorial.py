@@ -278,10 +278,11 @@ class _Work:
     def review_session(self, answers, *, approvals, originals, as_of, content_cutoff,
                        registration_cutoff, frozen_at):
         """Start one coordinator-only review with fixed deadlines. Legacy review stays stateless."""
-        from .editorial_supplement import _Session
+        from .editorial_supplement import _SESSION_FACTORY, _Session
         with self._session_lock:
             check(not self._session_opened, "EDITORIAL_SESSION_EXISTS")
             session = _Session(self, answers, approvals, originals, as_of,
-                               content_cutoff, registration_cutoff, frozen_at)
+                               content_cutoff, registration_cutoff, frozen_at,
+                               _factory=_SESSION_FACTORY)
             self._session_opened = True
             return session

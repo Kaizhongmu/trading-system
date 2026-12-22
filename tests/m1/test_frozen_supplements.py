@@ -27,6 +27,30 @@ def join(s, extra, signed, now=probe.RECEIVED):
 
 
 class FrozenSupplements(TestCase):
+    def test_constructor_cannot_extend_or_fork_a_session(self):
+        work, ans, sig, extra, signed = probe._case("partial")
+        session = probe._session(work, ans, sig)
+        first = session.result
+        late = "2000-01-01T12:01:10Z"
+        extended = "2000-01-01T12:01:30Z"
+        args = (work, ans, sig, base.ORIGINALS, base.END, base.START, extended, FREEZE)
+        with self.assertRaisesRegex(ValueError, "EDITORIAL_SUPPLEMENT_CLOCK"):
+            join(session, extra, signed, late)
+        for construct in (session.__init__, type(session)):
+            with self.assertRaisesRegex(ValueError, "EDITORIAL_SESSION_FACTORY"):
+                construct(*args)
+            self.assertIs(session.result, first)
+            with self.assertRaisesRegex(ValueError, "EDITORIAL_SUPPLEMENT_CLOCK"):
+                join(session, extra, signed, late)
+        self.assertEqual(join(session, extra, signed, CLOSE).summary()["checked_fields"], 21)
+
+        # An unopened sheet must also reject direct construction, even while locked.
+        other, answers, proofs, _, _ = probe._case("unsigned")
+        with other._session_lock:
+            with self.assertRaisesRegex(ValueError, "EDITORIAL_SESSION_FACTORY"):
+                type(session)(other, answers, proofs, *args[3:])
+        self.assertTrue(probe._session(other, answers, proofs).result.open_items())
+
     def test_only_one_coordinator_legacy_snapshot_still_independent(self):
         work, ans, sig, extra, signed = probe._case("partial")
         session = probe._session(work, ans, sig)

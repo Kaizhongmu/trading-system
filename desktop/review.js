@@ -37,14 +37,31 @@
   };
   const nullable = value => value === null || Number.isFinite(value);
   const unit = value => value === null || (value >= 0 && value <= 1);
-  const stamp = value => text(value) && /T.*(?:Z|[+-]\d\d:\d\d)$/u.test(value) ? Date.parse(value) : NaN;
-  const dayET = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York"});
-  function chronological(rows, field, limit) {
+  // Runtime cutoffs retain microseconds. Only Intl display and ET calendar lookup use milliseconds.
+  function stamp(value) {
+    check(text(value));
+    const match = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(value);
+    check(match);
+    const [,day,h,m,s,fraction="",zone] = match;
+    const midnight = new Date(day+"T00:00:00Z");
+    check(!day.startsWith("0000") && midnight.toISOString().slice(0,10) === day);
+    const offset = zone === "Z" ? 0 : (zone[0] === "-" ? -1 : 1) *
+      (Number(zone.slice(1,3))*60 + Number(zone.slice(4)));
+    const seconds = midnight.getTime()/1000 + (Number(h)*60 + Number(m) - offset)*60 + Number(s);
+    const us = Number(fraction.padEnd(6,"0"));
+    return {micros:BigInt(seconds)*1000000n + BigInt(us), millis:seconds*1000 + Math.floor(us/1000)};
+  }
+  const runTime = raw => clock.format(stamp(raw).millis) + " ET";
+  function chronological(rows, field, seen) {
+    if (!rows.length) return;
+    const parts = Object.fromEntries(clock.formatToParts(seen.millis).map(p=>[p.type,p.value]));
+    const today = [parts.year.padStart(4,"0"),parts.month,parts.day].join("-");
+    // feed.md conservatively waits until 16:00 New York even on early closes.
     let last = "";
     for (const row of rows) {
       const day = row[field];
-      check(/^\d{4}-\d{2}-\d{2}$/u.test(day) && new Date(day).toISOString().slice(0,10) === day &&
-        last < day && day <= dayET.format(limit));
+      check(text(day) && !day.startsWith("0000") && /^\d{4}-\d{2}-\d{2}$/u.test(day) && new Date(day).toISOString().slice(0,10) === day &&
+        last < day && (day < today || (day === today && Number(parts.hour) >= 16)));
       last = day;
     }
   }
@@ -54,14 +71,14 @@
       run.mode === "shadow" && Number.isSafeInteger(run.effective_sessions) && run.effective_sessions >= 0 &&
       Number.isSafeInteger(run.required_sessions) && run.required_sessions >= 10 && list(run.notices) &&
       keys(run.companies,[...symbols]));
-    const limit = stamp(run.as_of);
-    check(limit <= Date.now());
+    const limit = stamp(run.as_of).micros;
+    check(limit <= BigInt(Date.now())*1000n);
     for (const row of Object.values(run.companies)) {
       check(keys(row,["daily","adjusted","observed_at","observations","model","forecast","issues","news"]) &&
         row.adjusted === false && list(row.issues) && Array.isArray(row.daily) && Array.isArray(row.news) &&
         Array.isArray(row.observations) && row.observations.length <= 2);
-      const seen = stamp(row.observed_at);
-      check(seen <= limit || (row.observed_at === null && !row.daily.length && !row.observations.length && !row.model));
+      const seen = row.observed_at === null ? null : stamp(row.observed_at);
+      check(seen ? seen.micros <= limit : (!row.daily.length && !row.observations.length && !row.model));
       chronological(row.daily,"date",seen);
       for (const d of row.daily) {
         check(keys(d,["date","open","high","low","close","volume"]) &&
@@ -85,10 +102,10 @@
           (Number.isSafeInteger(m.effective_sessions) && m.effective_sessions >= 0)) &&
         text(m.status) && (m.reason === null || text(m.reason)) && list(m.warnings));
       if (f !== null) check(keys(f,["kind","slot_end","reason_codes"]) && f.kind === "NO_PREDICTION" &&
-        (f.slot_end === null || stamp(f.slot_end) <= limit) && list(f.reason_codes));
+        (f.slot_end === null || stamp(f.slot_end).micros <= limit) && list(f.reason_codes));
       for (const n of row.news) {
         check(keys(n,["title","url","source","observed_at"]) && text(n.title) && text(n.source) &&
-          stamp(n.observed_at) <= limit && text(n.url) && n.url.startsWith("https://"));
+          stamp(n.observed_at).micros <= limit && text(n.url) && n.url.startsWith("https://"));
         const url = new URL(n.url);
         check(!url.username && !url.password);
       }
@@ -163,7 +180,7 @@
   }
   function tracking(content, row, run) {
     content.append(prices(row.daily),entry("p","reason",run.source+" · "+
-      (row.observed_at ? "采集于 "+time(row.observed_at) : "未取得行情时间")+" · 未复权收益仅供核查"));
+      (row.observed_at ? "采集于 "+runTime(row.observed_at) : "未取得行情时间")+" · 未复权收益仅供核查"));
     const obs = section("每日新增列");
     if (!row.observations.length) obs.append(entry("p","muted","暂无观测记录"));
     else {
@@ -183,7 +200,7 @@
     const news = section("新闻线索");
     if (!row.news.length) news.append(entry("p","muted","本次未附新闻"));
     for (const n of row.news) {
-      news.append(entry("p","",n.title),entry("small","",n.source+" · 采集于 "+time(n.observed_at)),
+      news.append(entry("p","",n.title),entry("small","",n.source+" · 采集于 "+runTime(n.observed_at)),
         entry("code","news-url",n.url));
     }
     content.append(obs,news);
@@ -191,8 +208,8 @@
   function logs(content,row,run) {
     const {model:m,forecast:f} = row;
     const log = section("影子运行 · "+(f ? "未生成预测" : "无预测记录"),true);
-    log.append(entry("p","",time(run.as_of)+" · "+run.version+" · "+run.run_id));
-    if (f) log.append(entry("p","",(f.slot_end ? "时段截止 "+time(f.slot_end)+" · " : "")+
+    log.append(entry("p","",runTime(run.as_of)+" · "+run.version+" · "+run.run_id));
+    if (f) log.append(entry("p","",(f.slot_end ? "时段截止 "+runTime(f.slot_end)+" · " : "")+
       f.kind+" "+f.reason_codes.join(" · ")));
     for (const issue of row.issues) log.append(entry("p","",issue));
     const diagnosis = section("分层诊断 · 历史收盘收益");
