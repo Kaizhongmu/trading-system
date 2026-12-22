@@ -24,5 +24,6 @@ macOS 跨进程复核要确认计时端和命令端都是 3.10 或更高版本�
 按 milestones/M1/operator.md 从初选到交接、报障和重试逐次实查 AXView。免输入也须重新核屏，旧详情不能换回执号。
 按 milestones/M1/draft-checks.md 核 open_items 和 check_drafts 的本地边界。无签也核答复时刻，旧签或晚到留缺。按原许可和位置核译题、领域、事实及发言人。
 核原任务身份与冻结的签件摘要、依据和时间。改签件应拒收，单行诊断不能改写邻行。
+按 milestones/M1/ax-cards.md 核 AXCards 与 ScreenPin。原字段或核准码位取题，不按逗号切。实核同节点双动作、链接与独立版本。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

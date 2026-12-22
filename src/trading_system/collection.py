@@ -118,6 +118,19 @@ class _ObservedViews:
 
     def __init__(self):
         self._live = WeakValueDictionary()
+        self._captures = set()
+        self._bindings = {}
+
+    def bind_card_field(self, key, value):
+        # Only fingerprints survive the screen. A later approved table may
+        # add links, but cannot reassign one we already used in this scope.
+        check(self._bindings.setdefault(key, value) == value, "AX_MAPPING")
+
+    def reserve_capture(self, ref):
+        if ref in self._captures:
+            return False
+        self._captures.add(ref)
+        return True
 
     def unused(self, view):
         return type(view) is AXView and self._live.get(id(view)) is not view
@@ -225,6 +238,7 @@ class ReadQueue:
         self._end = _batch_deadline(batch_started, batch_seconds, source_seconds, retries)
         self._unique_revision = False
         self._views = _ObservedViews()
+        self._batch_ref = None
         self._clock = clock
         self._clock_failed = False
         self._pinned_documents = {}
@@ -651,6 +665,11 @@ class ReadQueue:
 
     def _visible_cards(self, ticket, view, cards):
         """Never touch a lazy AX card source after losing its verified surface."""
+        from .ax_cards import _items
+        return _items(cards, view, self._views, self._batch_ref, ticket.group.request.state_ref,
+                      lambda nodes, total: self._raw_cards(ticket, view, nodes))
+
+    def _raw_cards(self, ticket, view, cards):
         check(view.window_ref == self._window and not isinstance(cards, (str, bytes, dict)),
               "AX_SURFACE")
         active = self._active.get(ticket.group.request.origin)

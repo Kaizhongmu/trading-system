@@ -1,6 +1,8 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/skill1-draft-checks，基于[草稿 #19](https://github.com/Kaizhongmu/trading-system/pull/19) 的 9e2c1af。按[缺项与拟稿](milestones/M1/draft-checks.md)只查缺失环节，未签也核答复时刻。逐行比登记稿，三时点分开。历史材料只作原 QA 单版对照。没有同工单真实签件和拟稿，不算已跑正向全链。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/skill1-ax-card-fields，基于[草稿 #20](https://github.com/Kaizhongmu/trading-system/pull/20) 的 b9bcbc7。按[前台原字段](milestones/M1/ax-cards.md)把原观察交原流程核查。实见顺序、权限、原链接和版本分开核，禁止换表改指。只做离线工程，未操作实机。
+
+拟稿核对批基于[草稿 #19](https://github.com/Kaizhongmu/trading-system/pull/19) 的 9e2c1af。按[缺项与拟稿](milestones/M1/draft-checks.md)只查缺失环节，未签也核答复时刻。逐行比登记稿，三时点分开。历史材料只作原 QA 单版对照。没有同工单真实签件和拟稿，不算已跑正向全链。
 
 跨交接视图批基于[草稿 #18](https://github.com/Kaizhongmu/trading-system/pull/18) 的 a86faa9。按[逐次实查](milestones/M1/operator.md#首扫复查与失败必须重新观察)核前台，从初选到回执和报障不能重放同一视图。保留免输搜索词和同值真实复查。未做实机。
 

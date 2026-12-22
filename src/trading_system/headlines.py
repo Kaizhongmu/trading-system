@@ -217,7 +217,9 @@ class HeadlineReview:
             self._metrics.end(self._guard.last)
             self._metrics.start(route + "_cards", self._guard.last)
             scope = plan.scope
-            for i, card in enumerate(self._guard.stream(cards, ())):
+            observed = self._guard.stream(cards, (), view=view, batch=self._batch_ref,
+                                          state=plan.state_ref)
+            for i, card in enumerate(observed):
                 self._index.add(position, i, scope, card)
             self._guard.check()
             self._metrics.end(self._guard.last)
