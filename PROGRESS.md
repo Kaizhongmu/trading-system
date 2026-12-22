@@ -1,5 +1,7 @@
 # 当前进度
 
+**M3-B01**　[上游 M2](https://github.com/Kaizhongmu/trading-system/pull/3) 技术补验通过。97 项 M1 与 68 项 M2 检查通过。进入 [Part 2 工程](milestones/M3/build.md)，已接收 K 线、逐分钟转换、单一六分钟核、停发、Learning 与 Training 自测。按 D292 补同期限波动率缩放，未核值保留缺口。纠正三源冻结边界、指数故障范围、重启状态和 R02 未批引用。正式服务和真实数据均未启用。
+
 **M2-B01**　已从 [M1 草稿](https://github.com/Kaizhongmu/trading-system/pull/2) 的 `aa3931f` 接续。M1 离线工程通过 97 项检查，含五组本机 v1 投影，补验堵住悬空事件及跨组回执。进入 [Part 1 三阶段](milestones/M2/build.md)。仅验证计算和交接边界。真实名单、评分、日批、行情、训练和对外预测均未放行。下文各批为当时记录。
 
 **M0 已通过。Q02 与 M1 工程并行，整环工程由建造团队验收，真实投递未放行。** [PR #1](https://github.com/Kaizhongmu/trading-system/pull/1) 已合并。2026-12-21 复核远端 main 和 M0 标签同为 `5593cc8670dbf2015c484084802c6ea332f56ee3`。合并提交两父为原基线与独立 QA 通过的提交，66 个受控文件无差异。
