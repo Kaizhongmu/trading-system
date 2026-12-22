@@ -130,6 +130,22 @@ class Attempt:
 
 
 @dataclass(frozen=True)
+class AXTiming:
+    """Local elapsed seconds for one finished foreground attempt. No content or IDs."""
+
+    history_index: int
+    attempt: int
+    route: str
+    status: str
+    timed_out: bool
+    query_seconds: Optional[float]
+    preparation_seconds: Optional[float]
+    card_seconds: Optional[float]
+    detail_seconds: Optional[float]
+    total_seconds: float
+
+
+@dataclass(frozen=True)
 class ReadOutcome:
     """One original request at a checkpoint, before registration or coverage checks."""
 
@@ -175,6 +191,9 @@ class ReadQueue:
         self._deadlines, self._active, self._retried = {}, {}, set()
         self._attempts = {}
         self._history = []
+        # The single foreground lane already samples every stage boundary.
+        self._ax_timings = []
+        self._card_since = self._detail_since = None
         # A late version can make a read fail. It never grants permission
         # to reuse the read across targets, screens or future batches.
         self._observed = {}
@@ -232,6 +251,26 @@ class ReadQueue:
     @property
     def history(self) -> tuple[Attempt, ...]:
         return tuple(self._history)
+
+    def ax_timings(self) -> tuple[AXTiming, ...]:
+        """A passive snapshot. No clock read, expiry, active or undispatched work."""
+        return tuple(self._ax_timings)
+
+    def _record_ax_timing(self, entry: Attempt):
+        ticket, end = entry.ticket, entry.ended
+        route = "recheck" if ticket.reused_query else ("query" if ticket.group.request.query else "direct")
+        card, detail = self._card_since, self._detail_since
+        initial = (card if card is not None else end) - ticket.started
+        self._ax_timings.append(AXTiming(
+            history_index=len(self._history) - 1, attempt=ticket.attempt, route=route,
+            status=entry.status, timed_out=end >= ticket.deadline,
+            query_seconds=initial if route == "query" else None,
+            preparation_seconds=initial if route == "recheck" else None,
+            card_seconds=None if card is None else (detail if detail is not None else end) - card,
+            detail_seconds=None if detail is None else end - detail,
+            total_seconds=end - ticket.started,
+        ))
+        self._card_since = self._detail_since = None
 
     def outcomes(self) -> dict[str, ReadOutcome]:
         """Expire overdue work and fan the latest state out to every original origin.
@@ -311,6 +350,7 @@ class ReadQueue:
             self._attempts[r.origin] = attempt
             if ax:
                 self._ax_busy = True
+                self._card_since = now if stage == "card" else None
             return ticket
         return None
 
@@ -341,6 +381,8 @@ class ReadQueue:
             self._last_search = self._context(ticket) if status == "read" else None
         entry = Attempt(ticket, now, status, reason, record_ref, self._observed.get(r.origin))
         self._history.append(entry)
+        if r.ax:
+            self._record_ax_timing(entry)
         if halt_ax:
             self._ax_halted = True
             lane = self._lanes[True]
@@ -456,6 +498,7 @@ class ReadQueue:
             return None
         card = replace(ticket, stage="card", reused_query=True)
         self._active[ticket.group.request.origin] = card
+        self._card_since = now
         try:
             view = observe()
         except Exception:
@@ -486,6 +529,10 @@ class ReadQueue:
         stage = "card" if ticket.stage == "query" else "open"
         next_ticket = replace(ticket, stage=stage, tab_ref=view.tab_ref)
         self._active[ticket.group.request.origin] = next_ticket
+        if stage == "card":
+            self._card_since = now
+        else:
+            self._detail_since = now
         return next_ticket
 
     def complete(self, ticket, *, record_ref, target_ref, version_ref, state_ref,
