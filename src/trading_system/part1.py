@@ -30,7 +30,7 @@ def _clock(env, cutoff, consume):
         check(consume < instant(env["valid_until"]), "EXPIRED_HANDOFF")
 
 
-def _resolve(packet, kind, route, *, cutoff, consume, pins, calendar, seen):
+def _resolve(packet, kind, route, *, cutoff, consume, pins, calendar, seen, shadow=False):
     """pins: message ID -> (envelope hash, expected payload ref, payload hash)."""
     env = decode(packet.envelope)
     validate("communicate.envelope", env)
@@ -43,7 +43,12 @@ def _resolve(packet, kind, route, *, cutoff, consume, pins, calendar, seen):
           (env["producer"], env["consumer"]) == route, "HANDOFF_ROUTE")
     check(env["calendar_version"] == calendar and env["review_ref"]
           and env["status"] == "READY" and not env["missing_fields"]
-          and not env["is_shadow"] and not env["is_backfill"], "HANDOFF_NOT_READY")
+          and env["is_shadow"] is shadow and not env["is_backfill"], "HANDOFF_NOT_READY")
+    if shadow:
+        from .run_policy import overlay
+        rule = overlay()
+        check(env["versions"]["rules"] == rule["base"]
+              and env["versions"]["parameter"] == rule["version"], "WEEKLY_METHOD")
     _clock(env, cutoff, consume)
     payload = decode(packet.raw)
     validate(env["message_type"], payload)
@@ -59,6 +64,13 @@ def _dependency(parent, child):
           "PRIOR_DEPENDENCY")
 
 
+def _weekly_dependency(parent, child, reviewed_at):
+    check((parent["run_id"] == child["run_id"] or child["parent_run_id"] == parent["run_id"])
+          and all(parent["versions"][k] == child["versions"][k]
+                  for k in ("data", "parameter", "rules")), "WEEKLY_LINEAGE")
+    check(instant(child["effective_from"]) <= reviewed_at, "DAILY_SIGNED_TOO_EARLY")
+
+
 def _responses(records, resolved):
     expected = {}
     for r in records:
@@ -71,8 +83,30 @@ def _responses(records, resolved):
     check(expected == resolved, "CURVE_SET")
 
 
+def weekly_digest(group, baseline, responses, *, panel_as_of, input_digest):
+    """Comparison only. Review authority comes from the separate weekly verifier."""
+    from .run_policy import decision_ref
+    import re
+    check(type(input_digest) is str and re.fullmatch(r"[a-f0-9]{64}", input_digest),
+          "WEEKLY_SOURCE")
+    check(baseline["r04_decision_ref"] == decision_ref("R04"), "WEEKLY_R04")
+    for key, row in responses.items():
+        check(key == row["response_id"] and row["r01_decision_ref"] == decision_ref("R01")
+              and row["history_weight_version"] == decision_ref("T07")
+              and instant(row["as_of"]) == instant(panel_as_of), "WEEKLY_R01")
+    return digest(canonical([group, baseline, responses, panel_as_of, input_digest]))
+
+
+def _weekly_review(group, stock, curves, *, panel_as_of, baseline_as_of, weekly_review):
+    check(instant(panel_as_of) == instant(baseline_as_of), "WEEKLY_EPOCH")
+    expected = weekly_digest(group, stock, {k: decode(v) for k, v in curves.items()},
+                             panel_as_of=panel_as_of, input_digest=weekly_review["input_digest"])
+    check(expected == weekly_review["reviewed_digest"], "WEEKLY_BINDING")
+    return expected
+
+
 def replay_weekly_to_daily(*, cohort, baseline, responses, roles, pins, panel, cohort_audit,
-                           baseline_audit, daily_args):
+                           baseline_audit, daily_args, weekly_review=None):
     """Recheck dependencies before calling the independent stage-three calculation.
 
     roles are the externally checked, distinct cohort, baseline and daily role
@@ -86,11 +120,17 @@ def replay_weekly_to_daily(*, cohort, baseline, responses, roles, pins, panel, c
     run = instant(daily_args["run_at"])
     calendar = decode(delivery["calendar"].raw)["calendar_version"]
     seen = set()
-    scope = dict(cutoff=cutoff, pins=pins, calendar=calendar, seen=seen)
+    scope = dict(cutoff=cutoff, pins=pins, calendar=calendar, seen=seen,
+                 shadow=weekly_review is not None)
     second, stock = _resolve(baseline, "baseline", (two, three), consume=run, **scope)
     first, group = _resolve(cohort, "cohort", (one, two),
                             consume=instant(second["generated_at"]), **scope)
     _dependency(first, second)
+    if weekly_review is not None:
+        sign = decode(daily_args["review"].raw)
+        check(sign["reviewer"].strip() and sign["reviewer"] not in roles, "DAILY_REVIEW_ROLE")
+        reviewed_at = instant(sign["reviewed_at"])
+        _weekly_dependency(first, second, reviewed_at)
     check(instant(panel.as_of) == instant(first["as_of"]) and
           group["review_ref"] == first["review_ref"], "COHORT_SOURCE")
     verify_prior(group, panel=panel, **cohort_audit)
@@ -102,6 +142,8 @@ def replay_weekly_to_daily(*, cohort, baseline, responses, roles, pins, panel, c
     for packet in responses:
         env, curve = _resolve(packet, "response", (two, three), consume=run, **scope)
         _dependency(first, env)
+        if weekly_review is not None:
+            _weekly_dependency(first, env, reviewed_at)
         key = curve["response_id"]
         check(key not in curves and instant(curve["as_of"]) == instant(env["as_of"])
               and env["run_id"] == second["run_id"]
@@ -110,8 +152,21 @@ def replay_weekly_to_daily(*, cohort, baseline, responses, roles, pins, panel, c
         curves[key] = canonical(curve)
     check(seen == set(pins), "HANDOFF_SET")
     _responses(inputs["records"], curves)
+    receipt = None
+    if weekly_review is not None:
+        receipt = _weekly_review(group, stock, curves, panel_as_of=panel.as_of,
+                                 baseline_as_of=second["as_of"], weekly_review=weekly_review)
     report = daily_update(**daily_args)
+    if receipt is not None:
+        key = stock["instrument_id"]
+        current = decode(delivery["company_snapshots"][key].raw)
+        check(any(c == current["company_id"] and i == key for c, i, _ in panel.company_pins),
+              "DAILY_COMPANY_CHANGED")
     check(set(report["response_refs"]) <= curves.keys(), "UNKNOWN_CURVE")
     blocked = tuple(dict.fromkeys((*budget["blockers"], *report["blockers"])))
+    if receipt is not None:
+        resolved = {"R01_UNRESOLVED", "R04_UNRESOLVED"}
+        blocked = tuple(k for k in blocked if k not in resolved)
+        report = dict(report, blockers=tuple(k for k in report["blockers"] if k not in resolved))
     return dict(observed_sessions=budget["observed_sessions"], packets=len(seen),
-                blockers=blocked, daily=report, published=False)
+                weekly_receipt=receipt, blockers=blocked, daily=report, published=False)

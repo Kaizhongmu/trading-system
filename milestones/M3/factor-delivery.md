@@ -1,0 +1,27 @@
+# M3 · RUN-01 盘中因子离线复算
+
+RUN-01.6 还要在 factor_review 交 prior_envelope 和 prior_route，分别为核准的先验卡原信封与实际两端角色数组。按 canonical(prior) 的原字节及 local: 摘要核验。gate_evidence 另含质量引用、复核引用和 H([prior_route, prior_envelope])，独立核准方负责实际身份与交接链。不能用截止钟替代生成或可用时刻。逐格签发前核有效期，等于到期也停。日内全程用的先验取本日收盘为失效点。半日市按同长度取样，不足时只记缺口。
+
+[Replay](../../src/trading_system/realtime.py) 在原有停报回放上增加显式的 [R02 核验](../../src/trading_system/factor_delivery.py)。消息始终为 NO_PREDICTION，published 始终为 false。只有通过核验的离线方法计算才在 diagnostic 中保留数值，禁止送到页面、消息、评分或有效日统计。旧版本不提供新参数时沿用旧收据和旧规则。RUN-01.1 缺少新证据时，二值项也不放行。
+
+## 接口与证据
+
+上游只经 communicate 读取已授权、已复核的原始版本。独立核验者负责核实原件、审核人、使用权、名单和同业、审核与到期时间、时钟、停复牌、样本与排除账、留出集以及上游原始变换。这里的摘要核对不能证明来源真实或代签审核。下文 H(x) 表示 digest(canonical(x))，分钟原件直接对 UTF-8 字节取摘要。
+
+1. 构建 Replay 时增加 factor_review。原 verified_digest 的输入列表在 clock 后追加整份 factor_review。clock.sessions 交连续的官方日历快照，包含整段历史、评估期及目标日。按 [run-v2](../../config/parameters/run-v2.json) 的固定字节核参，只接受 RUN-01.1、两分钟格和六分钟目标。除原检查，要求目标日开盘前计划的最终截止版本。周末后的首市缺 v2 就停。
+2. factor_review 的 decision 固定为 RUN-01.1/R02，method_ref 须等于 run_policy.decision_ref("R02")。按[已核覆盖配置](../../config/parameters/overlay-run01.json)锁定 T10 强度 0.8 和 T22 单尾水平 0.05。input_hash 为 H([prior, session, model, table, as_of, slot_minutes, threshold, clock])。training_end 为模型与评估用样本最后可用时间，须覆盖评估末日收盘且不晚于 fit_at。按 [训练切分](../../src/trading_system/training.py) 的预留时间，fit_at 严格早于开盘前 30 分钟。reviewed_at 不早于拟合及先验冻结且不得超过 as_of。
+3. 同一份复核材料须提供 evaluation、family、t22 和 training_digest，后者为 H([model, evaluation, family, t22])。目标标识为 return_6min_bps。重跑 inspect_candidate 比对版本、成对检验、BY、真 OFI 对照、净收益及候选门槛。S31 模型训练窗固定为 252 日。检查训练声明、评估覆盖日数与独立摘要，训练日账本、隔离切分、实际重训和留出集使用记录仍由上游独立核验。评估的配对有效日和 R02 同长日历史分别计数。沿用原 gate_evidence，额外要求其中含先验 agent3_review_ref、评估 review_ref、training_digest、H(roster) 和 H(factor_review)。
+4. roster 以 instrument_id 为键，含 market_index、sector_index 和剔除自身和两路指数、无重复的 peers。feeds 分 equity、market、sector，逐件固定 instrument_id、source_ref、venue_scope、currency 和 adjustment_version。history 按因子名、半小时桶内起始分钟偏移的十进制字符串索引至 H(历史点列表)。历史点格式见[日内标准化](seasonality.md)，另附 sources，三路各含 feed、end、available_at 及原始快照 sha256。同一时刻跨因子必须引用同一原件。历史原始标量及逐件摘要由独立复核者从原件校验后冻结，本入口不从历史分钟重构标量。
+5. 调用 evaluate 时增加 delivery，追加在原 receipt 输入列表的 at 之后。delivery.history 按因子名给出当格偏移的历史点列表。delivery.minutes 为三路从开盘到当前格末的有序一分钟原件列表，每条含 raw 原文、sha256 和 frozen_at。features.market_snapshot_ref 为 H(delivery.minutes)，transform_audit_ref 为 H(delivery)。各因子的 reference_ref 和历史点 series_ref 均取 series_ref(instrument_id, factor_id, feeds)。连续项的 r02_decision_ref 与 decision 相同。所有上述引用与 order_flow_quality_ref 仍须独立获验并进入 approved_refs。
+6. 重建三份 MinuteTape 并核对健康状态、raw_factors、隔夜与开盘后收益。仅支持 slot_bps、market_bps、sector_bps、spread_bps、ma10_distance、vwap_distance 和 candle_2m. 加原二分钟 flags 名。未接当格盘口，ofi_mode 只允许 MISSING。只接受当格闭合且当格生效的因子。对比 raw 及 z 或 centered 的精确值，缺值不补。连续项按同长日、同位置 252 日缩尾、末 20 日 EWMA 和单谐波回归，二值只减 20 日加权比例。预测内核仍只做查表、乘加与截断。
+
+先验、训练、审核或时钟不符会在构造阶段拒绝，调用者应保留缺口。逐格缺历史、相位不足、零尺度及当前缺值等分别返回 R02_MISSING_OR_WARMUP、R02_INSUFFICIENT_PHASES、R02_ZERO_SCALE 及 R02_MISSING_CURRENT。坏收据或矛盾快照统一停报，不回传受控内容。每格从头核对，未验实时吞吐。
+
+按[契约环境](../../tests/contracts/README.md)运行 `PYTHONPATH=src python3 -B -m unittest discover -s tests/m3`。[构造测试](../../tests/m3/test_factor_delivery.py)展示完整输入和反例，不能用作真实先验、训练评估、T22 参数选择、市场证据或独立验收。
+
+
+## S18 与 S19 复验
+
+旧回放先看申报健康状态，原件出错走单票快照错误分支，导致申报 READY 时指数缺分钟、整路缺失或超时未打开全局熔断。现在先核本格收据及获验的 market_snapshot_ref，再分别重建三路 MinuteTape，核到达、冻结、连续性及申报状态，全部交给同一 Guard 后才处理历史和内核。指数故障在所有证券上持续，单股故障限本股。停牌和尾格沿用原规则。纯历史缺口、未核槽中的分钟数据不据此打开行情熔断。健康摘要仍由独立上游提供。恢复时须沿用完整 Guard 快照。
+
+复核根对象、检验族和逐项报告、名单、三源口径、健康快照、历史点与来源记录、分钟外层和投递包均核字段。测试包含重算收据后夹入标签、混入指数同业、修改模型窗或门槛，以及跨票复用和恢复 Guard。新增键须先明确版本与用途。

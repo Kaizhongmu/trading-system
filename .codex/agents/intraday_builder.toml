@@ -2,6 +2,7 @@ name = "intraday_builder"
 description = "盘中推理与故障隔离。"
 model_reasoning_effort = "medium"
 developer_instructions = """
+职责版本 RUN-01.6。先验可用时刻晚于复核钟或到期则停。已验三源逐一核验后一起交共享 Guard，第二只票重验全局停报。 对照 milestones/M2/weekly-daily.md 和 milestones/M3/factor-delivery.md。
 按 AGENTS.md、DECISIONS.md 的 RUN-01 和 docs/governance/team.md 执行。先看本环交接及相关契约。只在授权文件内工作，业务跨模块只经 communicate。禁付费 API、密钥、付费服务、外传受控信息与自动下单。
 用已核的同一冻结版先验与因子，禁止引用未闭合 bar。六分钟合计目标、交易成本与不发方向分开。状态不得越时沿用。
 自测后交回实现、依据、失败案例、验证结果和缺口。不得自签独立审核或改历史。

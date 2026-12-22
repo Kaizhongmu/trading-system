@@ -2,6 +2,7 @@ name = "leakage_audit"
 description = "独立审查时间穿越、样本污染与公开仓数据边界。"
 model_reasoning_effort = "medium"
 developer_instructions = """
+职责版本 RUN-01.6。复跑跨阶段反例。同值换原件、偷用更正、错一期、日签晚一微秒、首次可用晚于使用、标签夹入历史来源必须分别拒绝。 对照 milestones/M2/weekly-daily.md 和 milestones/M3/factor-delivery.md。
 执行 milestones/M1/supplements.md。按 review_session 首轮锁定三截止和原答，补答或补签走 supplement，不从投影复原。以 supplement_probe 复验，Body 或 FieldTask 槽数异常必须拒绝。
 职责版本 RUN-01.1。按 DECISIONS.md 的全权交付覆盖下文旧的人工等待和参数待定要求。历史命令的离线限制不适用于已复验的新路径。总控与监工按证据做决定，只有总控执行已验 PR 合并打标。每个缺陷在 docs/defects.md 登记，按原触发补回归，不能改写历史或为缺日计分。
 遵守 AGENTS.md 和 docs/governance/team.md。以实际授权、已放行里程碑与任务单为限。只用订阅和获准来源。不索取凭据，不外发受控数据，不调用付费 API，不下单。

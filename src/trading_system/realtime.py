@@ -6,6 +6,7 @@ from types import MappingProxyType
 
 from .core import canonical, check, digest, instant, validate
 from .costs import checked_cost, cost_display
+from .factor_delivery import RULE, SampleGap, checked_values, freeze_review, inspect_minutes
 from .health import stopped
 from .kernel import diagnostics, gate_branch, lookup, mix
 from .sessions import validate_session
@@ -86,10 +87,13 @@ class Replay:
     No diagnostic value is copied into the outbound stop message.
     """
     def __init__(self, *, prior, session, model, table, as_of, slot_minutes,
-                 verified_digest, threshold, gate_evidence, clock=None):
+                 verified_digest, threshold, gate_evidence, clock=None, factor_review=None):
         inputs = [prior, session, model, table, as_of, slot_minutes, threshold, gate_evidence]
         if clock is not None:
             inputs.append(clock)
+        if factor_review is not None:
+            check(clock is not None, "CLOCK_REQUIRED")
+            inputs.append(factor_review)
         check(verified_digest == digest(canonical(inputs)), "UNVERIFIED_INPUT")
         validate("predictions.prior", prior)
         validate("predictions.training", model)
@@ -129,10 +133,16 @@ class Replay:
                                   beats_unit=model["g"]["mode"] == "LOOKUP")
         self.gates = MappingProxyType(gates)
         self.model_digest = verified_digest
+        self._review = None
+        self._prior_expiry = None
+        if factor_review is not None:
+            self._review = freeze_review(factor_review, inputs=inputs[:-1],
+                                         required={k for k, _ in self.weights.entries})
+            self._prior_expiry = instant(factor_review["prior_envelope"]["valid_until"])
         self._last = None
 
     def evaluate(self, signal, *, guard, health, halted, warm, features, cost, cost_ref,
-                 bucket, flags, approved_refs, at, receipt):
+                 bucket, flags, approved_refs, at, receipt, delivery=None):
         """A slot is consumed once even if a source fails. No retries or retrofits."""
         t = instant(signal.slot_end)
         check((signal.instrument_id, signal.target_session, signal.slot_minutes) == self.identity
@@ -140,24 +150,56 @@ class Replay:
               and (self._last is None or self._last < t), "SLOT_SCOPE_OR_REPLAY")
         check(instant(at) >= t, "ISSUE_BEFORE_CLOSE")
         self._last = t
-        stop = guard.inspect(signal, at=at, health=health, halted=halted,
-                             warm=warm, within_window=t + HORIZON <= self.close)
+        within_window = t + HORIZON <= self.close
+        verified, observed, tapes = False, health, None
+        try:
+            slot = [self.model_digest, vars(signal), health, halted, warm, features,
+                    cost, cost_ref, bucket, flags, sorted(approved_refs), at]
+            if delivery is not None:
+                slot.append(delivery)
+            check(receipt == digest(canonical(slot)), "SLOT_BINDING")
+            if self._review is not None and delivery is not None and within_window:
+                # Authenticate the current snapshot independently of factor history.
+                # Unbound bytes must not open a global circuit.
+                minutes = delivery["minutes"]
+                check(features["market_snapshot_ref"] == digest(canonical(minutes))
+                      and features["market_snapshot_ref"] in approved_refs
+                      and features["instrument_id"] == signal.instrument_id
+                      and features["target_session"] == signal.target_session
+                      and features["slot_minutes"] == signal.slot_minutes
+                      and instant(features["slot_end"]) == t, "R02_MINUTES")
+                observed, tapes = inspect_minutes(self._review, minutes, features=features,
+                                                 health=health)
+            verified = True
+        except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, IndexError):
+            # The independent health feed and existing circuits still apply.
+            pass
+        stop = guard.inspect(signal, at=at, health=observed, halted=halted,
+                             warm=warm, within_window=within_window)
         if stop:
             return dict(message=stop, diagnostic=None, published=False)
+        if self._prior_expiry is not None and instant(at) >= self._prior_expiry:
+            return dict(message=stopped(signal, at, "PRIOR_EXPIRED"), diagnostic=None, published=False)
         if t not in self.windows:
             return dict(message=stopped(signal, at, "NO_VARIANCE"), diagnostic=None, published=False)
         try:
-            check(receipt == digest(canonical([self.model_digest, vars(signal), health, halted,
-                  warm, features, cost, cost_ref, bucket, flags, sorted(approved_refs), at])),
-                  "SLOT_BINDING")
+            check(verified, "SLOT_BINDING")
+            if self._review is not None:
+                check(type(health) is dict and set(health) == {"market", "sector", "equity"}
+                      and all(set(row) == {"status", "end", "available_at"} for row in health.values()),
+                      "R02_HEALTH_KEYS")
             validate("predictions.features", features)
             _aligned(signal, features, self.prior_id, self.version, instant(at), health)
             check({features[k] for k in ("market_snapshot_ref", "transform_audit_ref",
                   "order_flow_quality_ref")} <= set(approved_refs), "AUDIT_REFS")
             major = _new_event(features["flag_updates"], flags, opening=self.opening, end=t,
                                minutes=signal.slot_minutes, threshold=self.threshold)
-            values = _values(features["factors"], opening=self.opening, end=t,
-                             weights=self.weights, approved_refs=approved_refs)
+            if self.version == RULE or self._review is not None or delivery is not None:
+                values = checked_values(self._review, delivery, features=features, tapes=tapes,
+                                        approved_refs=approved_refs)
+            else:
+                values = _values(features["factors"], opening=self.opening, end=t,
+                                 weights=self.weights, approved_refs=approved_refs)
             branch, g = self.gates[major]
             numbers = diagnostics(self.windows[t], mu_id_bps=self.mu,
                                   r_sofar_bps=features["r_sofar_bps"], weights=self.weights,
@@ -170,8 +212,11 @@ class Replay:
             numbers.update(g_branch=branch, horizon_minutes=6, horizon_end=self.windows[t].horizon_end,
                            ofi_mode=features["ofi_mode"],
                            cost=cost_display(numbers["r_hat_bps"], total, cost_ref))
-        except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError):
+        except SampleGap as exc:
+            return dict(message=stopped(signal, at, str(exc)), diagnostic=None, published=False)
+        except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, IndexError):
             return dict(message=stopped(signal, at, "INVALID_OR_INCOMPLETE_SNAPSHOT"),
                         diagnostic=None, published=False)
-        return dict(message=stopped(signal, at, "OFFLINE_ONLY", "R02_UNRESOLVED"),
+        reasons = ("OFFLINE_ONLY",) if self._review else ("OFFLINE_ONLY", "R02_UNRESOLVED")
+        return dict(message=stopped(signal, at, *reasons),
                     diagnostic=numbers, published=False)
