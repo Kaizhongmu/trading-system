@@ -2,6 +2,8 @@
 
 适用 D18、D25–28、D48 的本机原件准备。先读[原件与许可](statements.md)和[财季证据](fiscal.md)。一组原件全部核完后，其他来源可能还在排队。原入口 field_inputs 要等全批结束并满足最早原截止。需分源保留结果时，总控在开单前选 [FieldReview](../../src/trading_system/field_review.py)。原入口不延时，不能在两条路线之间补取。
 
+签字前若需直接按去向整理财季字段，在开单前选[财季签前核对](fiscal-drafts.md)的 finish_fiscal，代替下文 finish。原件、时限和封存不变。
+
 ## 谁提供什么
 
 - 公司岗按原序提交非前台、无主备关系的 FieldRequest。总控核 batch_ref、同一研究截止 as_of、每个出版者的实际 source_started、batch_started、原时限和重试预算。已有起点不能改。只用已批准的本机材料。

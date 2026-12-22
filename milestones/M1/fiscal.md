@@ -4,6 +4,8 @@
 
 ## 原件与独立核查
 
+独立核查岗可在开单前选[按原位置核对财季稿](fiscal-drafts.md)，使用 finish_fiscal 替代第一步的位置转写。只在本机核原副本，不能免除后续签字和全批复核。
+
 如开单前已选[原件分源封存](field-seals.md)，只以整单 finish 给出的 inputs、originals 代替下文第一步的结果。保留相同研究截止、签件和后续核验。
 
 1. 在原工作单调用 [inspect_fields](statements.md)。全部步骤终结且原来源和整批时限都未到时，用 [field_inputs(as_of=原研究截止)](../../src/trading_system/search_batch.py) 读本机结果。inputs 按原请求位置给唯一的 record_ref、position、cell。originals 按回执给 [SourceDocument](../../src/trading_system/statements.py) 元数据。无匹配、多重、普通回执和被撤回的结果不交。待执行、坏钟或截止不合就停，不准从初版报告手填。
