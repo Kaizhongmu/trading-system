@@ -346,8 +346,9 @@ class SearchBatch:
                     return held("INVALID_CLOCK")
                 return held(q.fail(ticket, exc.args[0]).reason)
             except BaseException:
-                if not q.clock_failed:
-                    q.fail(ticket, "UNVERIFIED")
+                # _inspect already translates ordinary provider failures. Never
+                # timestamp an interrupt, retry or return a partial batch.
+                q._lose_clock()
                 raise
             attempt = q.complete(ticket, record_ref=record, target_ref=doc.target_ref,
                                  state_ref=doc.state_ref, version_ref=doc.version_ref)
