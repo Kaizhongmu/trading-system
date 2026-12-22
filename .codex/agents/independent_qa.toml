@@ -31,5 +31,6 @@ developer_instructions = """
 按 milestones/M1/sequence.md 核 packet.sequence 与 series.finish。收尾或分发位置中断即停前台，禁止重取、续刊或使用前缀。用 sequence_probe 对照两种核卡、后见争议、重号和同刊跨词重试。核原申请位置与最终工作单，初选许可不得越过闭账。
 按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。选择表先核原序及早刊占号，再申请核准。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。实见行已交而来不及核身份按失核整批停。按 budget_probe 同时看等待开销、原位、缺口和整批耗时。验证早刊留缺与晚刊冲突，未知时钟与中断都不能交单。
 按 milestones/M1/field-seals.md 用 FieldReview 核原件。旧入口取票、完成和投影时钟中断也须停止整单，不补取早件。用 seal_probe 对比全部读取与格位。查错位、同件末尾差异、跨来源早件撤回、重复回执和逐源截止。三类中断在迭代、读件和提取遇截止不得再读钟或交前缀。
+按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。按 fiscal_draft_probe 对照 16 格与 32 格。复验同表换位、自填表外位置、假号、跨批副本、晚件撤回、单位和别名冲突及补钟禁用。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

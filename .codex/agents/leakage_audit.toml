@@ -23,5 +23,6 @@ developer_instructions = """
 按 milestones/M1/sequence.md 核 packet.sequence 与 series.finish。收尾或分发位置中断即停前台，禁止重取、续刊或使用前缀。查改词换用途、跨段时限、旧屏和末行冲突。终结前禁回传位置或回执，终结后再查每个入口。
 按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。选择表先核原序及早刊占号，再申请核准。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。实见行已交而来不及核身份按失核整批停。核同一原批、每刊首动、各刊局部与整批位置。已开工表不切分。跨刊撤回、重号和闭账前原位置全查。
 按 milestones/M1/field-seals.md 用 FieldReview 核原件。核实 TablePin 与提取独立，按用途与原截止逐份验证。封存、失败报告都不交位置。后来的同版冲突或重复回执能撤回早件。
+按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。逐项查原位、原用途、研究截止、最晚披露与可用时刻。缺依赖不透传其余输入。禁止跨主体多带原件或重用可改副本。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

@@ -61,7 +61,8 @@ class FieldReview:
     """Entire pre-approved non-AX plan. No ordinary reads, backups or new authorizations."""
 
     def __init__(self, requests, *, approved, tables, batch_ref, as_of, source_started,
-                 batch_started, source_seconds, batch_seconds, retries, clock=monotonic):
+                 batch_started, source_seconds, batch_seconds, retries, clock=monotonic,
+                 routes=None, approved_routes=None):
         check(type(requests) in (tuple, list) and requests and requests is not approved
               and type(approved) in (tuple, list) and type(tables) in (tuple, list)
               and type(batch_ref) is str and batch_ref.strip(), "FIELD_PLAN")
@@ -79,6 +80,12 @@ class FieldReview:
         check(type(source_started) is dict and source_started.keys() == groups.keys(), "SOURCE_START")
         self._sources = {tuple(positions): publisher for publisher, positions in groups.items()}
         self._batch_ref, self._as_of = batch_ref, as_of
+        self._routes = ()
+        if routes is not None or approved_routes is not None:
+            from .fiscal_routes import _routes
+            self._routes = _routes(routes, approved_routes, self._approved,
+                                   batch_ref=batch_ref, as_of=as_of)
+            check(self._routes, "FISCAL_ROUTES")
         self._gate = Lock()
         self._fault = None
         self._closed = False
@@ -302,12 +309,29 @@ class FieldReview:
 
     def finish(self):
         """One final batch-only release for independent verification. No late sealing."""
+        return self._finish(fiscal=False)
+
+    def finish_fiscal(self):
+        """Use instead of finish, and only for independently routed work."""
+        return self._finish(fiscal=True)
+
+    def _finish(self, *, fiscal):
         with self._access(closing=True):
-            manifest = None
+            check(fiscal == bool(self._routes), "FIELD_ROUTE_MODE")
+            result, included, extra = None, 0, {}
             if not self._fault:
                 check(len(self._complete) == len(self._sources), "FIELDS_UNSEALED")
                 try:
                     manifest = self._reconcile()
+                    if fiscal:
+                        from .fiscal_drafts import _prepare
+                        packet, counts = _prepare(
+                            self._routes, manifest, lambda: self._deadline(self._batch._queue._end))
+                        self._deadline(self._batch._queue._end)
+                        result, included = packet, counts.pop("released")
+                        extra = counts
+                    else:
+                        result, included = manifest, len(manifest["inputs"])
                 except _End:
                     self._fault = "BATCH_TIMEOUT"
                 except _ClockFault:
@@ -316,8 +340,8 @@ class FieldReview:
                     self._fault = "FIELD_REJECTED"
             self._closed = True
             total = len(self._rows)
-            included = len(manifest["inputs"]) if manifest else 0
             report = _report(self._fault or "complete", requests=total, released=included,
-                             withheld=total-included, source_states=dict(Counter(self._complete.values())))
+                             withheld=total-included, source_states=dict(Counter(self._complete.values())),
+                             **extra)
             self._sealed.clear()
-            return report, manifest
+            return report, result
