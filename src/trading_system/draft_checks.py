@@ -13,7 +13,7 @@ from typing import NamedTuple, Optional
 from .core import check, instant
 from .draft_fields import Metadata, _fields, _material, _metadata, _timing
 from .draft_original import check_history, load_original
-from .editorial import EditorialRequest, _copy, _source_gaps, _text
+from .editorial import EditorialRequest, _copy, _data, _source_gaps, _text
 from .editorial_review import Approval
 
 
@@ -85,12 +85,16 @@ def _reviewed(expected, proposed):
     for current in proposed:
         if type(current) is not Approval:
             return False
-        task = getattr(current, "task", None)
+        try:
+            record = _data(current, Approval)
+        except ValueError:
+            return False
+        task = record["task"]
         prior = by_id.pop(id(task), None)
         if prior is None or task is not prior.task:
             return False
         for key in ("answer_sha256", "review_ref", "reviewed_at"):
-            value = getattr(current, key, None)
+            value = record[key]
             if not _text(value) or value != getattr(prior, key):
                 return False
     return not by_id
@@ -147,7 +151,8 @@ def _compare(row, request, out, proofs, pin, content, cutoff):
                      + _fields(row, request, out["values"]))
         if different:
             return Comparison("FIELD_CONFLICT", different)
-        problem = _timing(row, request.source, proofs, content, cutoff, instant(pin.checked_at))
+        problem = _timing(row, request.source, proofs, content, cutoff, instant(pin.checked_at),
+                          reviewed_ready=out["ready_at"])
     except (TypeError, ValueError):
         return Comparison("DRAFT_BASIS")
     if problem:
@@ -174,8 +179,12 @@ def _check(results, drafts, approvals, originals, history, content_cutoff,
     check(type(history) is dict and type(approvals) in (tuple, list)
           and type(drafts) in (tuple, list) and len(drafts) == len(rows) == len(approvals),
           "DRAFT_SHEET")
-    content, cutoff, freeze = map(instant, (content_cutoff, registration_cutoff, frozen_at))
+    clocks = content_cutoff, registration_cutoff, frozen_at
+    check(all(map(_text, clocks)), "DRAFT_CUTOFF")
+    content, cutoff, freeze = map(instant, clocks)
     check(content <= cutoff <= freeze and results._end <= freeze, "DRAFT_CUTOFF")
+    check(results._deadlines is None or results._deadlines == (content, cutoff, freeze),
+          "DRAFT_CUTOFF")
     pins, drafts = tuple(approvals), tuple(drafts)
     gaps = _source_gaps({r.source.key: r.source for r in rows}, originals)
     bound = tuple(_bound(p, i, rows[i]) for i, p in enumerate(pins))

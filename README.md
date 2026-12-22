@@ -1,6 +1,8 @@
 # trading-system
 
-投资研究与预测提醒系统。M0 契约已合并，工程分支推进至 [M6 影子评估](milestones/M6/build.md)。当前仅供离线核验，尚未运行真实影子或上线预测。系统不自动下单。
+投资研究与预测提醒系统。M0–M6 工程版已合并并打标。运行状态按实际数据核验。[监工抽核与缺陷修复](docs/defects.md)记录已知限制。系统只提示，不自动下单。
+
+[免费日线](milestones/M1/feed.md) · [官方时钟](milestones/M2/clock.md) · [部分池化](milestones/M2/hierarchical.md) · [时段因子](milestones/M3/seasonality.md) · [同单补件](milestones/M1/supplements.md)
 
 ## 本机使用
 
@@ -22,7 +24,7 @@
 
 [M0 合并记录](https://github.com/Kaizhongmu/trading-system/pull/1) · [Q02 上游交接](milestones/M1/upstream.md) · [评分预览变更单](docs/changes/Q02-CR01.md)
 
-上游交付顺序为方向选择、公司研究、评分快照。首轮方向由 Mu 选择，后续由监工代选。正式名单与评分由 Mu 确认。进入 [M1 构建和验证](milestones/M1/build.md) 或 [Skill1 采集流程](.agents/skills/skill1-intake/SKILL.md)。团队验收后可继续下个模块。真实投递和发布仍未放行。下列 M0 材料按当时阶段保存。
+上游交付顺序为方向选择、公司研究、评分快照。首轮方向由 Mu 选择，后续由监工代选。名单、评分与来源由团队按证据核定。进入 [M1 构建和验证](milestones/M1/build.md) 或 [Skill1 采集流程](.agents/skills/skill1-intake/SKILL.md)。团队验收后可继续下个模块。真实投递和发布仍未放行。下列 M0 材料按当时阶段保存。
 
 ## M0 审阅入口
 

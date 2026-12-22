@@ -123,7 +123,8 @@ def inspect_prior(card, *, daily_args, close_bar, rule, reports, verified_refs,
               if name in card), "DAILY_MISMATCH")
     source = decode(daily_args["inputs"].raw)
     days = {r["session_date"]: r for r in source["sessions"]}
-    previous, target = days[card["premarket_session"]], days[card["target_session"]]
+    target = days[card["target_session"]]
+    previous = days[target["previous_session"]]
     check(instant(card["flag_available_at"]) <= instant(card["cutoff_at"])
           <= instant(daily_args["run_at"]) <= instant(as_of) < instant(target["open_at"]),
           "PRIOR_CLOCK")

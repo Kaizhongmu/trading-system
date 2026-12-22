@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+import re
+import sys
 from typing import NamedTuple
 
 from .core import canonical, check, digest, instant
-from .editorial import FieldTask, _text
+from .editorial import FieldTask, _data, _text
 
 
 class Body(NamedTuple):
@@ -53,12 +55,14 @@ class _Verified(NamedTuple):
 
 
 def _valid(field, value):
+    if type(field) is not str:
+        return False
     if field == "translated_title":
         return _text(value)
     if field == "domains":
         return (type(value) is tuple and bool(value) and all(map(_text, value))
                 and len(set(value)) == len(value))
-    return (field == "body" and type(value) is Body and _text(value.summary)
+    return (field == "body" and type(value) is Body and len(value) == 3 and _text(value.summary)
             and type(value.facts) is tuple and all(map(_text, value.facts))
             and type(value.attributed_opinions) is tuple
             and bool(value.facts or value.attributed_opinions)
@@ -66,21 +70,44 @@ def _valid(field, value):
                     for pair in value.attributed_opinions))
 
 
+def _task_shape(task):
+    # tuple.__new__ can bypass the field count of a NamedTuple.
+    if type(task) is not FieldTask or len(task) != 3:
+        return False
+    field, positions, scope = task
+    if (type(field) is not str or field not in ("translated_title", "domains", "body")
+            or type(positions) is not tuple or not positions
+            or type(scope) is not str or not re.fullmatch("[0-9a-f]{64}", scope)):
+        return False
+    # Positions are distinct indices in the original sheet's traversal order.
+    previous = -1
+    for index in positions:
+        if type(index) is not int or not previous < index < sys.maxsize:
+            return False
+        previous = index
+    return True
+
+
 def answer_digest(answer):
     """Content pin for comparison. The pin itself does not establish independent approval."""
-    check(type(answer) is Answer and type(answer.task) is FieldTask
-          and _text(answer.completed_at) and _valid(answer.task.field, answer.value),
+    check(type(answer) is Answer, "EDITORIAL_ANSWER")
+    data = _data(answer, Answer)
+    task = data["task"]
+    check(_task_shape(task) and _text(data["completed_at"]) and _valid(task.field, data["value"]),
           "EDITORIAL_ANSWER")
-    return digest(canonical([answer.task, answer.completed_at, answer.value]))
+    return digest(canonical([task, data["completed_at"], data["value"]]))
 
 
 def _index(items, kind, live):
-    check(type(items) in (tuple, list), "EDITORIAL_OUTPUT")
+    check(type(items) is tuple or type(items) is list, "EDITORIAL_OUTPUT")
     result = {}
     for item in items:
-        check(type(item) is kind and type(item.task) is FieldTask and id(item.task) in live
-              and item.task not in result, "EDITORIAL_TASK")
-        result[item.task] = item
+        check(type(item) is kind, "EDITORIAL_TASK")
+        data = _data(item, kind)
+        task = data["task"]
+        check(id(task) in live and _task_shape(task) and task not in result, "EDITORIAL_TASK")
+        # Leave bad content, signatures and clocks to the per-field checks.
+        result[task] = kind(**data)
     return result
 
 
@@ -114,11 +141,12 @@ def _problem(task, answer, approval, start, end):
 class _Results:
     """Trusted operator projects one application at a time, never a whole sibling group."""
 
-    def __init__(self, rows, tasks, outputs, proofs, end):
+    def __init__(self, rows, tasks, outputs, proofs, end, deadlines=None):
         self._rows, self._tasks = rows, tasks
         self._outputs = tuple(outputs)
         self._proofs = tuple(tuple(p) for p in proofs)
         self._end = end
+        self._deadlines = deadlines
 
     def open_items(self):
         """Only the local coordinator may see affected sheet positions. No retry permission."""
@@ -148,26 +176,59 @@ class _Results:
                     registered=False, delivered=False)
 
 
-def _review(rows, tasks, gaps, answers, approvals, as_of):
+@dataclass(frozen=True, repr=False)
+class _Entry:
+    """Only validated immutable values survive a round. Invalid items retain their reason."""
+    issue: object
+    answer: object = None
+    proof: object = None
+    pin: object = None
+    received_at: object = None
+
+
+def _inspect(task, answer, approval, start, end, *, retain=False, received_at=None):
+    proof = None if approval is None else _Verified(
+        task, approval.answer_sha256, approval.review_ref, approval.reviewed_at)
+    issue = _problem(task, answer, proof, start, end)
+    if issue is not None and not (retain and issue == "AWAITING_REVIEW"):
+        return _Entry(issue)
+    pin = (answer_digest(answer) if proof is None else proof.answer_sha256) if retain else None
+    return _Entry(issue, answer, proof, pin, received_at)
+
+
+def _initial(rows, tasks, gaps, answers, approvals, as_of, *, retain=False):
+    check(_text(as_of), "EDITORIAL_REVIEW_CLOCK")
     start, end = instant(rows[0].as_of), instant(as_of)
     check(start <= end, "EDITORIAL_REVIEW_CLOCK")
     live = {id(t) for t in tasks}
     supplied = _index(answers, Answer, live)
     verified = _index(approvals, Approval, live)
     check(verified.keys() <= supplied.keys(), "ORPHAN_EDITORIAL_REVIEW")
+    entries = {}
+    for task in tasks:
+        source_issue = gaps.get(rows[task.positions[0]].source.key)
+        entries[task] = (_Entry(source_issue) if source_issue else
+                         _inspect(task, supplied.get(task), verified.get(task), start, end,
+                                  retain=retain))
+    return entries, end
+
+
+def _review(rows, tasks, gaps, answers, approvals, as_of):
+    entries, end = _initial(rows, tasks, gaps, answers, approvals, as_of)
+    return _project(rows, tasks, gaps, entries, end)
+
+
+def _project(rows, tasks, gaps, entries, end, deadlines=None):
     results = [dict(values={}, gaps={}, reviews={}, ready_at=None, registered=False, delivered=False)
                for _ in rows]
     proofs = [[] for _ in rows]
+    received = [[] for _ in rows]
     for i, row in enumerate(rows):
         if row.source.key in gaps:
             results[i]["gaps"].update(dict.fromkeys(row.fields, gaps[row.source.key]))
     for task in tasks:
-        answer, approval = supplied.get(task), verified.get(task)
-        # The task handle is immutable and unique to this plan. Copy all
-        # caller-owned fields before checking them and retain only that copy.
-        proof = None if approval is None else _Verified(
-            task, approval.answer_sha256, approval.review_ref, approval.reviewed_at)
-        issue = _problem(task, answer, proof, start, end)
+        entry = entries[task]
+        issue, answer, proof = entry.issue, entry.answer, entry.proof
         for i in task.positions:
             out = results[i]
             if task.field in out["gaps"]:
@@ -176,15 +237,18 @@ def _review(rows, tasks, gaps, answers, approvals, as_of):
                 out["gaps"][task.field] = issue
             else:
                 proofs[i].append(proof)
+                if entry.received_at is not None:
+                    received[i].append(entry.received_at)
                 out["values"][task.field] = answer.value
                 out["reviews"][task.field] = (proof.review_ref, proof.reviewed_at)
-    for row, out in zip(rows, results):
+    for row, out, arrivals in zip(rows, results, received):
         check(out["values"].keys() | out["gaps"].keys() == set(row.fields), "EDITORIAL_PARTITION")
         if out["gaps"]:
             out["status"] = "incomplete"
             continue
         # This is availability for further local checks only, never an event timestamp.
-        out["ready_at"] = max((time for _, time in out["reviews"].values()), key=instant)
+        out["ready_at"] = max([time for _, time in out["reviews"].values()] + arrivals,
+                              key=instant)
         if row.source.time_precision != "exact":
             out["status"] = "pending_time"
         elif row.source.level != "body":
@@ -193,4 +257,4 @@ def _review(rows, tasks, gaps, answers, approvals, as_of):
             out["status"] = "partial_scope"
         else:
             out["status"] = "checked_fields"
-    return _Results(rows, tasks, results, proofs, end)
+    return _Results(rows, tasks, results, proofs, end, deadlines)

@@ -1,0 +1,125 @@
+"""RUN-01 R02. Pure calculation on a verified, single-series as-of panel."""
+from math import cos, fsum, hypot, sin, tau
+
+from .core import check, instant
+from .intraday import _finite, _quantile, _slot_position
+from .sessions import trading_days
+from .slots import MINUTE, latency_status
+
+_WEIGHTS = tuple((19 / 21) ** age for age in reversed(range(20)))
+_TOTAL = fsum(_WEIGHTS)
+
+
+def _average(values):
+    return fsum(w * x for w, x in zip(_WEIGHTS, values)) / _TOTAL
+
+
+def _fourier(means, count, target):
+    """Least squares with intercept. Center both columns before solving."""
+    angles = [tau * (i + .5) / count for i in means]
+    xs, ys = [sin(t) for t in angles], [cos(t) for t in angles]
+    n = len(means)
+    x0, y0, z0 = (fsum(v) / n for v in (xs, ys, means.values()))
+    x, y = [v - x0 for v in xs], [v - y0 for v in ys]
+    z = [v - z0 for v in means.values()]
+
+    def dot(a, b):
+        return fsum(i * j for i, j in zip(a, b))
+
+    xx, xy, yy = dot(x, x), dot(x, y), dot(y, y)
+    xz, yz = dot(x, z), dot(y, z)
+    det = xx * yy - xy * xy
+    check(det > 0, "SINGULAR_PHASE")
+    a, b = (xz * yy - yz * xy) / det, (yz * xx - xz * xy) / det
+    t = tau * (target + .5) / count
+    return z0 + a * (sin(t) - x0) + b * (cos(t) - y0)
+
+
+def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary):
+    """Normalize one closed slot. See milestones/M3/seasonality.md for panel scope."""
+    check(type(binary) is bool and type(series_ref) is str and series_ref.strip(), "REFERENCE")
+    sessions = tuple(sessions)
+    dates = trading_days(sessions, fit_at)
+    calendar = {s["session_date"]: s for s in sessions}
+    target = calendar[dates[-1]]
+    opening, close = instant(target["open_at"]), instant(target["close_at"])
+    frozen = instant(fit_at)
+    check(frozen <= opening, "FUTURE_FIT")
+    width = current["slot_minutes"]
+
+    def read(row, day, historical):
+        check(row["session_date"] == day and row["series_ref"] == series_ref
+              and type(row["slot_minutes"]) is int and row["slot_minutes"] == width,
+              "HISTORY_SCOPE")
+        end, ready = instant(row["slot_end"]), instant(row["available_at"])
+        session = calendar[day]
+        pos = _slot_position(instant(session["open_at"]), end,
+                             instant(session["close_at"]), width)
+        check(end <= ready and (not historical or ready <= frozen)
+              and latency_status(ready - end) == "READY", "LATE_REFERENCE")
+        value = row["value"]
+        check(value is None or (type(value) is bool if binary else _finite(value)),
+              "FACTOR_TYPE")
+        return pos, value
+
+    result = dict(value=None, center=None, scale=None, bounds=None, fit_at=fit_at,
+                  series_ref=series_ref, position=None, buckets=(), observations=0,
+                  missing_by_bucket={}, phase_df=None)
+    check(current["session_date"] == dates[-1], "TARGET_SESSION")
+    if instant(current["slot_end"]) > close:
+        return dict(result, reason="AFTER_CLOSE")
+    (bucket, offset), value = read(current, dates[-1], False)
+    result["position"] = (bucket, offset)
+    count, partial = divmod(close - opening, 30 * MINUTE)
+    if partial:
+        return dict(result, reason="PARTIAL_BUCKET")
+    required = 20 if binary else 252
+    days = tuple(d for d in dates[:-1] if instant(calendar[d]["close_at"])
+                 - instant(calendar[d]["open_at"]) == close - opening)[-required:]
+    allowed = set(days)
+    panel = {}
+    for row in points:
+        day = row["session_date"]
+        check(day in allowed and instant(calendar[day]["close_at"]) <= frozen, "HISTORY_SCOPE")
+        (i, slot), v = read(row, day, True)
+        check(slot == offset, "WRONG_POSITION")
+        check((day, i) not in panel, "DUPLICATE_SLOT")
+        panel[day, i] = v
+
+    samples, bounds = {}, {}
+    for i in range(count):
+        history = [panel.get((d, i)) for d in days]
+        if i == bucket:
+            result["observations"] = len(history) - history.count(None)
+        if len(history) < required or None in history:
+            result["missing_by_bucket"][i] = required - len(history) + history.count(None)
+            continue
+        if binary:
+            samples[i] = history
+        else:
+            ordered = sorted(history)
+            lo, hi = (_quantile(ordered, p, "linear") for p in (1, 99))
+            bounds[i] = lo, hi
+            samples[i] = [min(hi, max(lo, v)) for v in history[-20:]]
+    result["buckets"] = tuple(samples)
+    if value is None:
+        return dict(result, reason="MISSING_CURRENT")
+    if bucket not in samples:
+        return dict(result, reason="MISSING_OR_WARMUP")
+    sample = samples[bucket]
+    if binary:
+        center = _average(sample)
+        return dict(result, reason=None, value=int(value) - center, center=center)
+    result["phase_df"] = len(samples) - 3
+    if len(samples) < 3:
+        return dict(result, reason="INSUFFICIENT_PHASES")
+    center = _fourier({i: _average(v) for i, v in samples.items()}, count, bucket)
+    lo, hi = bounds[bucket]
+    result.update(center=center, bounds=(lo, hi))
+    scale = hypot(*((x - center) * (w / _TOTAL) ** .5 for w, x in zip(_WEIGHTS, sample)))
+    check(_finite(center) and _finite(scale), "INVALID_FIT")
+    if min(sample) == max(sample) or scale == 0:
+        return dict(result, reason="ZERO_SCALE")
+    score = (min(hi, max(lo, value)) - center) / scale
+    check(_finite(score), "INVALID_DIAGNOSTIC")
+    return dict(result, value=score, scale=scale, reason=None)

@@ -76,7 +76,7 @@ def _fields(row, request, values):
     ))
 
 
-def _timing(row, source, reviews, content_cutoff, registration_cutoff, checked):
+def _timing(row, source, reviews, content_cutoff, registration_cutoff, checked, *, reviewed_ready=None):
     """No new facts after source cutoff, even when organization ends later."""
     ready, seen = instant(row["available_at"]), instant(row["first_seen_at"])
     source_ready, observed = instant(source.available_at), instant(source.first_seen_at)
@@ -84,7 +84,8 @@ def _timing(row, source, reviews, content_cutoff, registration_cutoff, checked):
         return "LATE_SOURCE"
     if seen > observed or (row["revision"] == 1 and seen != observed):
         return "FIRST_SEEN"
-    if ready < source_ready or any(instant(p.reviewed_at) > ready for p in reviews):
+    if (ready < source_ready or any(instant(p.reviewed_at) > ready for p in reviews)
+            or (reviewed_ready is not None and ready < instant(reviewed_ready))):
         return "BACKDATED"
     if ready > registration_cutoff:
         return "LATE_DRAFT"

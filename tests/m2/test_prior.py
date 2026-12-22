@@ -132,8 +132,10 @@ class TimeGates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "STRUCTURE_CLOCK"):
             _closed_observation(end, "2026-11-27T12:59:59.999999-05:00", instant(end))
 
-    def test_no_schedule_election_or_unsigned_use(self):
-        with self.assertRaisesRegex(ValueError, "R05_UNRESOLVED"):
+    def test_weekend_checkpoint_still_refuses_post_open_and_unsigned_use(self):
+        sunday = "2026-11-22T23:59:00-05:00"
+        self.assertEqual(_clock(sunday, "2026-11-20", "2026-11-23", sunday).version, "v1")
+        with self.assertRaisesRegex(ValueError, "BATCH_CLOCK"):
             _clock(self.cutoff, "2026-11-20", "2026-11-23", self.cutoff)
         with self.assertRaisesRegex(ValueError, "SIGNED_REVIEW_REQUIRED"):
             daily_update(delivery_inputs={}, review=None, inputs=None,
