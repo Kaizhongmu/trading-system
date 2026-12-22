@@ -96,7 +96,7 @@ class Headlines(unittest.TestCase):
                                 (replace(VIEW, query_focused=True), NEXT, SECOND)):
             packet = self.packet(FIRST, p)
             self.assertEqual(packet.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD])), "scanned")
-            packet.scan(1, search_view=before, observe=lambda: (view, [CARD]))
+            packet.scan(1, search_view=replace(before), observe=lambda: (view, [CARD]))
             self.closed(packet, "AX_MISMATCH")
 
     def test_reject_wrong_view_without_new_calls_or_card_access(self):
@@ -123,7 +123,10 @@ class Headlines(unittest.TestCase):
         for stream in ([], iter(()), late_error(), [CARD, dict(CARD, body="private-marker")]):
             packet = self.packet(FIRST, SECOND)
             packet.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
-            packet.scan(1, search_view=SEARCH, observe=lambda: (NEXT, stream))
+            observed = []
+            packet.scan(1, search_view=replace(SEARCH),
+                        observe=lambda: observed.append(1) or (NEXT, stream))
+            self.assertEqual(observed, [1])
             self.assertIsNone(packet._index)
             self.closed(packet, "AX_MISMATCH")
 

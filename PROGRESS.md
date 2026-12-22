@@ -1,6 +1,6 @@
 # 当前进度
 
-**Skill1 同次搜索**　[草稿 #16](https://github.com/Kaizhongmu/trading-system/pull/16) 的 845a219 通过 654 项与独立复验。新增[同屏申请](milestones/M1/shared-screen.md)。匿名 42 项申请经 21 次获准观察，1008 个位置与手排一致。混合滚动和重查时，尾屏故障不释放位置。恢复点 845a219。未测实机。
+**Skill1 同次搜索**　[草稿 #16](https://github.com/Kaizhongmu/trading-system/pull/16) 的 845a219 通过 654 项与独立复验。新增[同屏申请](milestones/M1/shared-screen.md)。匿名 42 项申请经 21 次获准观察，1008 个位置与手排一致。混合滚动和重查时，尾屏故障不释放位置。235373d 退回的三条旧视图重放路径已加拦截和反例。845a219 只供隔离对照。未测实机。
 
 **Skill1 分拣耗时**　[草稿 #15](https://github.com/Kaizhongmu/trading-system/pull/15) 的 27b01d7 通过 634 项及独立复验。补[分拣到派单的诊断](milestones/M1/review-timing.md)，无工作单也能查故障。802 组时钟与动作对照的原回执、时长与状态一致。32de0ad 退回的六个异常中断已补测，按各原样点停前台。实机仍未测。恢复点 27b01d7。
 

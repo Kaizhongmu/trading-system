@@ -109,6 +109,65 @@ class ScreenResults(unittest.TestCase):
             for i in range(3):
                 self.assertEqual(p.positions_for(i), self.expected("AX_MISMATCH"))
 
+    def test_previously_consumed_search_and_scroll_objects_cannot_authorize_new_observation(self):
+        other_search = replace(RESCAN, action="search")
+        for last, stale in ((RESCAN, SEARCH), (other_search, SEARCH), (SCROLL, VIEW)):
+            for late, status in ((False, "AX_MISMATCH"), (True, "SOURCE_TIMEOUT")):
+                with self.subTest(action=last.action, late=late):
+                    self.now = 20
+                    p = self.packet(*SHARED, last)
+                    p.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+                    if late:
+                        self.now = 310
+                    calls = []
+                    result = p.scan(1, search_view=stale,
+                                    observe=lambda: calls.append(1) or (NEXT, [CARD]))
+                    self.assertEqual(calls, [])
+                    self.assertEqual(result, status)
+                    self.assertTrue(p.finish()["foreground_halted"])
+                    for i in range(3):
+                        self.assertEqual(p.positions_for(i), self.expected(status))
+                    self.assertFalse(p._before)
+
+            self.now = 20
+            fresh = self.packet(*SHARED, last)
+            fresh.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+            self.assertEqual(fresh.scan(1, search_view=replace(stale),
+                                        observe=lambda: (NEXT, [CARD])), "scanned")
+            self.assertEqual(fresh.finish(verified=PROOF)["status"], "review")
+            self.assertEqual(fresh.positions_for(2), self.expected(groups=((0,),)))
+
+    def test_plain_review_does_not_accept_a_nonadjacent_old_search_field(self):
+        plans = (FIRST, SECOND, SCROLL.plan)
+        p = HeadlineReview(plans, approved=plans, **self.options())
+        p.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+        p.scan(1, search_view=replace(SEARCH), observe=lambda: (NEXT, [CARD]))
+        calls = []
+        p.scan(2, search_view=SEARCH, observe=lambda: calls.append(1) or (FRESH, [CARD]))
+        self.assertEqual(calls, [])
+        self.assertEqual(p.finish()["status"], "AX_MISMATCH")
+
+    def test_each_of_two_scrolls_requires_a_fresh_predecessor(self):
+        follow = replace(SCROLL, plan=replace(FIRST, origin="four"), after=SCROLL.plan.origin)
+        for shared in (False, True):
+            for replay in (0, 1, None):
+                plans = (FIRST, SCROLL.plan, follow.plan)
+                p = (self.packet(*SHARED, SCROLL, follow) if shared
+                     else HeadlineReview(plans, approved=plans, **self.options()))
+                p.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+                calls = []
+                for i, (prior, view) in enumerate(((VIEW, NEXT), (NEXT, FRESH))):
+                    before = prior if i == replay else replace(prior)
+                    result = p.scan(i + 1, search_view=before,
+                                    observe=lambda: calls.append(i) or (view, [CARD]))
+                    if i == replay:
+                        self.assertEqual(result, "AX_MISMATCH")
+                        break
+                    self.assertEqual(result, "scanned")
+                self.assertEqual(calls, list(range(2 if replay is None else replay)))
+                self.assertEqual(p.finish()["foreground_halted"], replay is not None)
+                self.assertFalse(p._before)
+
     def test_planned_intent_is_never_a_physical_screen_reference(self):
         for new in (False, True):
             p = self.packet()

@@ -1,6 +1,6 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 perf/skill1-shared-screen，基于[草稿 #16](https://github.com/Kaizhongmu/trading-system/pull/16) 的 845a219。在计划冻结前核[同屏申请](milestones/M1/shared-screen.md)，总控持表、各岗只收本屏卡号。不要由相同词推定同屏。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 perf/skill1-shared-screen，基于[草稿 #16](https://github.com/Kaizhongmu/trading-system/pull/16) 的 845a219。在计划冻结前核[同屏申请](milestones/M1/shared-screen.md)，总控持表、各岗只收本屏卡号。不要由相同词推定同屏。两种入口都须重新实查前置视图。旧对象重放停前台，旧版仅供隔离对照。
 
 分拣计时批接续[草稿 #15](https://github.com/Kaizhongmu/trading-system/pull/15) 的 27b01d7。按[分拣计时](milestones/M1/review-timing.md)在操作间隙或结束后取 packet.timing()。先核失效、缺测、完整访问与回执。新屏与绑定只计一次，失钟不能以已绑定数恢复票据。
 
