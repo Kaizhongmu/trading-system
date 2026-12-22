@@ -57,6 +57,21 @@ class ViewBoundaries(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "VIEW_ARTICLE_HISTORY"):
                 _ArticleVersions({"article_history": bad}, {}).at(instant(t))
 
+    def test_a_later_history_cannot_forget_a_revision(self):
+        t, later = "2000-01-01T07:00:00-05:00", "2000-01-01T12:00:00.000001Z"
+        for first in (True, False):
+            for omitted in ("k@1", "k@2"):
+                histories = {later: [omitted], t: ["k@1", "k@2"]}
+                versions = _ArticleVersions({"article_history": histories}, {})
+                if first:
+                    versions.require("k@2", instant(t))
+                with self.assertRaisesRegex(ValueError, "VIEW_HISTORY_REGRESSION"):
+                    versions.require(omitted, instant(later))
+                versions.require("k@2", instant(t))
+        versions = _ArticleVersions({"article_history": {later: ["k@2", "k@1"], t: ["k@1"]}}, {})
+        versions.require("k@2", instant(later))
+        versions.require("k@1", instant(t))
+
     def test_trend_must_recheck_each_time_and_keep_original_id_separate(self):
         row, env, forward, window = _fields()
         t, later = window["analysis_as_of"], "2000-01-01T12:00:01Z"

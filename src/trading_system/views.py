@@ -6,6 +6,7 @@ No input path, URL, signature or reference is opened here.
 """
 from __future__ import annotations
 
+from collections import deque
 from fractions import Fraction
 from urllib.parse import urlsplit
 
@@ -220,14 +221,20 @@ class _ArticleVersions:
         self._raw = manifest.get("article_history")
         self._by_time = None
         self._checked = {}
+        self._known = set()
 
     def at(self, cutoff):
         if self._by_time is None:
             check(type(self._raw) is dict, "VIEW_ARTICLE_HISTORY")
             self._by_time = {instant(stamp): rows for stamp, rows in self._raw.items()}
             check(len(self._by_time) == len(self._raw), "VIEW_ARTICLE_HISTORY")
-        if cutoff not in self._checked:
-            refs = self._by_time.get(cutoff)
+            self._pending = deque(sorted(self._by_time))
+        check(cutoff in self._by_time, "VIEW_ARTICLE_HISTORY")
+        # Check only the prefix through this cutoff. A later revision cannot
+        # invalidate an earlier observation, even for unordered trend inputs.
+        while self._pending and self._pending[0] <= cutoff:
+            at = self._pending[0]
+            refs = self._by_time[at]
             check(type(refs) is list, "VIEW_ARTICLE_HISTORY")
             latest, history = {}, set()
             for ref in refs:
@@ -237,12 +244,14 @@ class _ArticleVersions:
                       and suffix.isdecimal() and not suffix.startswith("0"), "VIEW_ARTICLE_HISTORY")
                 history.add(ref)
                 latest[name] = max(latest.get(name, 0), int(suffix))
-            check(all(ref in history or instant(row["available_at"]) > cutoff
+            check(self._known <= history, "VIEW_HISTORY_REGRESSION")
+            check(all(ref in history or instant(row["available_at"]) > at
                       for ref, row in self._displayed.items()), "VIEW_ARTICLE_HISTORY")
             # Known future IDs must not be recategorized as external records.
-            history.update(self._displayed)
-            self._checked[cutoff] = (frozenset(history), frozenset(
+            self._known = history
+            self._checked[at] = (frozenset(history.union(self._displayed)), frozenset(
                 f"{name}@{number}" for name, number in latest.items()))
+            self._pending.popleft()
         return self._checked[cutoff]
 
     def require(self, ref, cutoff):
