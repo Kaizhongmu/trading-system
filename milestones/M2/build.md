@@ -20,6 +20,6 @@ PYTHONPATH=src python3 -B -m unittest discover -s tests/m1
 PYTHONPATH=src python3 -B -m unittest discover -s tests/m2
 ```
 
-本批测试为代数、时序、拒收与调用边界检查。监工打回完整日观测早于收盘、日历尾部截断影响衰减的问题。已按实际收盘与交易所下一日检查，覆盖半日市及一微秒边界。见 [Skill1 复验](../../.agents/skills/skill1-intake/references/recovery.md)。最终提交与独立回执记在同环 PR。
+本批测试为代数、时序、拒收与调用边界检查。监工打回完整日观测早于收盘、日历尾部截断影响衰减，以及先验对基线仍有效却在产生某一响应时已过期的问题。每个下游分别查到期时刻。已按实际收盘与交易所下一日检查，覆盖半日市及一微秒边界。见 [Skill1 复验](../../.agents/skills/skill1-intake/references/recovery.md)。最终提交与独立回执记在同环 PR。
 
 **M3 交接**　只许继续隔离工程。M3 消费端要求当日有效、独立复核的冻结卡。此阶段的诊断、旧卡、未核参数、缺失数据均不能替代。R01、R04、R05 仍限制正式估计与周末安排，R02 仍限制盘中时段标准化。未实测真实带签全链、预测能力、生产延迟或持久隔离。无获准输入则停相关处理，保留版本，恢复点为上述 M1 提交。

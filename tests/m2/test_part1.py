@@ -41,12 +41,21 @@ class PartOne(unittest.TestCase):
 
     def test_unavailable_and_unlinked_cohort(self):
         at, later = "2000-01-01T00:00:00Z", "2000-01-01T00:00:01Z"
-        parent = dict(payload_ref="a", as_of=at, effective_from=later)
+        parent = dict(payload_ref="a", as_of=at, effective_from=later, valid_until=None)
         child = dict(input_snapshot_refs=["a"], as_of=at, generated_at=later)
         _dependency(parent, child)
         for change in ({"input_snapshot_refs": ["b"]}, {"generated_at": at}):
             with self.assertRaisesRegex(ValueError, "PRIOR_DEPENDENCY"):
                 _dependency(parent, dict(child, **change))
+
+    def test_each_consumer_checks_expiry(self):
+        start, end = "2000-01-01T00:00:00Z", "2000-01-01T00:00:01Z"
+        parent = dict(payload_ref="a", as_of=start, effective_from=start, valid_until=end)
+        child = dict(input_snapshot_refs=["a"], as_of=start)
+        _dependency(parent, dict(child, generated_at="2000-01-01T00:00:00.999999Z"))
+        for used in (end, "2000-01-01T00:00:01.000001Z"):
+            with self.assertRaisesRegex(ValueError, "PRIOR_DEPENDENCY"):
+                _dependency(parent, dict(child, generated_at=used))
 
     def test_no_unlinked_curves(self):
         _responses([], {})

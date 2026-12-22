@@ -51,9 +51,11 @@ def _resolve(packet, kind, route, *, cutoff, consume, pins, calendar, seen):
 
 
 def _dependency(parent, child):
+    used = instant(child["generated_at"])
     check(parent["payload_ref"] in child["input_snapshot_refs"]
           and instant(parent["as_of"]) <= instant(child["as_of"])
-          and instant(parent["effective_from"]) <= instant(child["generated_at"]),
+          and instant(parent["effective_from"]) <= used
+          and (parent["valid_until"] is None or used < instant(parent["valid_until"])),
           "PRIOR_DEPENDENCY")
 
 
