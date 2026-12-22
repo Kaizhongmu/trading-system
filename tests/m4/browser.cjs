@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const {pathToFileURL} = require("node:url");
-const {mkdir} = require("node:fs/promises");
+const {mkdir, readFile} = require("node:fs/promises");
 const {chromium} = require("playwright");
 
 const web = pathToFileURL(path.resolve(__dirname, "../../web") + path.sep);
@@ -26,7 +26,7 @@ async function noOverflow(page) {
 
 async function pageReady(page, name, size) {
   await page.locator('nav a[href="' + name + '.html"][aria-current="page"]').waitFor();
-  await page.locator(name === "index" ? "#w-barrier" : ".daily [role=tab]").first().waitFor();
+  await page.locator({index:"#w-barrier",daily:".daily [role=tab]",live:"#pause-title"}[name]).first().waitFor();
   assert.equal(await page.locator("#status span").innerText(), "等待接入",
     "Smoke tests require a preview without business data");
   await noOverflow(page);
@@ -98,6 +98,26 @@ async function weights(page) {
   assert.equal(await page.locator("#ranking-mode").innerText(), "");
 }
 
+// Exercise arithmetic on a detached copy only. No records or live API mode.
+async function checkDetached(page) {
+  const read = file => readFile(new URL(file, web), "utf8");
+  const probe = await page.evaluate(`(() => {
+    ${await read("live_metrics.js")}
+    ${await read("live_panel.js")}
+    const template = document.getElementById("root");
+    const equal = reviewPanel(template, {
+      kind:"PREDICTION", horizon_minutes:6, ofi_mode:"MISSING", drift_bps:0, g:1,
+      r_hat_bps:0, r_hat_percent:0, p_up:0.5, sigma_6min_bps:1,
+      contributions:[{factor_id:"<b>",contribution_bps:0}],
+      cost:{outcome:"BELOW_COST",direction:"NONE",round_trip_cost_bps:0,cost_ref:"x"}
+    });
+    return [equal.isConnected, equal.querySelector("#direction").textContent,
+      equal.querySelector("#probability").textContent, equal.querySelector("#factors b") === null,
+      equal.querySelectorAll("#factors tr").length, template.querySelector("#return").textContent];
+  })()`);
+  assert.deepEqual(probe, [false, "预测幅度不够覆盖成本", "50.00%", true, 2, "—"]);
+}
+
 async function smoke(browser, start, size, viewport) {
   const context = await browser.newContext({viewport, serviceWorkers: "block"});
   const allowed = url => start.protocol === "file:" ? url.href.startsWith(web.href) :
@@ -130,6 +150,23 @@ async function smoke(browser, start, size, viewport) {
     await pageReady(page, "daily", size);
     await search(page, ".daily input[type=search]");
     await groups(page, ".daily .tabs", 3);
+    await page.locator('nav a[href="live.html"]').click();
+    await pageReady(page, "live", size);
+    assert.ok(await page.locator("#stock").isDisabled());
+    assert.equal(await page.locator("#pause-title").innerText(), "当前停发");
+    for (const id of ["return","sigma","probability"]) {
+      assert.equal(await page.locator("#" + id).innerText(), "—");
+    }
+    assert.equal(await page.locator("#direction").innerText(), "无方向提示");
+    assert.equal(await page.locator("#factors tr").count(), 0);
+    assert.match(await page.locator(".future").innerText(), /6 分钟/);
+    await page.locator("#explain").click();
+    await page.locator("#detail[open]").waitFor();
+    assert.equal(await page.locator("#detail-title").innerText(), "停发与恢复");
+    await noOverflow(page);
+    await page.keyboard.press("Escape");
+    await checkDetached(page);
+    await page.locator("#detail").waitFor({state:"hidden"});
     await page.locator('nav a[href="index.html"]').click();
     await page.locator("#w-barrier").waitFor();
     await noOverflow(page);

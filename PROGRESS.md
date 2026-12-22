@@ -1,5 +1,7 @@
 # 当前进度
 
+**M5-B01**　[M4 草稿](https://github.com/Kaizhongmu/trading-system/pull/5) 已通过工程复验。新增[盘中页](milestones/M5/build.md)与[使用手册](docs/manual/pages.md)，对齐已闭格时钟、成本和停发范围。三页已验直开和本机只读服务。独立恢复岗用本地技术提交在干净副本逐环演练 M1 至 M4，回退后文件、树、记忆及配置分别等于各自基线。未恢复真实业务库，未撤销原仓提交。
+
 **M4-B01**　[上游草稿](https://github.com/Kaizhongmu/trading-system/pull/4) 补验同期限波动率后 M3 共 62 项，M1 至 M3 合计 227 项。进入 [两张研究页](milestones/M4/build.md)。已核直开和只读服务的桌面与窄屏交互，补验正式权重精度、同股错稿、机构披露日和趋势证据当时可用性，未用真实业务材料或虚构名单评分。
 
 **M3-B01**　[上游 M2](https://github.com/Kaizhongmu/trading-system/pull/3) 技术补验通过。97 项 M1 与 68 项 M2 检查通过。进入 [Part 2 工程](milestones/M3/build.md)，已接收 K 线、逐分钟转换、单一六分钟核、停发、Learning 与 Training 自测。按 D292 补同期限波动率缩放，未核值保留缺口。纠正三源冻结边界、指数故障范围、重启状态和 R02 未批引用。正式服务和真实数据均未启用。

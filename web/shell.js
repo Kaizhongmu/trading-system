@@ -44,15 +44,18 @@
     } catch { /* Read failure never falls back to a previous result. */ }
     return empty();
   }
+  const selection = {id:null};
   function display(view) {
     const active = ["ready","degraded"].includes(view.mode);
-    const status = {ready:"已核快照", degraded:"部分缺失", stale:"快照过期", unavailable:"等待接入"}[view.mode];
+    const status = {ready:"已核快照", degraded:page === "real_time" ? "停发" : "部分缺失",
+      stale:"快照过期", unavailable:"等待接入"}[view.mode];
     $("#status span").textContent = status;
     $("#status").classList.toggle("good", view.mode === "ready");
     $("#snapshot").textContent = active ? "更新于 " + format(view.published_at) :
       view.mode === "stale" ? "已清除过期数据" : "尚未接入快照";
     $("#notice").hidden = !["stale", "degraded"].includes(view.mode);
     $("#notice").textContent = view.mode === "stale" ? "快照已过期，旧值已隐藏。" :
+      page === "real_time" ? "当前没有可发布的预测。请查看所选股票的停发原因。" :
       "当前快照有缺口，点顶部状态查看详情。";
     $("#status").onclick = () => detail("数据状态", [
       ["当前页面", $("h1").textContent + " · " + status],
@@ -63,18 +66,21 @@
     ]);
     if (page === "page_1") renderResearch(view, {node, detail, format});
     if (page === "page_2") renderDaily(view, $("#root"));
+    if (page === "real_time") renderLive(view, {detail, selection});
   }
   // A long-lived tab must clear all values when its earliest dependency expires.
   const template = $("#root").cloneNode(true);
   let expires = Infinity;
   function expire() {
     if (Date.now() < expires) return;
+    const due = expires;
     expires = Infinity;
     dialog.close();
     body.replaceChildren();
     $("#detail-title").textContent = "";
     $("#root").replaceWith(template.cloneNode(true));
     display({...empty(), mode:"stale"});
+    if (page === "real_time" && location.protocol === "http:") refresh(due);
   }
   function watch() {
     expire();
@@ -82,13 +88,25 @@
   }
   addEventListener("pageshow", expire);
   document.addEventListener("visibilitychange", expire);
-  load().then(view => {
+  async function refresh(expiredAt = null, rechecked = false) {
+    const loaded = await load();
+    const view = page === "real_time" ? LiveGuard.resolve(loaded, Date.now()) : loaded;
+    // One additional local view read at the end of the normal publication window.
+    // This cannot rerun the slot, source collection or forecast.
+    if (expiredAt !== null && view.mode !== "degraded") {
+      const wait = expiredAt + 10000 - Date.now();
+      if (!rechecked && wait > 0) setTimeout(() => refresh(expiredAt, true), wait);
+      return;
+    }
     if (view.valid_until) {
       expires = Date.parse(view.valid_until);
-      if (!Number.isFinite(expires)) expires = 0;
-      if (expires <= Date.now()) return expire();
+      if (!Number.isFinite(expires) || expires <= Date.now()) {
+        expires = Infinity;
+        return display({...empty(), mode:"stale"});
+      }
     }
     display(view);
     watch();
-  });
+  }
+  refresh();
 })();
