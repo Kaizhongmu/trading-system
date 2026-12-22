@@ -10,6 +10,10 @@ metrics = assess_run(merged, apple=coverage, web=groups, trace=query_bytes, at=c
 
 merged 为新重算的 merge_routes 结果，支持无绑定和有绑定两种输入。apple 为七刊覆盖字典，web 为按查询组登记的请求字典，trace 为 Web Search 发出与收回记录的 JSONL 原字节。at 是调用方提供的核对时刻，必须带时区。原件及映射的真实性不能仅由本函数判定。
 
+## 逐条核实
+
+Apple News 正文实见时刻、打开失败和首屏观测均须落在本轮起止之间，边界可取。Web 每行正文的原网址和实见时刻须同属一笔打开返回。有状态批只认 read。旧批只能核 open 原网址与返回时刻，仍须标明缺少状态。检索命中、其他网址、空路均不足以证明读到正文。
+
 ## 分母与缺口
 
 - apple.planned 是首屏七刊数，covered 是有文章卡片的刊数，first_screen_cards 是首屏卡片总数。attempts 按正文打开场次，failed 取与合流核同的失败记录数。failure_counts 的 subscription、changed_and_subscription 和 other 分别表示订阅限制、列表变化后错开且受限、其他。复合原因只计一次。timing_conflicts 为已登记的时钟冲突数。

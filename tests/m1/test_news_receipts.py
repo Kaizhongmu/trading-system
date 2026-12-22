@@ -17,7 +17,7 @@ def _item(channel, name, version=1, body=True):
     if channel == WEB:
         row["source_url"] = "https://example.invalid/h"
     if body:
-        row["body_seen_at"] = T+"12Z"
+        row["body_seen_at"] = T+("15Z" if channel == WEB else "12Z")
     return canonical(row)
 
 
@@ -101,6 +101,34 @@ class Receipts(unittest.TestCase):
         self.assertIn("NO_WEB_REQUESTS", report["gaps"])
         self.assertIsNone(report["wall_seconds"])
         self.assertIsNone(report["web"]["failure_rate"])
+
+    def test_open_has_to_return_this_body_at_this_time(self):
+        for legacy in (False, True):
+            args = _run(legacy=legacy)
+            failures = args["apple"]["failures"] + args["merged"]["routes"][WEB]["failures"]
+            web = _item(WEB, "b")
+            for item, accepted in [(web, True), (web.replace(b"/h", b"/x"), False),
+                                   (web.replace(b"15Z", b"13Z"), False)]:
+                args["merged"] = merge_routes(_item(APPLE, "a"), item, cutoff=END, failures=failures)
+                if accepted:
+                    self.assertEqual(assess_run(**args)["web"]["partial"], 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "^NEWS_RECEIPT_WEB$"):
+                        assess_run(**args)
+            args.update(merged=merge_routes(_item(APPLE, "a"), web, cutoff=END,
+                                            failures=args["apple"]["failures"]), trace=b"", web={})
+            with self.assertRaisesRegex(ValueError, "^NEWS_RECEIPT_WEB$"):
+                assess_run(**args)
+
+    def test_apple_opens_must_fall_within_collection(self):
+        for body_time, failure_time in [(b"34Z", "16Z"), (b"12Z", "09Z")]:
+            args = _run()
+            args["apple"]["failures"][0]["observed_at"] = T+failure_time
+            failures = args["apple"]["failures"] + args["merged"]["routes"][WEB]["failures"]
+            left = _item(APPLE, "a").replace(b"12Z", body_time)
+            args["merged"] = merge_routes(left, b"", cutoff=END, failures=failures)
+            with self.assertRaisesRegex(ValueError, "^NEWS_RECEIPT_APPLE$"):
+                assess_run(**args)
 
     def test_combined_reason_and_disjoint_windows(self):
         args = _run()

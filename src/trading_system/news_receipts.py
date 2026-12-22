@@ -60,6 +60,10 @@ def _apple(merged, data, at):
     failures = data["failures"]
     _check(type(failures) is list and canonical(failures) == canonical(merged["routes"][APPLE]["failures"])
            and len(failures) <= attempts and type(data["timing_conflicts"]) is list)
+    _check(all(start <= instant(f["observed_at"]) <= end for f in failures))
+    for r in merged["routes"][APPLE]["records"]:
+        if r["observation"] == "body":
+            _check(start <= instant(r["item"]["body_seen_at"]) <= end)
     stats = _articles(merged, APPLE)
     _check(stats["partial"] == _count(data["partial_bodies"])
            and stats["full"] == _count(data["complete_texts"])
@@ -108,7 +112,7 @@ def _counts(attempts, hits):
 
 def _web(merged, web, trace, at):
     pairs = _pairs(trace, at)
-    spans, missing = [], []
+    spans, missing, opened = [], [], set()
     attempts, hits, failures = Counter(), Counter(), Counter()
     legacy = False
     for name, group in web.items():
@@ -131,6 +135,9 @@ def _web(merged, web, trace, at):
                 _check(status == "read" if n else status in ("open_failed", "denied"))
             else:
                 _check(status == ("index" if n else "empty"))
+            # Status-free logs attest to an open result, never to access rights.
+            if mode == "open" and n:
+                opened.update((url, seen) for url in res["urls"])
             if not n:
                 failures[status] += 1
                 item = dict(channel=WEB, publisher=name, reason=req["note"] or "NO_RETURN",
@@ -141,6 +148,10 @@ def _web(merged, web, trace, at):
     _check(not pairs and Counter(map(canonical, missing)) ==
            Counter(map(canonical, merged["routes"][WEB]["failures"])))
     total, returned = sum(attempts.values()), sum(hits.values())
+    for r in merged["routes"][WEB]["records"]:
+        if r["observation"] == "body":
+            item = r["item"]
+            _check((item["source_url"], instant(item["body_seen_at"])) in opened)
     stats = _articles(merged, WEB)
     stats.update(_counts(total, returned), planned=total, coverage_rate=_fraction(returned, total),
                  search=_counts(attempts["search"], hits["search"]),

@@ -75,8 +75,19 @@ def _sync(folder):
         os.close(fd)
 
 
-def _audit(folder, receipt, args, kwargs):
+def _check_time(inputs, packet, as_of):
+    rows = live_book.read(inputs["book"], anchor=inputs["anchor"])
+    news = next(r for r in reversed(rows) if r["kind"] == "news_run")
+    view = instant(as_of)
+    check(instant(news["recorded_at"]) <= instant(packet["cutoff"])
+          <= instant(packet["frozen_at"]) <= view
+          and instant(rows[-1]["recorded_at"]) <= view
+          and instant(inputs["confirmation"]["synced_at"]) <= view, "VIEW_TIME")
+
+
+def _audit(folder, receipt, args, kwargs, inputs, as_of):
     packet = decode(private_read(folder / "qa.json", _verified_pin(receipt)))
+    _check_time(inputs, packet, as_of)
     return audit_route_intake(packet, *args, packet_sha256=receipt, **kwargs)
 
 
@@ -90,6 +101,7 @@ def materialize(path, *, pin, previous_qa_pin=None):
         payload = build_route_intake(*args, **kwargs)
         # Finish all source & gate checks before creating the first output.
         summary = project(**inputs)
+        _check_time(inputs, payload, summary["as_of"])
         raw = canonical(payload)
         folder = private_dir(package, create=True)
         previous_qa_pin = store_new(folder / "qa.json", raw)
@@ -98,11 +110,11 @@ def materialize(path, *, pin, previous_qa_pin=None):
     else:
         folder = private_dir(package)
         summary = project(**inputs)
-    count = _audit(folder, previous_qa_pin, args, kwargs)
+    count = _audit(folder, previous_qa_pin, args, kwargs, inputs, summary["as_of"])
     html = render(summary)
     # No stale view if a later observation was appended during recomputation.
     live_book.read(inputs["book"], anchor=inputs["anchor"])
-    name = "view-" + inputs["anchor"]["head"]
+    name = "view-" + inputs["confirmation"]["anchor"]["head"]
     meta = folder / (name + ".json")
     page = folder / (name + ".html")
     check(not meta.exists() and not page.exists(), "SNAPSHOT_EXISTS")
@@ -120,13 +132,12 @@ def verify(path, *, pin, receipt_pin):
     """Check immutable inputs and the full output bytes, not a caller's claimed counts."""
     output, args, kwargs, inputs, metrics = _batch(Path(path), pin)
     folder = private_dir(output / kwargs["run_id"])
-    name = "view-" + inputs["anchor"]["head"]
+    name = "view-" + inputs["confirmation"]["anchor"]["head"]
     record = decode(private_read(folder / (name + ".json"), _verified_pin(receipt_pin)))
-    counts = _audit(folder, record["qa_pin"], args, kwargs)
     summary = project(**inputs)
     prior = record["summary"]["as_of"]
-    check(instant(inputs["confirmation"]["synced_at"]) <= instant(prior)
-          <= instant(summary["as_of"]), "VIEW_TIME")
+    check(instant(prior) <= instant(summary["as_of"]), "VIEW_TIME")
+    counts = _audit(folder, record["qa_pin"], args, kwargs, inputs, prior)
     summary["as_of"] = prior
     page = private_read(folder / (name + ".html"), record["html_sha256"])
     expected = dict(version=live_settings()["version"], plan_pin=pin, anchor=inputs["anchor"],

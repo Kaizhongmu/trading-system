@@ -5,7 +5,7 @@ import unittest
 import test_forward_projection as f
 from desktop import observed_run as api
 from trading_system import live_book, news_routes, route_intake
-from trading_system.core import canonical, decode
+from trading_system.core import canonical, decode, digest
 from trading_system.shadow_exchange import private_read, store_new
 
 
@@ -80,6 +80,44 @@ class MeasuredRun(unittest.TestCase):
         self.assertEqual(new["qa_pin"], issued["qa_pin"])
         self.assertNotEqual(new["report"], issued["report"])
         self.assertEqual(api.verify(next_path, pin=next_key, receipt_pin=new["receipt_pin"]), counts)
+
+    def test_no_snapshot_before_qa_frozen(self):
+        path, pin = self.plan()
+        late = f.DAY + "T22:30:05Z"
+        with patch.object(route_intake, "timestamp", return_value=late):
+            with self.assertRaisesRegex(ValueError, "^VIEW_TIME$"):
+                api.materialize(path, pin=pin)
+            self.assertFalse(list(self.out.iterdir()))
+            with patch.object(f.projection, "timestamp", return_value=late):
+                result = api.materialize(path, pin=pin)
+                record = decode(private_read(result["receipt"], result["receipt_pin"]))
+                record["summary"]["as_of"] = f.AT
+                raw = api.render(record["summary"])
+                result["report"].write_bytes(raw)
+                record["html_sha256"] = digest(raw)
+                result["receipt"].write_bytes(canonical(record))
+                with self.assertRaisesRegex(ValueError, "^VIEW_TIME$"):
+                    api.verify(path, pin=pin, receipt_pin=digest(canonical(record)))
+
+    def test_meter_note_cannot_refresh_unchanged_safety(self):
+        path, pin = self.plan()
+        result = api.materialize(path, pin=pin)
+        self.src.append("meter_note", dict(day_credit=0))
+        self.cfg.update(anchor=self.src.args["anchor"])
+        new_path, new_pin = self.plan("next")
+        with self.assertRaisesRegex(ValueError, "^SNAPSHOT_EXISTS$"):
+            api.materialize(new_path, pin=new_pin, previous_qa_pin=result["qa_pin"])
+
+    def test_view_time_includes_ledger_tail_and_news_registration(self):
+        packet = dict(cutoff=f.AT, frozen_at=f.AT)
+        early, late = f.DAY + "T22:29:59Z", f.DAY + "T22:30:05Z"
+        with self.assertRaisesRegex(ValueError, "^VIEW_TIME$"):
+            api._check_time(self.src.args, dict(packet, cutoff=early), f.AT)
+        with patch.object(live_book, "timestamp", return_value=late):
+            self.src.append("meter_note", dict(day_credit=0))
+            with self.assertRaisesRegex(ValueError, "^VIEW_TIME$"):
+                api._check_time(self.src.args, packet, f.AT)
+            api._check_time(self.src.args, packet, late)
 
     def test_cannot_write_among_sources_or_outside(self):
         for index, output in enumerate(["news_root", "../elsewhere", "book", "seals"]):
