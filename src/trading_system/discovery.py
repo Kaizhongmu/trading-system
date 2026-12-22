@@ -68,6 +68,7 @@ class _Guard:
 
     def _track(self, observed, tracked):
         for row in observed:
+            self.views.track(row)
             if type(row) is dict and row.get("target_ref") in tracked:
                 self.seen.add(row["target_ref"])
             yield row

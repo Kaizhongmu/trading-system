@@ -36,6 +36,8 @@ report = packet.finish(verified=checked_revisions)
 
 ## 核查后直接交给工作单
 
+同包确需交不同刊、词或用途时，在收尾前改选[逐段交接](sequence.md)的 packet.sequence。两种入口互斥，不能在拒绝后切换。
+
 [同进程交接](../../src/trading_system/headline_handoff.py)解决了人工重抄位置和核定版本容易偏离原计划的问题。只在本次逐屏核查尚未结束时用 `packet.handoff` **替代** `packet.finish`。两种收尾方法只能选一次。全流程单一操作者。禁用旧命令输出、跨进程重建、复制工作单、用跨批的同位置回填或按每组另起时钟。
 
 ```python

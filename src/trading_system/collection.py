@@ -120,6 +120,21 @@ class _ObservedViews:
         self._live = WeakValueDictionary()
         self._captures = set()
         self._bindings = {}
+        self._editions = None
+        self._disputed = set()
+
+    def track(self, row):
+        """A later observation may contradict any selected lead, even on another query."""
+        if self._editions is not None and type(row) is dict:
+            ref = row.get("target_ref")
+            if isinstance(ref, str) and ref in self._editions:
+                seen = row.get("publisher"), row.get("title"), row.get("version_ref")
+                if seen != self._editions[ref]:
+                    self._disputed.add(ref)
+        return row
+
+    def disputed(self, ref):
+        return ref in self._disputed
 
     def bind_card_field(self, key, value):
         # Only fingerprints survive the screen. A later approved table may
@@ -236,6 +251,8 @@ class ReadQueue:
                  source_seconds, retries, ax_window_ref=None, ax_tab_ref=None,
                  fallback_for=None, clock=monotonic, source_started=None):
         self._end = _batch_deadline(batch_started, batch_seconds, source_seconds, retries)
+        self._started = batch_started
+        self._sequence = None
         self._unique_revision = False
         self._views = _ObservedViews()
         self._batch_ref = None
@@ -300,6 +317,84 @@ class ReadQueue:
                 check(_number(start) and batch_started <= start <= now, "SOURCE_START")
                 self._deadlines[publisher] = min(self._end, _deadline(start, self._seconds))
 
+    def _start_sequence(self, targets, starts, views, *, scopes=None):
+        """Reserve an empty queue for one approved, ordered review. No binding or ticket yet."""
+        from .triage import _planned
+
+        check(self._sequence is None and not self._requests and not self._ax_halted
+              and type(views) is _ObservedViews and views._editions is None
+              and _present(self._window) and _present(self._source_tab), "SEQUENCE_QUEUE")
+        check(type(targets) in (tuple, list) and type(starts) is dict, "SEQUENCE_PLAN")
+        expected = _planned(targets)
+        check({t.publisher for t in targets} <= starts.keys()
+              and all(_number(s) and self._started <= s <= self._last for s in starts.values()),
+              "SOURCE_START")
+        deadlines = {p: min(self._end, _deadline(s, self._seconds)) for p, s in starts.items()}
+        # An intervening, unselected screen can separate two otherwise equal scopes.
+        boundaries = None
+        if scopes is not None:
+            check(type(scopes) is tuple and all(type(run) is tuple and run for run in scopes),
+                  "SEQUENCE_SCOPES")
+            positions = tuple(i for run in scopes for i in run)
+            check(all(type(i) is int for i in positions)
+                  and positions == tuple(range(len(expected))), "SEQUENCE_SCOPES")
+            boundaries = {run[0] for run in scopes}
+        sequence, editions = {}, {}
+        prior, block = None, -1
+        for i, t in enumerate(expected.values()):
+            check(t.channel == "apple_news" and t.screen_ref is t.fallback_for is None
+                  and all(map(_present, (t.title, t.target_ref, t.version_ref, t.query))), "SEQUENCE_TARGET")
+            edition = t.publisher, t.title, t.version_ref
+            check(editions.setdefault(t.target_ref, edition) == edition, "SEQUENCE_EDITION")
+            scope = t.publisher, t.query, t.state_ref
+            new_run = scope != prior if boundaries is None else i in boundaries
+            check(new_run or scope == prior, "SEQUENCE_SCOPES")
+            if new_run:
+                block, prior = block + 1, scope
+            sequence[t.origin] = (i, block, replace(t))
+        self._sequence = sequence
+        self._last_block = -1
+        self._scope_screens = set()
+        self._deadlines = deadlines
+        self._unique_revision = True
+        self._views = views
+        views._editions = editions
+        self._discard_first()
+
+    def _append_scope(self, requests, *, reuse_first):
+        """Append one just-bound run, never reopening a previous scope or a retry budget."""
+        check(self._sequence is not None and not self._ax_halted and not self._active
+              and not any(self._lanes.values()), "SEQUENCE_QUEUE")
+        check(type(requests) in (tuple, list) and requests and type(reuse_first) is bool,
+              "SEQUENCE_REQUESTS")
+        bound = []
+        block = screen = None
+        previous = -1
+        for r in requests:
+            check(type(r) is ReadRequest and r.ax and _present(r.screen_ref)
+                  and r.origin in self._sequence, "SEQUENCE_REQUEST")
+            position, run, target = self._sequence[r.origin]
+            if block is None:
+                block, screen = run, r.screen_ref
+            check(run == block and block > self._last_block and r.screen_ref == screen
+                  and screen not in self._scope_screens and position > previous, "SEQUENCE_ORDER")
+            replace(target, screen_ref=screen).verify(r)
+            bound.append(replace(r))
+            previous = position
+        groups = plan(bound)
+        self._last_block = block
+        self._scope_screens.add(screen)
+        self._last_search = None
+        self._discard_first()
+        self._requests += tuple(bound)
+        for group in groups:
+            self._leaders.update(dict.fromkeys(group.origins, group.request.origin))
+            if not self._conflict(group.request):
+                self._lanes[True].append((group, 1, self._source_tab))
+        first = groups[0]
+        return (reuse_first and not self._conflict(first.request)
+                and self._reserve_first(first, self._query_scope(first, 1, self._source_tab)))
+
     def _bind_fallbacks(self, links):
         check(links is None or isinstance(links, dict), "FALLBACK_MAP")
         self._fallback_for = MappingProxyType(dict(links or {}))
@@ -319,6 +414,17 @@ class ReadQueue:
     def clock_failed(self):
         return self._clock_failed
 
+    def _lose_clock(self):
+        """Freeze even when a joint observation failed outside the ticket dispatcher."""
+        self._clock_failed = True
+        self._active.clear()
+        self._waiting.clear()
+        for lane in self._lanes.values():
+            lane.clear()
+        self._ax_halted, self._ax_busy = True, False
+        self._last_search = self._planned_recheck = None
+        self._discard_first()
+
     def _now(self):
         if self._clock_failed:
             raise _ClockFault("INVALID_CLOCK")
@@ -328,18 +434,14 @@ class ReadQueue:
         except Exception:
             # Do not read a bad clock again, manufacture a finish time or
             # accidentally enable a backup. Completed attempts stay intact.
-            self._clock_failed = True
-            self._active.clear()
-            self._waiting.clear()
-            for lane in self._lanes.values():
-                lane.clear()
-            self._ax_halted, self._ax_busy = True, False
-            self._last_search = self._planned_recheck = self._first_recheck = None
+            self._lose_clock()
             raise _ClockFault("INVALID_CLOCK") from None
         self._last = now
         return now
 
     def _conflict(self, item):
+        if self._sequence is not None and self._views.disputed(item.target_ref):
+            return True
         if not self._disputed:
             return False
         # A version learned on the live receipt applies only to its original
@@ -546,7 +648,9 @@ class ReadQueue:
         for lane in self._lanes.values():
             for _ in range(len(lane)):
                 item = lane.popleft()
-                if now >= self._deadlines.get(item[0].request.publisher, self._end):
+                if self._sequence is not None and self._conflict(item[0].request):
+                    self._skip(item[0], now, "DOCUMENT_CONFLICT")
+                elif now >= self._deadlines.get(item[0].request.publisher, self._end):
                     self._skip(item[0], now, self._timeout(now))
                 else:
                     lane.append(item)
@@ -633,8 +737,10 @@ class ReadQueue:
                         item.state_ref) != context[2:]):
                 return False
             offered.add(item.origin)
-        if (not offered.issuperset(group.origins)
-                or self._now() >= self._deadlines[group.request.publisher]):
+        return offered.issuperset(group.origins) and self._reserve_first(group, context)
+
+    def _reserve_first(self, group, context):
+        if context is None or self._now() >= self._deadlines[group.request.publisher]:
             return False
         self._first_recheck = (group, context)
         return True
@@ -666,8 +772,11 @@ class ReadQueue:
     def _visible_cards(self, ticket, view, cards):
         """Never touch a lazy AX card source after losing its verified surface."""
         from .ax_cards import _items
-        return _items(cards, view, self._views, self._batch_ref, ticket.group.request.state_ref,
-                      lambda nodes, total: self._raw_cards(ticket, view, nodes))
+        observed = _items(cards, view, self._views, self._batch_ref, ticket.group.request.state_ref,
+                          lambda nodes, total: self._raw_cards(ticket, view, nodes))
+        if self._sequence is None:
+            return observed
+        return map(self._views.track, observed)
 
     def _raw_cards(self, ticket, view, cards):
         check(view.window_ref == self._window and not isinstance(cards, (str, bytes, dict)),
