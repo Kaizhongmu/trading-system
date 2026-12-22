@@ -1,5 +1,7 @@
 # 交易系统的建造与独立监工
 
+S20 复现后，跨级审核要逐层换原件及其上游审核，保持下一级签件不变并再重签最末一级。两路都必须拒绝。同值异源也包括对本次结果无影响的同业字段。
+
 **RUN-01.6**　交接同时复验原始资料、末次签件和实际使用时刻。隔离计算的通过证据不可作业务授权。交接改动复跑 tests/m2/test_shadow_contract_qa.py、test_previous_admission_qa.py 和 test_shadow_to_slot_qa.py。盘中重放核次票停报和失效格，参阅[复验记录](docs/defects.md)。
 
 ## RUN-01　当前执行规则

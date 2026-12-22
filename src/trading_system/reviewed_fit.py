@@ -94,4 +94,4 @@ def verify_weekly(group, baseline, responses, *, panel, cohort_audit, baseline_r
         checked[key] = response
     check(checked.keys() == event_reviews.keys(), "WEEKLY_RESPONSE_SET")
     return weekly_digest(group, baseline, checked, panel_as_of=panel.as_of,
-                         input_digest=input_digest)
+                         input_digest=input_digest, cohort_digest=cohort_audit["reviewed_digest"])

@@ -55,6 +55,7 @@ class WeeklyTests(unittest.TestCase):
         a = inputs()
         value = verify_weekly(**a)
         args = dict(group=a["group"], stock=a["baseline"], curves={}, panel_as_of=CUTOFF,
+                    cohort_digest=a["cohort_audit"]["reviewed_digest"],
                     baseline_as_of=CUTOFF, weekly_review=dict(input_digest=a["input_digest"],
                                                               reviewed_digest=value))
         self.assertEqual(_weekly_review(**args), value)

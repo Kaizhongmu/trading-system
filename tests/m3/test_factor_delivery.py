@@ -352,6 +352,30 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "R02_REVIEW_KEYS"):
             self.run_slot()
 
+    def test_other_roster_rows_cannot_smuggle_labels_or_baselines(self):
+        for peers in ([{"result": 30}], ["s"], ["m"], ["other"], ["x", "x"], [""], []):
+            self.review["roster"]["other"] = dict(market_index="m", sector_index="s", peers=peers)
+            with self.assertRaisesRegex(ValueError, "R02_ROSTER"):
+                self.run_slot()
+
+    def test_feature_clock_cannot_hide_or_cause_benchmark_fault(self):
+        for field in ("received_at", "available_at"):
+            for outage, verified in ((False, True), (True, True), (True, False)):
+                self.delivery = deepcopy(self.base_delivery)
+                if outage:
+                    self.delivery["minutes"]["market"] = []
+                original = self.features[field]
+                self.features[field] = "invalid"
+                guard = Guard({})
+                result = self.run_slot(guard=guard, invalid_receipt=not verified)
+                self.features[field] = original
+                self.assertIsNone(result["diagnostic"])
+                if outage and verified:
+                    self.assertEqual(result["message"]["affected_scope"], "ALL")
+                    self.assertEqual(self.next_signal(guard, "other")["affected_scope"], "ALL")
+                else:
+                    self.assertEqual(guard.snapshot(), {})
+
     def test_fixed_shadow_policy(self):
         with self.assertRaisesRegex(ValueError, "R02_POLICY"):
             self.run_slot(threshold=.7)

@@ -143,24 +143,25 @@ def _check_feeds(review, prior, gates):
               "R02_FEED_BASIS")
     roster = review["roster"]
     symbol = prior["instrument_id"]
-    excluded = {feed["instrument_id"] for feed in feeds.values()}
-    check(type(roster) is dict and symbol in roster and
-          all(type(k) is str and k.strip() and type(v) is dict
-              and set(v) == {"sector_index", "market_index", "peers"}
-              for k, v in roster.items()) and
-          roster[symbol]["sector_index"] == feeds["sector"]["instrument_id"]
-          and roster[symbol]["market_index"] == feeds["market"]["instrument_id"]
-          and type(roster[symbol]["peers"]) is list and roster[symbol]["peers"]
-          and len(set(roster[symbol]["peers"])) == len(roster[symbol]["peers"])
-          and all(type(p) is str and p.strip() and p not in excluded for p in roster[symbol]["peers"])
-          and digest(canonical(roster)) in gates, "R02_ROSTER")
+    check(type(roster) is dict and symbol in roster and digest(canonical(roster)) in gates,
+          "R02_ROSTER")
+    excluded = {feed["instrument_id"] for name, feed in feeds.items() if name != "equity"}
+    for key, item in roster.items():
+        check(type(item) is dict and set(item) == {"sector_index", "market_index", "peers"}
+              and type(item["peers"]) is list and item["peers"], "R02_ROSTER")
+        group = [key, item["sector_index"], item["market_index"], *item["peers"]]
+        check(all(type(s) is str and s and s.strip() == s for s in group)
+              and len(set(group)) == len(group) and not excluded.intersection([key, *item["peers"]]),
+              "R02_ROSTER")
+    check(roster[symbol]["sector_index"] == feeds["sector"]["instrument_id"]
+          and roster[symbol]["market_index"] == feeds["market"]["instrument_id"], "R02_ROSTER")
 
 
-def inspect_minutes(frozen, minutes, *, features, health):
+def inspect_minutes(frozen, minutes, *, health):
     """Inspect all three authenticated feeds before Guard chooses the fault scope."""
     context = decode(frozen)
-    arrived, available = instant(features["received_at"]), instant(features["available_at"])
     observed, tapes = {}, []
+    last_received = instant(context["as_of"])
     for name, kind in _FEEDS.items():
         feed = context["review"]["feeds"][name]
         tape = MinuteTape(context["session"], instrument_id=feed["instrument_id"], kind=kind,
@@ -172,11 +173,11 @@ def inspect_minutes(frozen, minutes, *, features, health):
                 raw = item["raw"].encode("utf-8")
                 bar = decode(raw)
                 check(all(bar[k] == v for k, v in feed.items()), "R02_SOURCE")
-                check(instant(bar["received_at"]) <= arrived, "R02_RECEIPT")
+                last_received = max(last_received, instant(bar["received_at"]))
                 tape.append(raw, expected_hash=item["sha256"], frozen_at=item["frozen_at"])
             status = tape.snapshot_health(2)
             declared = health[name]
-            check(status["status"] == declared["status"] and tape.frozen <= available
+            check(status["status"] == declared["status"]
                   and all(instant(status[k]) == instant(declared[k]) for k in ("end", "available_at")),
                   "R02_HEALTH")
             observed[name] = status
@@ -184,10 +185,12 @@ def inspect_minutes(frozen, minutes, *, features, health):
             # Never let a local exception hide a simultaneous benchmark outage.
             observed[name] = dict(status="UNAVAILABLE")
         tapes.append(tape)
-    return observed, tapes
+    return observed, (tapes, last_received)
 
 
-def _current(context, tapes, features):
+def _current(context, source_data, features):
+    tapes, last_received = source_data
+    check(last_received <= instant(features["received_at"]), "R02_RECEIPT")
     prior = context["prior"]
     raw = raw_factors(*tapes, slot_end=features["slot_end"], available_at=features["available_at"],
                       slot_minutes=2, previous_close=prior["previous_close"],

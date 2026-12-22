@@ -98,7 +98,8 @@ def handoff_digest(handoff, as_of):
         vars(batch), delivery["frozen_at"], sources, ref, checksum, approved,
         inputs.ref, digest(inputs.raw), review.ref, digest(review.raw), daily["run_at"],
         handoff["roles"], handoff["pins"], handoff["weekly_review"],
-        daily.get("admission_reviews"), daily.get("ballot_reviews"), as_of]))
+        handoff["cohort_audit"]["reviewed_digest"], daily.get("admission_reviews"),
+        daily.get("ballot_reviews"), as_of]))
 
 
 def review_material(update, *, weekly_receipt, close_bar, evidence, input_sha, band_pin,

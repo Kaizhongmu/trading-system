@@ -543,6 +543,27 @@ class AnonymousHandoff(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_shadow_prior(**dict(self.args, handoff=h, **kw))
 
+    def test_reapproved_weekly_sources_are_not_an_old_weekly_approval(self):
+        from dataclasses import replace
+        from trading_system.cohort import review_digest
+
+        def swap_pin(identity):
+            return replace(panel, company_pins=tuple(
+                (c, i, mid("other") if i == identity else pin) for c, i, pin in panel.company_pins))
+
+        volume = replace(panel, rows=(replace(panel.rows[0], volume=2), *panel.rows[1:]))
+        for changed in (swap_pin(sy), swap_pin("b"), volume):
+            audit = dict(self.hand["cohort_audit"])
+            audit["reviewed_digest"] = review_digest(
+                decode(self.hand["cohort"].raw),
+                panel=changed, weights=audit["weights"], segment=audit["segment"],
+                variance_ddof=audit["variance_ddof"])
+            h = dict(self.hand, panel=changed, cohort_audit=audit)
+            for args in (dict(self.args, handoff=h),
+                         prepare(h, self.replay, band=self.args["band_report"])):
+                with self.assertRaisesRegex(ValueError, "WEEKLY_BINDING"):
+                    build_shadow_prior(**args)
+
     def test_same_projection_replaced_company_bytes(self):
         alt = m1(status="halted")
         self.assertNotEqual(

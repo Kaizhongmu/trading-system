@@ -83,24 +83,27 @@ def _responses(records, resolved):
     check(expected == resolved, "CURVE_SET")
 
 
-def weekly_digest(group, baseline, responses, *, panel_as_of, input_digest):
+def weekly_digest(group, baseline, responses, *, panel_as_of, input_digest, cohort_digest):
     """Comparison only. Review authority comes from the separate weekly verifier."""
     from .run_policy import decision_ref
     import re
-    check(type(input_digest) is str and re.fullmatch(r"[a-f0-9]{64}", input_digest),
+    check(all(type(pin) is str and re.fullmatch(r"[a-f0-9]{64}", pin)
+              for pin in (input_digest, cohort_digest)),
           "WEEKLY_SOURCE")
     check(baseline["r04_decision_ref"] == decision_ref("R04"), "WEEKLY_R04")
     for key, row in responses.items():
         check(key == row["response_id"] and row["r01_decision_ref"] == decision_ref("R01")
               and row["history_weight_version"] == decision_ref("T07")
               and instant(row["as_of"]) == instant(panel_as_of), "WEEKLY_R01")
-    return digest(canonical([group, baseline, responses, panel_as_of, input_digest]))
+    return digest(canonical([group, baseline, responses, panel_as_of, input_digest, cohort_digest]))
 
 
-def _weekly_review(group, stock, curves, *, panel_as_of, baseline_as_of, weekly_review):
+def _weekly_review(group, stock, curves, *, panel_as_of, baseline_as_of, weekly_review,
+                   cohort_digest):
     check(instant(panel_as_of) == instant(baseline_as_of), "WEEKLY_EPOCH")
     expected = weekly_digest(group, stock, {k: decode(v) for k, v in curves.items()},
-                             panel_as_of=panel_as_of, input_digest=weekly_review["input_digest"])
+                             panel_as_of=panel_as_of, input_digest=weekly_review["input_digest"],
+                             cohort_digest=cohort_digest)
     check(expected == weekly_review["reviewed_digest"], "WEEKLY_BINDING")
     return expected
 
@@ -155,7 +158,8 @@ def replay_weekly_to_daily(*, cohort, baseline, responses, roles, pins, panel, c
     receipt = None
     if weekly_review is not None:
         receipt = _weekly_review(group, stock, curves, panel_as_of=panel.as_of,
-                                 baseline_as_of=second["as_of"], weekly_review=weekly_review)
+                                 baseline_as_of=second["as_of"], weekly_review=weekly_review,
+                                 cohort_digest=cohort_audit["reviewed_digest"])
     report = daily_update(**daily_args)
     if receipt is not None:
         key = stock["instrument_id"]

@@ -168,8 +168,7 @@ class Replay:
                       and features["target_session"] == signal.target_session
                       and features["slot_minutes"] == signal.slot_minutes
                       and instant(features["slot_end"]) == t, "R02_MINUTES")
-                observed, tapes = inspect_minutes(self._review, minutes, features=features,
-                                                 health=health)
+                observed, tapes = inspect_minutes(self._review, minutes, health=health)
             verified = True
         except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, IndexError):
             # The independent health feed and existing circuits still apply.

@@ -1,5 +1,7 @@
 # 影子估计、校准与核对
 
+**面板重签**　周签及末签还须绑定阶段一的完整 cohort_audit.reviewed_digest，覆盖所有公司原件指纹、原始观测、权重与统计口径。重新审核同类阶段后须重审周签，不能跨过周签直接补签每日。
+
 复核方核准 daily_delivery 的 released_ref 等于 prior.delivery_ref(batch, manifest, reconciliation)，用规范化的版本、运行号、交付清单、对账摘要求值。输入引用覆盖申请及双增量与质量。weekly_review、签字及计算时刻一起进入末审指纹。旧事件另附 admission_reviews，按已核过往引用绑定正确的 event 全文。所有事件按 event_id 传入 ballot_reviews，逐项包含 verified_at 和三份按引用索引的原 BlindBallot 字段，先校来源及隔离身份并由独立复核方确认。因子已有影子天数时需 factor_report_id 与同范围质量报告及授权一致，整体天数不直接借用。停牌保留名单，停用该股。原始外部凭据由独立岗位审验。参见[链路用例](../../tests/m2/test_shadow_contract_qa.py)、[事件复用](../../tests/m2/test_previous_admission_qa.py)、[逐格交接](../../tests/m2/test_shadow_to_slot_qa.py)。
 
 适用 RUN-01.6。工程入口只返回本地计算与候选。现有研究台没有传递合格周包、先验或训练的权限。缺真实原件、复核身份、成熟史或盘中源时，仍按原路停报。不能从研究台的摘要还原审签包。本版不连接行情商，不计影子日。
