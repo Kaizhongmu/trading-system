@@ -41,6 +41,17 @@ class Approval:
     reviewed_at: str
 
 
+class _Verified(NamedTuple):
+    """Internal snapshot. The caller keeps its own editable input records."""
+    task: FieldTask
+    answer_sha256: str
+    review_ref: str
+    reviewed_at: str
+
+    def __repr__(self):
+        return "<local verified field>"
+
+
 def _valid(field, value):
     if field == "translated_title":
         return _text(value)
@@ -152,7 +163,11 @@ def _review(rows, tasks, gaps, answers, approvals, as_of):
             results[i]["gaps"].update(dict.fromkeys(row.fields, gaps[row.source.key]))
     for task in tasks:
         answer, approval = supplied.get(task), verified.get(task)
-        issue = _problem(task, answer, approval, start, end)
+        # The task handle is immutable and unique to this plan. Copy all
+        # caller-owned fields before checking them and retain only that copy.
+        proof = None if approval is None else _Verified(
+            task, approval.answer_sha256, approval.review_ref, approval.reviewed_at)
+        issue = _problem(task, answer, proof, start, end)
         for i in task.positions:
             out = results[i]
             if task.field in out["gaps"]:
@@ -160,9 +175,9 @@ def _review(rows, tasks, gaps, answers, approvals, as_of):
             if issue:
                 out["gaps"][task.field] = issue
             else:
-                proofs[i].append(approval)
+                proofs[i].append(proof)
                 out["values"][task.field] = answer.value
-                out["reviews"][task.field] = (approval.review_ref, approval.reviewed_at)
+                out["reviews"][task.field] = (proof.review_ref, proof.reviewed_at)
     for row, out in zip(rows, results):
         check(out["values"].keys() | out["gaps"].keys() == set(row.fields), "EDITORIAL_PARTITION")
         if out["gaps"]:

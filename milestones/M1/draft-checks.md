@@ -49,6 +49,8 @@ item = report.for_request(sheet_position)
 PYTHONPATH=src:tests/m1 python3 -B -S -m unittest test_editorial_gaps test_editorial test_draft_original test_draft_fields test_draft_checks
 ```
 
+74023cc 的复验发现两处外部改写风险。原签件被改可影响同组其他申请，单行诊断也能连带改写五行汇总。现按原任务身份冻结已验签件的摘要、依据及复核时刻。单行只返不可变诊断。test_draft_checks 覆盖换任务、调早时间、换摘要、空依据和一行改写。
+
 在 9e2c1af，完成时间异常的回件可能被送往复核。修订前十种组合错误，现保留好字段并阻断时间错误。匿名 21 个字段位置中，缺一组译题只列受影响的三处，另外十八处无需重做。初验少一件影响五处，收尾换件影响十三处。跨回执、跨单签件、逾时、零时差、摘要争议、字段互换及旧版本用局部对照和不完整字节测试。
 
 已批准的 QA 档只在[原路由重放](../../tests/m1/source_replay.py)内，先验原消息、清单与故障，再用同一原始字节和独立清单摘要核[单版原件](../../src/trading_system/draft_original.py)，前后核档案。保持原部分覆盖和待核状态。绝不把历史材料配给新工作单。未取得同批真实阅读件、整理签件及拟登记依据，真实正向全流程和完整修订链未验。遇到问题停用拟稿对照，查原件和独立清单。旧版仅供隔离复现，不用旧签件自动恢复。

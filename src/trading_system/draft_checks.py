@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 import re
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from .core import check, instant
 from .draft_fields import Metadata, _fields, _material, _metadata, _timing
@@ -37,8 +37,7 @@ class DraftPin:
     valid_until: Optional[str] = None
 
 
-@dataclass(frozen=True)
-class Comparison:
+class Comparison(NamedTuple):
     """Only local issue codes and column names, never data or reusable proof."""
     status: str
     differences: tuple[str, ...] = ()
@@ -86,9 +85,14 @@ def _reviewed(expected, proposed):
     for current in proposed:
         if type(current) is not Approval:
             return False
-        prior = by_id.pop(id(current.task), None)
-        if prior is None or current != prior:
+        task = getattr(current, "task", None)
+        prior = by_id.pop(id(task), None)
+        if prior is None or task is not prior.task:
             return False
+        for key in ("answer_sha256", "review_ref", "reviewed_at"):
+            value = getattr(current, key, None)
+            if not _text(value) or value != getattr(prior, key):
+                return False
     return not by_id
 
 

@@ -1,6 +1,6 @@
 # 当前进度
 
-**Skill1 拟稿核对**　[草稿 #19](https://github.com/Kaizhongmu/trading-system/pull/19) 的 9e2c1af 通过 712 项和独立复验。新增[分项缺口和登记前核对](milestones/M1/draft-checks.md)。修复十种答复时间误判。匿名二十一个字段位置中缺一组译题只返回三处，其余十八处保留。原 QA 单版低层对照无变化。未进行真实登记、采集、模型调用或投递。
+**Skill1 拟稿核对**　[草稿 #19](https://github.com/Kaizhongmu/trading-system/pull/19) 的 9e2c1af 通过 712 项和独立复验。新增[分项缺口和登记前核对](milestones/M1/draft-checks.md)。修复十种答复时间误判。74023cc 退回后补上交接时的签件快照和不可改写的单行诊断。匿名二十一个字段位置中缺一组译题只返回三处，其余十八处保留。原 QA 单版低层对照无变化。未进行真实登记、采集、模型调用或投递。
 
 **Skill1 前台复查**　[草稿 #18](https://github.com/Kaizhongmu/trading-system/pull/18) 的 a86faa9 通过 705 项与独立复验。新增[跨交接实查](milestones/M1/operator.md#首扫复查与失败必须重新观察)。十二条原对象重放、十二条同值新观察和六条时限并发已对照，撤掉旧视图的四次错误开卡许可，原正常访问保留。计匿名动作，未运行实机。
 

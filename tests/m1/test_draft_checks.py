@@ -86,6 +86,45 @@ class DraftChecks(TestCase):
             self.assertEqual(result.check_drafts(raw, **opts).summary()["by_status"],
                              {"DRAFT_ORIGINAL": 7, "DRAFT_BASIS": 1})
 
+    def test_checked_approvals_are_snapshots_even_when_the_owner_edits_a_frozen_record(self):
+        _, _, other = controls()
+        other_task = other["approvals"][0].reviews[0].task
+        for change in (dict(answer_sha256="bad"), dict(reviewed_at=BEFORE),
+                       dict(review_ref=" "), dict(task=other_task)):
+            with self.subTest(field=tuple(change)):
+                rows, work, _ = reviewed("shared")
+                replies, signed = probe._answers(work.tasks, "shared")
+                original = tuple(replace(s) for s in signed)
+                result = work.review(replies, approvals=signed, originals=probe.ORIGINALS,
+                                     as_of=probe.END)
+                _, raw, settings = controls()
+                # The sheet above is independent. Bind checks to this work's actual tasks.
+                pins = [replace(p, reviews=tuple(s for s in original if i in s.task.positions))
+                        for i, p in enumerate(settings["approvals"])]
+                settings["approvals"] = pins
+                positions = original[0].task.positions
+                original_values = tuple(result.for_request(i) for i in positions)
+                vars(signed[0]).update(change)
+                self.assertEqual(tuple(result.for_request(i) for i in positions), original_values)
+                before = result.check_drafts(raw, **settings)
+                self.assertEqual(before.summary()["by_status"], {"DRAFT_ORIGINAL": len(rows)})
+                for i in positions:
+                    pins[i] = replace(pins[i], reviews=(signed[0], *pins[i].reviews[1:]))
+                altered = result.check_drafts(raw, **settings)
+                self.assertEqual(altered.summary()["by_status"],
+                                 {"REVIEW_CONFLICT": 3, "DRAFT_ORIGINAL": 5})
+                for i in positions:
+                    self.assertEqual(altered.for_request(i).status, "REVIEW_CONFLICT")
+
+    def test_a_single_comparison_cannot_change_the_shared_diagnostic(self):
+        result, raw, opts = controls()
+        report = result.check_drafts(raw, **opts)
+        before = report.summary()
+        with self.assertRaises(TypeError):
+            vars(report.for_request(0))["status"] = "x"
+        self.assertEqual(report.summary(), before)
+        self.assertEqual(report.for_request(2).status, "DRAFT_ORIGINAL")
+
     def test_scope_conflicts_do_not_depend_on_order_and_do_not_merge_answers(self):
         for i in (0, 2, 4, 5, 6):
             result, raw, opts = controls()
