@@ -33,6 +33,7 @@ class _Guard:
             self.source_end = min(self.source_end, clock.source_end)
             self.batch_end = min(self.batch_end, clock.batch_end)
         self.cards = 0
+        self._review_timing = None
         self.empty = False
         self.seen = set()
         self.screen = None
@@ -195,11 +196,19 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     scanned = None
     halted = False
     error = "AX_MISMATCH"
+    # Only a live review can supply the sink. Preserve the completed scan
+    # if binding or queue construction subsequently loses its clock.
+    timing = clock._review_timing if type(clock) is _Guard else None
+    if timing is not None:
+        timing.start("new_scan", started)
     try:
         # _match validates the supplied search field before checking
         # time, then checks time before the first provider call.
         matched = _match(chosen, search_view, observe, guard, options)
         scanned = guard.last
+        if timing is not None:
+            timing.end(scanned)
+            timing.start("binding", scanned)
         error = "BINDING_REQUIRED"
         final, verified, held = _bind(targets, matched, bindings, guard)
         actual = frozenset(t for old, t in zip(targets, final) if old in approved)
@@ -220,6 +229,11 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
             error = "BATCH_TIMEOUT"
         elif now >= guard.source_end:
             error = "SOURCE_TIMEOUT"
+    finally:
+        if timing is not None:
+            timing.counts["new_cards"] = guard.cards
+    if timing is not None:
+        timing.end(guard.last, interrupted=error is not None)
     if error:
         final, actual, verified, absent, ambiguous_here = targets, approved, (), (), ()
         held = dict.fromkeys(origins, error)
@@ -245,6 +259,8 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
                   prior_elapsed_seconds=started - starts[first.publisher],
                   scan_seconds=(scanned if scanned is not None else guard.last) - started,
                   binding_seconds=None if scanned is None else guard.last - scanned)
+    if timing is not None:
+        timing.discovery(report)
     guard.seen.clear()
     guard.screen = None
     return Discovery(final, actual, verified, (*missing, *absent), (*ambiguous, *ambiguous_here),

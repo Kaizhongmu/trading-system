@@ -57,5 +57,6 @@
 | 同投影换原件、同格跨股类换指标、推算错用量纲或名单越权 | 事件岗复核所有证券原件，基线岗核含排除项的独立摘要。禁止用旧对账或旧签件 | test_delivery、test_fiscal_cohort、test_fiscal 和 test_fiscal_cells 核全批冲突、量纲与独立凭据 |
 | 资料引用进入网页、显示错期、金额倍率不明 | 页面岗只显示局部编号。按字段核单位，核准后给季度披露、证据可用与截止三个时刻 | test_fiscal_view、test_daily_labels、test_quarter 核投影及美东时区切换 |
 | 同组位置反复整理、先筛卡漏掉末屏异刊冲突 | 新闻岗按[整批卡片对照](../../../../milestones/M1/headlines.md#整批卡片对照)保留原始卡流，先核全量身份和版次。只在本包锁内共用完整组，不能拼接旧位置 | test_requested_index、test_transfer_groups 对照原算法与跨刊冲突，review_probe 核逐步动作、归属、回执和全部缺口 |
+| 只见票后耗时、失钟丢了上一段或把新屏计两次 | 新闻岗按[分拣计时](../../../../milestones/M1/review-timing.md)查 packet.timing()。失钟保留已结束的段，当段缺测，故障不重置。工作单另核未完成、独立回执和重试 | test_review_timing、test_handoff_timing 和 clock_probe 核逐点失钟、截止、未测、错窗与原动作序列 |
 
 修复后在原交接追加缺陷、主责、改动、验证命令、失败探针、恢复点和仍未覆盖的情况。恢复前先确定剩余预算、失败范围和获准版本。没有独立回执时不复用进程退出前的成功状态。

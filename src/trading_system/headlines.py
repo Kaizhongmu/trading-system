@@ -9,6 +9,7 @@ from .card_index import _CardIndex
 from .collection import AXView, _number
 from .core import check
 from .discovery import _Expired, _Guard, _InvalidClock, _surface
+from .review_timing import _ReviewTiming
 from .targets import _observation_pair
 
 
@@ -77,6 +78,7 @@ class HeadlineReview:
         now = self._guard()
         check(all(batch_started <= start <= now for start in source_started.values()),
               "SOURCE_START")
+        self._metrics = _ReviewTiming(len(self._plans))
         self._index = _CardIndex()
         self._screens = set()
         self._before = []
@@ -89,7 +91,19 @@ class HeadlineReview:
     def __getstate__(self):
         raise TypeError("PROCESS_LOCAL_REVIEW")
 
+    def timing(self):
+        """Return detached local counts, even after failure. Never read a clock or queue."""
+        check(self._gate.acquire(False), "HEADLINE_INACTIVE")
+        try:
+            return self._metrics.summary(self._halted)
+        finally:
+            self._gate.release()
+
     def _drop(self):
+        # No trustworthy endpoint on clock failure, interruption or unexpected exit.
+        self._metrics.end(None, interrupted=True)
+        if self._guard is not None:
+            self._metrics.counts["cards_fetched"] = self._guard.cards
         self._index = self._previous = self._guard = None
         self._screens.clear()
         self._before.clear()
@@ -99,6 +113,7 @@ class HeadlineReview:
 
     def _fail(self, reason):
         self._error = reason
+        self._metrics.status = reason
         if reason in ("INVALID_CLOCK", "INTERRUPTED"):
             self._halted = True
         self._drop()
@@ -112,6 +127,7 @@ class HeadlineReview:
             now = self._guard()
         except _InvalidClock:
             return self._fail("INVALID_CLOCK")
+        self._metrics.end(now, interrupted=True)
         if now >= self._guard.batch_end:
             return self._fail("BATCH_TIMEOUT")
         if now >= self._guard.source_end:
@@ -133,19 +149,27 @@ class HeadlineReview:
             self._fail("HEADLINE_ORDER")
             raise ValueError("HEADLINE_ORDER")
         plan = self._plans[position]
+        self._metrics.counts["attempted_screens"] += 1
         try:
             # The operator has already supplied this observation. Validate
             # it even at cutoff, before asking for any new observation.
             check(_valid_before(search_view, plan, self._options, self._previous), "AX_SEARCH")
             self._guard.check()
+            route = "search" if search_view.surface == "search" else "scroll"
+            self._metrics.start(route + "_view", self._guard.last)
             view, cards = _observation_pair(observe())
             check(_surface(view, plan, self._options, search=False)
                   and view.screen_ref not in self._screens, "AX_SURFACE")
             self._guard.check()
+            self._metrics.end(self._guard.last)
+            self._metrics.start(route + "_cards", self._guard.last)
             scope = plan.scope
             for i, card in enumerate(self._guard.stream(cards, ())):
                 self._index.add(position, i, scope, card)
             self._guard.check()
+            self._metrics.end(self._guard.last)
+            self._metrics.counts["cards_fetched"] = self._guard.cards
+            self._metrics.counts["complete_screens"] += 1
             self._screens.add(view.screen_ref)
             self._before.append(search_view)
             self._previous = (scope, view)
@@ -181,7 +205,13 @@ class HeadlineReview:
         try:
             check(not self._closed, "HEADLINE_INACTIVE")
             self._closed = True
-            return self._finish(verified, submit)
+            try:
+                result = self._finish(verified, submit)
+            except BaseException:
+                self._metrics.status = "INTERRUPTED"
+                raise
+            self._metrics.status = result[0]["status"]
+            return result
         finally:
             self._gate.release()
 
@@ -194,6 +224,7 @@ class HeadlineReview:
             self._guard.check()
             if len(self._screens) != len(self._plans):
                 return dict(out, status="INCOMPLETE"), None
+            self._metrics.start("grouping", self._guard.last)
             check(type(verified) is frozenset, "HEADLINE_PROOFS")
             for identity in verified:
                 self._guard.check()
@@ -205,6 +236,8 @@ class HeadlineReview:
                 groups, allowed = self._index.finish_transfer(
                     verified=verified, check_time=self._guard.check)
             self._guard.check()
+            self._metrics.end(self._guard.last)
+            self._metrics.grouped(groups, None if submit is None else len(allowed))
             report = dict(out, status="review", **groups)
             if submit is None:
                 return report, None

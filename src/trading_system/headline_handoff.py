@@ -37,21 +37,26 @@ def _same_reader(left, right):
             and left.__self__ is right.__self__ and left.__func__ is right.__func__))
 
 
-def _choices(reader, handles, fixed, check_time):
+def _choices(reader, handles, fixed, packet, stage):
     """Freeze an independently supplied sheet and compare every group to the original."""
-    check_time()
+    guard = packet._guard
+    interrupted = False
+    guard.check()
+    packet._metrics.start(stage, guard.last)
     try:
         answer = reader(handles)
     except Exception:
         answer = None
-    check_time()
+        interrupted = True
+    guard.check()
+    packet._metrics.end(guard.last, interrupted=interrupted)
     if answer is None:
         return None
     if type(answer) not in (tuple, list):
         return False
     sheet, origins = {}, set()
     for pair in answer:
-        check_time()
+        guard.check()
         if type(pair) not in (tuple, list) or len(pair) != 2:
             return False
         group, target = pair
@@ -76,8 +81,10 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
     def submit(report, allowed):
         guard = packet._guard
 
-        def stop(reason):
+        def stop(reason, *, interrupted_search=False):
             guard.check()
+            if interrupted_search:
+                packet._metrics.end(guard.last, interrupted=True)
             if packet._halted:
                 return dict(report, status=reason, groups=[], conflicts=[], foreground_halted=True), None
             return dict(report, status=reason), None
@@ -89,14 +96,17 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
             return stop("NO_VERIFIED_GROUP")
         fixed = {ReviewGroup(p): (p, key) for p, key in allowed.items()}
         handles = tuple(fixed)
-        selected = _choices(select, handles, fixed, guard.check)
+        selected = _choices(select, handles, fixed, packet, "select")
         if selected is False:
             return stop("APPROVAL_MISMATCH")
+        if selected is not None:
+            packet._metrics.counts["selected_groups"] = len(selected)
         if not selected:
             return stop("CANCELLED")
-        approved = _choices(approve, handles, fixed, guard.check)
+        approved = _choices(approve, handles, fixed, packet, "approve")
         if selected != approved or any(g.positions != p for g, (p, _) in fixed.items()):
             return stop("APPROVAL_MISMATCH")
+        packet._metrics.counts["approved_groups"] = len(approved)
         targets = tuple(selected.values())
         first = targets[0]
         if len({(t.publisher, t.query, t.state_ref) for t in targets}) != 1:
@@ -105,6 +115,7 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
         # A query is a new observation after selection, never the earlier field
         # or a results view from a previous screen. Recheck time before any call.
         guard.check()
+        packet._metrics.start("new_search", guard.last)
         try:
             focus = search()
         except Exception:
@@ -112,8 +123,9 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
         if (not _valid_before(focus, first, packet._options, None)
                 or any(focus is previous for previous in packet._before)):
             packet._halted = True
-            return stop("AX_MISMATCH")
+            return stop("AX_MISMATCH", interrupted_search=True)
         guard.check()
+        packet._metrics.end(guard.last, interrupted=False)
 
         def fresh():
             view, cards = _observation_pair(observe())
@@ -123,6 +135,8 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
         # A checkpoint can record a clock failure instead of throwing it.
         # Propagate either result before sampling the parent clock again.
         try:
+            packet._metrics.counts["new_requests"] = len(targets)
+            guard._review_timing = packet._metrics
             batch = SearchBatch.from_discovery(
                 targets, approved=tuple(approved.values()), origins=tuple(t.origin for t in targets),
                 search_view=focus, observe=fresh, bindings=bindings, reuse_first=reuse_first,
@@ -131,6 +145,9 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
             _, status = batch.checkpoint()
         except _ClockFault:
             raise _InvalidClock("DISCOVERY_CLOCK") from None
+        finally:
+            # The work queue keeps this clock after handoff, never its review sink.
+            guard._review_timing = None
         if status.get("clock_failed"):
             raise _InvalidClock("DISCOVERY_CLOCK")
         initial = status["discovery"]

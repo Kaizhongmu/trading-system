@@ -16,5 +16,6 @@ developer_instructions = """
 核准交接时先查队列时钟。异常与 checkpoint 的 clock_failed 均须停止前台，不重读时间、不交工作单。
 按 milestones/M1/fiscal.md 查研究截止、当时已知财历、完整名单与独立核件。单条只对本条有效，出批前须核跨证券的同版原件，禁止沿用旧签件。
 按 milestones/M1/headlines.md 的 review_probe 同一范围分报实见位置、重查、回执、缺口及本机用时。位置只在当前包内分组，不凭聚合数宣称七刊覆盖。
+按 milestones/M1/review-timing.md 读 packet.timing()。先对全批屏、位置、实际组与原请求，再看累计实测段和缺测。票后回执另核，不重复加新屏、绑定或包络时间。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
