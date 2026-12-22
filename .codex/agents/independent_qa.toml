@@ -33,5 +33,6 @@ developer_instructions = """
 按 milestones/M1/field-seals.md 用 FieldReview 核原件。旧入口取票、完成和投影时钟中断也须停止整单，不补取早件。用 seal_probe 对比全部读取与格位。查错位、同件末尾差异、跨来源早件撤回、重复回执和逐源截止。三类中断在迭代、读件和提取遇截止不得再读钟或交前缀。
 按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。缺项仍核已见格归属，禁重设原单及重建拟稿包。按 fiscal_draft_probe 对照 16 格与 32 格。复验同表换位、自填表外位置、假号、跨批副本、晚件撤回、单位和别名冲突及补钟禁用。
 按 milestones/M1/held-screen.md 检查 inspect_here。初扫及原位核对各自到本段结束都要核声明和视图，绑定失核与截止重合也撤回前刊。禁跨刊重用已到期对象。用 held_probe 验原序和换序、7 次额外核准、焦点及前检分列、跨刊末行异版。测试静态空表或数量不符同时到期、不重设工单、不重用视图或凭据。
+按 milestones/M1/ax-gaps.md 核静态 mapping_gaps。以 ax_gap_probe 比零缺、单缺与多缺，另核尾行冲突、错序、原批准范围及畸形键。不得触发外来比较回调。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
