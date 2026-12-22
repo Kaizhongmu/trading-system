@@ -28,6 +28,6 @@ developer_instructions = """
 回调恰到截止仍核已交头部，失核停前台，到期不启动卡流。原节点换壳改号不证明重新观察。
 按 milestones/M1/sequence.md 核 packet.sequence 与 series.finish。收尾或分发位置中断即停前台，禁止重取、续刊或使用前缀。同批多刊多词先按原序核两张表、只交一个前台。每次新搜至绑定守联合最早截止，已入列的票守本刊原钟。闭账前无输出，不许拆单。
 按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。选择表先核原序及早刊占号，再申请核准。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。实见行已交而来不及核身份按失核整批停。仅为未冻结、未开始、无重试且明确独立的连续刊块启用。各刊首动前取时。整批终结后才交位置，保留超时刊和审批等待。
-按 milestones/M1/field-seals.md 用 FieldReview 核原件。把逐项同序独立许可和 TablePin 分开核。按实际起点逐源 seal_source，整单 finish 后核完整历史。批超时、坏钟、中断和失核均不交清单。
+按 milestones/M1/field-seals.md 用 FieldReview 核原件。旧入口取票、完成和投影时钟中断也须停止整单，不补取早件。把逐项同序独立许可和 TablePin 分开核。按实际起点逐源 seal_source，整单 finish 后核完整历史。批超时、坏钟、中断和失核均不交清单。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
