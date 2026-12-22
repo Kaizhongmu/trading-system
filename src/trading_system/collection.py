@@ -124,6 +124,7 @@ class Attempt:
     status: str
     reason: Optional[str]
     record_ref: Optional[str]
+    observed_version: Optional[str] = None
 
 
 def _number(v):
@@ -154,6 +155,9 @@ class ReadQueue:
         self._window = ax_window_ref
         self._deadlines, self._active, self._retried = {}, {}, set()
         self._history = []
+        # A late version can make a read fail. It never grants permission
+        # to reuse the read across targets, screens or future batches.
+        self._observed = {}
         self._lanes = {False: deque(), True: deque()}
         self._ax_busy = False
         # Finish a publisher before switching the foreground to another one.
@@ -163,6 +167,7 @@ class ReadQueue:
             if r.ax:
                 check(_present(self._window), "AX_WINDOW_REQUIRED")
                 check(_present(ax_tab_ref), "AX_TAB_REQUIRED")
+                check(r.version_ref is not None or r.screen_ref is not None, "AX_SCOPE_REQUIRED")
                 publishers.setdefault(r.publisher, []).append((group, 1, ax_tab_ref))
             else:
                 self._lanes[False].append((group, 1, None))
@@ -230,7 +235,7 @@ class ReadQueue:
             self._lanes[r.ax].appendleft((ticket.group, ticket.attempt + 1,
                                           ticket.tab_ref or retry_tab))
             status = "retry"
-        entry = Attempt(ticket, now, status, reason, record_ref)
+        entry = Attempt(ticket, now, status, reason, record_ref, self._observed.get(r.origin))
         self._history.append(entry)
         if halt_ax:
             lane = self._lanes[True]
@@ -260,6 +265,15 @@ class ReadQueue:
         )
         return self._finish(ticket, self._current(ticket), reason, halt_ax=stop)
 
+    def _consistent(self, request, version):
+        expected = request.version_ref or self._observed.get(request.origin)
+        if (version is not None and not _present(version)) or (
+                expected is not None and version != expected):
+            return False
+        if version is not None:
+            self._observed.setdefault(request.origin, version)
+        return True
+
     def _mismatch(self, ticket, view):
         r = ticket.group.request
         if not (isinstance(view, AXView) and view.frontmost is True
@@ -271,8 +285,6 @@ class ReadQueue:
                     or (ticket.tab_ref and ticket.tab_ref != view.tab_ref)):
                 return "AX_MISMATCH"
             return None if view.query == r.query else "QUERY_ECHO"
-        if r.version_ref is not None and view.version_ref != r.version_ref:
-            return "AX_MISMATCH"
         if (view.target_ref, view.title) != (r.target_ref, r.title):
             return "AX_MISMATCH"
         if ticket.stage == "card":
@@ -283,7 +295,7 @@ class ReadQueue:
         else:
             valid = (view.surface == "article" and
                      ticket.tab_ref in (view.tab_ref, view.opened_from))
-        return None if valid else "AX_MISMATCH"
+        return None if valid and self._consistent(r, view.version_ref) else "AX_MISMATCH"
 
     def confirm(self, ticket, view: AXView) -> Optional[Ticket]:
         """Check the search field before Return and current card before opening.
@@ -316,6 +328,6 @@ class ReadQueue:
         if r.ax and self._mismatch(ticket, view):
             return self._finish(ticket, now, "AX_MISMATCH", halt_ax=True)
         if (target_ref != r.target_ref or state_ref != r.state_ref
-                or (r.version_ref is not None and version_ref != r.version_ref)):
+                or not self._consistent(r, version_ref)):
             return self._finish(ticket, now, "CHANGED", record_ref, halt_ax=r.ax)
         return self._finish(ticket, now, record_ref=record_ref)

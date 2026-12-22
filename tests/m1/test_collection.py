@@ -238,6 +238,38 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.done(q, q.confirm(q.take(ax=True), card), view=article).status,
                          "read")
 
+    def test_late_version_can_only_restrict_the_shared_read(self):
+        item = replace(self.ax, query=None)
+        with self.assertRaises(ValueError):
+            self.queue(replace(item, screen_ref=None))
+        for card, detail, receipt, ok in (
+            ("A", "B", "C", False), ("A", None, "A", False), ("A", "A", None, False),
+            (None, "B", "C", False), (None, "B", None, False), (None, " ", "C", False),
+            (None, "B", "B", True), (None, None, "C", True), (None, None, None, True),
+        ):
+            q = self.queue(item, replace(item, origin="b"),
+                           replace(item, origin="c", publisher="z"))
+            t = q.confirm(q.take(ax=True), replace(self.view, version_ref=card, query=None))
+            self.assertEqual(t.group.origins, ("a", "b"))
+            result = self.done(q, t, version_ref=receipt,
+                               view=replace(self.view, surface="article", version_ref=detail))
+            self.assertEqual(result.status, "read" if ok else "gap")
+            self.assertIsNone(t.group.request.version_ref)
+            if ok:
+                self.assertEqual(result.observed_version, receipt)
+            else:
+                self.assertIsNone(q.take(ax=True))
+
+    def test_observed_version_survives_loading_retry(self):
+        for new in (None, "other"):
+            q = self.queue(self.ax)
+            card = q.confirm(q.take(ax=True), self.search)
+            opened = q.confirm(card, replace(self.view, version_ref="first"))
+            self.assertEqual(q.fail(opened, "LOADING").status, "retry")
+            next_card = q.confirm(q.take(ax=True), self.search)
+            self.assertIsNone(q.confirm(next_card, replace(self.view, version_ref=new)))
+            self.assertEqual(q.history[-1].reason, "AX_MISMATCH")
+
     def test_abandoned_foreground_worker_fails_closed(self):
         q = self.queue(self.ax, replace(self.ax, origin="b", publisher="p2"))
         q.take(ax=True)

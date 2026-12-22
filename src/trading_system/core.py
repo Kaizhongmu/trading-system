@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from jsonschema import Draft202012Validator, FormatChecker
+
 
 ET = ZoneInfo("America/New_York")
 _CONTRACTS = Path(__file__).resolve().parents[2] / "contracts"
@@ -82,7 +82,12 @@ def decode(raw: bytes) -> dict:
 
 
 @lru_cache(maxsize=None)
-def _validator(kind: str) -> Draft202012Validator:
+def _validator(kind: str):
+    # The plan and match commands never process a business payload.
+    try:
+        from jsonschema import Draft202012Validator, FormatChecker
+    except ImportError:
+        raise ValueError("VALIDATOR_REQUIRED") from None
     check(re.fullmatch(r"(?:news|communicate|markets)\.[a-z_]+", kind), "UNKNOWN_SCHEMA")
     domain, name = kind.split(".")
     path = _CONTRACTS / domain / (name + ".schema.json")
