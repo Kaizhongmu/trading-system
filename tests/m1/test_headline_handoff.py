@@ -264,6 +264,29 @@ class HandoffTests(unittest.TestCase):
             self.assertFalse(report["groups"] or report["conflicts"])
         self.assertFalse(visits)
 
+    def test_any_single_clock_reversal_at_transfer_consistently_aborts(self):
+        samples, bad_sample = [], None
+
+        def clock():
+            samples.append(len(self.calls))
+            return 19 if len(samples) == bad_sample else 20
+
+        self.options["clock"] = clock
+        packet = self.packet()
+        before = len(samples)
+        self.assertEqual(self.handoff(packet)[0]["status"], "prepared")
+        end = len(samples)
+        self.assertGreater(end, before)
+        for bad_sample in range(before + 1, end + 1):
+            with self.subTest(bad_sample=bad_sample):
+                samples.clear()
+                self.calls.clear()
+                report = self.stopped(self.packet(), "INVALID_CLOCK")
+                self.assertTrue(report["foreground_halted"])
+                self.assertFalse(report["groups"] or report["conflicts"])
+                self.assertEqual(len(samples), bad_sample)
+                self.assertEqual(len(self.calls), samples[-1])
+
     def test_clock_high_water_holds_through_queue_construction(self):
         def reverse(groups):
             self.now = 19

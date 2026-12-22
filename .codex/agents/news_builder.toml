@@ -13,5 +13,6 @@ developer_instructions = """
 macOS 跨进程复核要确认计时端和命令端都是 3.10 或更高版本，旧版留原进程。分拣到期仍先查 foreground_halted，真则本批停前台。已交搜索框和滚动前身份到期仍核，不再取卡。
 按 milestones/M1/headlines.md 用 packet.handoff 收尾只交一次。核查岗独立提供阅读许可，不能复用选择方法或旧位置。只走已封本包的收尾入口，禁手填前缀。新屏首扫逐卡及绑定前均查联合最早时限。
 按 milestones/M1/statements.md 核 inspect_fields。在请求分组及收件时都核各行查询、屏、标题和版次，原件读取不得激活备用。没有实际登记不能作证据。
+核准交接时先查队列时钟。异常与 checkpoint 的 clock_failed 均须停止前台，不重读时间、不交工作单。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
