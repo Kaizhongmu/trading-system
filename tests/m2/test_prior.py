@@ -1,14 +1,24 @@
 """Stage 3 algebra and exclusion boundaries. No securities, prices or signatures."""
 import unittest
 
+from trading_system.core import canonical, digest
 from trading_system.delivery import _clock
 from trading_system.prior import (
     _age, _closed_observation, _latest, _match_revision, _structure, daily_increment, daily_update,
-    means, premarket_clock, sigma_rank, variance_shares, volatility, weak_update,
+    _review_digest, means, premarket_clock, sigma_rank, variance_shares, volatility, weak_update,
 )
 
 
 class Update(unittest.TestCase):
+    def test_same_projection_cannot_reuse_a_different_source_review(self):
+        # Opaque byte tokens, no approval, event or review document.
+        parts = b"r", {}, [digest(bytes([i])) for i in range(4)], b"i"
+        legacy = digest(canonical([digest(parts[0]), parts[1], parts[2], digest(parts[3])]))
+        fingerprints = {_review_digest(*parts, digest(raw))
+                        for raw in (b"plan", b"attempt", b"observation", b"source")}
+        self.assertNotIn(legacy, fingerprints)
+        self.assertEqual(len(fingerprints), 4)
+
     def test_gain_shrinks_only_the_confidence_weighted_innovation(self):
         args = dict(kind="inference", signal_bps=5, expected_bps=1, confidence=0.5,
                     signal_precision=1, prior_precision=3)

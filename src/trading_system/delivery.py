@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from .core import ET, canonical, check, decode, digest, instant, validate
+from .intake import EvidenceIndex, invalidation_sources
+from .events import verify_point
 from .sessions import validate_session
 
 
@@ -66,6 +68,23 @@ def _news_scope(preview, evidence, links, structural, *, instrument, membership,
     check(set(structural) <= shown & evidence, "STRUCTURE_SOURCE")
 
 
+def _invalidation_scope(row, *, history, eligible, other_evidence):
+    required = invalidation_sources(
+        row["invalidation_checks"], all_articles=history,
+        snapshots={item["snapshot_ref"] for item in row["observations"]},
+        external=other_evidence.get(row["instrument_id"], {}), as_of=row["as_of"])
+    check(required <= eligible, "INVALIDATION_NEWS")
+
+
+def _point_pins(points):
+    result = {}
+    for ref, pair in points.items():
+        check(type(ref) is str and ref.strip() and type(pair) is tuple and len(pair) == 2
+              and digest(pair[0]) == pair[1], "POINT_RECEIPT")
+        result[ref] = pair[1]
+    return result
+
+
 def _counts(keys, empty_verified):
     seen = set()
     new = 0
@@ -110,22 +129,28 @@ def _crosscheck(batch, coverage, windows, quality, counts):
 
 def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, quality: Snapshot,
              calendar: Snapshot, pins, coverage, windows, members, verified_counts,
-             review_request_id, empty_verified=False):
+             review_request_id, empty_verified=False, articles=None, points=None,
+             other_evidence=None):
     """Build a candidate only from independently checked versions of all inputs.
 
     members maps each approved instrument to its membership. verified_counts
     is the independent aggregate ledger, never read-ticket statistics. Both
     are bound by a separate pin for the local reconciliation receipt. Only
-    its counts may cross the offline label boundary.
+    its counts may cross the offline label boundary. The receipt also binds
+    the independent local point pins (one per event) and the permitted as-of
+    non-news references by instrument. Neither is an outgoing wire field.
     """
     check(batch.run_id.strip() and not batch.run_id.startswith("Q02-")
           and batch.list_version.strip() and review_request_id.strip(), "BATCH_SCOPE")
     refs = (page2.ref, events.ref, quality.ref, calendar.ref)
     check(len(set(refs)) == len(refs), "SHARED_REFERENCE")
     windows = list(windows)
+    points = {} if points is None else dict(points)
+    other_evidence = {} if other_evidence is None else decode(canonical(other_evidence))
+    point_pins = _point_pins(points)
     receipt = canonical([members, verified_counts, empty_verified, review_request_id,
                          windows, frozen_at, coverage.fingerprint, [(s.ref, digest(s.raw)) for s in
-                                     (page2, events, quality, calendar)]])
+                                     (page2, events, quality, calendar)], point_pins, other_evidence])
     check(pins.get((batch, "reconciliation", review_request_id)) == digest(receipt),
           "RECONCILIATION_PIN")
     day = calendar.open(batch, "markets.session", pins)
@@ -139,6 +164,12 @@ def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, qual
     observations = _rows(page2, batch, "news.observation", pins)
     changes = _rows(events, batch, "news.event", pins)
     _membership(members, [(v["instrument_id"], v["membership"]) for v in observations])
+    check(set(other_evidence) <= members.keys(), "INVALIDATION_SCOPE")
+    check(len(points) == len(changes) and
+          set(points) == {row["point_in_time_evidence_ref"] for row in changes}, "POINT_SET")
+    if changes:
+        check(type(articles) is EvidenceIndex and
+              articles.fingerprint(batch.as_of) == coverage.evidence_hash, "EVENT_INDEX")
     cutoff, freeze = instant(batch.as_of), instant(frozen_at)
     sources_ready = instant(coverage.frozen_at)
     check(cutoff <= sources_ready <= freeze, "COVERAGE_FREEZE")
@@ -152,11 +183,14 @@ def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, qual
                     ((x["article_ref"], x["event_revision_ref"], x["direction"]) for x in row["news"]),
                     (row["market_structure"] or {}).get("evidence_refs", ()),
                     instrument=row["instrument_id"], membership=row["membership"], changes=revisions)
+        _invalidation_scope(row, history=coverage.history_refs, eligible=coverage.evidence_refs,
+                            other_evidence=other_evidence)
     for row in changes:
         check(members.get(row["instrument_id"]) == row["membership"]
               and row["review_status"] == "pending" and not row["model_eligible"]
               and not row["is_backfill"], "EVENT_SCOPE")
         check(set(row["article_refs"]) <= coverage.evidence_refs, "EVENT_SOURCE")
+        verify_point(row, articles=articles, as_of=batch.as_of, points=points)
         known = instant(row["first_known_at"])
         revised = instant(row["revised_at"]) if row["revised_at"] else known
         check(instant(row["first_published_at"]) <= known <= revised <= cutoff
@@ -186,7 +220,9 @@ def preflight(**inputs):
                 "CROSS_BATCH", "COVERAGE_INCOMPLETE", "REGISTRATION_COUNT", "QUALITY_COVERAGE",
                 "QUALITY_LEDGER", "EMPTY_UNVERIFIED", "OBSERVATION_ROSTER", "EVENT_SCOPE",
                 "TARGET_SESSION", "REVISION_COUNT", "SHARED_REFERENCE", "REPEATED_EVENT",
-                "UNRESOLVED_EVENT", "EVENT_LINK", "EVENT_SOURCE", "COVERAGE_FREEZE"}
+                "UNRESOLVED_EVENT", "EVENT_LINK", "EVENT_SOURCE", "COVERAGE_FREEZE",
+                "INVALIDATION_NEWS", "INVALIDATION_SOURCE", "INVALIDATION_CLOCK",
+                "POINT_RECEIPT", "POINT_SET", "EVENT_INDEX", "POINT_SOURCE", "POINT_CLOCK"}
         return {"blockers": (reason if reason in safe else "INVALID_INPUT",),
                 "candidate": None, "delivered": False}
     except (TypeError, AttributeError, LookupError, OverflowError):

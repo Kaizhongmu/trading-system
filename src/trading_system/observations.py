@@ -7,7 +7,8 @@ from math import fsum, isfinite, log
 
 from .core import ET, canonical, check, digest, instant, validate
 from .sessions import trading_days
-from .intake import EvidenceIndex
+from .intake import EvidenceIndex, invalidation_sources
+from .events import verify_point
 
 # S11/S12 validation windows. These are not live configuration.
 _MA_DAYS = 20
@@ -153,11 +154,30 @@ def historical_match(sample_count, *, matching_rule_ref, sample_set_ref=None,
                 matching_rule_ref=matching_rule_ref, sample_set_ref=sample_set_ref)
 
 
-def validate_observation(row, *, sessions, evidence_ready):
+def _invalidation(checks, *, articles, snapshots, external, as_of, frozen_at, evidence_ready):
+    if not any(c["evidence_refs"] for c in checks):
+        return
+    check(type(articles) is EvidenceIndex, "ARTICLE_INDEX")
+    required = invalidation_sources(checks, all_articles=articles.history(as_of),
+                                    snapshots=snapshots, external=external, as_of=as_of)
+    for ref in required:
+        check(articles.ready_at(ref, as_of) <= instant(frozen_at), "NEWS_FREEZE")
+        source = articles.require(ref, as_of)
+        check(instant(source["available_at"]) <= instant(evidence_ready[ref]), "EVIDENCE_CLOCK")
+    for item in checks:
+        for ref in item["evidence_refs"]:
+            if ref in external:
+                check(instant(external[ref]) == instant(evidence_ready[ref]), "EVIDENCE_CLOCK")
+
+
+def validate_observation(row, *, sessions, evidence_ready, articles=None,
+                         frozen_at=None, other_evidence=None):
     """Structural checks plus resolved-input clocks. The caller authenticates the references.
 
     evidence_ready is the as-of manifest of permitted source inputs. Derived references
     carry the latest underlying information time, not a fabricated review timestamp.
+    other_evidence is the independently classified, non-news, non-snapshot
+    subset for this instrument. Invalidation must resolve news across all revisions.
     """
     validate("news.observation", row)
     cutoff = instant(row["as_of"])
@@ -209,6 +229,9 @@ def validate_observation(row, *, sessions, evidence_ready):
         for key in ("alert_ref", "reassessment_request_ref"):
             if item[key] is not None:
                 ready(item[key])
+    _invalidation(row["invalidation_checks"], articles=articles, snapshots=snapshots,
+                  external={} if other_evidence is None else other_evidence, as_of=row["as_of"],
+                  frozen_at=frozen_at, evidence_ready=evidence_ready)
     match = row["historical_match"]
     check(historical_match(**{k: v for k, v in match.items() if k != "mode"}) == match,
           "MATCH_MODE")
@@ -222,25 +245,28 @@ def _derived_clock(cutoff, ready, available, effective, frozen):
           "EVENT_READY")
 
 
-def _project_news(links, articles, events, company, as_of, structure, evidence_ready, frozen):
+def _project_news(links, articles, events, company, as_of, structure, evidence_ready, frozen,
+                  points=None):
     """Link only the resolved, matching event revision. No new scoring or vote here."""
     cutoff = instant(as_of)
     items = []
+    resolved = {}
     for article_ref, event_ref in links:
         check(type(articles) is EvidenceIndex, "ARTICLE_INDEX")
         article = articles.preview(article_ref, as_of)
         check(articles.ready_at(article_ref, as_of) <= frozen, "NEWS_FREEZE")
         if event_ref is not None or (structure and article_ref in structure["evidence_refs"]):
-            articles.require(article_ref, as_of)
+            check(article["state"] == "evidence", "LEAD_ONLY")
         if event_ref is not None:
             check(event_ref in events and event_ref in evidence_ready, "EVENT_REF")
-            event = events[event_ref]
-            validate("news.event", event)
-            check(digest(canonical(event)) == event_ref, "EVENT_VERSION")
-            for ref in event["article_refs"]:
-                articles.require(ref, as_of)
-                _derived_clock(cutoff, articles.ready_at(ref, as_of), event["available_at"],
-                               event["effective_from"], frozen)
+            if event_ref not in resolved:
+                event = deepcopy(events[event_ref])
+                validate("news.event", event)
+                check(digest(canonical(event)) == event_ref, "EVENT_VERSION")
+                ready = verify_point(event, articles=articles, as_of=as_of, points=points)
+                _derived_clock(cutoff, ready, event["available_at"], event["effective_from"], frozen)
+                resolved[event_ref] = event
+            event = resolved[event_ref]
             check(event["review_status"] == "pending" and not event["model_eligible"],
                   "NO_BUSINESS_APPROVAL")
             check(article_ref in event["article_refs"] and all(
@@ -263,7 +289,7 @@ def _research_clock(cutoff, research, evidence, disclosures):
 def observation_row(*, company, as_of, frozen_at, sessions, snapshots, matching, evidence_ready,
                     news_links=(), articles=None, events=None, upcoming_refs=(),
                     start_score_ref=None, market_structure=None, observed_inferences=(),
-                    invalidation_checks=(), missing_fields=()):
+                    invalidation_checks=(), missing_fields=(), other_evidence=None, points=None):
     """Build one Page 2 candidate without copying Agent 2's score or rank.
 
     snapshots maps each resolved reference to daily_observation keyword inputs.
@@ -300,11 +326,12 @@ def observation_row(*, company, as_of, frozen_at, sessions, snapshots, matching,
         "list_version": company["list_version"], "category_id": company["primary_category_id"],
         "start_score_ref": start_score_ref, "as_of": as_of,
         "news": _project_news(news_links, articles, events or {}, company, as_of,
-                              market_structure, evidence_ready, frozen),
+                              market_structure, evidence_ready, frozen, points),
         "upcoming_refs": list(upcoming_refs), "market_structure": market_structure,
         "observations": sorted(values, key=lambda v: v["trading_date"]),
         "observed_inferences": list(observed_inferences), "historical_match": matching,
         "invalidation_checks": list(invalidation_checks), "missing_fields": sorted(missing),
     }
-    validate_observation(row, sessions=sessions, evidence_ready=evidence_ready)
+    validate_observation(row, sessions=sessions, evidence_ready=evidence_ready, articles=articles,
+                         frozen_at=frozen_at, other_evidence=other_evidence)
     return deepcopy(row)

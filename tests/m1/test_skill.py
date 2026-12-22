@@ -40,9 +40,11 @@ class SkillEntry(unittest.TestCase):
 
     def test_role_handoffs(self):
         for role in ("news_builder", "company_builder", "event_builder",
-                     "project_manager", "independent_qa"):
+                     "project_manager", "independent_qa", "page_builder", "part1_builder",
+                     "leakage_audit"):
             text = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
             paths = re.findall(r"\.agents/skills/skill1-intake/[A-Za-z0-9_/.-]+\.md", text)
             self.assertTrue(paths)
+            self.assertIn("milestones/M1/evidence.md", text)
             for path in paths:
                 self.assertIn((ROOT / path).resolve(), {SKILL / "SKILL.md", GUIDE})

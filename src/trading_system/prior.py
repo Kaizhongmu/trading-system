@@ -227,19 +227,29 @@ def variance_shares(open_at, close_at, masses):
     return result
 
 
+def _review_digest(review_raw, manifest, fingerprints, inputs_raw, reconciliation):
+    """A changed source plan or evidence ledger invalidates the prior local sign-off."""
+    return digest(canonical([digest(review_raw), manifest, fingerprints, digest(inputs_raw),
+                             reconciliation]))
+
+
 def _reviewed(delivery_inputs, review, inputs, signed, run):
     """signed is the external verifier's map keyed by (Batch, review ref, input ref).
 
     The value binds the exact review, reconstructed delivery, both increments,
-    quality report, target calendar and stage-three input. The caller checks
+    quality report, target calendar, stage-three input and independently
+    checked reconciliation pin for that same delivery. The caller checks
     signer identity, independence, approval scope and completeness upstream.
     """
     check(isinstance(review, Snapshot) and isinstance(inputs, Snapshot)
           and review.ref.strip() and inputs.ref.strip() and signed, "SIGNED_REVIEW_REQUIRED")
+    delivery_inputs = dict(delivery_inputs)
     batch = delivery_inputs["batch"]
+    pins = delivery_inputs["pins"] = dict(delivery_inputs["pins"])
     manifest = assemble(**delivery_inputs)
+    reconciliation = pins[(batch, "reconciliation", manifest["review_request_id"])]
     fingerprints = [digest(delivery_inputs[k].raw) for k in ("page2", "events", "quality", "calendar")]
-    seal = digest(canonical([digest(review.raw), manifest, fingerprints, digest(inputs.raw)]))
+    seal = _review_digest(review.raw, manifest, fingerprints, inputs.raw, reconciliation)
     check(signed.get((batch, review.ref, inputs.ref)) == seal, "REVIEW_BINDING")
     receipt = decode(review.raw)
     validate("communicate.review", receipt)

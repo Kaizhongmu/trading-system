@@ -29,6 +29,11 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
       root.append(button);
     }
   }
+  const complete = a => a?.incomplete === false && a.coverage === "complete" && a.missing_fields?.length === 0;
+  const verified = a => complete(a) && a.admission === "evidence" && a.evidence_level === "body" &&
+    a.time_precision === "exact" && Boolean(a.published_at);
+  const status = a => !complete(a) ? "资料不完整 · 仅作线索" :
+    verified(a) ? "已核" : a.admission === "lead" ? "线索" : "待核";
   const showArticle = a => {
     let url;
     try { url = new URL(a.source_url); } catch { url = null; }
@@ -40,28 +45,27 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
       ["来源", [a.title,link.href ? link : a.publisher, a.channel]],
       ["发布时间", a.time_precision === "exact" ? format(a.published_at) : "发布时间待核"],
       ["首次观察",format(a.first_seen_at)],["领域",a.domains.join(" · ")],
-      ["摘要",a.summary || "仅作线索"],["事实",a.facts],
-      ["原文观点",a.attributed_opinions.map(o => o.speaker + " · " + o.opinion)],
-      ["采集状态", a.coverage === "complete" ? "采集完整" : "部分缺失"]
+      ["材料状态",status(a)],
+      ...(verified(a) ? [["摘要",a.summary],["事实",a.facts],
+        ["原文观点",a.attributed_opinions.map(o => o.speaker + " · " + o.opinion)]] : [])
     ]);
   };
   let filter = "all", group = "ranked";
   const labels = {fact:"事实", opinion:"观点", mixed:"事实与观点", unverified:"待核"};
-  const admission = {lead:"线索",pending:"待核",evidence:"已核"};
   for (const d of new Set(view.articles.flatMap(a => a.domains))) $("#domain").add(new Option(d,d));
   function news() {
     $("#articles").replaceChildren();
     const domain = $("#domain").value;
     const data = view.articles.filter(a =>
       (!domain || a.domains.includes(domain)) &&
-      (filter === "all" || (filter === "pending" ? a.admission !== "evidence" :
-        a.admission === "evidence" && [filter,"mixed"].includes(a.claim_type))) &&
+      (filter === "all" || (filter === "pending" ? !verified(a) :
+        verified(a) && [filter,"mixed"].includes(a.claim_type))) &&
       hits("#news-search", a.title, a.translated_title, a.publisher));
     for (const a of data) {
       const item = node("button", null, "story");
       item.append(node("span", a.publisher + " · " + (a.published_at ? format(a.published_at) : "发布时间待核")),
         node("strong", a.translated_title || a.title),
-        node("span", [admission[a.admission],labels[a.claim_type],...a.domains].join(" · ")));
+        node("span", [status(a),...(verified(a) ? [labels[a.claim_type]] : []),...a.domains].join(" · ")));
       item.onclick = () => showArticle(a);
       $("#articles").append(item);
     }
@@ -87,7 +91,7 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
         ["发生概率 / 置信度", pct(t.probability) + " / " + pct(t.confidence)],
         ["证伪条件",t.falsifiers],["引用新闻",t.article_refs.map(ref => {
           const a = articles.get(ref);
-          if (a?.admission !== "evidence") return "依据未核";
+          if (!verified(a)) return "依据未核";
           const b = node("button", a.translated_title || a.title, "link");
           b.onclick = () => showArticle(a);
           return b;
