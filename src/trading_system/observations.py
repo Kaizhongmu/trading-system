@@ -9,6 +9,7 @@ from .core import ET, canonical, check, digest, instant, validate
 from .sessions import trading_days
 from .intake import EvidenceIndex, invalidation_sources
 from .events import verify_point
+from .fiscal import _research_clock, check_company
 
 # S11/S12 validation windows. These are not live configuration.
 _MA_DAYS = 20
@@ -280,20 +281,16 @@ def _project_news(links, articles, events, company, as_of, structure, evidence_r
     return items
 
 
-def _research_clock(cutoff, research, evidence, disclosures):
-    at = instant(research)
-    check(at <= cutoff and all(instant(t) <= at for t in evidence)
-          and all(instant(t) <= at for t in disclosures), "FUTURE_RESEARCH")
-
-
 def observation_row(*, company, as_of, frozen_at, sessions, snapshots, matching, evidence_ready,
                     news_links=(), articles=None, events=None, upcoming_refs=(),
                     start_score_ref=None, market_structure=None, observed_inferences=(),
-                    invalidation_checks=(), missing_fields=(), other_evidence=None, points=None):
+                    invalidation_checks=(), missing_fields=(), other_evidence=None, points=None,
+                    company_review=None):
     """Build one Page 2 candidate without copying Agent 2's score or rank.
 
     snapshots maps each resolved reference to daily_observation keyword inputs.
     news_links contains (article_ref, event_revision_ref or None) from the as-of manifest.
+    company_review comes only from independent local review, never from a score.
     """
     validate("news.company", company)
     cutoff, frozen = instant(as_of), instant(frozen_at)
@@ -301,10 +298,7 @@ def observation_row(*, company, as_of, frozen_at, sessions, snapshots, matching,
     check(company["membership"] in ("regular", "start")
           and company["primary_category_id"] in company["category_ids"]
           and instant(company["research_as_of"]) <= cutoff, "COMPANY_SCOPE")
-    _research_clock(cutoff, company["research_as_of"],
-                    (v["available_at"] for v in company["evidence"]),
-                    (v["disclosed_at"] for k in ("quarters", "institutional_holdings")
-                     for v in company[k]))
+    check_company(company, cutoff, proof=company_review)
     check(all(s["exchange"] == company["exchange"].upper() for s in sessions), "EXCHANGE")
     values = []
     for ref, inputs in snapshots.items():

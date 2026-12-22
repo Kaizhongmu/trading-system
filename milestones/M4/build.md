@@ -4,6 +4,8 @@
 
 上游与恢复点为 [M3](../M3/build.md) 的 `bc6a940`。浏览器可直接打开本机 [研究总览](../../web/index.html) 和 [每日跟踪](../../web/daily.html)。使用原生页面，无需安装前端包。文件直开是离线空态，能切换栏目、检索、调整与重置权重，未展示真实样本。
 
+最新[财季证据](../M1/fiscal.md)在原始公司截止核查，与核准视图清单绑定。Page 1 亮出研究、披露、可用三个时刻和原单位。两页交浏览器前均做本页引用替换。
+
 ## 接口和操作
 
 - 使用只读本机预览时，从仓库根运行 `PYTHONPATH=src python3 -B -m trading_system.preview`，访问它打印的本机地址。默认无数据源。停止进程即关闭临时服务。仅固定文件及各页自身的快照端点，拒绝不同来源、任意路径、上传及写回。
@@ -17,7 +19,7 @@
 
 ```sh
 PYTHONPATH=src python3 -B -m unittest discover -s tests/m4
-node --test tests/m4/test_rank.cjs
+node --test tests/m4/test_*.cjs
 node tests/m4/browser.cjs
 ```
 

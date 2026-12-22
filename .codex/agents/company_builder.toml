@@ -11,5 +11,6 @@ developer_instructions = """
 按 milestones/M1/headlines.md 交本批研究用途和查询，分拣组只供核查，标题、出现位置与重复次数不得支撑公司评分。
 按 milestones/M1/headlines.md 交独立的原需求。packet.handoff 仅把同用途已核组交新屏，未核版或见多版的线索另核，不能据此评分。
 按 milestones/M1/statements.md 核 inspect_fields。在同一原件一次遍历各期所需字段，独立核期间、表列、口径和单位，缺失或多重命中留缺口。逐值复查原件后再据实填写。
+按 milestones/M1/fiscal.md 按 field_inputs 的位置独立查原值、四个实际财季、指标和全部来源。累计差须紧邻本季。缺项、单位、重列及复算材料分开记。不可自批。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

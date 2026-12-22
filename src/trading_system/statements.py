@@ -1,7 +1,7 @@
 """Find requested historical cells in a verified local source. No financial values or I/O."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 import re
 
 from .core import ET, check, digest, instant
@@ -59,7 +59,38 @@ def _authorize(targets, requests, approved):
     check(set(ordered) == set(approved)
           and all(r.target == t and r.document == doc and instant(r.as_of) == instant(as_of)
                   for r, t in zip(ordered, targets)), "FIELD_PERMISSIONS")
-    return doc, tuple(r.cell for r in ordered)
+    # Own the authorized metadata before either provider can change its inputs.
+    doc = replace(doc)
+    return doc, tuple(replace(r, target=replace(r.target), document=doc, cell=replace(r.cell))
+                      for r in ordered)
+
+
+@dataclass(frozen=True, repr=False)
+class _FieldHit:
+    request: FieldRequest
+    record_ref: str
+    position: int
+    deadline: float
+
+
+def _manifest(findings, hits, as_of, check_time):
+    """Project only the still-reconciled subset. Never export a raw source or a value."""
+    cutoff = instant(as_of)
+    selected = {i: hits[i] for i, row in enumerate(findings)
+                if i in hits and row.state == "awaiting_registration"
+                and row.record_ref == hits[i].record_ref and row.target == hits[i].request.target}
+    inputs, originals = {}, {}
+    if selected:
+        deadline = min(hit.deadline for hit in selected.values())
+        check_time(deadline)
+        for i, hit in selected.items():
+            check(instant(hit.request.as_of) == cutoff, "FIELD_CUTOFF")
+            inputs[i] = dict(record_ref=hit.record_ref, position=hit.position,
+                             cell=asdict(hit.request.cell))
+            if hit.record_ref not in originals:
+                originals[hit.record_ref] = asdict(hit.request.document)
+        check_time(deadline)
+    return dict(inputs=inputs, originals=originals)
 
 
 class _FieldFailure(Exception):
@@ -71,7 +102,8 @@ def _inspect(positions, targets, requests, approved, read, extract, check_time, 
     stage = "FIELD_PERMISSION"
     try:
         check_time()
-        doc, keys = _authorize(targets, requests, approved)
+        doc, frozen = _authorize(targets, requests, approved)
+        keys = tuple(r.cell for r in frozen)
         check_time()
         stage = "DOCUMENT_READ"
         observed = read(positions)
@@ -97,7 +129,9 @@ def _inspect(positions, targets, requests, approved, read, extract, check_time, 
         ambiguous = tuple(i for i, hits in zip(positions, matches) if len(hits) > 1)
         report = dict(status="inspected", positions=positions, matches=matches, missing=missing,
                       ambiguous=ambiguous, delivered=False, coverage_verified=False)
+        unique = tuple((i, request, hits[0]) for i, request, hits in zip(positions, frozen, matches)
+                       if len(hits) == 1)
         check_time()
-        return actual, record, report
+        return doc, record, report, unique
     except Exception:
         raise _FieldFailure(stage) from None

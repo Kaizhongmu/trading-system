@@ -7,11 +7,13 @@ No live data access, estimation policy, calibration or review signature here.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from math import fsum, isfinite, sqrt
+import re
 
 from .core import ET, canonical, check, digest, instant, validate
+from .fiscal import check_batch, check_company
 from .observations import checked_bar, log_bps, range_position
 from .sessions import trading_days
 
@@ -117,35 +119,57 @@ class Panel:
     exclusions: tuple
     gaps: tuple
     rows: tuple
+    # (company, instrument or None, fiscal review digest), local to this panel.
+    company_pins: tuple = field(default=(), repr=False)
+
+    def __post_init__(self):
+        # One review per issuer and share class. Keep excluded and unlisted
+        # identities in the review even when no observation refers to them.
+        check(type(self.company_pins) is tuple, "COMPANY_PINS")
+        pins = {}
+        for row in self.company_pins:
+            check(type(row) is tuple and len(row) == 3, "COMPANY_PIN")
+            company, instrument, pin = row
+            check(_ref(company) and (instrument is None or _ref(instrument))
+                  and type(pin) is str and re.fullmatch("[0-9a-f]{64}", pin), "COMPANY_PIN")
+            check(pins.setdefault((company, instrument), pin) == pin, "COMPANY_PIN_CONFLICT")
+        check(len(set(pins.values())) == len(pins), "COMPANY_PIN_REUSE")
+        ordered = sorted(pins, key=lambda k: (k[0], k[1] or ""))
+        object.__setattr__(self, "company_pins", tuple((*k, pins[k]) for k in ordered))
 
 
 def clean_cohort(*, companies, category_id, list_version, as_of, snapshot_ref, sessions,
-                 representatives, market, sector, bars, approved_sources, window=21):
+                 representatives, market, sector, bars, approved_sources, window=21,
+                 company_reviews=None):
     """Q19 window plus one optional prior close. A missing day never shifts the window.
 
     market and sector are explicit (instrument_id, kind) from the approved mapping.
     Supply one point-in-time slice of bars per requested instrument. Indices use
     index points. An ETF is admissible only under an explicit ETF mapping.
+    Independent local company proofs use (company_id, instrument_id) keys.
     """
     check(_ref(snapshot_ref) and _ref(list_version), "SNAPSHOT")
     cutoff = instant(as_of)
-    identities, versions, listings = [], {}, {}
+    check(company_reviews is None or type(company_reviews) is dict, "COMPANY_REVIEWS")
+    reviews = {} if company_reviews is None else company_reviews.copy()
+    identities, versions, listings, checked = [], {}, {}, []
     for c in companies:
         validate("news.company", c)
         check(c["list_version"] == list_version and c["primary_category_id"] in c["category_ids"],
               "LIST_VERSION_OR_PRIMARY")
-        research = instant(c["research_as_of"])
-        check(research <= cutoff and all(instant(e["available_at"]) <= research for e in c["evidence"])
-              and all(instant(q["disclosed_at"]) <= research for k in ("quarters", "institutional_holdings")
-                      for q in c[k]), "RESEARCH_CLOCK")
         key = c["company_id"], c["instrument_id"]
-        sha = digest(canonical(c))
-        check(versions.setdefault(key, sha) == sha, "COMPANY_VERSION_CONFLICT")
+        # The pin covers the full canonical snapshot as well as its fiscal
+        # inputs. Verify even non-members before any share-class selection.
+        verified = check_company(c, cutoff, proof=reviews.get(key))
+        checked.append(verified)
+        check(versions.setdefault(key, verified.pin) == verified.pin, "COMPANY_VERSION_CONFLICT")
         if c["instrument_type"] == "ADR" and c["trading_status"] == "active":
             check(_ref(c["adr_liquidity_ref"]), "ADR_EVIDENCE")
         listings[c["instrument_id"]] = c["exchange"].upper()
         identities.append(tuple(c[k] for k in ("company_id", "instrument_id", "membership",
                                                "primary_category_id", "trading_status")))
+    check(reviews.keys() <= versions.keys(), "UNUSED_COMPANY_REVIEW")
+    check_batch(checked)
     members, excluded = group_members(identities, category_id=category_id,
                                       representatives=representatives)
     check(members, "NO_REGULAR_MEMBERS")
@@ -199,7 +223,7 @@ def clean_cohort(*, companies, category_id, list_version, as_of, snapshot_ref, s
                 tuple(log_bps(b["open"], b["close"]) for b in current),
                 tuple(log_bps(p, b["close"]) for p, b in zip(close, current))))
     return Panel(category_id, list_version, as_of, snapshot_ref, dates, members, excluded,
-                 tuple(sorted(set(gaps))), tuple(rows))
+                 tuple(sorted(set(gaps))), tuple(rows), tuple((*k, v) for k, v in versions.items()))
 
 
 def _moments(vectors, variance_ddof):
@@ -265,10 +289,28 @@ def review_digest(payload, *, panel, weights, segment, variance_ddof):
                                  segment=segment, variance_ddof=variance_ddof)))
 
 
+def _reviewed_members(panel):
+    """Confirm the panel covers its members and every separately excluded input."""
+    check(type(panel) is Panel and panel.company_pins, "PRIOR_COMPANY_PINS")
+    listed, benchmarks = {}, set()
+    for company, instrument, _ in panel.company_pins:
+        if instrument is None:
+            benchmarks.add(company)
+        else:
+            check(instrument not in listed, "PRIOR_COMPANY_CONFLICT")
+            listed[instrument] = company
+    members = {i for i, _ in panel.members}
+    excluded = {i for i, reason in panel.exclusions if reason != "BENCHMARK"}
+    check(members and members.isdisjoint(excluded) and listed.keys() == members | excluded
+          and benchmarks == {c for c, reason in panel.exclusions if reason == "BENCHMARK"}
+          and len({listed[i] for i in members}) == len(panel.members), "PRIOR_COMPANY_SCOPE")
+
+
 def verify_prior(payload, *, panel, weights, segment, variance_ddof, verified_refs,
                  reviewed_digest):
     """Cross-check a separately reviewed snapshot. The caller verifies the fit and approvals."""
     validate("predictions.cohort", payload)
+    _reviewed_members(panel)
     stats = sufficient_statistics(panel, segment=segment, weights=weights, variance_ddof=variance_ddof)
     check((payload["category_id"], payload["list_version"], payload["window_start"],
            payload["window_end"]) == (panel.category_id, panel.list_version,

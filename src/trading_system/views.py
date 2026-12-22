@@ -7,12 +7,14 @@ No input path, URL, signature or reference is opened here.
 from __future__ import annotations
 
 from collections import deque
+from copy import deepcopy
 from fractions import Fraction
 from urllib.parse import urlsplit
 
 from .core import ET, canonical, check, decode, digest, instant, validate
 from .intake import check_original, complete_article, invalidation_sources, usable_claims
 from .sessions import validate_session
+from .fiscal import check_batch, check_company
 
 _COMMON = {"news.article": "articles", "news.company": "companies", "news.score": "scores"}
 _ROUTES = {
@@ -59,6 +61,35 @@ def _link(url):
     return None
 
 
+def _company_details(row):
+    """Display one company's evidence aliases without exposing local references."""
+    item = deepcopy(_pick(row, _IDENTITY + " " + _RESEARCH))
+    names = {}
+    for e in item["evidence"]:
+        e["source_ref"] = names.setdefault(e["source_ref"], f"资料 {len(names)+1}")
+    units = {}
+    for end, name, label in row["_units"]:
+        units.setdefault(end, {})[name] = label
+    for q in item["quarters"]:
+        q["source_ref"] = names[q["source_ref"]]
+        q["unit_labels"] = units.get(q["period_end"], {})
+    item["guidance_history_ref"] = names.get(item["guidance_history_ref"])
+    if item["analyst_snapshot"] is not None:
+        a = item["analyst_snapshot"]
+        a["rating_distribution_ref"] = names.get(a["rating_distribution_ref"])
+    for holding in item["institutional_holdings"]:
+        holding["change_ref"] = names.get(holding["change_ref"])
+    for trade in item["insider_transaction_refs"]:
+        trade["source_ref"] = names.get(trade["source_ref"])
+    for field in ("bull_case_refs", "bear_case_refs"):
+        item[field] = [names.get(r) for r in item[field]]
+    if item["transmission"] is not None:
+        t = item["transmission"]
+        item["transmission"] = dict(link=t["link"], mechanism=t["mechanism"],
+                                    evidence_refs=[names.get(r) for r in t["evidence_refs"]])
+    return item
+
+
 def _visible(page, kind, row):
     if kind == "articles":
         item = _pick(row, _ARTICLE)
@@ -76,7 +107,7 @@ def _visible(page, kind, row):
                         dict(summary=None, facts=[], attributed_opinions=[]))
         return item
     if kind == "companies":
-        return _pick(row, _IDENTITY + (" " + _RESEARCH if page == "page_1" else ""))
+        return _company_details(row) if page == "page_1" else _pick(row, _IDENTITY)
     if kind == "scores":
         return _pick(row, _SCORE + (" rationales" if page == "page_1" else ""))
     if kind == "trends":
@@ -97,6 +128,43 @@ def _visible(page, kind, row):
     item["invalidation_checks"] = [_pick(r, "condition_ref state alert_ref reassessment_request_ref")
                                    for r in row["invalidation_checks"]]
     return item
+
+
+def _daily_aliases(items):
+    """Per-view, per-kind labels. A reference never proves receipt of a request."""
+    aliases = {}
+
+    def label(kind, value):
+        if value is None:
+            return None
+        if not value.strip():
+            return "待核"
+        table = aliases.setdefault(kind, {})
+        return table.setdefault(value, f"{kind} {len(table)+1}（引用待核）")
+
+    for item in items:
+        item["upcoming_refs"] = [label("事项", ref) for ref in item["upcoming_refs"]]
+        for record in item["invalidation_checks"]:
+            record["condition_ref"] = label("条件", record["condition_ref"])
+            record["alert_ref"] = label("编号", record["alert_ref"])
+            record["reassessment_request_ref"] = label("申请", record["reassessment_request_ref"])
+
+
+def _visible_groups(page, groups):
+    # Only an article key is needed to join a trend or daily news row.
+    # The other envelope references have served their purpose in _join.
+    result = {}
+    for kind, rows in groups.items():
+        items = []
+        for row in rows.values():
+            item = _visible(page, kind, row)
+            if kind == "articles":
+                item["ref"] = row["ref"]
+            items.append(item)
+        if kind == "observations":
+            _daily_aliases(items)
+        result[kind] = items
+    return result
 
 
 def _clock(env, latest, now):
@@ -377,7 +445,9 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
     For each cited analysis/observation cutoff the verifier pins article_history,
     keyed by offset timestamp, listing all revisions known then, including those
     outside the page. other_evidence maps instruments to the external non-news,
-    non-snapshot references and their first availability.
+    non-snapshot references and their first availability. company_reviews binds
+    each fiscal proof to the original company payload_ref. These pins and the
+    full fiscal manifest stay on the verifier side of the display boundary.
     """
     def pair(packet):
         return [digest(packet.envelope), digest(packet.raw)]
@@ -401,6 +471,9 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
     check(set(v["notice_refs"]) == set(notices)
           and all(isinstance(s, str) and s.strip() for s in notices.values()), "VIEW_NOTICE")
     result["notices"] = [notices[k] for k in v["notice_refs"]]
+    reviews = manifest.get("company_reviews", {})
+    check(type(reviews) is dict, "VIEW_FISCAL_REVIEWS")
+    inspected = {}
     expiries = [env["valid_until"]]
     groups = {k: {} for k in ("articles", "trends", "companies", "scores", "observations")}
     for ref, packet in packets.items():
@@ -430,22 +503,17 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
                   "VIEW_ANALYSIS_CLOCK")
         elif kind == "companies":
             key = key or ("benchmark", row["company_id"])
-            research = instant(row["research_as_of"])
-            day = research.astimezone(ET).date().isoformat()
-            check(row["primary_category_id"] in row["category_ids"] and research <= limit
-                  and all(instant(item["available_at"]) <= research and item["source_date"] <= day
-                          for item in row["evidence"])
-                  and all(instant(item["disclosed_at"]) <= research
-                          for k in ("quarters", "institutional_holdings") for item in row[k])
-                  and row["valuation"]["as_of"] <= day
-                  and (row["analyst_snapshot"] is None or row["analyst_snapshot"]["as_of"] <= day),
-                  "VIEW_COMPANY")
+            check(row["primary_category_id"] in row["category_ids"], "VIEW_COMPANY")
+            checked = check_company(row, limit, proof=reviews.get(ref))
+            row = dict(row, _units=checked.units)
+            inspected[ref] = checked
         elif kind == "observations":
             check(source["review_ref"] and instant(row["as_of"]) == limit, "VIEW_REVIEW")
         check(key not in groups[kind], "DUPLICATE_VIEW_KEY")
         groups[kind][key] = dict(row, ref=ref)
+    check(reviews.keys() <= inspected.keys(), "VIEW_UNUSED_FISCAL_REVIEW")
+    check_batch(inspected.values())
     _join(groups, manifest, v["published_at"], seen)
     result["valid_until"] = min((v for v in expiries if v), key=instant, default=None)
-    for kind, rows in groups.items():
-        result[kind] = [dict(_visible(page, kind, row), ref=row["ref"]) for row in rows.values()]
+    result.update(_visible_groups(page, groups))
     return result

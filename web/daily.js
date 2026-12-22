@@ -197,7 +197,7 @@
       const fired = check.state === "triggered";
       box.append(el("p", fired ? "daily-gap" : "", check.condition_ref + " · " + states[check.state]));
       if (fired) {
-        box.append(el("p", "muted", "报警 " + check.alert_ref + " · 重评申请 " + check.reassessment_request_ref));
+        box.append(el("p", "muted", "报警" + (check.alert_ref ?? "待核") + " · 重评" + (check.reassessment_request_ref ?? "待核")));
       }
     }
     return box;

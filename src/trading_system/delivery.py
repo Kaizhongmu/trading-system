@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from .core import ET, canonical, check, decode, digest, instant, validate
 from .intake import EvidenceIndex, invalidation_sources
 from .events import verify_point
+from .fiscal import check_batch, check_company
 from .sessions import validate_session
 
 
@@ -106,6 +107,32 @@ def _membership(expected, observed):
               for key, membership in expected.items()), "ROSTER_MEMBER")
 
 
+def _company_roster(batch, members, snapshots, reviews, pins, reserved):
+    """Recheck the entire local roster before making a delivery candidate.
+
+    A single observation cannot establish completeness or cross-company
+    consistency. Bind original snapshot bytes and fiscal checks together.
+    """
+    check(type(snapshots) is dict and members and snapshots.keys() == members.keys()
+          and type(reviews) is dict and reviews.keys() <= members.keys(), "COMPANY_ROSTER")
+    checked, bindings, refs = [], {}, set(reserved)
+    cutoff = instant(batch.as_of)
+    for instrument, snap in snapshots.items():
+        check(type(snap) is Snapshot and snap.ref not in refs, "SHARED_REFERENCE")
+        refs.add(snap.ref)
+        obj = snap.open(batch, "news.company", pins)
+        validate("news.company", obj)
+        check(obj["instrument_id"] == instrument and obj["membership"] == members[instrument]
+              and obj["list_version"] == batch.list_version
+              and obj["primary_category_id"] in obj["category_ids"], "COMPANY_ROSTER")
+        inspected = check_company(obj, cutoff, proof=reviews.get(instrument))
+        checked.append(inspected)
+        bindings[instrument] = [snap.ref, pins[batch, "news.company", snap.ref],
+                                inspected.pin, obj["primary_category_id"]]
+    check_batch(checked)
+    return bindings
+
+
 def _crosscheck(batch, coverage, windows, quality, counts):
     from .coverage import Result
 
@@ -130,7 +157,7 @@ def _crosscheck(batch, coverage, windows, quality, counts):
 def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, quality: Snapshot,
              calendar: Snapshot, pins, coverage, windows, members, verified_counts,
              review_request_id, empty_verified=False, articles=None, points=None,
-             other_evidence=None):
+             other_evidence=None, company_snapshots=None, company_reviews=None):
     """Build a candidate only from independently checked versions of all inputs.
 
     members maps each approved instrument to its membership. verified_counts
@@ -138,7 +165,8 @@ def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, qual
     are bound by a separate pin for the local reconciliation receipt. Only
     its counts may cross the offline label boundary. The receipt also binds
     the independent local point pins (one per event) and the permitted as-of
-    non-news references by instrument. Neither is an outgoing wire field.
+    non-news references by instrument. The last component binds the complete
+    company snapshots and fiscal pins by instrument. No local pin goes on wire.
     """
     check(batch.run_id.strip() and not batch.run_id.startswith("Q02-")
           and batch.list_version.strip() and review_request_id.strip(), "BATCH_SCOPE")
@@ -148,9 +176,12 @@ def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, qual
     points = {} if points is None else dict(points)
     other_evidence = {} if other_evidence is None else decode(canonical(other_evidence))
     point_pins = _point_pins(points)
+    companies = _company_roster(batch, members, company_snapshots,
+                                {} if company_reviews is None else company_reviews, pins, refs)
     receipt = canonical([members, verified_counts, empty_verified, review_request_id,
                          windows, frozen_at, coverage.fingerprint, [(s.ref, digest(s.raw)) for s in
-                                     (page2, events, quality, calendar)], point_pins, other_evidence])
+                                     (page2, events, quality, calendar)], point_pins, other_evidence,
+                         companies])
     check(pins.get((batch, "reconciliation", review_request_id)) == digest(receipt),
           "RECONCILIATION_PIN")
     day = calendar.open(batch, "markets.session", pins)
@@ -178,6 +209,7 @@ def assemble(*, batch: Batch, frozen_at, page2: Snapshot, events: Snapshot, qual
     revisions = {digest(canonical(x)): (x["instrument_id"], x["membership"], x["article_refs"])
                  for x in changes}
     for row in observations:
+        check(row["category_id"] == companies[row["instrument_id"]][3], "COMPANY_CATEGORY")
         check(instant(row["as_of"]) == cutoff and not row["missing_fields"], "OBSERVATION_GAP")
         _news_scope(coverage.preview_refs, coverage.evidence_refs,
                     ((x["article_ref"], x["event_revision_ref"], x["direction"]) for x in row["news"]),
@@ -222,7 +254,10 @@ def preflight(**inputs):
                 "TARGET_SESSION", "REVISION_COUNT", "SHARED_REFERENCE", "REPEATED_EVENT",
                 "UNRESOLVED_EVENT", "EVENT_LINK", "EVENT_SOURCE", "COVERAGE_FREEZE",
                 "INVALIDATION_NEWS", "INVALIDATION_SOURCE", "INVALIDATION_CLOCK",
-                "POINT_RECEIPT", "POINT_SET", "EVENT_INDEX", "POINT_SOURCE", "POINT_CLOCK"}
+                "POINT_RECEIPT", "POINT_SET", "EVENT_INDEX", "POINT_SOURCE", "POINT_CLOCK",
+                "COMPANY_ROSTER", "COMPANY_CATEGORY", "DOCUMENT_CONFLICT", "FISCAL_BINDING",
+                "MISSING_FISCAL_PROOF", "NO_QUARTER_EVIDENCE", "DUPLICATE_FISCAL_PERIOD",
+                "FISCAL_WINDOW", "FISCAL_RELEASE", "QUARTER_SOURCE", "FISCAL_FIELDS"}
         return {"blockers": (reason if reason in safe else "INVALID_INPUT",),
                 "candidate": None, "delivered": False}
     except (TypeError, AttributeError, LookupError, OverflowError):

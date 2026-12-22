@@ -53,5 +53,8 @@
 | 非前台请求换词、换屏、添标题或版次后仍能共用回执 | 新闻岗在分组前与收回时按独立终表逐行核对，空值也核。更改须另核 | test_source_scope 同时检查派发前、工作单和队列核销。保留同一核准版次的合法复用 |
 | 公告表重复扫描、同版异件或跨期取值 | 公司岗按[财报位置核查](../../../../milestones/M1/statements.md)核时限、许可、原字节和完整行流。同版冲突全组隔离，查回原件后另核 | test_statements、test_document_pin 与 statement_probe 对照关键字段、重复、尾错、主备保护和全部位置 |
 | 原件核查时钟倒退或失效，步骤残留 | 总控停止整批读取，不补时间。保留原成功和终态，未完成逐项报 INVALID_CLOCK | test_batch_clock 重复检查 checkpoint，test_headline_handoff 在移交每个时钟样点回拨一次，test_coverage 核固定原因码 |
+| 四行来自同一季、晚披露、旧季补位或同名借值 | 公司岗按[财季证据](../../../../milestones/M1/fiscal.md)核发行人财历、最晚原件、核准别名与基期。前序累计须紧邻本季起点，缺项与零分开 | test_field_manifest、test_fiscal、test_fiscal_cells 核时间、来源、争议、原格及空位 |
+| 同投影换原件、批内混版或名单越权 | 事件岗复核所有证券原件，基线岗核含排除项的独立摘要。禁止用旧对账或旧签件 | test_delivery、test_fiscal_cohort 和 test_fiscal 核全批冲突与独立凭据 |
+| 资料引用进入网页、显示错期、金额倍率不明 | 页面岗只显示局部编号。按字段核单位，核准后给季度披露、证据可用与截止三个时刻 | test_fiscal_view、test_daily_labels、test_quarter 核投影及美东时区切换 |
 
 修复后在原交接追加缺陷、主责、改动、验证命令、失败探针、恢复点和仍未覆盖的情况。恢复前先确定剩余预算、失败范围和获准版本。没有独立回执时不复用进程退出前的成功状态。
