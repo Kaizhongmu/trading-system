@@ -122,7 +122,8 @@ def _source_gaps(sources, originals):
 
 
 def _authorize(pins, rows, batch_ref, as_of):
-    seen, sources, revisions = set(), {}, {}
+    seen, sources = set(), {}
+    revisions, publications, earliest = {}, {}, {}
     for row in rows:
         pin, src = pins.get(row.position), row.source
         check(pin is not None and pin.target == row.target and row.as_of == as_of
@@ -140,7 +141,16 @@ def _authorize(pins, rows, batch_ref, as_of):
         check(sources.setdefault(src.key, src) == src, "EDITORIAL_CONFLICT")
         if src.version_ref is not None:
             version = src.publisher, src.channel, src.target_ref, src.version_ref, src.article_ref
-            check(revisions.setdefault(version, src.sha256) == src.sha256, "EDITORIAL_CONFLICT")
+            # A version pin detects conflicts across receipts. It never grants
+            # permission to combine them or fill unknown times from another row.
+            fixed = src.sha256, src.title
+            check(revisions.setdefault(version, fixed) == fixed, "EDITORIAL_CONFLICT")
+            observed = instant(src.first_seen_at)
+            earliest[version] = min(observed, earliest.get(version, observed))
+            if src.published_at is not None:
+                when = instant(src.published_at)
+                check(publications.setdefault(version, when) == when, "EDITORIAL_CONFLICT")
+    check(all(when <= earliest[v] for v, when in publications.items()), "EDITORIAL_CONFLICT")
     return sources
 
 

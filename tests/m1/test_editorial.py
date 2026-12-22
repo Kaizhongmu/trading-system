@@ -151,6 +151,46 @@ class Editorial(TestCase):
         with self.assertRaisesRegex(ValueError, "EDITORIAL_CONFLICT"):
             self.plan(REQ, conflict, batch=self.completed(WEB, other))
 
+    def test_known_version_conflicts_cannot_hide_behind_a_different_receipt(self):
+        from itertools import permutations
+
+        other = replace(WEB, origin="b", query="b")
+        third = replace(WEB, origin="c", query="c")
+        batch = self.completed(WEB, other, third)
+        for ref in ("two", "three"):
+            batch.advance(batch.take(ax=False), observe=lambda: receipt(ref))
+            self.raw[ref, "u"] = RAW
+        second = replace(REQ, position=1, target=other,
+                         source=replace(SOURCE, leader="b", record_ref="two",
+                                        first_seen_at=T[2], available_at=T[3],
+                                        published_at="2000-01-01T07:00:00-05:00"))
+        pending = replace(REQ, position=2, target=third,
+                          source=replace(SOURCE, leader="c", record_ref="three",
+                                         time_precision="unknown", published_at=None))
+        work = self.plan(REQ, second, pending, batch=batch)
+        self.assertEqual(work.summary()["planned_fields"], 9)
+        out = self.review(work)
+        self.assertEqual(out.summary()["by_status"], {"checked_fields": 2, "pending_time": 1})
+        self.assertEqual(out.for_request(2)["status"], "pending_time")
+        for invalid in (dict(title="different"), dict(published_at=T[1]), dict(sha256=digest(b"y"))):
+            disputed = replace(second, source=replace(second.source, **invalid))
+            for rows in permutations((REQ, disputed, pending)):
+                with self.subTest(change=list(invalid), order=tuple(r.position for r in rows)):
+                    with self.assertRaisesRegex(ValueError, "EDITORIAL_CONFLICT"):
+                        self.plan(*rows, batch=batch)
+        for precision in ("unknown", "approximate"):
+            late = replace(second, source=replace(second.source, published_at=T[2]))
+            shallow = replace(pending, fields=FIELDS[:2],
+                              source=replace(pending.source, time_precision=precision, level="lead"))
+            for rows in ((shallow, late), (late, shallow)):
+                with self.subTest(precision=precision, order=tuple(r.position for r in rows)):
+                    with self.assertRaisesRegex(ValueError, "EDITORIAL_CONFLICT"):
+                        self.plan(*rows, batch=batch)
+            for rows in ((shallow, REQ), (REQ, shallow)):
+                outputs = self.review(self.plan(*rows, batch=batch))
+                self.assertEqual(outputs.for_request(rows.index(shallow))["status"], "pending_time")
+                self.assertEqual(outputs.for_request(rows.index(REQ))["status"], "checked_fields")
+
     def test_shallow_or_unknown_time_material_never_becomes_checked_body(self):
         for level in ("headline", "lead"):
             source = replace(SOURCE, level=level)
