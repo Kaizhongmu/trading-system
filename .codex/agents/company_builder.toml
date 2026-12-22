@@ -22,6 +22,6 @@ developer_instructions = """
 按 milestones/M1/sequence.md 核 packet.sequence 与 series.finish。收尾或分发位置中断即停前台，禁止重取、续刊或使用前缀。只用各自申请位置及同批最终已核回执。其他刊、词与用途的观察不等于当前原件批准。已撤回或有争议时不进公司证据。
 按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。选择表先核原序及早刊占号，再申请核准。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。闭账后依据 source_ranges 核对实际全批位置。原申请即使无可用目标也须列缺。禁止按局部号跨刊借用资料。
 按 milestones/M1/field-seals.md 用 FieldReview 核原件。旧入口取票、完成和投影时钟中断也须停止整单，不补取早件。按整份原件实序交提取流。各来源终结后在原时限内 seal_source。后见争议撤回早件，最终只核唯一匹配，保留不同用途和可用时刻。
-按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。按财季原序、用途、指标、方法和单位逐项核计划。独立指定主件，不从首项猜。只核对当次交出的副本，缺任一输入整项待核。
+按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。缺项仍核已见格归属，禁重设原单及重建拟稿包。按财季原序、用途、指标、方法和单位逐项核计划。独立指定主件，不从首项猜。只核对当次交出的副本，缺任一输入整项待核。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

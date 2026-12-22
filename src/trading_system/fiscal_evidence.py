@@ -75,6 +75,14 @@ class _Locations:
         check(self.measure(metric) == name, "FISCAL_METRIC")
         check(self.direct.setdefault(key, name) == name, "FISCAL_DIRECT_REUSE")
 
+    def input_metric(self, key, cell):
+        # Bind the input measure, never the computed output, across other
+        # reviews of this physical cell, including incomplete draft fields.
+        metric = self.measure(cell.metric_ref)
+        if metric in _FIELDS:
+            check(_money(cell.unit) if metric in _AMOUNT else cell.unit == "%", "FISCAL_UNIT")
+            self.direct_metric(key, cell.metric_ref, metric)
+
     def cell(self, item, end, currency):
         _exact(item, "record_ref position cell")
         ref, pos = item["record_ref"], item["position"]
@@ -138,12 +146,7 @@ def _field(name, entry, locations, row, start):
         locations.direct_metric(resolved[0][0], cells[0].metric_ref, name)
         check(_money(cells[0].unit) if name in _AMOUNT else cells[0].unit == "%", "FISCAL_UNIT")
     for key, c in resolved:
-        metric = locations.measure(c.metric_ref)
-        if metric in _FIELDS:
-            check(_money(c.unit) if metric in _AMOUNT else c.unit == "%", "FISCAL_UNIT")
-            # Bind the input measure, never the computed output, across other
-            # reviews of this exact physical cell.
-            locations.direct_metric(key, c.metric_ref, metric)
+        locations.input_metric(key, c)
     if entry["method"] == "direct":
         c = cells[0]
         check(len(cells) == 1 and entry["calculation_ref"] is None and c.unit == unit

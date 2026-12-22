@@ -63,6 +63,8 @@ class FieldReview:
     def __init__(self, requests, *, approved, tables, batch_ref, as_of, source_started,
                  batch_started, source_seconds, batch_seconds, retries, clock=monotonic,
                  routes=None, approved_routes=None):
+        check(not hasattr(self, "_gate"), "FIELD_INITIALIZED")
+        self._gate = Lock()
         check(type(requests) in (tuple, list) and requests and requests is not approved
               and type(approved) in (tuple, list) and type(tables) in (tuple, list)
               and type(batch_ref) is str and batch_ref.strip(), "FIELD_PLAN")
@@ -86,7 +88,6 @@ class FieldReview:
             self._routes = _routes(routes, approved_routes, self._approved,
                                    batch_ref=batch_ref, as_of=as_of)
             check(self._routes, "FISCAL_ROUTES")
-        self._gate = Lock()
         self._fault = None
         self._closed = False
         self._observed = {}

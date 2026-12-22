@@ -20,13 +20,25 @@ def _same(expected, received):
     return expected == received
 
 
+_FROM_REVIEW = object()
+
+
 class _Drafts:
     """One local inspection per authorized destination. A match conveys no signature."""
 
-    def __init__(self, frozen):
-        self._frozen = tuple(frozen)
-        self._issued = {}
-        self._gate = Lock()
+    __slots__ = ("_frozen", "_issued", "_gate")
+
+    def __init__(self, frozen, *, _origin=None):
+        check(not hasattr(self, "_gate") and _origin is _FROM_REVIEW, "LOCAL_FISCAL_DRAFT")
+        object.__setattr__(self, "_gate", Lock())
+        object.__setattr__(self, "_frozen", tuple(frozen))
+        object.__setattr__(self, "_issued", {})
+
+    def __setattr__(self, key, value):
+        raise AttributeError("LOCAL_FISCAL_DRAFT")
+
+    def __delattr__(self, key):
+        raise AttributeError("LOCAL_FISCAL_DRAFT")
 
     def __getstate__(self):
         raise TypeError("LOCAL_FISCAL_DRAFT")
@@ -100,12 +112,20 @@ def _projection(route, manifest, measures, check_time):
                 records.add(inputs[u.index]["record_ref"])
     docs = (_documents({r: originals[r] for r in records}, route.issuer_ref,
                        instant(route.research_as_of)) if records else {})
+    # Missing dependencies suppress a field's output, not contradictory
+    # attributions of its already observed inputs. Keep the ledgers separate.
+    observed = _Locations(docs, dict(route.aliases))
+    for period in route.periods:
+        for field in period.fields:
+            for use in field.uses:
+                check_time()
+                if use.index in inputs:
+                    key, cell = observed.cell(inputs[use.index], period.period_end, period.currency)
+                    observed.input_metric(key, cell)
+                    pair = cell, observed.direct.get(key)
+                    check(measures.setdefault(key, pair) == pair, "FISCAL_DIRECT_REUSE")
     locations = _Locations(docs, dict(route.aliases))
     quarters = {p.period_end: _period(p, inputs, locations, check_time) for p in route.periods}
-    for key, cell in locations.positions.items():
-        check_time()
-        pair = (cell, locations.direct.get(key))
-        check(measures.setdefault(key, pair) == pair, "FISCAL_DIRECT_REUSE")
     scope = dict(company_id=route.company_id, instrument_id=route.instrument_id,
                  list_version=route.list_version, research_as_of=route.research_as_of)
     return dict(batch_ref=route.batch_ref, scope=scope, issuer_ref=route.issuer_ref,
@@ -132,5 +152,6 @@ def _prepare(routes, manifest, check_time):
                 if field.name in quarter["fields"]:
                     released.update(u.index for u in field.uses)
         check_time()
-    return _Drafts(frozen), dict(released=len(released), subjects=len(routes), fields=complete,
-                                 missing_fields=gaps, approved=False)
+    counts = dict(released=len(released), subjects=len(routes), fields=complete,
+                  missing_fields=gaps, approved=False)
+    return _Drafts(frozen, _origin=_FROM_REVIEW), counts

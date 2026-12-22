@@ -258,6 +258,90 @@ class FiscalDrafts(unittest.TestCase):
                 self.observe(b)
                 self.assertEqual(b.finish_fiscal()[0]["status"], "FIELD_REJECTED")
 
+    def test_packet_cannot_be_redrafted_or_rebuilt_with_a_corrected_copy(self):
+        for stage in ("pending", "accepted", "rejected"):
+            packet = self.packet()
+            draft = packet.draft(0)
+            changed = deepcopy(draft)
+            changed["quarters"][END]["fields"][ONE.name]["inputs"][0]["position"] = 33
+            if stage == "rejected":
+                draft.update(changed)
+            if stage != "pending":
+                self.assertIs(packet.compare(0, draft), stage == "accepted")
+            for build in (packet.__init__, type(packet)):
+                with self.assertRaisesRegex(ValueError, "LOCAL_FISCAL_DRAFT"):
+                    build([canonical(changed)])
+            with self.assertRaises(AttributeError):
+                packet._frozen = (canonical(changed),)
+            with self.assertRaises(AttributeError):
+                del packet._gate
+            with self.assertRaisesRegex(ValueError, "DRAFT_DESTINATION"):
+                packet.draft(0)
+            if stage == "pending":
+                self.assertTrue(packet.compare(0, draft))
+            with self.assertRaisesRegex(ValueError, "DRAFT_DESTINATION"):
+                packet.compare(0, changed)
+
+    def test_original_book_is_not_reinitializable_before_during_or_after_close(self):
+        book = self.book()
+
+        def try_again():
+            with self.assertRaisesRegex(ValueError, "FIELD_INITIALIZED"):
+                book.__init__((REQUEST,), approved=[REQUEST], tables=(), batch_ref="changed",
+                              as_of=REQUEST.as_of, source_started={"p": 1}, batch_started=0,
+                              source_seconds=300, batch_seconds=3600, retries=1, clock=self.clock)
+
+        def read(_):
+            try_again()
+            return DOC, "r", RAW
+
+        try_again()
+        book.inspect_fields(book.take(), read=read, extract=lambda raw: CELLS)
+        book.seal_source((0, 1))
+        try_again()
+        _, packet = book.finish_fiscal()
+        try_again()
+        self.assertEqual(packet.draft(0)["batch_ref"], "b")
+        with self.assertRaisesRegex(ValueError, "FIELD_CLOSED"):
+            book.finish_fiscal()
+
+    def test_partial_input_checks_both_orders_but_releases_only_the_complete_field(self):
+        x = make_route(ONE)
+        for aliases in (ROUTE.aliases, (), ((KEY.metric_ref, "free_cash_flow"),)):
+            y = make_route(PAIR, primary=None, instrument_id="y", aliases=aliases)
+            for plans in ((x, y), (y, x)):
+                b = self.book(*plans, cells=(KEY,))
+                self.observe(b, cells=(KEY,))
+                report, packet = b.finish_fiscal()
+                if aliases != ROUTE.aliases:
+                    self.assertEqual((report["status"], report["released"], packet),
+                                     ("FIELD_REJECTED", 0, None))
+                    continue
+                self.assertEqual((report["released"], report["fields"], report["missing_fields"]),
+                                 (1, 1, 1))
+                missing = packet.draft(plans.index(y))
+                self.assertEqual((missing["originals"], missing["metric_map"]), ({}, {}))
+                quarter = missing["quarters"][END]
+                self.assertEqual(quarter["gaps"], {PAIR.name: [1]})
+                self.assertIsNone(quarter["latest_available_at"])
+                self.assertIsNone(quarter["latest_disclosed_at"])
+                self.assertIn(ONE.name, packet.draft(plans.index(x))["quarters"][END]["fields"])
+
+    def test_no_attribution_for_an_unobserved_cell_or_withdrawn_record(self):
+        x = make_route(ONE)
+        y = make_route(PAIR, primary=None, instrument_id="y", aliases=())
+        b = self.book(x, y, cells=(SECOND.cell,))
+        self.observe(b, cells=(SECOND.cell,))
+        report, packet = b.finish_fiscal()
+        self.assertEqual((report["status"], report["released"]), ("complete", 0))
+        self.assertFalse(packet.draft(1)["originals"])
+        b = self.book(x, y, requests=(REQUEST, MIRROR))
+        self.observe(b)
+        self.observe(b, MIRROR.document, OTHER)
+        report, packet = b.finish_fiscal()
+        self.assertEqual((report["status"], report["released"]), ("complete", 0))
+        self.assertFalse(packet.draft(0)["originals"])
+
     def test_interruption_and_expiry_at_final_projection_withhold_every_route(self):
         for reason in ("INTERRUPTED", "BATCH_TIMEOUT", "INVALID_CLOCK"):
             self.setUp()

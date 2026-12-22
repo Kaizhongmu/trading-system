@@ -71,7 +71,7 @@ description: 交易系统的 Skill1 新闻与公告采集。Agent 1、2、3 有�
 ## 需要把原表位置带到财季核查
 
 - 总控开单前按[财季签前核对](../../../milestones/M1/fiscal-drafts.md)核 routes 和 approved_routes 两张同序独立表。逐项核批次、名单、证券、发行人、截止和用途。每个 FieldUse 核原请求 index、origin、state_ref。主件和输入分开审批。原件分源封存后只能 finish_fiscal，禁止再取普通清单。
-- 公司岗按独立去向取一次 packet.draft，核完整输入或整项缺口、原件和两个最晚时刻。缺主件不猜。签前 packet.compare 只核被发出的同一副本，失败停用，不重放。未签仍不得用作业务消息或计分。用 fiscal_draft_probe 验交换两格、输入全等和转写量，另计独立编排成本。
+- 公司岗按独立去向取一次 packet.draft，核完整输入或整项缺口、原件和两个最晚时刻。缺主件不猜。签前 packet.compare 只核被发出的同一副本，失败停用，不重放。缺一格仍核其他实见格的归属及映射。仅为查冲突见到的格不计入该项交付。禁止重设原单、重建核对包或复用已核稿。未签仍不得用作业务消息或计分。用 fiscal_draft_probe 验交换两格、输入全等和转写量，另计独立编排成本。
 
 ## 财季证据交接
 
