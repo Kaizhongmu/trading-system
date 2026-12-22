@@ -72,18 +72,30 @@ def _chart(rows):
             +ui.chart("已核配对格",days,[("配对数",[r["scored"] for r in rows])])+'</section>')
 
 
+def _counts(rows):
+    issued = sum(r["status"].get("WITHOUT_ONLY",0) for r in rows)
+    closed = sum(r["base_only"]["n"] for r in rows)
+    gap = sum(r["unscored"] for r in rows)
+    dates = [r["day"] for r in rows if r["scored"]]
+    status = ("末次配对评分日为 "+escape(dates[-1])+"。" if dates else
+              "本期无新配对，累计统计不构成本期新证据。")
+    return (f'<section><h2>两组结果分别核对</h2><p>{status}'
+            f'配对缺结果 {gap:,} 格。仅对照发出 {issued:,} 格，已核 {closed:,} 格，'
+            f'缺结果 {issued-closed:,} 格。训练窗向前移动时，旧样本退出也会触发重估。</p></section>')
+
+
 def month_page(report, keys, i):
     rows, totals, month = report["rows"], report["metrics"], report["month"]
     check(month == keys[i] and all(r["day"][:7] == month for r in rows), "QUEUE_MONTH")
     daily = [[escape(r["day"]),_REASONS[r["reason"]],r["train_days"],(r["version"] or "—")[:9],
-              r["paired"],*_cells(r["daily"]),r["unscored"],r["status"].get("WITHOUT_ONLY",0),
+              r["paired"],*_cells(r["daily"]),r["unscored"],r["status"].get("WITHOUT_ONLY",0),r["base_only"]["n"],
               r["news"]["checks"],"复核" if r["alert"] else "—"] for r in rows]
     context = ('<section><h2>逐日核对</h2><p>同格缺前 20 个常规日中的任何一项时不补日。'
                '有已拟合对照时可单独发出。S57 质量规则从坏点起停用，此前已发结果保留。'
                '不完整日不更新权重或校准。短市全日另列，异常后不插值。</p>'
-               +ui.table(["日期","行情","训练日","版本","配对发出",*_HEAD,"缺结果","仅对照发出","资料检查","警报"],daily)
+               +ui.table(["日期","行情","训练日","版本","配对发出",*_HEAD,"配对缺结果","仅对照发出","仅对照已核","资料检查","警报"],daily)
                +'</section>')
-    return ui.page(month+"　挂量候选",_INTRO,_overview(totals)+_chart(rows)+context,
+    return ui.page(month+"　挂量候选",_INTRO,_overview(totals)+_counts(rows)+_chart(rows)+context,
                    _FOOT,ui.links(keys,i))
 
 
@@ -96,7 +108,8 @@ def publish(root, pin, output, *, verify=False):
     files = {k+".html":month_page(m,keys,i) for i,(k,m) in enumerate(zip(keys,months))}
     rows = [[ui._link(k),m["metrics"]["days"],m["metrics"]["scored_days"],*_cells(m["metrics"]["scores"])]
             for k,m in zip(keys,months)]
-    body = (_overview(result["totals"])+'<section><h2>按月复盘</h2>'
+    body = (_overview(result["totals"])+_counts([r for m in months for r in m["rows"]])
+            +'<section><h2>按月复盘</h2>'
             +'<p>点击月份查看逐日分差、实际覆盖、缺口及版本。该研究未使用先前隔离段及其后的行情。</p>'
             +ui.table(["月份","交易日","有配对日",*_HEAD],rows)+'</section>')
     files["index.html"] = ui.page("挂量候选与逐格校准",_INTRO,body,_FOOT)

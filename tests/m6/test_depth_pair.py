@@ -106,6 +106,16 @@ class DepthWalk(TestCase):
         with self.assertRaisesRegex(ValueError, "QUEUE_DATES"):
             archive._scope(plan,self.sessions)
 
+    def test_reporting_separates_control_only_from_missing_pairs(self):
+        from trading_system.depth_reports import _counts
+        row = dict(day="earlier",status={"WITHOUT_ONLY":4},base_only={"n":2},
+                   scored=0,unscored=1)
+        summary = _counts([row])
+        self.assertIn("本期无新配对",summary)
+        self.assertIn("配对缺结果 1 格",summary)
+        self.assertIn("仅对照发出 4 格，已核 2 格，缺结果 2 格",summary)
+        self.assertIn("末次配对评分日为 earlier",_counts([dict(row,scored=1),dict(row,day="later")]))
+
     def test_no_proxy_market_beta(self):
         with self.assertRaisesRegex(ValueError, "UNPAIRED_REPLAY"):
             replay_controls.aggregate([{"step":{k:None for k in pair.SIDES}}])
