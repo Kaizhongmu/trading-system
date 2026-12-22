@@ -1,4 +1,4 @@
-"""Offline planning entry point. Input via stdin. Only row positions leave the process."""
+"""Local review of one JSON object on stdin. No collection, registration or dispatch."""
 from __future__ import annotations
 
 import json
@@ -137,11 +137,35 @@ def shortlist(raw: bytes) -> dict:
     return _shortlist(raw, monotonic())
 
 
+def _mapping_command(parser):
+    # Only a complete static review may leave the process. Never pass an
+    # input path, pasted value or library traceback to the terminal.
+    try:
+        from .ax_input import review_input
+
+        report = review_input(sys.stdin.buffer.read())
+        print(json.dumps(report, allow_nan=False))
+    except KeyboardInterrupt:
+        parser.exit(130, "Intake interrupted. No work dispatched.\n")
+    except Exception:
+        parser.exit(1, "Invalid intake plan. No work dispatched.\n")
+
+
 def main():
-    parser = SafeParser(description=__doc__)
+    parser = SafeParser(
+        prog="python -m trading_system", description=__doc__, allow_abbrev=False,
+        epilog="Use plan for known targets, match for one observed screen, shortlist for "
+               "a timed metadata review and mapping-gaps for a complete static AX screen. "
+               "Supply no file path or source material on the command line.")
     commands = {"plan": prepare, "match": match, "shortlist": shortlist}
-    parser.add_argument("command", choices=commands)
+    parser.add_argument("command", choices=(*commands, "mapping-gaps"))
+    # An extra --help must not turn an invalid local review into a successful run.
+    if len(sys.argv) > 2 and ("mapping-gaps" in sys.argv[1:]
+                              or sys.argv[1] not in commands and sys.argv[1] != "--"):
+        parser.error("ARGUMENTS")
     args = parser.parse_args()
+    if args.command == "mapping-gaps":
+        return _mapping_command(parser)
     try:
         if args.command == "shortlist":
             if not _SHARED_MONOTONIC:

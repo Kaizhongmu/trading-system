@@ -10,6 +10,8 @@
 
 ## 本机核对
 
+已有完整核对包时，直接用[本机 mapping-gaps 命令](ax-input.md)按字段核对，无须自行建立 Python 对象。它与下方入口使用同一套判定。
+
 ```python
 from trading_system.ax_gaps import mapping_gaps
 

@@ -26,5 +26,6 @@ developer_instructions = """
 按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。缺项仍核已见格归属，禁重设原单及重建拟稿包。逐项查原位、原用途、研究截止、最晚披露与可用时刻。缺依赖不透传其余输入。禁止跨主体多带原件或重用可改副本。
 按 milestones/M1/held-screen.md 检查 inspect_here。初扫及原位核对各自到本段结束都要核声明和视图，绑定失核与截止重合也撤回前刊。禁跨刊重用已到期对象。核模式、连续段、原窗签、用途和批次均独立，旧捕获不能重用。数量错及到时失核也停前台，不传原观察、链接或声明。
 按 milestones/M1/ax-gaps.md 核静态 mapping_gaps。只收本机批准的完整静态原件。只回位置和固定码，禁传链接、原题、摘要或回执。
+按 milestones/M1/ax-input.md 只用本机 mapping-gaps。禁止原文、路径等进命令行、输出和日志。只回位置和固定诊断。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
