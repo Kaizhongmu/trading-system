@@ -3,6 +3,7 @@ from copy import copy, deepcopy
 from dataclasses import fields, replace
 import pickle
 from unittest import TestCase
+from unittest.mock import patch
 from weakref import ref
 
 from trading_system.collection import _ObservedViews
@@ -91,6 +92,35 @@ class HeldResults(TestCase):
             altered(observation, "query_focused", 0)
         vars(approval)["extra"] = "other"
         self.assertFalse(state.intact())
+
+    def test_rechecking_keeps_all_values_and_key_types_live_after_preparation(self):
+        class Label(str):
+            pass
+
+        declarations = [replace(TOKEN) for _ in range(4)]
+        views = [replace(VIEW) for _ in range(3)]
+        state = start(declarations[0], views[0], history=_ObservedViews())
+        with patch("trading_system.held_screen.fields", wraps=fields) as metadata:
+            state.approve(declarations[1])
+            state.before((views[1], declarations[2]))
+            state.observe(HeldScreen(views[2], Unread(), declarations[3]))
+            metadata.reset_mock()
+            for header in declarations + views:
+                row = vars(header)
+                for name, expected in list(row.items()):
+                    row[Label(name)] = row.pop(name)
+                    self.assertFalse(state.intact())
+                    row[name] = row.pop(name)
+                    self.assertTrue(state.intact())
+                    row["unrelated"] = row.pop(name)
+                    self.assertFalse(state.intact())
+                    del row["unrelated"]
+                    row[name] = int(expected) if type(expected) is bool else ""
+                    self.assertFalse(state.intact())
+                    row[name] = expected
+                    self.assertTrue(state.intact())
+            metadata.assert_not_called()
+        state.release()
 
     def test_original_and_later_declarations_cannot_cross_source_after_release(self):
         history = _ObservedViews()
