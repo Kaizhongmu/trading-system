@@ -1,6 +1,6 @@
 "use strict";
 // The live tab consumes only the stop projection. It never reads research or diagnostics.
-globalThis.renderLive = function renderLive(view, {detail}) {
+globalThis.renderLive = function renderLive(view, {detail, selection}) {
   const $ = id => document.getElementById(id);
   const why = {
     equity_INVALID:"个股数据异常", market_INVALID:"市场指数异常", sector_INVALID:"板块指数异常",
@@ -28,7 +28,12 @@ globalThis.renderLive = function renderLive(view, {detail}) {
   }
   function select() {
     const row = rows[dropdown.selectedIndex];
-    if (!row) return;
+    if (!row) {
+      $("pause-title").textContent = scope ? "全部股票停发" : "请重新选择股票";
+      $("pause-detail").textContent = "之前选择的股票不在当前名单中。";
+      return;
+    }
+    selection.id = row.instrument_id;
     $("pause-title").textContent = scope ? "全部股票停发" : row.symbol + " · 本格停发";
     $("pause-detail").textContent = row.reason_codes.map(code =>
       Object.hasOwn(why,code) ? why[code] : code).join(" · ");
@@ -43,6 +48,7 @@ globalThis.renderLive = function renderLive(view, {detail}) {
   if (rows.length) {
     dropdown.replaceChildren(...rows.map(row => new Option(row.symbol + " · " + row.company_name, row.instrument_id)));
     dropdown.disabled = false;
+    if (selection.id !== null) dropdown.value = selection.id;
     dropdown.onchange = select;
     select();
   } else if (view.mode === "stale") {

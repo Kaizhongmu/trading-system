@@ -10,7 +10,7 @@ from trading_system.costs import cost_display
 from trading_system.kernel import diagnostics, FrozenWeights
 from trading_system.live_view import (
     _arithmetic, _audit_cost, _feature_clock, _freshness, _latency, _scope, _slot, _status,
-    project, unavailable,
+    _tail, project, unavailable,
 )
 
 
@@ -116,13 +116,21 @@ class LiveBoundaries(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LIVE_COST"):
             _audit_cost(dict(unknown, direction="UP"), 1, None, {}, set())
         # Opaque input for a call-boundary check only. No quote or trade sample.
-        proof = dict(cost_ref="r", cost=object(), prior_ref="a", feature_ref="b",
+        t = "2000-01-01T00:00:00Z"
+        receipt = dict(available_at=t, effective_from=t, valid_until=None, payload_ref="r")
+        proof = dict(cost_ref="r", cost=dict(as_of=t), prior_ref="a", feature_ref="b",
+                     cost_receipt=receipt,
                      available_at="2000-01-01T00:00:00Z", time_bucket="k")
         with patch("trading_system.live_view.checked_cost", return_value=1) as checker:
             _audit_cost(cost_display(1, 1, "r"), 1, None, proof, {"r"})
             self.assertEqual(checker.call_args.kwargs["as_of"], proof["available_at"])
             with self.assertRaisesRegex(ValueError, "LIVE_COST_REF"):
                 _audit_cost(unknown, 1, None, proof, set())
+            late = "2000-01-01T00:00:00.000001Z"
+            for override in (dict(available_at=late), dict(effective_from=late),
+                             dict(valid_until=t), dict(payload_ref="another")):
+                with self.assertRaisesRegex(ValueError, "LIVE_COST_CLOCK"):
+                    _audit_cost(unknown, 1, None, dict(proof, cost_receipt=receipt | override), {"r"})
 
     def test_index_failure_never_local(self):
         _scope(["equity_STALE"], "INSTRUMENT")
@@ -132,6 +140,15 @@ class LiveBoundaries(unittest.TestCase):
                 _scope([code], "INSTRUMENT")
         with self.assertRaisesRegex(ValueError, "LIVE_CODE"):
             _scope(["x=1"], "ALL")
+
+    def test_early_close_uses_real_six_minute_end(self):
+        close = instant("2026-11-27T13:00:00-05:00")
+        full, tail = close - timedelta(minutes=6), close - timedelta(minutes=2)
+        _tail(full, close, ["WARMING"])
+        _tail(tail, close, ["INCOMPLETE_HORIZON"])
+        for t, fault in ((full, "INCOMPLETE_HORIZON"), (tail, "WARMING")):
+            with self.assertRaisesRegex(ValueError, "LIVE_TAIL"):
+                _tail(t, close, [fault])
 
     def test_local_fault_never_broadcast(self):
         for code in ("equity_STALE", "EQUITY_UNAVAILABLE", "WARMING", "HALTED"):

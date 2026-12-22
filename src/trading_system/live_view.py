@@ -63,6 +63,13 @@ def _audit_cost(decision, bps, instrument_id, proof, refs):
     total, ref = None, proof.get("cost_ref")
     if proof.get("cost") is not None:
         check(ref in refs and ref not in (proof["feature_ref"], proof["prior_ref"]), "LIVE_COST_REF")
+        receipt = proof["cost_receipt"]
+        freeze = instant(proof["available_at"])
+        check(receipt["payload_ref"] == ref
+              and instant(proof["cost"]["as_of"]) <= instant(receipt["available_at"])
+              <= instant(receipt["effective_from"]) <= freeze
+              and (receipt["valid_until"] is None or freeze < instant(receipt["valid_until"])),
+              "LIVE_COST_CLOCK")
         total = checked_cost(proof["cost"], instrument_id=instrument_id,
                              time_bucket=proof["time_bucket"], as_of=proof["available_at"],
                              method="historical_median")
@@ -104,6 +111,10 @@ def _scope(reasons, scope):
           or code.upper() in {"HALTED", "WARMING"} for code in reasons), "LIVE_LOCAL_FAULT")
 
 
+def _tail(end, close, reasons):
+    check((end + HORIZON > close) == ("INCOMPLETE_HORIZON" in reasons), "LIVE_TAIL")
+
+
 def _stop(row, env, company, manifest, report, published, close):
     identity = _pick(company, "symbol instrument_id company_name")
     if row["kind"] == "NO_PREDICTION":
@@ -112,6 +123,7 @@ def _stop(row, env, company, manifest, report, published, close):
               <= instant(env["generated_at"]), "LIVE_STOP")
         reasons, scope = row["reason_codes"], row["affected_scope"]
         _scope(reasons, scope)
+        _tail(instant(row["slot_end"]), close, reasons)
     else:
         check(company["trading_status"] == "active", "LIVE_HALTED")
         _audit(row, env, manifest["reviewed_inputs"][row["instrument_id"]], report, close, published)
@@ -139,7 +151,8 @@ def project(*, as_of, view, packets, manifest, verified_digest):
     For numeric audits only, reviewed_inputs by ID binds prior/features, models,
     factor order, gate and cost evidence. It includes the feature clock fields
     (slot_end, last_bar_start/end, received_at, available_at), ofi_mode and M3
-    health if age_slots is unavailable. No URLs, labels or upstream files are read.
+    health on every numeric audit. Where applicable, cost_receipt binds the
+    independent approval and delivery clock. No links or business files are read.
     """
     def pair(packet):
         return [digest(packet.envelope), digest(packet.raw)]
