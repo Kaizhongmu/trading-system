@@ -65,6 +65,17 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("milestones/M1/review-timing.md", instruction.read_text(encoding="utf-8"))
             self.assertIn("packet.timing()", instruction.read_text(encoding="utf-8"))
 
+    def test_independently_approved_screen_requests_route_back_to_the_right_roles(self):
+        for page in (SKILL / "SKILL.md", ROOT / "milestones/M1/headlines.md",
+                     ROOT / "milestones/M1/shared-screen.md"):
+            text = page.read_text(encoding="utf-8")
+            for name in ("HeadlineReview.from_requests", "request_groups()", "positions_for(i)"):
+                self.assertIn(name, text)
+        for role in ("news_builder", "project_manager", "company_builder", "event_builder",
+                     "independent_qa", "leakage_audit"):
+            instruction = ROOT / ".codex/agents" / (role + ".toml")
+            self.assertIn("milestones/M1/shared-screen.md", instruction.read_text(encoding="utf-8"))
+
     def test_discovery_handoff_is_reachable_from_each_responsible_role(self):
         guide = ROOT / "milestones/M1/operator.md"
         self.assertIn("SearchBatch.from_discovery", guide.read_text(encoding="utf-8"))

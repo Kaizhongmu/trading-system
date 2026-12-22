@@ -58,5 +58,6 @@
 | 资料引用进入网页、显示错期、金额倍率不明 | 页面岗只显示局部编号。按字段核单位，核准后给季度披露、证据可用与截止三个时刻 | test_fiscal_view、test_daily_labels、test_quarter 核投影及美东时区切换 |
 | 同组位置反复整理、先筛卡漏掉末屏异刊冲突 | 新闻岗按[整批卡片对照](../../../../milestones/M1/headlines.md#整批卡片对照)保留原始卡流，先核全量身份和版次。只在本包锁内共用完整组，不能拼接旧位置 | test_requested_index、test_transfer_groups 对照原算法与跨刊冲突，review_probe 核逐步动作、归属、回执和全部缺口 |
 | 只见票后耗时、失钟丢了上一段或把新屏计两次 | 新闻岗按[分拣计时](../../../../milestones/M1/review-timing.md)查 packet.timing()。失钟保留已结束的段，当段缺测，故障不重置。选择、审批、新屏或绑定异常中断须停前台并原样抛出。工作单另核未完成、独立回执和重试 | test_review_timing、test_handoff_timing 和 clock_probe 核逐点失钟、截止、未测、错窗与原动作序列 |
+| 同词误作同一次搜索、滚动被跳过或跨岗收到其他人的位置 | 总控按[同屏申请](../../../../milestones/M1/shared-screen.md)核两份同序表和实际动作。只共享同一意图的相邻搜索。末屏冲突撤回所有受影响的组，失核不得释放部分位置 | test_screen_plan、test_screen_results 与 shared_probe 对照手排、末屏冲突、单次许可、申请人位置和故障同步 |
 
 修复后在原交接追加缺陷、主责、改动、验证命令、失败探针、恢复点和仍未覆盖的情况。恢复前先确定剩余预算、失败范围和获准版本。没有独立回执时不复用进程退出前的成功状态。

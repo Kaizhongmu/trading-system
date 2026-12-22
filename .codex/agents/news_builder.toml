@@ -18,5 +18,6 @@ macOS 跨进程复核要确认计时端和命令端都是 3.10 或更高版本�
 使用 milestones/M1/headlines.md 的整批卡片对照。新屏按获准目标建立查找表，所有实见卡仍须逐张核验。末行异刊、异题或异版不能提前滤掉。用 review_probe 复核工作量和缺口。
 分拣后依 milestones/M1/review-timing.md 读取 packet.timing()。无工作单也报终态、漏项和阶段中断。按搜索框或连续滚屏分报，与票后核卡分开。
 交接 INTERRUPTED 停前台，保留异常，不能从已见位置续读。
+同一次未知标题搜索按 milestones/M1/shared-screen.md 使用 HeadlineReview.from_requests。依总控物理屏序核焦点、前序和真实新屏，逐张查完。回传仅用 positions_for(i)，不复刻核准或回执。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

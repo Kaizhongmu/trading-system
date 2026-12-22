@@ -129,7 +129,8 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
 
         def fresh():
             view, cards = _observation_pair(observe())
-            check(view.screen_ref not in packet._screens, "OLD_REVIEW_SCREEN")
+            check(view.screen_ref not in packet._screens and view.screen_ref not in packet._intents,
+                  "OLD_REVIEW_SCREEN")
             return view, cards
 
         # A checkpoint can record a clock failure instead of throwing it.
