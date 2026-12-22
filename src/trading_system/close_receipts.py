@@ -139,6 +139,13 @@ def _row(symbol, kind, report, prices, days, window, stopped):
                 lag_sessions=new["lag_sessions"] if new else None, issues=issues)
 
 
+def _screen(directory):
+    check(directory["status"] in ("screened", "unknown")
+          and type(directory["issues"]) is list, "CLOSE_SCREEN")
+    return dict(status=directory["status"], sha256=digest(canonical(directory)),
+                resolved=directory["status"] == "screened" and not directory["issues"])
+
+
 def audit_close(path, *, pin, calendar_available_at, observed_at=None):
     """Use observed_at only to replay an externally sealed historical cutoff."""
     now = timestamp()
@@ -160,11 +167,11 @@ def audit_close(path, *, pin, calendar_available_at, observed_at=None):
     check(sum(counts.values()) == len(rows), "CLOSE_COUNTS")
     counts.update(total=len(rows), attempted=sum(r["attempted"] for r in rows.values()),
                   with_revisions=sum(bool(r["differences"]) for r in rows.values()))
-    directory = report["directory"]
+    directory = _screen(report["directory"])
     expected_issues = []
     if any(r["error"] for r in rows.values()):
         expected_issues.append("DAILY_INCOMPLETE")
-    if directory["status"] != "screened" or directory["issues"]:
+    if not directory["resolved"]:
         expected_issues.append("DIRECTORY_UNRESOLVED")
     check(report["issues"] == expected_issues, "CLOSE_ISSUES")
     if observed_at is None:
@@ -172,5 +179,5 @@ def audit_close(path, *, pin, calendar_available_at, observed_at=None):
     return dict(**window, observed_at=stamp, started_at=report["started_at"],
                 finished_at=report["finished_at"], plan_pin=pin, origin_pin=report["origin"][1],
                 source=market_feed.HOST, interval="1d", adjusted=False, published_at=None,
-                directory=dict(status=directory["status"], sha256=digest(canonical(directory))),
+                directory=directory,
                 counts=counts, rows=rows, eligible=False, day_credit=0)

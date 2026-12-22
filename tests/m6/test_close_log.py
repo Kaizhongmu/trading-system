@@ -20,7 +20,7 @@ def sample():
                 close_at=f.DAY+"T16:00:00-05:00", next_open_at=OPEN,
                 observed_at=f.AT, started_at=f.DAY+"T21:00:00Z", finished_at=f.AT,
                 eligible=False, adjusted=False, published_at=None, day_credit=0,
-                directory=dict(status="screened"), rows={"X": dict(kind="equity")},
+                directory=dict(status="screened", resolved=True), rows={"X": dict(kind="equity")},
                 counts=dict(total=1, arrived=0, cached=0, stale=1, with_revisions=0))
 
 
@@ -90,6 +90,7 @@ class Closing(unittest.TestCase):
         result = log.verify_night(**self.args, night=night)
         self.assertEqual(result["status"], "NO_PREDICTION")
         self.assertIn("CLOSE_INPUT_INCOMPLETE", result["reasons"])
+        self.assertNotIn("DIRECTORY_UNRESOLVED", result["reasons"])
         self.assertEqual(result["day_credit"], 0)
         self.assertEqual(result["checkpoint"]["version"], "v1")
         self.assertEqual(result["inputs"]["book"], self.args["confirmation"]["anchor"]["head"])
@@ -98,6 +99,18 @@ class Closing(unittest.TestCase):
         self.assertEqual(log.verify_night(**self.args, night=night), result)
         with self.assertRaisesRegex(ValueError, "MISSED_CHECKPOINT"):
             log.record_night(**self.args)
+
+    def test_screen_completed_with_issues_is_not_a_clear_screen(self):
+        self.report.update(directory=dict(status="screened", resolved=False))
+        self.close()
+        self.clock = NIGHT
+        night = log.record_night(**self.args)
+        self.args["anchor"] = night["anchor"]
+        result = log.verify_night(**self.args, night=night)
+        self.assertIn("DIRECTORY_UNRESOLVED", result["reasons"])
+        self.report["directory"]["resolved"] = True
+        with self.assertRaisesRegex(ValueError, "CLOSE_REPLAY"):
+            log.verify_night(**self.args, night=night)
 
     def note(self):
         a = self.args

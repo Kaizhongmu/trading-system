@@ -104,7 +104,7 @@ def _context(rows, close, confirmation):
         reasons.append("CLOSE_INPUT_INCOMPLETE")
     if counts["with_revisions"]:
         reasons.append("HISTORICAL_REVISION")
-    if audit["directory"]["status"] != "screened":
+    if audit["directory"]["resolved"] is not True:
         reasons.append("DIRECTORY_UNRESOLVED")
     return date.fromisoformat(target), calendar, pins, reasons
 

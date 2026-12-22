@@ -83,6 +83,16 @@ class Close(unittest.TestCase):
         path, pin = sealed
         return audit.audit_close(path, pin=pin, calendar_available_at=CAL, observed_at=stamp)
 
+    def test_screen_state_and_findings_are_both_required(self):
+        for status, issues, resolved in [("screened", [], True), ("screened", ["halt"], False),
+                                         ("unknown", [], False), ("unknown", ["missing"], False)]:
+            directory = dict(status=status, issues=issues)
+            checked = audit._screen(directory)
+            self.assertIs(checked["resolved"], resolved)
+            self.assertEqual(checked["sha256"], digest(canonical(directory)))
+        with self.assertRaisesRegex(ValueError, "CLOSE_SCREEN"):
+            audit._screen(dict(status="screened", issues=None))
+
     def test_same_latest_date_is_not_a_new_close(self):
         self.write("A", [PREV], 1)
         self.write("A", [PREV], value="3." + "0" * 15 + "1")
@@ -97,6 +107,7 @@ class Close(unittest.TestCase):
         self.assertEqual(report["close_at"], DAY+"T13:00:00-05:00")
         self.assertEqual(report["earliest_fetch_at"], DAY+"T16:00:00-05:00")
         self.assertEqual(report["directory"]["status"], "unknown")
+        self.assertIs(report["directory"]["resolved"], False)
         self.assertEqual(report["counts"], dict(total=4, attempted=3, cached=1, arrived=1,
                          failed=0, invalid=0, suspended=0, not_attempted=0, stale=2, with_revisions=1))
         a, b, c, d = report["rows"].values()
