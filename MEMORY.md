@@ -1,5 +1,7 @@
 # 接手必读
 
+**RUN-01.3 分钟验收**　[PR #34](https://github.com/Kaizhongmu/trading-system/pull/34) 已合并。RUN-01.2 指向 25567cb，受验 314cc9c。公开工程回归 1,087 项，另含五个本机受控案例。Mac v2 已实际打开，展示第二轮研究快照，独立监工核第三轮固定指纹并查旧账未改。接续[分钟历史验收](milestones/M6/minute-audit.md)，对应资料仅限内部试验。业务和影子均不计日。
+
 **RUN-01.2 运行交接**　[PR #33](https://github.com/Kaizhongmu/trading-system/pull/33) 8cea5e6 已合并，RUN-01.1 指向 6508553。受验版本在干净克隆通过 1,054 项，另有五个受控案例。当前接入[本机真实单次扫描](milestones/M6/desk.md)，已完成日线、研究评分复算、消息、停报与日志核对，Mac WebKit 及宽窄窗口验证通过。未获得连续有效日，待接足分钟记录、成熟样本及独立备份。下文是历次里程碑记录，旧授权覆盖规则见 DECISIONS.md。
 
 **当前指令 RUN-01**　M0 已合并并有标签。M1 到 M6 已分别核对合并树并有同名标签。用 git rev-parse M6^{} 可定位工程基线。继续看[已知缺陷](docs/defects.md)及[工作单](milestones/M1/supplements.md)。按[当前授权与激进版 R01–R05](DECISIONS.md)执行。历史上的“待 Mu”不再阻塞，改由建造团队和独立监工查证、裁决、复验，按 PR 合并打标。安全、脱敏、付费、禁下单和剩余 5% 熔断不变。先跑通端到端真实影子。技术通过、运行启动、有效日、胜出分开报告。下文是各批当时状态。

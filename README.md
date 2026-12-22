@@ -1,5 +1,7 @@
 # trading-system
 
+[内部分钟回放验收](milestones/M6/minute-audit.md)可对授权的真实样件核验完整日历、分钟缺口、历史波动、K 线和六分钟观察。结果仅作工程验证。
+
 ## Mac 研究与影子检查
 
 [运行说明](milestones/M6/desk.md) · [运行参数](config/parameters/README.md) · [日志核验](milestones/M6/journal.md) · [缺陷与回归](docs/defects.md)
