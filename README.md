@@ -1,5 +1,7 @@
 # trading-system
 
+收盘后可在本机运行[日线滚动训练](milestones/M2/closed-training.md)和[六分钟样件评估](milestones/M6/history-fit.md)。两条入口只检查历史拟合与误差。真实训练文件、模型参数和回执保留在本机，前瞻计日仍须逐日核实。
+
 [查询供应商更新目录](milestones/M1/source-catalog.md)可以核对本机已有日线和源端完整交易日，分别记录本机观察、源端更新与预计刷新。目录不可替代实际行情。
 
 [收盘与夜间对账](milestones/M6/close-log.md)核对原始回件、停报格和截止时点，同步复核手动更新的永久日记。未到的行情留缺，真实收件与有效日分别记。
