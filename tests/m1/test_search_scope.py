@@ -56,9 +56,12 @@ class SearchScope(unittest.TestCase):
 
     def test_scope_binds_exact_query_and_frame_even_for_direct_or_versioned_reads(self):
         for query in ("q", None):
-            target = Target("a", "p", "apple_news", "s", title="ha", query=query,
+            intent = Target("a", "p", "apple_news", "s", title="ha", query=query,
                             screen_ref="frame")
             item = replace(self.item, query=query, version_ref="v")
+            with self.assertRaisesRegex(ValueError, "UNBOUND_TARGET"):
+                check_scope([intent], [item], approved=[intent])
+            target = replace(intent, target_ref=item.target_ref, version_ref="v")
             self.assertEqual(check_scope([target], [item], approved=[target]), (item,))
             for change in (dict(query="Q"), dict(query="q "), dict(query=None if query else "q"),
                            dict(screen_ref="Frame"), dict(screen_ref=None)):

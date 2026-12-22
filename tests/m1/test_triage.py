@@ -10,7 +10,7 @@ from trading_system.triage import Target, check_scope, reconcile, summarize
 class Triage(unittest.TestCase):
     def setUp(self):
         self.time = 0
-        self.first = Target("a", "p", "c", "s", "t")
+        self.first = Target("a", "p", "c", "s", "t", version_ref="v")
         self.second = replace(self.first, origin="b")
         self.backup = replace(self.first, origin="c", channel="f", fallback_for="a")
         self.read = ReadRequest("a", "p", "c", "t", "v", "s")

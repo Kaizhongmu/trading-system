@@ -47,10 +47,11 @@ class Target:
         if request.ax:
             check(self.screen_ref is not None and self.screen_ref == request.screen_ref
                   and self.query == request.query, "UNBOUND_AX_REQUEST")
-        for name in ("origin", "publisher", "channel", "state_ref", "target_ref",
-                     "title", "version_ref"):
-            expected = getattr(self, name)
-            check(expected is None or expected == getattr(request, name), "REQUEST_CHANGED")
+        # A blank in a final sheet is not permission to add a revision,
+        # headline, query or screen. Even a stable key may omit a screen.
+        expected = self.request()
+        check(type(request) is ReadRequest and request == expected
+              and request.key() == expected.key(), "REQUEST_CHANGED")
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ class Finding:
 def _planned(targets):
     expected = {}
     for target in targets:
-        check(isinstance(target, Target) and target.origin not in expected, "DUPLICATE_TARGET")
+        check(type(target) is Target and target.origin not in expected, "DUPLICATE_TARGET")
         expected[target.origin] = target
     check(expected, "NO_INDEPENDENT_PLAN")
     for task in expected.values():
@@ -86,7 +87,7 @@ def check_scope(targets, requests, *, approved):
     seen = set()
     requests = tuple(requests)
     for request in requests:
-        check(isinstance(request, ReadRequest) and request.origin in expected
+        check(type(request) is ReadRequest and request.origin in expected
               and request.origin not in seen, "UNPLANNED_REQUEST")
         task = expected[request.origin]
         check(task in allowed, "UNAPPROVED_REQUEST")

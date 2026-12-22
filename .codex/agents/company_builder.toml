@@ -10,5 +10,6 @@ developer_instructions = """
 按 milestones/M1/operator.md 交原位置与证据范围。对新增目标、实际屏或版本只用独立核查岗终表核准。禁止把同屏未扫任务挂到相邻回执或把首次免填当成收到正文。
 按 milestones/M1/headlines.md 交本批研究用途和查询，分拣组只供核查，标题、出现位置与重复次数不得支撑公司评分。
 按 milestones/M1/headlines.md 交独立的原需求。packet.handoff 仅把同用途已核组交新屏，未核版或见多版的线索另核，不能据此评分。
+按 milestones/M1/statements.md 核 inspect_fields。在同一原件一次遍历各期所需字段，独立核期间、表列、口径和单位，缺失或多重命中留缺口。逐值复查原件后再据实填写。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

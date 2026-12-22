@@ -58,6 +58,18 @@ class SkillEntry(unittest.TestCase):
             body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
             self.assertIn("milestones/M1/operator.md", body)
 
+    def test_original_inspection_reaches_the_queue_and_handoff(self):
+        for doc in (SKILL / "SKILL.md", ROOT / "milestones/M1/operator.md",
+                    ROOT / "milestones/M1/statements.md"):
+            body = doc.read_text(encoding="utf-8")
+            self.assertIn("inspect_fields", body)
+            self.assertIn("DOCUMENT_CONFLICT", body)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/statements.md", body)
+            self.assertIn("inspect_fields", body)
+
     def test_role_handoffs(self):
         for role in ("news_builder", "company_builder", "event_builder",
                      "project_manager", "independent_qa", "page_builder", "part1_builder",
