@@ -1,6 +1,8 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 perf/skill1-hold-results，接续[草稿 #25](https://github.com/Kaizhongmu/trading-system/pull/25) 的 65af861。先看[单屏原位复核](milestones/M1/held-screen.md)。仅有连续性实证才可免审批后重搜。原位仍须全屏复查和票后实查。现场声明或视图在本段结束前失核须撤回前刊，已到期也不放过。没有实机耗时结论。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/skill1-mapping-gaps，接续[草稿 #26](https://github.com/Kaizhongmu/trading-system/pull/26) 的 6009cf2。先看[映射缺口](milestones/M1/ax-gaps.md)。静态核查只输出位置和固定诊断，不替代实见、授权或取证。
+
+单屏原位批接续[草稿 #25](https://github.com/Kaizhongmu/trading-system/pull/25) 的 65af861。先看[单屏原位复核](milestones/M1/held-screen.md)。仅有连续性实证才可免审批后重搜。原位仍须全屏复查和票后实查。现场声明或视图在本段结束前失核须撤回前刊，已到期也不放过。没有实机耗时结论。
 
 财季签前核对批接续[草稿 #24](https://github.com/Kaizhongmu/trading-system/pull/24) 的 7689a91。先看[财季签前核对](milestones/M1/fiscal-drafts.md)。独立核准各字段原用途，整批收尾后只给对应接收人一份核对稿。未签不入业务。
 

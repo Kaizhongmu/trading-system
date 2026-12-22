@@ -31,5 +31,6 @@ developer_instructions = """
 按 milestones/M1/field-seals.md 用 FieldReview 核原件。旧入口取票、完成和投影时钟中断也须停止整单，不补取早件。把逐项同序独立许可和 TablePin 分开核。按实际起点逐源 seal_source，整单 finish 后核完整历史。批超时、坏钟、中断和失核均不交清单。
 按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。缺项仍核已见格归属，禁重设原单及重建拟稿包。事前冻结两张独立去向表，分源封存后全批收尾。逐岗一次交本机稿，compare 失败停用，不凭自算摘要补签。
 按 milestones/M1/held-screen.md 检查 inspect_here。初扫及原位核对各自到本段结束都要核声明和视图，绑定失核与截止重合也撤回前刊。禁跨刊重用已到期对象。只对单一物理搜索屏启用。逐次核独立原位声明。重新搜索与现场结果面前检分列，失败不得重开。整单闭账前无交付。
+按 milestones/M1/ax-gaps.md 核静态 mapping_gaps。多项缺口才先预检。核原序和独立映射，全屏现场仍走原路。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
