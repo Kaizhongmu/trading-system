@@ -1,6 +1,6 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。当前按 M1-B01 并行做 Q02 与 M1 技术建造，沿用计划分支 milestone/M1-events 及同一草稿 PR。先读[进度](PROGRESS.md)、[裁决](DECISIONS.md)、[Q02 交接](milestones/M1/upstream.md)、[上一环验收](milestones/M0/acceptance.md)和 PR 最新审阅。M0 文档保留合并前状态，第三道门以原 PR 和 M0-18 为准。重启或压缩后重读三份记忆与[受控原件](docs/design/README.md)，向 Mu 复述当前进度和限制，按 Q02-R5-02 在已获准范围直接继续。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 离线工程已验收，当前在 milestone/M2-part1，先核 [M2 工程入口](milestones/M2/build.md) 和 [M1 交接](milestones/M1/handoff.md)。未确认真实输入不得投递。先读[进度](PROGRESS.md)、[裁决](DECISIONS.md)、[Q02 交接](milestones/M1/upstream.md)、[上一环验收](milestones/M0/acceptance.md)和 PR 最新审阅。M0 文档保留合并前状态，第三道门以原 PR 和 M0-18 为准。重启或压缩后重读三份记忆与[受控原件](docs/design/README.md)，向 Mu 复述当前进度和限制，按 Q02-R5-02 在已获准范围直接继续。
 
 **长期要求**　遇到问题按[修复流程](docs/governance/team.md#长期修复流程)从失败回到 Skill1、相关 Agent 和实现，补反例复验。先看[M1 工程交接](milestones/M1/build.md)。数据准备优先改善采集，保持单一前台，分渠道记录缺口。上游最近有消息的已验批为 R48，R49 为只读核查，未结批不得替代。以下前序批次顺序仅供追溯。
 

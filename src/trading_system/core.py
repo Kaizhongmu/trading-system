@@ -1,4 +1,4 @@
-"""Shared M1 checks. No downloads, implicit local time or dynamic schema paths."""
+"""Shared checks. No downloads, implicit local time or dynamic schema paths."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
 
 
 ET = ZoneInfo("America/New_York")
@@ -88,7 +87,7 @@ def _validator(kind: str):
         from jsonschema import Draft202012Validator, FormatChecker
     except ImportError:
         raise ValueError("VALIDATOR_REQUIRED") from None
-    check(re.fullmatch(r"(?:news|communicate|markets)\.[a-z_]+", kind), "UNKNOWN_SCHEMA")
+    check(re.fullmatch(r"(?:news|communicate|markets|predictions)\.[a-z_]+", kind), "UNKNOWN_SCHEMA")
     domain, name = kind.split(".")
     path = _CONTRACTS / domain / (name + ".schema.json")
     check(path.is_file(), "UNKNOWN_SCHEMA")
