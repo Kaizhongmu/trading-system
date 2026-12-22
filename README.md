@@ -1,8 +1,10 @@
 # trading-system
 
-投资研究与预测提醒系统。M0 契约已合并，正在并行准备 Q02 上游材料和构建 M1 离线模块。尚无运行中的预测服务，系统不自动下单。
+投资研究与预测提醒系统。M0 契约已合并，M1 离线工程已验，M2 接续构建。尚无运行中的预测服务，系统不自动下单。
 
 ## 当前交接
+
+[Part 1 建造与复验](milestones/M2/build.md) · [M1 工程交接](milestones/M1/handoff.md) · [M1 草稿](https://github.com/Kaizhongmu/trading-system/pull/2)。各环工程独立验收。正式运行走单独审批。
 
 [M0 合并记录](https://github.com/Kaizhongmu/trading-system/pull/1) · [Q02 上游交接](milestones/M1/upstream.md) · [评分预览变更单](docs/changes/Q02-CR01.md)
 
