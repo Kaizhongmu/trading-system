@@ -187,6 +187,7 @@ def _article(rows, ref, cutoff, evidence):
 
 
 def _article_key(row, source):
+    check(type(row["revision"]) is int, "VIEW_ARTICLE_REF")
     key = "{}@{}".format(row["article_id"], row["revision"])
     check(not any(c in key for c in "/\\\0") and source["versions"]["data"] == key
           and source["payload_ref"] == "records/" + key + ".json", "VIEW_ARTICLE_REF")
@@ -211,7 +212,44 @@ def _display_article(row, source, limit):
     return dict(row, ref=ref, _raw_hash=source["snapshot_hash"], _complete=complete)
 
 
-def _trend_evidence(trend, article, original):
+class _ArticleVersions:
+    """Index independently pinned, complete histories once per information cutoff."""
+
+    def __init__(self, manifest, displayed):
+        self._displayed = displayed
+        self._raw = manifest.get("article_history")
+        self._by_time = None
+        self._checked = {}
+
+    def at(self, cutoff):
+        if self._by_time is None:
+            check(type(self._raw) is dict, "VIEW_ARTICLE_HISTORY")
+            self._by_time = {instant(stamp): rows for stamp, rows in self._raw.items()}
+            check(len(self._by_time) == len(self._raw), "VIEW_ARTICLE_HISTORY")
+        if cutoff not in self._checked:
+            refs = self._by_time.get(cutoff)
+            check(type(refs) is list, "VIEW_ARTICLE_HISTORY")
+            latest, history = {}, set()
+            for ref in refs:
+                check(type(ref) is str and ref not in history, "VIEW_ARTICLE_HISTORY")
+                name, _, suffix = ref.rpartition("@")
+                check(name.strip() and not any(c in name for c in "/\\\0") and suffix.isascii()
+                      and suffix.isdecimal() and not suffix.startswith("0"), "VIEW_ARTICLE_HISTORY")
+                history.add(ref)
+                latest[name] = max(latest.get(name, 0), int(suffix))
+            check(all(ref in history or instant(row["available_at"]) > cutoff
+                      for ref, row in self._displayed.items()), "VIEW_ARTICLE_HISTORY")
+            # Known future IDs must not be recategorized as external records.
+            history.update(self._displayed)
+            self._checked[cutoff] = (frozenset(history), frozenset(
+                f"{name}@{number}" for name, number in latest.items()))
+        return self._checked[cutoff]
+
+    def require(self, ref, cutoff):
+        check(ref in self.at(cutoff)[1], "VIEW_SUPERSEDED")
+
+
+def _trend_evidence(trend, article, original, *, versions, seen, originals):
     """Check the original Skill2 receipt, not the subsequent display packet."""
     at = trend["analysis_as_of"]
     check(_evidence(article) and complete_article(original, article), "VIEW_LEAD")
@@ -220,7 +258,11 @@ def _trend_evidence(trend, article, original):
           "SKILL2_BINDING")
     check_original(original, article, expected_ref="records/" + article["ref"] + ".json",
                    route="skill2", cutoff=at, frozen_at=at, snapshot_hash=article["_raw_hash"])
+    mid = original["message_id"]
+    binding = (article["ref"], article["_raw_hash"], digest(canonical(original)))
+    check(mid not in seen and originals.setdefault(mid, binding) == binding, "VIEW_ORIGINAL_ID")
     cutoff = instant(at)
+    versions.require(article["ref"], cutoff)
     published = instant(article["published_at"]).astimezone(ET).date().isoformat()
     check(trend["window_start"] <= published <= trend["window_end"]
           <= cutoff.astimezone(ET).date().isoformat(), "VIEW_TREND_WINDOW")
@@ -239,31 +281,28 @@ def _event_binding(index, obs, item):
           and item["article_ref"] in event["article_refs"], "VIEW_EVENT_REF")
 
 
-def _invalidations(articles, observations, manifest):
+def _invalidations(articles, observations, manifest, versions):
     """Resolve a mixed evidence list by type, without exposing private refs."""
-    history = None
     for key, obs in observations.items():
         checks = obs["invalidation_checks"]
         if not any(c["evidence_refs"] for c in checks):
             continue
-        if history is None:
-            refs = manifest.get("article_history")
-            check(type(refs) is list and all(type(ref) is str and ref.strip() for ref in refs),
-                  "VIEW_ARTICLE_HISTORY")
-            history = frozenset(refs)
-            check(len(history) == len(refs) and articles.keys() <= history, "VIEW_ARTICLE_HISTORY")
+        cutoff = instant(obs["as_of"])
+        history, latest = versions.at(cutoff)
         other = manifest.get("other_evidence", {})
         check(type(other) is dict and type(other.get(key, {})) is dict, "VIEW_EXTERNAL_EVIDENCE")
         news = invalidation_sources(checks, all_articles=history,
                                     snapshots={r["snapshot_ref"] for r in obs["observations"]},
                                     external=other.get(key, {}),
                                     as_of=obs["as_of"])
+        check(news <= latest, "VIEW_SUPERSEDED")
         for ref in news:
-            _article(articles, ref, instant(obs["as_of"]), True)
+            _article(articles, ref, cutoff, True)
 
 
-def _join(groups, manifest, published):
+def _join(groups, manifest, published, seen):
     articles = {r["ref"]: r for r in groups["articles"].values()}
+    versions, originals = _ArticleVersions(manifest, articles), {}
     companies, scores = groups["companies"], groups["scores"]
     if companies:
         check(manifest["list_approval_ref"].strip(), "VIEW_LIST_APPROVAL")
@@ -275,7 +314,8 @@ def _join(groups, manifest, published):
             article = _article(articles, ref, instant(trend["analysis_as_of"]), False)
             original = manifest["skill2_envelopes"][ref]
             validate("communicate.envelope", original)
-            _trend_evidence(trend, article, original)
+            _trend_evidence(trend, article, original, versions=versions, seen=seen,
+                            originals=originals)
     for key, obs in groups["observations"].items():
         check(key in companies and key in scores and obs["membership"] == companies[key]["membership"]
               and obs["category_id"] == companies[key]["primary_category_id"]
@@ -293,11 +333,14 @@ def _join(groups, manifest, published):
         check(required <= {i["article_ref"] for i in obs["news"]}, "VIEW_STRUCTURE")
         for item in obs["news"]:
             ref = item["article_ref"]
-            article = _article(articles, ref, cutoff, ref in required or item["direction"] is not None)
+            versions.require(ref, cutoff)
+            needs_body = (ref in required or item["direction"] is not None
+                          or item["event_revision_ref"] is not None)
+            article = _article(articles, ref, cutoff, needs_body)
             check(article["credibility"] == item["credibility"], "VIEW_CREDIBILITY")
             if item["direction"] is not None:
                 _event_binding(manifest["reviewed_events"], obs, item)
-    _invalidations(articles, groups["observations"], manifest)
+    _invalidations(articles, groups["observations"], manifest, versions)
 
 
 def _quality(report):
@@ -322,9 +365,10 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
     effective_session and reviewed_events by instrument and event revision.
     Each reviewed event pins list_version, membership, direction and article_refs.
     Trend evidence needs original audited skill2_envelopes by article_id@revision.
-    For invalidation evidence the verifier pins article_history (all registered
-    revisions including current refs) and other_evidence by instrument, mapping
-    external non-news, non-snapshot references to their first availability.
+    For each cited analysis/observation cutoff the verifier pins article_history,
+    keyed by offset timestamp, listing all revisions known then, including those
+    outside the page. other_evidence maps instruments to the external non-news,
+    non-snapshot references and their first availability.
     """
     def pair(packet):
         return [digest(packet.envelope), digest(packet.raw)]
@@ -391,7 +435,7 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
             check(source["review_ref"] and instant(row["as_of"]) == limit, "VIEW_REVIEW")
         check(key not in groups[kind], "DUPLICATE_VIEW_KEY")
         groups[kind][key] = dict(row, ref=ref)
-    _join(groups, manifest, v["published_at"])
+    _join(groups, manifest, v["published_at"], seen)
     result["valid_until"] = min((v for v in expiries if v), key=instant, default=None)
     for kind, rows in groups.items():
         result[kind] = [dict(_visible(page, kind, row), ref=row["ref"]) for row in rows.values()]

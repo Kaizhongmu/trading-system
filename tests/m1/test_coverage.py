@@ -10,7 +10,7 @@ from trading_system.triage import Finding, Target
 
 class SourceRows(TestCase):
     def setUp(self):
-        self.a = Target("a", "p", "c", "s", "x")
+        self.a = Target("a", "p", "c", "s", "x", screen_ref="screen")
         self.b = replace(self.a, origin="b", channel="d", fallback_for="a")
         stamp = "2000-01-01T00:00:00Z"
         index = EvidenceIndex([], cutoff=stamp, frozen_at=stamp, verified_bodies=(),
@@ -210,6 +210,41 @@ class SourceRows(TestCase):
                     replace(shared, record_ref="y")):
             with self.assertRaisesRegex(ValueError, "RECEIPT_GROUP"):
                 self.run_rows(primary, bad, **opts)
+
+    def test_shared_read_must_match_original_queue_identity(self):
+        def verify(first, second, attempt=1):
+            a = Finding(first, "awaiting_registration", first.origin, 1, record_ref="x")
+            b = replace(a, target=second, attempt=attempt)
+            return self.run_rows(a, b, plan=[first, second], approved=[first, second],
+                                 **self.empty_receipts(a, b))
+
+        second = replace(self.a, origin="b")
+        self.assertTrue(verify(self.a, second).complete)
+        for delta in (dict(target_ref="y"), dict(version_ref="v"), dict(screen_ref="w"),
+                      dict(query="q"), dict(state_ref="other"), dict(title="z")):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "RECEIPT_GROUP"):
+                verify(self.a, replace(second, **delta))
+        with self.assertRaisesRegex(ValueError, "RECEIPT_GROUP"):
+            verify(self.a, second, 2)
+        with self.assertRaisesRegex(ValueError, "RECEIPT_GROUP"):
+            verify(replace(self.a, screen_ref=None), replace(second, screen_ref=None))
+        # A verified immutable revision may still serve separate screens.
+        self.assertTrue(verify(replace(self.a, version_ref="v"),
+                               replace(second, screen_ref="w", version_ref="v")).complete)
+
+    def test_shared_fallback_must_follow_the_same_real_parent_group(self):
+        other = replace(self.a, origin="c")
+        standby = replace(self.b, origin="d", fallback_for="c")
+        primary = Finding(self.a, "gap", "a", 1, reason="NOT_FOUND")
+        alias = replace(primary, target=other)
+        backup = Finding(self.b, "awaiting_registration", "b", 1, record_ref="x")
+        shared = replace(backup, target=standby)
+        for bad in (replace(alias, leader="c"), replace(alias, target=replace(other, target_ref="y")),
+                    replace(alias, attempt=2), replace(alias, reason="UNAVAILABLE")):
+            plan = [self.a, self.b, bad.target, standby]
+            with self.assertRaisesRegex(ValueError, "RECEIPT_PARENT"):
+                self.run_rows(primary, backup, bad, shared, plan=plan,
+                              approved=plan, **self.empty_receipts(backup, shared))
 
     def test_scan_scope_and_pin(self):
         raw = canonical({"scope": "a", "complete": True})

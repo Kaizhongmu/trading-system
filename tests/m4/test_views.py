@@ -5,7 +5,7 @@ import unittest
 
 from trading_system.core import instant
 from trading_system.views import (
-    _ARTICLE, _MODES, _ROUTES, _article, _clock, _link, _rank_order,
+    _ARTICLE, _ArticleVersions, _MODES, _ROUTES, _article, _clock, _link, _rank_order,
     _article_key, _display_article, _event_binding, _invalidations, _trend_evidence, _visible, _weights,
     project, unavailable,
 )
@@ -30,7 +30,59 @@ def _fields():
     return row, env, forward, window
 
 
+def _trend(window, article, original, *, seen=None, receipts=None, histories=None):
+    if histories is None:
+        histories = {window["analysis_as_of"]: [article["ref"]]}
+    versions = _ArticleVersions({"article_history": histories}, {article["ref"]: article})
+    _trend_evidence(window, article, original, versions=versions, seen=seen or set(),
+                    originals={} if receipts is None else receipts)
+
+
 class ViewBoundaries(unittest.TestCase):
+    def test_history_as_of_uses_numeric_suffix_and_normalized_instants(self):
+        t = "2000-01-01T12:00:00Z"
+        earlier = "2000-01-01T06:59:59-05:00"
+        history = {t: ["a@b@10", "a@b@2", "a@1"], earlier: ["a@b@2"]}
+        versions = _ArticleVersions({"article_history": history}, {})
+        versions.require("a@b@2", instant("2000-01-01T11:59:59Z"))
+        versions.require("a@b@10", instant(t))
+        versions.require("a@1", instant(t))
+        with self.assertRaisesRegex(ValueError, "VIEW_SUPERSEDED"):
+            versions.require("a@b@2", instant(t))
+        for value in ("a", "a@", "a@0", "a@01", "a@１", "@1", " @1", "a@1.0",
+                      "a@-1", "a@+1", "a@1 ", "a/b@1"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "VIEW_ARTICLE_HISTORY"):
+                _ArticleVersions({"article_history": {t: [value]}}, {}).at(instant(t))
+        for bad in ({earlier: ["a@1"]}, {t: [], "2000-01-01T07:00:00-05:00": []}):
+            with self.assertRaisesRegex(ValueError, "VIEW_ARTICLE_HISTORY"):
+                _ArticleVersions({"article_history": bad}, {}).at(instant(t))
+
+    def test_trend_must_recheck_each_time_and_keep_original_id_separate(self):
+        row, env, forward, window = _fields()
+        t, later = window["analysis_as_of"], "2000-01-01T12:00:01Z"
+        a = _display_article(row, forward, instant(t))
+        mids = ["display", "other", "quality", "view"]
+        for i in range(len(mids)):
+            seen = mids.copy()
+            seen[i] = env["message_id"]
+            with self.assertRaisesRegex(ValueError, "VIEW_ORIGINAL_ID"):
+                _trend(window, a, env, seen=set(seen))
+        receipts = {}
+        _trend(window, a, env, seen=set(mids), receipts=receipts)
+        _trend(dict(window, analysis_as_of=later), a, env, seen=set(mids), receipts=receipts)
+        self.assertEqual(len(receipts), 1)
+        with self.assertRaisesRegex(ValueError, "VIEW_ORIGINAL_ID"):
+            _trend(window, a, dict(env, reason_codes=["changed"]), receipts=receipts)
+        expiring = dict(env, valid_until=later)
+        receipts = {}
+        _trend(window, a, expiring, receipts=receipts)
+        with self.assertRaisesRegex(ValueError, "EXPIRED"):
+            _trend(dict(window, analysis_as_of=later), a, expiring, receipts=receipts)
+        histories = {t: ["k@1"], later: ["k@2", "k@1"]}
+        _trend(window, a, env, histories=histories)
+        with self.assertRaisesRegex(ValueError, "VIEW_SUPERSEDED"):
+            _trend(dict(window, analysis_as_of=later), a, env, histories=histories)
+
     def test_skill2_needs_registered_version_and_original_clock(self):
         row, env, forward, window = _fields()
         later = "2000-01-01T12:00:00.000001Z"
@@ -39,7 +91,7 @@ class ViewBoundaries(unittest.TestCase):
                                       "effective_from"), later))
         a = _display_article(row, forward, _clock(forward, instant(later), instant(later)))
         self.assertEqual(_article_key(a, env), "k@1")
-        _trend_evidence(window, a, env)
+        _trend(window, a, env)
         for change in ({"payload_ref": "records/k@2.json"}, {"consumer": "qa"},
                        {"producer": "qa"}, {"run_id": "Q02-archive"},
                        {"effective_from": later}, {"available_at": later, "effective_from": later},
@@ -49,9 +101,9 @@ class ViewBoundaries(unittest.TestCase):
                        {"quality_ref": "q"}, {"input_snapshot_refs": ["x"]}, {"depends_on": ["y"]},
                        {"missing_fields": ["x"]}, {"is_shadow": True}, {"is_backfill": True}):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                _trend_evidence(window, a, dict(env, **change))
+                _trend(window, a, dict(env, **change))
         with self.assertRaisesRegex(ValueError, "VIEW_TREND_WINDOW"):
-            _trend_evidence(window, dict(a, published_at="2000-01-01T01:00:00Z"), env)
+            _trend(window, dict(a, published_at="2000-01-01T01:00:00Z"), env)
 
     def test_incomplete_forward_is_only_a_marked_lead_on_both_pages(self):
         row, env, forward, window = _fields()
@@ -64,7 +116,7 @@ class ViewBoundaries(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "VIEW_LEAD"):
                 _article({"k": a}, "k", at, True)
             with self.assertRaises(ValueError):
-                _trend_evidence(window, a, env)
+                _trend(window, a, env)
             for page in _ROUTES:
                 projection = _visible(page, "articles", dict(dict.fromkeys(_ARTICLE.split()), **a,
                                                              source_url=None))
@@ -99,7 +151,7 @@ class ViewBoundaries(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "VIEW_LEAD"):
                     _article({"k": a}, "k", at, True)
                 with self.assertRaises(ValueError):
-                    _trend_evidence(window, a, env)
+                    _trend(window, a, env)
 
     def test_absent_lead_claims_are_allowed_but_blank_assertions_are_not(self):
         row, _, forward, window = _fields()
@@ -117,19 +169,23 @@ class ViewBoundaries(unittest.TestCase):
         row, _, forward, window = _fields()
         t, later = window["analysis_as_of"], "2000-01-01T12:00:00.000001Z"
         a = _display_article(row, forward, instant(t))
-        manifest = dict(article_history=["k@1", "old@1"], other_evidence={"i": {"x": t}})
+        manifest = dict(article_history={t: ["k@1", "old@1"]}, other_evidence={"i": {"x": t}})
 
         def verify(refs, pins=manifest, article=a):
             obs = dict(as_of=t, observations=[{"snapshot_ref": "b"}],
                        invalidation_checks=[dict(evidence_refs=refs)])
-            _invalidations({"k@1": article}, {"i": obs}, pins)
+            articles = {"k@1": article}
+            _invalidations(articles, {"i": obs}, pins, _ArticleVersions(pins, articles))
 
         verify([], {})
         verify(["k@1", "b", "x"])  # Does not require listing the news again under obs.news.
-        verify(["b"], dict(article_history=["k@1"]))
+        verify(["b"], dict(article_history={t: ["k@1"]}))
         for history in (None, [], ["old@1"], ["k@1", "k@1"]):
             with self.subTest(history=history), self.assertRaisesRegex(ValueError, "VIEW_ARTICLE_HISTORY"):
-                verify(["x"], dict(manifest, article_history=history))
+                verify(["x"], dict(manifest, article_history={t: history}))
+        for refs in (["k@1", "k@2"], ["k@2", "k@1"]):
+            with self.assertRaisesRegex(ValueError, "VIEW_SUPERSEDED"):
+                verify(["k@1"], dict(manifest, article_history={t: refs}))
         for refs, other in ((["old@1"], {}), (["old@1"], {"i": {"old@1": t}}),
                             (["b"], {"i": {"b": t}}), (["x"], {"j": {"x": t}}),
                             (["x"], {"i": {"x": later}}), (["?"], {})):

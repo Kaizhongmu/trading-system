@@ -75,6 +75,29 @@ def _scan(receipt, scope):
     return sha
 
 
+def _receipt_scope(f, outcomes):
+    """The stated owner must be the actual read, including its fallback ancestry."""
+    owner = outcomes.get(f.leader)
+    check(owner is not None and owner.leader == f.leader
+          and owner.state == f.state and owner.attempt == f.attempt
+          and owner.record_ref == f.record_ref, "RECEIPT_GROUP")
+    request = f.target.request()
+    if owner is f:
+        return
+    check(request.key() == owner.target.request().key(), "RECEIPT_GROUP")
+    a, b = f.target.fallback_for, owner.target.fallback_for
+    check((a is None) == (b is None), "RECEIPT_GROUP")
+    if a is not None and a != b:
+        left, right = outcomes[a], outcomes[b]
+        leader = outcomes.get(left.leader)
+        check(leader is not None and leader.leader == left.leader == right.leader
+              and leader.state == left.state == right.state == "gap"
+              and leader.attempt == left.attempt == right.attempt
+              and leader.reason == left.reason == right.reason
+              and leader.target.request().key() == left.target.request().key()
+              == right.target.request().key(), "RECEIPT_PARENT")
+
+
 def _account(rows, registrations, evidence, run_id, as_of, verified):
     refs, records, gaps = set(), set(), set()
     owners, receipts = {}, {}
@@ -160,6 +183,8 @@ def reconcile_sources(findings, *, plan, approved, run_id, as_of, target_session
             else:
                 check(f.record_ref is None and f.state != "awaiting_registration",
                       "FALLBACK_NOT_ATTEMPTED")
+        if f.state == "awaiting_registration":
+            _receipt_scope(f, by_origin)
         groups.setdefault((f.target.publisher, f.target.channel), []).append(f)
 
     delivery, quality, blockers = [], [], set()
