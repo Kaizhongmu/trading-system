@@ -56,6 +56,15 @@ class SkillEntry(unittest.TestCase):
             instruction = ROOT / ".codex/agents" / (role + ".toml")
             self.assertIn("review_probe", instruction.read_text(encoding="utf-8"))
 
+    def test_passive_review_timing_is_in_operator_and_diagnostic_roles(self):
+        for page in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/review-timing.md",
+                     ROOT / "milestones/M1/operator.md", ROOT / "milestones/M1/headlines.md"):
+            self.assertIn("packet.timing()", page.read_text(encoding="utf-8"))
+        for role in ("news_builder", "project_manager", "independent_qa", "leakage_audit"):
+            instruction = ROOT / ".codex/agents" / (role + ".toml")
+            self.assertIn("milestones/M1/review-timing.md", instruction.read_text(encoding="utf-8"))
+            self.assertIn("packet.timing()", instruction.read_text(encoding="utf-8"))
+
     def test_discovery_handoff_is_reachable_from_each_responsible_role(self):
         guide = ROOT / "milestones/M1/operator.md"
         self.assertIn("SearchBatch.from_discovery", guide.read_text(encoding="utf-8"))
