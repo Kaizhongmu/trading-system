@@ -1,9 +1,10 @@
 """Opaque routing keys only. No application, articles or external reads."""
 from dataclasses import replace
+from itertools import product
 import unittest
 
 from trading_system.collection import AXView, ReadQueue, ReadRequest
-from trading_system.targets import recheck_visible
+from trading_system.targets import _match_visible, locate, recheck_visible
 
 
 def request(key, **changes):
@@ -314,6 +315,43 @@ class QueryReuse(unittest.TestCase):
             self.assertEqual(len(visits), count)
             self.assertEqual(q.outcomes()["b"].reason,
                              "AX_MISMATCH" if fault == "wrong" else "SOURCE_TIMEOUT")
+
+    def test_single_resource_scan_agrees_with_original_index_in_both_orders(self):
+        choices = [visible("b", version_ref=v, **change)
+                   for v in (None, "u", "v")
+                   for change in ({}, {"title": "hb "}, {"publisher": "other"}, {"target_ref": "ta"})]
+        for version in (None, "v", "missing"):
+            item = request("b", version_ref=version)
+            target = dict(visible("b", version_ref=version), origin=item.origin, state_ref=item.state_ref)
+            for cards in product(choices, repeat=3):
+                result = locate(screen_ref=item.screen_ref, cards=cards, targets=[target], query=item.query)
+                ref = result.groups[0].request if result.groups else None
+                expected = (ref.target_ref, ref.version_ref) if ref else None
+                self.assertEqual(_match_visible(item, iter(cards)), expected, (version, cards))
+
+    def test_unrelated_bad_card_or_interruption_after_match_invalidates_scan(self):
+        for tail in ("error", visible("a", title=" "), visible("a", extra="x"), visible("a", version_ref=0)):
+            q, ticket = self.pair(request("c"))
+
+            def cards():
+                yield visible("b")
+                if tail == "error":
+                    raise RuntimeError("incomplete")
+                yield tail
+
+            self.assertIsNone(recheck_visible(q, ticket, observe=lambda: (results(), cards())))
+            self.assertEqual(q.outcomes()["b"].reason, "AX_MISMATCH")
+            self.assertIsNone(q.outcomes()["b"].record_ref)
+            self.assertEqual(q.outcomes()["c"].reason, "AX_HALTED")
+
+    def test_late_revision_match_ignores_other_names_only_for_different_revisions(self):
+        hit = visible("b", version_ref="v")
+        off = dict(hit, title="other", version_ref="u")
+        for cards in ([hit, off, hit], [off, hit, hit]):
+            q, ticket = self.pair()
+            opened = recheck_visible(q, ticket, observe=lambda: (results(), iter(cards)))
+            self.assertEqual(opened.stage, "open")
+            self.assertEqual(complete(q, opened).status, "gap")  # Receipt and detail are missing v.
 
     def test_visible_pinned_revision_must_be_present_and_consistent(self):
         b = request("b", version_ref="v")

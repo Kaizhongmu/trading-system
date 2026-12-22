@@ -78,6 +78,32 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
     return MatchPlan(plan(hits), tuple(missing), tuple(ambiguous))
 
 
+def _match_visible(request: ReadRequest, cards: Iterable[dict]) -> Optional[tuple[str, Optional[str]]]:
+    """Single known resource on a fresh surface. Still validate the entire scan.
+
+    Only revisions of this resource can collide. Keep other names by revision
+    even before the first hit. A conflicting name under a different revision
+    does not invalidate the hit. None is itself a possible observed revision.
+    """
+    matches, other_names = set(), set()
+    required = {"publisher", "title", "target_ref"}
+    for card in cards:
+        _fields(card, required)
+        if card["target_ref"] != request.target_ref:
+            continue
+        version = card.get("version_ref")
+        if request.version_ref is not None and version != request.version_ref:
+            continue
+        if card["publisher"] == request.publisher and card["title"] == request.title:
+            matches.add(version)
+        else:
+            other_names.add(version)
+    if len(matches) != 1:
+        return None
+    version = matches.pop()
+    return None if version in other_names else (request.target_ref, version)
+
+
 def recheck_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ticket]:
     """Reinspect one current AX results surface without resubmitting a search.
 
@@ -97,14 +123,10 @@ def recheck_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ti
                 and view.tab_ref == ticket.tab_ref and view.opened_from is None
                 and view.target_ref is None and view.title is None and view.version_ref is None):
             return None
-        target = dict(origin=r.origin, state_ref=r.state_ref, title=r.title, publisher=r.publisher,
-                      target_ref=r.target_ref, version_ref=r.version_ref)
-        fresh = queue._visible_cards(ticket, view, cards)
-        result = locate(screen_ref=view.screen_ref, cards=fresh, targets=[target], query=view.query)
-        if not result.groups:
+        match = _match_visible(r, queue._visible_cards(ticket, view, cards))
+        if match is None:
             return None
-        match = result.groups[0].request
-        return replace(view, surface="card", title=match.title, target_ref=match.target_ref,
-                       version_ref=match.version_ref)
+        ref, version = match
+        return replace(view, surface="card", title=r.title, target_ref=ref, version_ref=version)
 
     return queue.recheck(ticket, observe=current_card)
