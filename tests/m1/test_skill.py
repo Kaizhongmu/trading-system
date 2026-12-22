@@ -51,6 +51,17 @@ class SkillEntry(unittest.TestCase):
             for name in ("milestones/M1/draft-checks.md", "open_items", "check_drafts"):
                 self.assertIn(name, body)
 
+    def test_ax_fields_are_part_of_the_original_foreground_process(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/ax-cards.md"):
+            data = path.read_text(encoding="utf-8")
+            for name in ("AXCards", "ax_cards_probe", "AX_MAPPING"):
+                self.assertIn(name, data)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/ax-cards.md", body)
+            self.assertIn("ScreenPin", body)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

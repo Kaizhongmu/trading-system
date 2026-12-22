@@ -85,6 +85,8 @@ step 只给原位置 positions、当前阶段 stage 和尝试号 attempt。每�
 - 暂时未加载或繁忙时，用 `batch.fail(step, "LOADING", observe=read_now)` 或 TRANSIENT，观察须为仍能确认当前步骤身份的 AXView。只有核过同目标文章页后，才可按 PARTIAL 记录部分读取。不得将未加载、空页或失去权限改报为未命中。无法核实时停前台，保留其他通道进度。
 - 交接时调用 `local, report = batch.checkpoint()`。它会检查到期并回收旧步骤。local 含原始核查对象，只准在受控进程调用。report 给全计划、主渠道、备用和分段统计。主渠道缺口不会被已补的备用抹去，备用 not_needed 表示无需执行。任何已读均待独立登记、复核及覆盖验证。
 
+初选、from_discovery 和每次 card、recheck 的卡片流也可按[前台原字段](ax-cards.md)返回当次 AXCards。原始同屏免输与逐项核准条件不变。fields_checked 不等于原单已接收。
+
 ## 首扫、复查与失败必须重新观察
 
 允许同屏免输查询词时，仍要新查前台。初选分拣、核准后首扫、普通清单、相邻复查和重试均遵循同一规则。查询回显、结果面、详情、加载中或部分正文的报障都要读取当下的 AXView。不要把刚核过的界面从缓存传回，不得复制上一步对象冒充观察。

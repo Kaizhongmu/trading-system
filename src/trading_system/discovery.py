@@ -38,6 +38,7 @@ class _Guard:
         self.cards = 0
         self._review_timing = None
         self.empty = False
+        self._count_fault = False
         self.seen = set()
         self.screen = None
 
@@ -58,9 +59,20 @@ class _Guard:
     def foreground_failed(self, cause):
         # A source timeout alone says nothing about the state of another
         # window. A simultaneous observation fault does invalidate the lane.
-        return self.empty or not isinstance(cause, _Expired)
+        return self.empty or self._count_fault or not isinstance(cause, _Expired)
 
-    def stream(self, cards, tracked):
+    def stream(self, cards, tracked, *, view, batch, state):
+        from .ax_cards import _items
+        observed = _items(cards, view, self.views, batch, state, self._raw)
+        return self._track(observed, tracked)
+
+    def _track(self, observed, tracked):
+        for row in observed:
+            if type(row) is dict and row.get("target_ref") in tracked:
+                self.seen.add(row["target_ref"])
+            yield row
+
+    def _raw(self, cards, total):
         self.check()
         check(not isinstance(cards, (str, bytes, dict)), "AX_CARDS")
         before = self.cards
@@ -71,13 +83,14 @@ class _Guard:
                 row = next(it)
             except StopIteration:
                 self.empty = self.cards == before
+                self._count_fault = total is not None and self.cards - before != total
                 self.check()
-                check(not self.empty, "AX_EMPTY_SCREEN")
+                # The raw screen wrapper reports the first missing position.
+                check(total is not None or not self.empty, "AX_EMPTY_SCREEN")
                 return
             self.cards += 1
+            self._count_fault = total is not None and self.cards - before > total
             self.check()
-            if type(row) is dict and row.get("target_ref") in tracked:
-                self.seen.add(row["target_ref"])
             yield row
 
 
@@ -136,9 +149,11 @@ def _match(chosen, search_view, observe, guard, options):
     check(guard.views.claim(view) and _surface(view, first, options, search=False)
           and all(t.screen_ref is None or t.screen_ref == view.screen_ref for t in chosen),
           "AX_SURFACE")
+    tracked, selectors = set(), {}
+    observed = guard.stream(cards, tracked, view=view, batch=options.get("batch_ref"),
+                            state=first.state_ref)
     guard.check()
     guard.screen = view.screen_ref
-    tracked, selectors = set(), {}
     for t in chosen:
         if t.target_ref is not None:
             tracked.add(t.target_ref)
@@ -148,7 +163,7 @@ def _match(chosen, search_view, observe, guard, options):
                    target_ref=t.target_ref, version_ref=t.version_ref) for t in chosen)
     guard.check()
     matched = _locate(screen_ref=view.screen_ref, query=first.query,
-                      cards=guard.stream(cards, tracked), targets=wanted, selectors=selectors,
+                      cards=observed, targets=wanted, selectors=selectors,
                       unique_revision=options["unique_revision"])
     guard.check()
     return matched

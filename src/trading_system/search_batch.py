@@ -109,6 +109,7 @@ class SearchBatch:
             ax_window_ref=ax_window_ref, ax_tab_ref=ax_tab_ref, fallback_for=fallback, clock=clock)
         check(all(_number(s) and batch_started <= s <= self._queue._last
                   for s in source_started.values()), "SOURCE_START")
+        self._queue._batch_ref = self._batch_ref
         self._started_sources = frozenset(starts)
         self._linked = {o for t in self._targets if t.fallback_for for o in (t.origin, t.fallback_for)}
         self._initial = None
@@ -158,7 +159,8 @@ class SearchBatch:
         scan = inspect_screen(tuple(targets), frozenset(approved), tuple(origins),
                               search_view=search_view, observe=observe, bindings=bindings,
                               starts=starts, missing=tuple(missing), ambiguous=tuple(ambiguous),
-                              clock=clock, options=dict(options, unique_revision=unique_revision))
+                              clock=clock, options=dict(options, unique_revision=unique_revision,
+                                                        batch_ref=batch_ref))
         requests = _requests(scan.targets, scan.approved, starts, scan.missing,
                              scan.ambiguous, scan.held)
         batch = cls(scan.targets, requests, approved=scan.approved, source_started=starts,
