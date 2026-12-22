@@ -162,6 +162,9 @@ class SearchBatch:
         batch._initial = dict(scan.report, offered=offered)
         return batch
 
+    def __getstate__(self):
+        raise TypeError("PROCESS_LOCAL_BATCH")
+
     def discard_first(self):
         """Decline the unused shortcut before dispatch, e.g. after switching tabs."""
         check(not self._busy and not any(t.group.request.ax for t in self._pending.values()),

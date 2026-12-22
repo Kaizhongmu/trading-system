@@ -8,6 +8,7 @@ import pickle
 from threading import Event
 import unittest
 
+from trading_system import headline_handoff
 from trading_system.headlines import HeadlineReview
 from trading_system.triage import Target
 
@@ -137,6 +138,79 @@ class HandoffTests(unittest.TestCase):
             report, batch = self.handoff(self.packet(), select=left, approve=right)
             self.assertEqual(report["status"], "prepared")
             self.assertTrue(batch.take(ax=True))
+
+    def test_no_detached_transfer_from_an_incomplete_prefix_or_during_selection(self):
+        plans = (FIRST, SECOND)
+        p = HeadlineReview(plans, approved=plans, **self.options)
+        p.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+        self.assertFalse(hasattr(headline_handoff, "transfer"))
+        with self.assertRaises(TypeError):
+            headline_handoff._transfer(p, report={"groups": [[(0, 0)]]})
+        p.scan(1, search_view=replace(VIEW), observe=lambda: (
+            NEXT, [dict(CARD, title="other")]))
+        report = self.stopped(p, "NO_VERIFIED_GROUP")
+        self.assertEqual(report["conflicts"], [(0, 0), (1, 0)])
+        self.assertFalse(self.calls)
+        p = self.packet()
+        refused = []
+        def reader(groups):
+            try:
+                self.handoff(p)
+            except ValueError as exc:
+                refused.append(str(exc))
+            return choose(groups)
+        report, batch = self.handoff(p, select=reader)
+        self.assertEqual(refused, ["HEADLINE_INACTIVE"])
+        self.assertEqual(report["status"], "prepared")
+        for fn in (copy, deepcopy, pickle.dumps):
+            with self.assertRaises(TypeError):
+                fn(batch)
+        self.assertEqual(self.calls.count("search"), 1)
+
+    def test_joint_cutoff_protects_every_callback_before_handoff_only(self):
+        for stage in ("observe", "bad_view", "card", "last", "bindings", "after"):
+            self.now = 299
+            self.starts["other"] = 0
+            other = replace(SECOND, publisher="other")
+            plans = (FIRST, other)
+            p = HeadlineReview(plans, approved=plans, **self.options)
+            p.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+            p.scan(1, search_view=replace(SEARCH, publisher="other"), observe=lambda: (
+                replace(NEXT, publisher="other"), [dict(CARD, publisher="other", target_ref="b")]))
+            visits = []
+
+            def cards():
+                for i in range(3):
+                    visits.append(i)
+                    if stage == "card" and i == 1:
+                        self.now = 300
+                    yield CARD
+                if stage == "last":
+                    self.now = 300
+
+            def results():
+                if stage in ("observe", "bad_view"):
+                    self.now = 300
+                return replace(FRESH, frontmost=stage != "bad_view"), cards()
+
+            def bind(positions):
+                visits.append("bind")
+                if stage == "bindings":
+                    self.now = 300
+                return [replace(INTENT, screen_ref="fresh")]
+
+            if stage == "after":
+                _, batch = self.handoff(p, observe=results, bindings=bind)
+                self.now = 301
+                step = batch.take(ax=True)
+                self.assertTrue(batch.ready(step))
+                self.now = 310
+                self.assertFalse(batch.ready(step))
+            else:
+                info = self.stopped(p, "SOURCE_TIMEOUT", observe=results, bindings=bind)
+                self.assertEqual(info["foreground_halted"], stage == "bad_view")
+            expected = {"observe": [], "bad_view": [], "card": [0, 1], "last": [0, 1, 2]}
+            self.assertEqual(visits, expected.get(stage, [0, 1, 2, "bind"]))
 
     def test_no_cross_packet_selection_or_copy(self):
         old = []

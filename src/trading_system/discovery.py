@@ -26,6 +26,12 @@ class _Guard:
         self.batch_end = _batch_deadline(self.last, options["batch_seconds"],
                                          options["source_seconds"], options["retries"])
         self.source_end = _deadline(source_start, options["source_seconds"])
+        # The initial scan can still belong to a joint review. Honor its
+        # earliest cutoff for every action until transfer. The queue then
+        # uses the selected publisher's unchanged original start.
+        if type(clock) is _Guard:
+            self.source_end = min(self.source_end, clock.source_end)
+            self.batch_end = min(self.batch_end, clock.batch_end)
         self.cards = 0
         self.empty = False
         self.seen = set()

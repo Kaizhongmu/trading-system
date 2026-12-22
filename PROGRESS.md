@@ -1,6 +1,6 @@
 # 当前进度
 
-**Skill1 交接**　[草稿 #11](https://github.com/Kaizhongmu/trading-system/pull/11) 的 00a07de 已通过 500 项测试和独立复验。新增[选择和独立核准后的一次性交接](milestones/M1/headlines.md#核查后直接交给工作单)。匿名 12 个位置中 5 个位置可按 2 个原组交接，核新屏后两组均止于待登记。绑定方法自用、过期、旧屏和混版已加反例。
+**Skill1 交接**　[草稿 #11](https://github.com/Kaizhongmu/trading-system/pull/11) 的 00a07de 已通过 500 项测试和独立复验。新增[选择和独立核准后的一次性交接](milestones/M1/headlines.md#核查后直接交给工作单)。匿名 12 个位置中 5 个位置可按 2 个原组交接，核新屏后两组均止于待登记。绑定方法自用、过期、旧屏和混版已加反例。05e6e73 退回的手填首屏与双刊到期已修入收尾及逐卡核验。
 
 **Skill1 未知标题**　[草稿 #10](https://github.com/Kaizhongmu/trading-system/pull/10) 的 cf1fed2 已过 463 项测试与独立复验。新增[本机线索核查](milestones/M1/headlines.md)。匿名 5 屏保留全部 30 个获准位置，隔离 9 个冲突。余下 21 个位置按独立版本证据分成 17、16 或 14 组。仅核查工作量，未实测前台。复现并处置 macOS 3.9 跨进程时钟不兼容和分拣超时漏报前台失核。7779c6e 退回的动作前失焦已在两条入口补查。
 

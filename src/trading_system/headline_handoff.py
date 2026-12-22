@@ -6,7 +6,7 @@ from functools import partial
 from types import MethodType, MethodWrapperType
 
 from .core import check
-from .headlines import _valid_before
+from .headlines import HeadlineReview, _valid_before
 from .search_batch import SearchBatch
 from .targets import _observation_pair
 from .triage import Target
@@ -67,69 +67,74 @@ def _choices(reader, handles, fixed, check_time):
     return sheet
 
 
-def transfer(packet, report, verified, select, approve, search, observe, bindings, reuse_first):
-    """Called under the packet's one-shot lock once all observations are sealed."""
-    guard = packet._guard
+def _transfer(packet, *, verified, select, approve, search, observe, bindings, reuse_first):
+    """The only source of a report is the completed, locked packet itself."""
+    check(type(packet) is HeadlineReview, "HEADLINE_PACKET")
 
-    def stop(reason):
+    def submit(report):
+        guard = packet._guard
+
+        def stop(reason):
+            guard.check()
+            if packet._halted:
+                return dict(report, status=reason, groups=[], conflicts=[], foreground_halted=True), None
+            return dict(report, status=reason), None
+
+        if (not all(callable(f) for f in (select, approve, search, observe, bindings))
+                or _same_reader(select, approve) or type(reuse_first) is not bool):
+            return stop("APPROVAL_MISMATCH")
+        allowed = packet._index.eligible(groups=report["groups"], verified=verified,
+                                         check_time=guard.check)
+        if not allowed:
+            return stop("NO_VERIFIED_GROUP")
+        fixed = {ReviewGroup(p): (p, key) for p, key in allowed.items()}
+        handles = tuple(fixed)
+        selected = _choices(select, handles, fixed, guard.check)
+        if selected is False:
+            return stop("APPROVAL_MISMATCH")
+        if not selected:
+            return stop("CANCELLED")
+        approved = _choices(approve, handles, fixed, guard.check)
+        if selected != approved or any(g.positions != p for g, (p, _) in fixed.items()):
+            return stop("APPROVAL_MISMATCH")
+        targets = tuple(selected.values())
+        first = targets[0]
+        if len({(t.publisher, t.query, t.state_ref) for t in targets}) != 1:
+            return stop("MIXED_SCOPE")
+
+        # A query is a new observation after selection, never the earlier field
+        # or a results view from a previous screen. Recheck time before any call.
         guard.check()
-        if packet._halted:
-            return dict(report, status=reason, groups=[], conflicts=[], foreground_halted=True), None
-        return dict(report, status=reason), None
+        try:
+            focus = search()
+        except Exception:
+            focus = None
+        if (not _valid_before(focus, first, packet._options, None)
+                or any(focus is previous for previous in packet._before)):
+            packet._halted = True
+            return stop("AX_MISMATCH")
+        guard.check()
 
-    if (not all(callable(f) for f in (select, approve, search, observe, bindings))
-            or _same_reader(select, approve) or type(reuse_first) is not bool):
-        return stop("APPROVAL_MISMATCH")
-    allowed = packet._index.eligible(groups=report["groups"], verified=verified,
-                                     check_time=guard.check)
-    if not allowed:
-        return stop("NO_VERIFIED_GROUP")
-    fixed = {ReviewGroup(p): (p, key) for p, key in allowed.items()}
-    handles = tuple(fixed)
-    selected = _choices(select, handles, fixed, guard.check)
-    if selected is False:
-        return stop("APPROVAL_MISMATCH")
-    if not selected:
-        return stop("CANCELLED")
-    approved = _choices(approve, handles, fixed, guard.check)
-    if selected != approved or any(g.positions != p for g, (p, _) in fixed.items()):
-        return stop("APPROVAL_MISMATCH")
-    targets = tuple(selected.values())
-    first = targets[0]
-    if len({(t.publisher, t.query, t.state_ref) for t in targets}) != 1:
-        return stop("MIXED_SCOPE")
+        def fresh():
+            view, cards = _observation_pair(observe())
+            check(view.screen_ref not in packet._screens, "OLD_REVIEW_SCREEN")
+            return view, cards
 
-    # A query is a new observation after selection, never the earlier field
-    # or a results view from a previous screen. Recheck time before any call.
-    guard.check()
-    try:
-        focus = search()
-    except Exception:
-        focus = None
-    if (not _valid_before(focus, first, packet._options, None)
-            or any(focus is previous for previous in packet._before)):
-        packet._halted = True
-        return stop("AX_MISMATCH")
-    guard.check()
+        batch = SearchBatch.from_discovery(
+            targets, approved=tuple(approved.values()), origins=tuple(t.origin for t in targets),
+            search_view=focus, observe=fresh, bindings=bindings, reuse_first=reuse_first,
+            source_started={first.publisher: packet._starts[first.publisher]},
+            clock=guard, unique_revision=True, **packet._options)
+        _, status = batch.checkpoint()
+        initial = status["discovery"]
+        packet._halted = initial["foreground_halted"]
+        guard.check()
+        if initial["status"] != "inspected":
+            return stop(initial["status"])
+        # Keep the mapping even if only some positions are confirmed. Unbound
+        # requests remain explicit gaps on the original batch, never retry jobs.
+        report.update(selected_groups=[fixed[g][0] for g in selected], bound=initial["bound"])
+        guard.check()
+        return dict(report, status="prepared" if initial["bound"] else "unbound"), batch
 
-    def fresh():
-        view, cards = _observation_pair(observe())
-        check(view.screen_ref not in packet._screens, "OLD_REVIEW_SCREEN")
-        return view, cards
-
-    batch = SearchBatch.from_discovery(
-        targets, approved=tuple(approved.values()), origins=tuple(t.origin for t in targets),
-        search_view=focus, observe=fresh, bindings=bindings, reuse_first=reuse_first,
-        source_started={first.publisher: packet._starts[first.publisher]},
-        clock=guard, unique_revision=True, **packet._options)
-    _, status = batch.checkpoint()
-    initial = status["discovery"]
-    packet._halted = initial["foreground_halted"]
-    guard.check()
-    if initial["status"] != "inspected":
-        return stop(initial["status"])
-    # Keep the mapping even if only some positions are confirmed. Unbound
-    # requests remain explicit gaps on the original batch, never retry jobs.
-    report.update(selected_groups=[fixed[g][0] for g in selected], bound=initial["bound"])
-    guard.check()
-    return dict(report, status="prepared" if initial["bound"] else "unbound"), batch
+    return packet._seal(verified, submit)

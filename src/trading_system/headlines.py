@@ -170,13 +170,10 @@ class HeadlineReview:
         Positions are provenance only. A fresh search and independent screen
         binding remain mandatory. Returns (anonymous report, batch or None).
         """
-        from .headline_handoff import transfer
+        from .headline_handoff import _transfer
 
-        def submit(report):
-            return transfer(self, report, verified, select, approve, search, observe,
-                            bindings, reuse_first)
-
-        return self._seal(verified, submit)
+        return _transfer(self, verified=verified, select=select, approve=approve,
+                         search=search, observe=observe, bindings=bindings, reuse_first=reuse_first)
 
     def _seal(self, verified, submit):
         check(self._gate.acquire(False), "HEADLINE_INACTIVE")
