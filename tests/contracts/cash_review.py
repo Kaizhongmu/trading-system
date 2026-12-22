@@ -1,6 +1,7 @@
 """离线核查受控现金流研究材料。按先后传入从首批起的全部目录。"""
 
 import argparse
+import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -10,7 +11,7 @@ from urllib.parse import urlsplit
 from jsonschema import FormatChecker
 
 from disclosure_research import ARTICLE, FAULT, PRIOR, VERSIONS, envelope, manifest, sources
-from selection_research import load_batch, require_refs
+from selection_research import digest, load_batch, require_refs
 from upstream_research import check, controlled, read, rules, time as as_et
 
 
@@ -40,8 +41,12 @@ def research_code(n):
     raise ValueError("未核定研究版本")
 
 
-def prior_message(n, key, m, data, schema, earlier):
-    """只允许本研究引用的待核版本。已更正的署名须保留原版依赖。"""
+def fingerprint(m, data):
+    return digest(json.dumps([m, data], sort_keys=True).encode())
+
+
+def prior_message(n, key, m, data, schema, earlier, pinned=None):
+    """早期精确时刻只作受控历史指针，不传递证据身份。"""
     check(n >= 2, "未经核定的前件类型")
     run = f"Q02-R{n}"
     parent = {2: None, 3: "Q02-R1"}.get(n, f"Q02-R{n - 1}")
@@ -61,8 +66,20 @@ def prior_message(n, key, m, data, schema, earlier):
     if earlier:
         check(max(earlier)[0] <= stamps[0] and data["first_seen_at"] == min(earlier)[2],
               "前件早于依赖或首次观察时间不符")
-    check(data["admission"] == "pending" and data["time_precision"] == "unknown"
-          and data["published_at"] is None and data["coverage"] == "partial"
+    exact = data["time_precision"] == "exact"
+    if pinned is not None:
+        check(exact and fingerprint(m, data) == pinned, "历史指针已变动")
+    if exact:
+        check(pinned and n in (2, 3) and data["revision"] == 1
+              and data["channel"] == "issuer_ir"
+              and data["admission"] == ("evidence" if n == 2 else "pending")
+              and bool(earlier) == (n == 3)
+              and time(data["published_at"]) <= time(data["first_seen_at"]),
+              "未获核验的历史时刻")
+    else:
+        check(data["admission"] == "pending" and data["time_precision"] == "unknown"
+              and data["published_at"] is None, "历史准入不符")
+    check(data["coverage"] == "partial"
           and data["evidence_level"] == "body" and "pending_relation" not in data
           and data["source_record_ref"] == data["article_id"]
           and key == data["article_id"] + "@" + str(data["revision"]), "前件范围不符")
@@ -71,8 +88,12 @@ def prior_message(n, key, m, data, schema, earlier):
     require_refs(m, [run + "/" + data["article_id"] + "@1"] if revised else [])
     if run in PRIOR:
         version, reason, missing = PRIOR[run]
-        codes = ["SOURCE_ATTRIBUTION_CORRECTED" if revised else reason,
-                 "NO_EXACT_PUBLICATION_TIME"]
+        codes = ["SOURCE_ATTRIBUTION_CORRECTED" if revised else reason]
+        if exact:
+            missing = (["original_wire_time_not_independently_checked"] if n == 2
+                       else ["full_document_scope"])
+        else:
+            codes.append("NO_EXACT_PUBLICATION_TIME")
         if data["duplicate_of"]:
             codes.append("RECHECKED_SOURCE" if n == 3 else "PREVIOUSLY_REGISTERED")
     else:
@@ -86,10 +107,14 @@ def prior_message(n, key, m, data, schema, earlier):
           and m["missing_fields"] == data["missing_fields"] == missing, "前件版本或缺项不符")
 
 
-def archive(roots, urls, schema, probes):
+def archive(roots, urls, schema, probes, early=None):
     """本机清单仅验完整性。调用前须与各批独立交接中的摘要比对。"""
     history = defaultdict(list)
     tested = 0
+    if early is not None:
+        check(len(roots) in (12, 13) and len(early) == 2, "历史复验越界")
+        for root, expected in zip(roots[1:3], early):
+            check(digest(controlled(root, "SHA256SUMS")) == expected, "早期独立清单不符")
     for n, root in enumerate(roots, 1):
         required = {"方向确认.json"} if n == 3 else set()
         manifest(root, required)
@@ -98,17 +123,29 @@ def archive(roots, urls, schema, probes):
                   "历史批次顺序或身份不符")
             if record.get("source_url") in urls:
                 earlier = history[record["source_url"]]
-                prior_message(n, key, m, record, schema, earlier)
+                pinned = None
+                if early and n in (2, 3):
+                    original = local(root / "records", key + ".json")
+                    if original["time_precision"] == "exact":
+                        pinned = fingerprint(local(root / "communicate", key + ".json"), original)
+                prior_message(n, key, m, record, schema, earlier, pinned)
                 if probes:
                     for change in (dict(is_shadow=True), dict(is_backfill=True),
                                    dict(parent_run_id=f"Q02-R{n}"), dict(consumer="skill3"),
                                    dict(versions=dict(m["versions"], rules="wrong")),
                                    dict(effective_from=wrong_offset(m["effective_from"])),
                                    dict(valid_until=m["available_at"]), dict(missing_fields=[])):
-                        reject(prior_message, n, key, {**m, **change}, record, schema, earlier)
+                        reject(prior_message, n, key, {**m, **change}, record, schema, earlier, pinned)
                         tested += 1
                     changes = [dict(duplicate_of=m["message_id"]),
                                dict(duplicate_of="Q02-R9/future@1")]
+                    if pinned:
+                        reject(prior_message, n, key, m, record, schema, earlier)
+                        tested += 1
+                        changes += [dict(published_at=record["first_seen_at"]),
+                                    dict(published_at=(time(record["published_at"])
+                                                       - timedelta(minutes=1)).isoformat()),
+                                    dict(admission="pending" if n == 2 else "evidence")]
                     if earlier:
                         other = next((group for url, group in history.items()
                                       if url != record["source_url"] and group), None)
@@ -117,7 +154,7 @@ def archive(roots, urls, schema, probes):
                         changes.append(dict(first_seen_at=record["available_at"]))
                     for change in changes:
                         check(any(record[k] != v for k, v in change.items()), "历史探针未生效")
-                        reject(prior_message, n, key, m, {**record, **change}, schema, earlier)
+                        reject(prior_message, n, key, m, {**record, **change}, schema, earlier, pinned)
                         tested += 1
                 earlier.append((time(m["effective_from"]), m["message_id"], record["first_seen_at"]))
     return history, tested

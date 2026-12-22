@@ -122,7 +122,7 @@ def comparisons(report, index, pairs, ready, periods, baseline):
     check(projection(report) == baseline, "与独立复核的输入或范围不符")
 
 
-def review(roots, probes, expected):
+def review(roots, probes, expected, early=None):
     n = len(roots)
     check(9 <= n <= 14 and len(set(roots)) == n, "未核定批次或目录重复")
     selection = local(roots[2], "方向确认.json")
@@ -141,7 +141,8 @@ def review(roots, probes, expected):
     schemas["envelope"] = rules("communicate/envelope", checker)
     pairs = load_batch(root)
     raw = sources(root, index)
-    prior, tested = archive(roots[:-1], raw, schemas, probes)
+    check((n in (13, 14)) == (early is not None), "早期清单缺失或超范围")
+    prior, tested = archive(roots[:-1], raw, schemas, probes, early)
     args = (index, raw, prior, selection, schemas, n)
     gap = batch(pairs, *args)
     ready = time(pairs[gap][0]["effective_from"])
@@ -196,8 +197,10 @@ if __name__ == "__main__":
     parser.add_argument("roots", type=Path, nargs="+")
     parser.add_argument("--probes", action="store_true")
     parser.add_argument("--manifest-sha256", required=True, help="取自独立交接的本批清单摘要")
+    parser.add_argument("--early-manifests", nargs=2, help="仅 R13、R14，依次取 R2、R3 独立回执")
     options = parser.parse_args()
     try:
-        review([r.resolve(strict=True) for r in options.roots], options.probes, options.manifest_sha256)
+        review([r.resolve(strict=True) for r in options.roots], options.probes,
+               options.manifest_sha256, options.early_manifests)
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError, IndexError, AttributeError) as err:
         raise SystemExit(f"拒收，须在受控本机核对 {type(err).__name__}。") from None
