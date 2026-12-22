@@ -118,7 +118,16 @@ def _template(template, current):
     return data[BINARY], icon
 
 
-def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None) -> tuple[Path, dict]:
+def _check_session(stamp, target_session):
+    if target_session is not None:
+        from trading_system.desk_inputs import settings
+        from trading_system.refresh_sources import _sessions
+        check(_sessions(stamp, settings()["calendar_version"])[-1] == target_session,
+              "SESSION_CHANGED")
+
+
+def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None,
+                   target_session=None) -> tuple[Path, dict]:
     """Both paths must already exist. The caller supplies the independent receipt hash."""
     private_dir(source)
     private_dir(destination)
@@ -136,13 +145,18 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
     start = instant(review["as_of"]).astimezone(ET)
     stop = instant(review["valid_until"])
     sealed = instant(receipt["sealed"])
+    if receipt.get("versions", {}).get("rules") == "desk-refresh-v3":
+        check(target_session is not None, "TARGET_REQUIRED")
+    _check_session(receipt["started"], target_session)
+    now = timestamp()
+    _check_session(now, target_session)
     check(review["purpose"] == "candidate_review" and runtime["mode"] == "shadow"
           and runtime["run_id"] == receipt["run_id"] == source.name
           and type(runtime["effective_sessions"]) is int and runtime["effective_sessions"] == 0
           and review["as_of"] == start.isoformat(timespec="seconds")
           and review["valid_until"] == (start + timedelta(days=21)).isoformat()
           and instant(review["as_of"]) <= instant(receipt["started"])
-          <= instant(runtime["as_of"]) <= sealed <= instant(timestamp()) < stop, "RELEASE_SCOPE")
+          <= instant(runtime["as_of"]) <= sealed <= instant(now) < stop, "RELEASE_SCOPE")
 
     stage = Path(tempfile.mkdtemp(prefix=".release-", dir=destination))
     try:
@@ -165,7 +179,9 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
               and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")
         private_dir(destination)
-        check(sealed <= instant(timestamp()) < stop, "RELEASE_EXPIRED")
+        final = timestamp()
+        check(instant(now) <= instant(final) < stop, "RELEASE_EXPIRED")
+        _check_session(final, target_session)
         _publish(stage, target)
     except BaseException:
         shutil.rmtree(stage)

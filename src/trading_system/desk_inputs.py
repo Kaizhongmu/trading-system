@@ -85,7 +85,7 @@ def load_plan(path, pin, now):
     _check_candidates(candidates, index, evidence, review, plan["review"][1])
     groups = {s: c["category"] for s, c in originals.items()}
     check(set(groups.values()) == set(plan["sector"]), "SECTOR_SCOPE")
-    funds = [plan["market"], *plan["comparators"], *set(plan["sector"].values())]
+    funds = [plan["market"], *plan["comparators"], *sorted(set(plan["sector"].values()))]
     check(len(set(funds)) == len(funds) and not set(funds).intersection(groups)
           and all(re.fullmatch(r"[A-Z]{1,5}(?:[.-][A-Z])?", s)
                   for s in (*funds, *groups)), "UNIVERSE_SCOPE")

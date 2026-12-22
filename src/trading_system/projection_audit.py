@@ -175,8 +175,31 @@ def _forecasts(routes, receipt, calendar, companies, quality):
     return result
 
 
+def _scope(run, receipt, report):
+    from .desk import run_notices
+    from .refresh_sources import _sessions
+    params = settings()
+    rules = receipt["versions"]["rules"]
+    check(rules in {"desk-shadow", "desk-shadow-v3", "desk-refresh-v3"}
+          and run["source"] == "Market History"
+          and run["version"] == params["version"] == receipt["versions"]["parameter"]
+          and type(run["required_sessions"]) is int
+          and run["required_sessions"] == params["shadow_minimum"]
+          and type(run["effective_sessions"]) is int
+          and run["effective_sessions"] == report["shadow_days"] == 0, "RUN_METADATA")
+    target = None
+    errors = receipt["failures"]
+    # Pre-v3 receipts did not distinguish a cache scan from a refresh.
+    # Require the exact regenerated wording. verify_update also checks the base plan.
+    if rules == "desk-refresh-v3" or (
+            rules == "desk-shadow" and run["notices"] != run_notices(None, errors)):
+        target = _sessions(receipt["started"], params["calendar_version"])[-1]
+    _same(run["notices"], run_notices(target, errors), "RUN_NOTICES")
+    return target
+
+
 def verify_projection(server, projection, receipt):
-    from .desk import _MODEL
+    from .desk import _MODEL, company_issues
     run = projection["runtime"]
     originals = {c["symbol"]: c for c in projection["companies"]}
     stamp = receipt["started"]
@@ -194,6 +217,7 @@ def verify_projection(server, projection, receipt):
     quality, report = routes["communicate.quality", "review"][day]
     part2 = routes["communicate.quality", "part2"][day]
     _same(report, part2[1], "QUALITY_FORK")
+    target = _scope(run, receipt, report)
     check(view_e["as_of"] == run["as_of"] and view["mode"] == "degraded"
           and view["quality_ref"] == view_e["quality_ref"] == quality["message_id"]
           and view_e["reason_codes"] == report["alerts"]
@@ -206,6 +230,8 @@ def verify_projection(server, projection, receipt):
         expected_notes.add((None, "directory"))
     check(len(notes) == len(server["notices"]) == len(view["notice_refs"])
           and notes.keys() == expected_notes, "NOTICE_SCOPE")
+    screen = notes.get((None, "directory"), {}).get("result")
+    prior = set(originals).difference(forecasts) if receipt.get("previously_withheld") else set()
     _models(originals, notes, calendar, bars, refs, receipt)
     articles = {e["message_id"]: p for e, p in routes["news.article", "agent3"].values()}
     used, binding = set(), []
@@ -225,7 +251,9 @@ def verify_projection(server, projection, receipt):
         expected = dict(daily=daily_note["daily"], adjusted=False, observed_at=daily_note["observed_at"],
                         observations=observation[1]["observations"], news=daily_note["news"],
                         model={k: fit.get(k) for k in _MODEL} if bars[symbol] else None,
-                        forecast=forecast, issues=row["issues"])
+                        forecast=forecast,
+                        issues=company_issues(symbol, target, receipt["failures"], prior,
+                                              forecast, screen, fit, daily_note))
         _same(row, expected, "COMPANY_REPLAY")
     check(used == articles.keys() and view["bindings"] == binding
           and view_e["depends_on"] == binding + [quality["message_id"]], "VIEW_COVERAGE")

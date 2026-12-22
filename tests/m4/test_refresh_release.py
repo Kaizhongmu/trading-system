@@ -99,6 +99,18 @@ class Release(unittest.TestCase):
         self.assertRaises(ValueError, release.create_release, self.source, self.seal(), self.out)
         self.compile.assert_not_called()
 
+    def test_must_not_publish_after_the_target_changes(self):
+        self.clock.side_effect = ["2025-03-10T15:59:59.999999-04:00", "2025-03-10T16:00:00-04:00"]
+        self.assertRaisesRegex(ValueError, "SESSION_CHANGED", release.create_release,
+                               self.source, self.seal(), self.out, target_session="2025-03-07")
+        self.compile.assert_called_once()
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_wrong_target_before_build(self):
+        self.assertRaisesRegex(ValueError, "SESSION_CHANGED", release.create_release,
+                               self.source, self.seal(), self.out, target_session="2025-03-10")
+        self.compile.assert_not_called()
+
     def test_expiry_during_build(self):
         self.clock.side_effect = [NOW, END]
         self.assertRaisesRegex(ValueError, "RELEASE_EXPIRED", release.create_release,

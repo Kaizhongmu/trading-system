@@ -40,7 +40,9 @@ def prepare(path, pin, *, once=False):
     proof, proof_pin = update_once(base, origin, release=release, template=template)
     record = decode(private_read(proof, proof_pin))
     target = inside(release, record["run_id"])
-    meta = decode(private_read(target / "manifest.json"))
+    name, expected = record["published"]
+    check(release.name == name and type(expected) is str and len(expected) == 64, "RELEASE_MANIFEST")
+    meta = decode(private_read(target / "manifest.json", expected))
     review = private_read(target / "review.json", record["projection"])
     check(meta["receipt_sha256"] == record["receipt"] and meta["template_sha256"] == template[1]
           and meta["review"]["sha256"] == digest(review) and meta["run_id"] == target.name

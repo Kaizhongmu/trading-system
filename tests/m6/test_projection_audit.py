@@ -60,3 +60,33 @@ class ProjectionTests(TestCase):
     def test_projection_is_type_and_presence_sensitive(self):
         for left, right in ((True, 1), ({"forecast": None}, {}), ([1, 2], [2, 1])):
             self.assertRaisesRegex(ValueError, "COMPANY_REPLAY", _same, left, right, "COMPANY_REPLAY")
+
+
+class DisplayScope(TestCase):
+    def test_derived_header_and_report(self):
+        from trading_system.desk import run_notices
+        from trading_system.desk_inputs import settings
+        from trading_system.projection_audit import _scope
+        params = settings()
+        receipt = dict(versions=dict(rules="desk-refresh-v3", parameter=params["version"]),
+                       failures={}, started="2026-12-24T15:00:00-05:00")
+        run = dict(version=params["version"], effective_sessions=0,
+                   required_sessions=params["shadow_minimum"], source="Market History",
+                   notices=run_notices("2026-12-23", {}))
+        report = dict(shadow_days=0)
+        self.assertEqual(_scope(run, receipt, report), "2026-12-23")
+        for change in [dict(required_sessions=20), dict(source="control"), dict(version="other"),
+                       dict(effective_sessions=True), dict(notices=[]),
+                       dict(notices=run_notices("2026-12-22", {})),
+                       dict(notices=run_notices(None, {}))]:
+            with self.assertRaises(ValueError):
+                _scope(dict(run, **change), receipt, report)
+
+    def test_issues_are_rebuilt_from_verified_inputs(self):
+        from trading_system.desk import company_issues
+        fit = dict(mean_bps=None, warnings=[])
+        issues = company_issues("XX", "2026-12-23", {"XX": "GAP"}, [], None,
+                                dict(rows=[]), fit, dict(news=[]))
+        self.assertIn("日线本轮未通过", issues[0])
+        self.assertTrue(any("状态未知" in line for line in issues))
+        self.assertFalse(any("已核至" in line for line in issues))

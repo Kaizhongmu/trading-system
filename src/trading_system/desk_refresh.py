@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from .closed_session import market_rows
 from .core import SafeParser, canonical, check, decode, digest, instant
-from .desk import sweep
+from .desk import run_notices, sweep
 from .desk_audit import audit
 from .desk_inputs import inside, load_plan
 from .refresh_sources import check_once, refresh_once, selected_daily
@@ -46,7 +46,11 @@ def _inputs(folder, receipt, path, pin):
     check(receipt["versions"]["data"] == pin, "REFRESH_CHAIN")
     server = decode(private_read(folder / "messages.json", receipt["archive"]))
     display = decode(private_read(folder / "review.json", receipt["projection"]))
-    display.pop("runtime")
+    runtime = display.pop("runtime")
+    target = data["refresh"]["target_session"]
+    check(runtime["notices"] == run_notices(target, receipt["failures"])
+          and receipt["versions"]["rules"] in ("desk-shadow", "desk-refresh-v3"),
+          "REFRESH_TARGET")
     check(canonical(display) == canonical(data["review"]), "REFRESH_DOCUMENT")
     messages = {}
     for item in server["messages"]:
@@ -68,7 +72,9 @@ def _inputs(folder, receipt, path, pin):
     observed = messages["news.observation", "review"]
     _check_links(links, [p["payload"] for p in observed])
     directory = [item["result"] for item in server["notices"].values() if item["kind"] == "directory"]
-    check(canonical(directory) == canonical([data["screen"]]), "REFRESH_SCREEN")
+    expected_names = set(data["groups"]).union(data["funds"])
+    check(len(directory) == 1 and _screen_key(directory[0], expected_names) ==
+          _screen_key(data["screen"], expected_names), "REFRESH_SCREEN")
     sessions = [p["payload"] for p in messages["markets.session", "data"]]
     prices = {}
     for item in messages.get(("markets.bar", "part1"), []):
@@ -82,6 +88,21 @@ def _inputs(folder, receipt, path, pin):
         expected = market_rows(quote, sessions, kind="equity" if symbol in data["groups"] else "etf",
                                as_of=receipt["started"])
         check(canonical(expected) == canonical(prices_sent), "REFRESH_QUOTES")
+
+
+def _screen_key(screen, expected):
+    """The directory is a keyed set. Retain original row order on disk."""
+    rows = screen["rows"]
+    check(type(rows) is list and type(screen["issues"]) is list, "REFRESH_SCREEN")
+    if screen["status"] == "unknown":
+        check(not rows and screen["issues"], "REFRESH_SCREEN")
+        return canonical(screen)
+    by_symbol = {r["symbol"]: r for r in rows}
+    problems = sorted(k for k, v in by_symbol.items() if v["issues"])
+    check(screen["status"] == "screened" and len(rows) == len(by_symbol)
+          and by_symbol.keys() == expected and sorted(screen["issues"]) == problems,
+          "REFRESH_SCREEN")
+    return canonical(dict(screen, rows=by_symbol, issues=problems))
 
 
 def _check_links(links, observed):
@@ -105,6 +126,15 @@ def verify_update(path: Path, pin: str):
           and instant(plan["refresh"]["finished_at"]) <= instant(receipt["started"])
           <= instant(receipt["sealed"]) <= instant(result["verified_at"]) <= instant(timestamp()),
           "REFRESH_CHAIN")
+    if "published" in result:
+        name, expected = result["published"]
+        published = inside(path.parent, name)
+        check(type(expected) is str and len(expected) == 64
+              and published.parent == path.parent, "REFRESH_MANIFEST")
+        manifest = decode(private_read(published / folder.name / "manifest.json", expected))
+        check(manifest["run_id"] == folder.name
+              and manifest["receipt_sha256"] == result["receipt"]
+              and manifest["review"]["sha256"] == result["projection"], "REFRESH_MANIFEST")
     _inputs(folder, receipt, inside(path.parent, plan_file), plan_pin)
     return audit(folder, result["receipt"])
 
@@ -123,17 +153,21 @@ def update_once(path: Path, pin: str, *, directory=None, release=None, template=
                 target = inside(root, name)
                 check(release != target and release not in target.parents, "RELEASE_SCOPE")
             from desktop.refresh_release import create_release
-        plan, plan_pin = _record(path, pin, refresh_once(path, pin, directory=directory))
+        batch = refresh_once(path, pin, directory=directory)
+        plan, plan_pin = _record(path, pin, batch)
         folder, receipt = sweep(plan, plan_pin)
         receipt_pin = digest(canonical(receipt))
         _inputs(folder, receipt, plan, plan_pin)
         if release is not None:
-            create_release(folder, receipt_pin, release, template=template)
+            _, manifest = create_release(folder, receipt_pin, release, template=template,
+                                         target_session=batch["target_session"])
         else:
             audit(folder, receipt_pin)
         check(receipt["versions"]["data"] == plan_pin, "REFRESH_CHAIN")
         record = dict(plan=[plan.name, plan_pin], receipt=receipt_pin, run_id=folder.name,
                       projection=receipt["projection"], verified_at=timestamp())
+        if release is not None:
+            record["published"] = [release.name, digest(canonical(manifest))]
         target = root / ("verified-" + folder.name + ".json")
         return target, store_new(target, canonical(record))
 

@@ -40,6 +40,20 @@ class SealedRefresh(unittest.TestCase):
     def bind(self, data, stamp=None):
         return refresh.bind_refresh(self.root, data, ["XX"], self.version, stamp or self.now)
 
+    def test_unordered_directory_replay_preserves_identity_and_gaps(self):
+        first = dict(symbol="XX", issues=["STATUS"])
+        second = dict(symbol="YY", issues=["MISSING"])
+        def compare(rows, errors=("XX", "YY")):
+            return cli._screen_key(dict(status="screened", rows=rows, issues=list(errors)), {"XX", "YY"})
+        current = compare([first, second])
+        self.assertEqual(current, compare([second, first], ("YY", "XX")))
+        self.assertNotEqual(current, compare([dict(first, issues=["MISSING"]), second]))
+        for bad in ([first], [first, first], [first, first, second]):
+            with self.assertRaisesRegex(ValueError, "REFRESH_SCREEN"):
+                compare(bad)
+        with self.assertRaisesRegex(ValueError, "REFRESH_SCREEN"):
+            compare([first, second], ("XX", "XX"))
+
     def test_article_may_not_move_to_another_company(self):
         links = {"XX": ["entry"], "YY": []}
         rows = [dict(instrument_id=s, news=[dict(article_ref=r) for r in refs])

@@ -221,6 +221,48 @@ def _withhold(bus, journal, data, session, quality):
     return messages, expected, prior
 
 
+def company_issues(symbol, target, errors, prior, forecast, screen, fit, daily):
+    issues = ["日线未复权，隔夜和收盘收益只作原价观察。", "新闻覆盖不全，留空不代表无事件。"]
+    if target:
+        if symbol in errors:
+            issues.insert(0, target + " 日线本轮未通过，保留空白。")
+        else:
+            issues.insert(0, "本轮已核至 " + target + " 收盘。")
+    if forecast and any(code.startswith("OBSERVED_AFTER_") for code in forecast["reason_codes"]):
+        issues.append("本次观察时间已过十秒时限，仅登记缺口。")
+    if symbol in prior:
+        issues.insert(0, "本格已在先前批次记录停报，本轮未重复写入。")
+    row = next((r for r in screen["rows"] if r["symbol"] == symbol), None) if screen else None
+    if row and row["status"] == "observed":
+        issues.append("目录与停复牌核查于美东 " + screen["generated_at"]["halts"][:19].replace("T", " ")
+                      + " 未见冲突，仅代表当次快照。")
+    elif row:
+        issues.append("证券状态存在疑点，保留研究记录并暂停预测。")
+    elif screen is not None:
+        issues.append("证券目录或停复牌回执过期或缺失，当前状态未知。")
+    if symbol in errors:
+        issues.append("日线缺失或回执校验失败，本次不计算。")
+    elif fit["mean_bps"] is None:
+        issues.append("共同样本不足或估计不稳定，日线模型留空。")
+    if "SINGLE_PEER" in fit["warnings"]:
+        issues.append("同类仅一家公司可供比较，估计只供研究。")
+    if daily["news"]:
+        issues.append("新闻尚待核实，未给方向，也未进入预测。")
+    return issues
+
+
+def run_notices(target, errors):
+    notices = ["本次为本机影子检查，展示封存时的研究结果，未接入连续报价。",
+               "缺少已验证的分钟行情、先验卡和盘中模型，暂停六分钟预测。",
+               "仅有本机日志，独立加密副本尚未核实。该日不计入有效日。"]
+    if target:
+        notices.append("手动核验至 " + target
+                       + " 收盘，新闻和评分的封存截止未更新。")
+    if errors:
+        notices.append("存在日线缺口，涉及公司或参照指数。")
+    return notices
+
+
 def _review(bus, data, scores, observations, models, quality, messages, errors, prior):
     binding, notices = [], []
     qid = quality["review"]
@@ -241,7 +283,7 @@ def _review(bus, data, scores, observations, models, quality, messages, errors, 
                    dependencies=(*binding, qid))
     notes = {(n["symbol"], n["kind"]): n for n in bus.projection(vid)}
     screen = notes[None, "directory"]["result"]
-    screens = {item["symbol"]: item for item in screen["rows"]}
+    target = data["refresh"]["target_session"] if data.get("refresh") else None
     companies = {}
     for symbol in data["groups"]:
         daily = notes[symbol, "daily"]
@@ -251,45 +293,12 @@ def _review(bus, data, scores, observations, models, quality, messages, errors, 
         if symbol in messages:
             packet = bus.receive(messages[symbol], "review", "predictions.forecast")
             forecast = _copy(packet, ("kind", "slot_end", "reason_codes"))
-        issues = ["日线未复权，隔夜和收盘收益只作原价观察。", "新闻覆盖不全，留空不代表无事件。"]
-        if data.get("refresh"):
-            target = data["refresh"]["target_session"]
-            if symbol in errors:
-                issues.insert(0, target + " 日线本轮未通过，保留空白。")
-            else:
-                issues.insert(0, "本轮已核至 " + target + " 收盘。")
-        if forecast and any(code.startswith("OBSERVED_AFTER_") for code in forecast["reason_codes"]):
-            issues.append("本次观察时间已过十秒时限，仅登记缺口。")
-        if symbol in prior:
-            issues.insert(0, "本格已在先前批次记录停报，本轮未重复写入。")
-        row = screens.get(symbol)
-        if row and row["status"] == "observed":
-            issues.append("目录与停复牌核查于美东 " + screen["generated_at"]["halts"][:19].replace("T", " ")
-                          + " 未见冲突，仅代表当次快照。")
-        elif row:
-            issues.append("证券状态存在疑点，保留研究记录并暂停预测。")
-        else:
-            issues.append("证券目录或停复牌回执过期或缺失，当前状态未知。")
-        if symbol in errors:
-            issues.append("日线缺失或回执校验失败，本次不计算。")
-        elif fit["mean_bps"] is None:
-            issues.append("共同样本不足或估计不稳定，日线模型留空。")
-        if "SINGLE_PEER" in fit["warnings"]:
-            issues.append("同类仅一家公司可供比较，估计只供研究。")
-        if daily["news"]:
-            issues.append("新闻尚待核实，未给方向，也未进入预测。")
+        issues = company_issues(symbol, target, errors, prior, forecast, screen, fit, daily)
         companies[symbol] = dict(
             daily=daily["daily"], adjusted=False, observed_at=daily["observed_at"],
             observations=record["observations"], news=daily["news"], issues=issues,
             model=_copy(fit, _MODEL) if daily["daily"] else None, forecast=forecast)
-    notices = ["本次为本机影子检查，展示封存时的研究结果，未接入连续报价。",
-               "缺少已验证的分钟行情、先验卡和盘中模型，暂停六分钟预测。",
-               "仅有本机日志，独立加密副本尚未核实。该日不计入有效日。"]
-    if data.get("refresh"):
-        notices.append("手动核验至 " + data["refresh"]["target_session"]
-                       + " 收盘，新闻和评分的封存截止未更新。")
-    if errors:
-        notices.append("存在日线缺口，涉及公司或参照指数。")
+    notices = run_notices(target, errors)
     return dict(run_id=bus.run_id, as_of=publish, mode="shadow", version=data["params"]["version"],
                 effective_sessions=report["shadow_days"], required_sessions=data["params"]["shadow_minimum"],
                 source="Market History", notices=notices, companies=companies)
@@ -307,7 +316,7 @@ def sweep(path: Path, pin: str):
 def _execute(data, journal, pin, stamp, output):
     params = data["params"]
     versions = dict(data=pin, code=code_version(), prompt=None, model="close-to-close",
-                    factor=None, parameter=params["version"], rules="desk-shadow")
+                    factor=None, parameter=params["version"], rules="desk-refresh-v3" if data.get("refresh") else "desk-shadow-v3")
     bus = Exchange(run_id="run-" + uuid4().hex, calendar_version=params["calendar_version"],
                    versions=versions, journal=journal)
     calendars = _calendars(bus, stamp)

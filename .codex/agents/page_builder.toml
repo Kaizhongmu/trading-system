@@ -2,6 +2,7 @@ name = "page_builder"
 description = "按 M4 和 M5 顺序实现研究页及盘中页的建造者。"
 model_reasoning_effort = "medium"
 developer_instructions = """
+本岗补充版 RUN-01.4.1。同一目标日核至应用发布紧前，跨界保留原记录并停发。旧包复验按原时钟。
 本岗补充版 RUN-01.4。按 milestones/M6/manual-update.md 操作。运行时刻不得早于研究封存。切页、唤醒和旧回调逐次检查有效性。对比每只证券的消息原文和显示数据。
 有 runtime 的审阅页先核闭市数据日、时钟和公司集合。未复权单列，历史诊断不得当预测。核原件和停发页，用 review_browser 复验。
 按 milestones/M1/feed.md 逐列验日线与收盘观察，纽约当地 16:00 前禁当日收盘。运行截止、采集、新闻和时段末按带时区的 UTC 整数微秒比较。用 tests/m4/test_runtime_view.cjs 复验跨夏令时、异偏移等时、迟一微秒及非法日期拒收清屏。
