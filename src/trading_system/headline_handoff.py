@@ -74,6 +74,30 @@ def _choices(reader, handles, fixed, packet, stage):
     return sheet
 
 
+def _authorized(packet, allowed, select, approve, *, ordered=False):
+    """Only handles from this locked review may appear on the two sheets."""
+    if not allowed:
+        return "NO_VERIFIED_GROUP", (), (), ()
+    fixed = {ReviewGroup(p): (p, key) for p, key in allowed.items()}
+    handles = tuple(fixed)
+    selected = _choices(select, handles, fixed, packet, "select")
+    if selected is False:
+        return "APPROVAL_MISMATCH", (), (), ()
+    if selected is not None:
+        packet._metrics.counts["selected_groups"] = len(selected)
+    if not selected:
+        return "CANCELLED", (), (), ()
+    approved = _choices(approve, handles, fixed, packet, "approve")
+    if selected != approved or any(g.positions != p for g, (p, _) in fixed.items()):
+        return "APPROVAL_MISMATCH", (), (), ()
+    packet._metrics.counts["approved_groups"] = len(approved)
+    if ordered and (tuple(selected) != tuple(approved)
+                    or tuple(selected) != tuple(h for h in handles if h in selected)):
+        return "APPROVAL_MISMATCH", (), (), ()
+    return (None, [fixed[g][0] for g in selected], tuple(selected.values()),
+            tuple(approved.values()))
+
+
 def _transfer(packet, *, verified, select, approve, search, observe, bindings, reuse_first):
     """The only source of a report is the completed, locked packet itself."""
     check(type(packet) is HeadlineReview, "HEADLINE_PACKET")
@@ -92,22 +116,9 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
         if (not all(callable(f) for f in (select, approve, search, observe, bindings))
                 or _same_reader(select, approve) or type(reuse_first) is not bool):
             return stop("APPROVAL_MISMATCH")
-        if not allowed:
-            return stop("NO_VERIFIED_GROUP")
-        fixed = {ReviewGroup(p): (p, key) for p, key in allowed.items()}
-        handles = tuple(fixed)
-        selected = _choices(select, handles, fixed, packet, "select")
-        if selected is False:
-            return stop("APPROVAL_MISMATCH")
-        if selected is not None:
-            packet._metrics.counts["selected_groups"] = len(selected)
-        if not selected:
-            return stop("CANCELLED")
-        approved = _choices(approve, handles, fixed, packet, "approve")
-        if selected != approved or any(g.positions != p for g, (p, _) in fixed.items()):
-            return stop("APPROVAL_MISMATCH")
-        packet._metrics.counts["approved_groups"] = len(approved)
-        targets = tuple(selected.values())
+        reason, positions, targets, permissions = _authorized(packet, allowed, select, approve)
+        if reason:
+            return stop(reason)
         first = targets[0]
         if len({(t.publisher, t.query, t.state_ref) for t in targets}) != 1:
             return stop("MIXED_SCOPE")
@@ -139,7 +150,7 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
             packet._metrics.counts["new_requests"] = len(targets)
             guard._review_timing = packet._metrics
             batch = SearchBatch.from_discovery(
-                targets, approved=tuple(approved.values()), origins=tuple(t.origin for t in targets),
+                targets, approved=permissions, origins=tuple(t.origin for t in targets),
                 search_view=focus, observe=fresh, bindings=bindings, reuse_first=reuse_first,
                 source_started={first.publisher: packet._starts[first.publisher]},
                 clock=guard, unique_revision=True, batch_ref=packet._batch_ref, **packet._options)
@@ -158,7 +169,7 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
             return stop(initial["status"])
         # Keep the mapping even if only some positions are confirmed. Unbound
         # requests remain explicit gaps on the original batch, never retry jobs.
-        report.update(selected_groups=[fixed[g][0] for g in selected], bound=initial["bound"])
+        report.update(selected_groups=positions, bound=initial["bound"])
         guard.check()
         return dict(report, status="prepared" if initial["bound"] else "unbound"), batch
 

@@ -28,6 +28,22 @@ class _ScreenResults:
             conflicts[screen].append(card)
         self._results = tuple((tuple(g), tuple(c)) for g, c in zip(groups, conflicts))
 
+    def dispute(self, positions):
+        """Withdraw original positions after the complete, linked inspection."""
+        withdrawn = {}
+        for screen, card in positions:
+            withdrawn.setdefault(screen, set()).add(card)
+        if not withdrawn:
+            return
+        updated = list(self._results)
+        for screen, dropped in withdrawn.items():
+            groups, conflicts = updated[screen]
+            # Each group on a physical screen denotes one identity. Never
+            # leave another occurrence of the same disputed resource behind.
+            safe = tuple(g for g in groups if dropped.isdisjoint(g))
+            updated[screen] = safe, tuple(sorted(dropped.union(conflicts)))
+        self._results = tuple(updated)
+
     def discard(self):
         self._results = ()
 

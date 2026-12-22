@@ -1,7 +1,7 @@
 """Review visible metadata before a headline is known. No GUI, I/O or read authority."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from threading import Lock
 from time import monotonic
 
@@ -38,6 +38,10 @@ def _review_plan(plans, approved, starts):
     check(type(plans) in (tuple, list) and plans and all(type(p) is ScreenPlan for p in plans)
           and type(approved) in (tuple, list, set, frozenset)
           and all(type(p) is ScreenPlan for p in approved), "HEADLINE_PLAN")
+    names = {f.name for f in fields(ScreenPlan)}
+    check(all(vars(p).keys() == names for p in (*plans, *approved)), "HEADLINE_PLAN")
+    plans = tuple(replace(p) for p in plans)
+    approved = tuple(replace(p) for p in approved)
     check(len({p.origin for p in plans}) == len(plans)
           and len({p.origin for p in approved}) == len(approved)
           and set(plans) == set(approved), "HEADLINE_PERMISSION")
@@ -74,11 +78,11 @@ class HeadlineReview:
         self._plans = _review_plan(plans, approved, source_started)
         self._options = dict(batch_started=batch_started, batch_seconds=batch_seconds,
                              source_seconds=source_seconds, retries=retries,
-                             ax_window_ref=plans[0].window_ref, ax_tab_ref=plans[0].tab_ref)
+                             ax_window_ref=self._plans[0].window_ref, ax_tab_ref=self._plans[0].tab_ref)
         self._starts = dict(source_started)
         self._guard = _Guard(clock, min(self._starts.values()), self._options)
         now = self._guard()
-        check(all(batch_started <= start <= now for start in source_started.values()),
+        check(all(batch_started <= start <= now for start in self._starts.values()),
               "SOURCE_START")
         self._metrics = _ReviewTiming(len(self._plans))
         self._index = _CardIndex()
@@ -91,6 +95,7 @@ class HeadlineReview:
         self._actions = ()
         self._intents = frozenset()
         self._routes = None
+        self._positions_ready = True
 
     @classmethod
     def from_requests(cls, requests, *, approved, batch_ref, draft=False, untouched=False,
@@ -129,7 +134,7 @@ class HeadlineReview:
         check(self._gate.acquire(False), "HEADLINE_INACTIVE")
         try:
             check(self._routes is not None, "NO_SCREEN_REQUESTS")
-            check(self._closed, "REVIEW_UNFINISHED")
+            check(self._closed and self._positions_ready, "REVIEW_UNFINISHED")
             return self._routes.read(position, self._metrics.status)
         finally:
             self._gate.release()
@@ -254,6 +259,16 @@ class HeadlineReview:
         return _transfer(self, verified=verified, select=select, approve=approve,
                          search=search, observe=observe, bindings=bindings, reuse_first=reuse_first)
 
+    def sequence(self, *, verified, select, approve):
+        """Seal once and authorize ordered scopes. This operation makes no searches.
+
+        Inspect and finish each scope from the shared foreground coordinator.
+        Only a completed sequence can return a combined batch.
+        """
+        from .review_sequence import _sequence
+
+        return _sequence(self, verified=verified, select=select, approve=approve)
+
     def _seal(self, verified, submit):
         check(self._gate.acquire(False), "HEADLINE_INACTIVE")
         try:
@@ -272,7 +287,7 @@ class HeadlineReview:
             self._metrics.status = result[0]["status"]
             return result
         finally:
-            if self._routes is not None and self._metrics.status not in ("review", "prepared"):
+            if self._routes is not None and self._metrics.status not in ("review", "prepared", "sequenced"):
                 self._routes.discard()
             self._gate.release()
 
