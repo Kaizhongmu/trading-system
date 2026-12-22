@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from fractions import Fraction
 
-from .core import canonical, check, digest, instant, validate
+from .core import canonical, check, decode, digest, instant, validate
 from .intake import EvidenceIndex
 from .sessions import classify
 
@@ -124,7 +125,56 @@ def _audit_votes(event, ballots, ready, end):
     return reasons, boundaries
 
 
-def _sources(event, articles: EvidenceIndex, as_of):
+def point_subject(event):
+    """时点核查和盲评共用提案，另绑定首发文件、事件类型和母事件。"""
+    return digest(canonical([ballot_subject(event), event["parent_event_id"],
+                             event["source_document_id"], event["event_type"],
+                             event["first_public_window_ref"]]))
+
+
+def _point_receipt(ref, subject, refs, points, frozen):
+    """只读本机核查岗的原件和独立摘要。拒绝悬空、复用或缺来源的引用。"""
+    _refs(ref)
+    pair = points.get(ref) if isinstance(points, Mapping) else None
+    check(type(pair) is tuple and len(pair) == 2 and digest(pair[0]) == pair[1],
+          "POINT_RECEIPT")
+    receipt = decode(pair[0])
+    check(set(receipt) == {"point_in_time_evidence_ref", "subject_digest", "sources", "verified_at"}
+          and receipt["point_in_time_evidence_ref"] == ref and receipt["subject_digest"] == subject,
+          "POINT_SUBJECT")
+    sources = receipt["sources"]
+    check(type(sources) is dict and sources and len(sources) == len(refs) and set(sources) == set(refs),
+          "POINT_SOURCES")
+    verified = instant(receipt["verified_at"])
+    check(frozen <= verified, "POINT_FREEZE")
+    return sources, verified
+
+
+def _claim_time(proof, article, registration, verified):
+    """首次看到标题给下界。只有核过同版正文中相应事实或具名观点才有观察时刻。"""
+    check(type(proof) is dict and set(proof) == {
+        "envelope_hash", "snapshot_hash", "claim_hash", "observed_at"
+    } and all(proof[k] == registration[k] for k in ("envelope_hash", "snapshot_hash")),
+          "POINT_SOURCE")
+    check(any(proof["claim_hash"] == digest(canonical([kind, claim]))
+              for kind, key in (("fact", "facts"), ("opinion", "attributed_opinions"))
+              for claim in article[key]), "POINT_CLAIM")
+    observed = instant(proof["observed_at"])
+    check(instant(article["first_seen_at"]) <= observed <= instant(article["available_at"])
+          <= verified, "POINT_CLOCK")
+    return observed
+
+
+def _origin_clock(known_at, revised_at, times, cutoff):
+    known = instant(known_at)
+    if revised_at is None:
+        check(known == min(times) <= cutoff, "首次可知时间无据")
+    else:
+        # 首次可知时间由独立原件绑定，入库时与前件再次比对。更正不重置起点。
+        check(max(known, min(times)) <= instant(revised_at) <= cutoff, "修订时刻越界")
+
+
+def _sources(event, articles: EvidenceIndex, as_of, points=None):
     """只接受事先核过权限的条目快照。主证据须对应最高可信级。"""
     check(type(articles) is EvidenceIndex, "须使用经准入预检的来源索引")
     cutoff = instant(as_of)
@@ -132,13 +182,14 @@ def _sources(event, articles: EvidenceIndex, as_of):
     refs = event["article_refs"]
     _refs(*refs, event["primary_evidence_ref"])
     check(event["primary_evidence_ref"] in refs, "主证据不在本次引用中")
+    sources, verified = _point_receipt(event["point_in_time_evidence_ref"], point_subject(event),
+                                       refs, points, instant(articles.freeze(as_of)))
     seen = set()
-    ready = []
     tiers = {}
     publication_times, known_times = [], []
     for ref in refs:
+        # require 只返回同一冻结索引中已验原始字节的最新合格版。
         article = articles.require(ref, as_of)
-        validate("news.article", article)
         name = article["article_id"]
         _refs(name, article["source_record_ref"])
         check(type(article["revision"]) is int and ref == f"{name}@{article['revision']}"
@@ -146,23 +197,36 @@ def _sources(event, articles: EvidenceIndex, as_of):
         seen.add(name)
         check(article["admission"] == "evidence" and article["summary"].strip(), "材料不可定向")
         published = instant(article["published_at"])
-        known = instant(article["first_seen_at"])
+        seen_at = instant(article["first_seen_at"])
         available = instant(article["available_at"])
-        check(first <= published <= known <= available <= cutoff, "来源时间倒置或超过信息截止")
+        check(first <= published <= seen_at <= available <= cutoff, "来源时间倒置或超过信息截止")
         tiers[ref] = article["credibility"]
         publication_times.append(published)
-        known_times.append(known)
-        ready.append(max(available, articles.ready_at(ref, as_of)))
+        known_times.append(_claim_time(sources[ref], article, articles.registration(ref, as_of), verified))
     primary = tiers[event["primary_evidence_ref"]]
     check(primary == event["credibility"] == min(tiers.values(), key=_TIERS.index), "主证据可信级不符")
     if event["revision"] == 1:
         check(first == min(publication_times), "首发时间无据")
-        check(instant(event["first_known_at"]) == min(known_times), "首次可知时间无据")
-    return max(ready)
+    _origin_clock(event["first_known_at"], event["revised_at"], known_times, cutoff)
+    return verified
+
+
+def verify_point(event, *, articles: EvidenceIndex, as_of: str, points):
+    """事件、观测与交付共同复核已验结构的事件，返回盲评最早可用时刻。
+
+    points 由独立核查岗从本机受控原件提供，按 point_in_time_evidence_ref
+    索引 (原始字节, 外部核准摘要)。核查岗须先确认触发内容、观察时间与
+    原稿版本的对应关系，修订还须核对旧起点。不得从候选自行生成凭据。
+    """
+    ready = _sources(event, articles, as_of, points)
+    check(instant(event["first_published_at"]) <= instant(event["first_known_at"])
+          and ready <= instant(event["available_at"]) <= instant(event["effective_from"]),
+          "POINT_FREEZE")
+    return ready
 
 
 def audit_event(key: EventKey, event: dict, *, articles: EvidenceIndex,
-                ballots: dict, session: dict, as_of: str):
+                ballots: dict, session: dict, as_of: str, points=None):
     """核对未签发的候选版本，返回复核触发项和边界。as_of 限定事实而非计算时间。"""
     validate("news.event", event)
     check(event["model_eligible"] is False and event["review_status"] == "pending",
@@ -190,13 +254,10 @@ def audit_event(key: EventKey, event: dict, *, articles: EvidenceIndex,
         base = event["consensus"]
         _refs(base["source_ref"], base["comparison_ref"])
         check(instant(base["as_of"]) < first, "一致预期不早于公开首发")
-    ready = _sources(event, articles, as_of)
+    ready = verify_point(event, articles=articles, as_of=as_of, points=points)
     if event["revision"] > 1:
         _refs(event["revision_reason"], event["prior_revision_ref"])
-        changed = instant(event["revised_at"])
-        check(known <= changed <= min(cutoff, available), "修订时刻越界")
-        ready = max(ready, changed)
-    return _audit_votes(event, ballots, max(known, ready), available)
+    return _audit_votes(event, ballots, ready, available)
 
 
 class EventLedger:
@@ -236,9 +297,10 @@ class EventLedger:
         return True
 
     def append(self, key: EventKey, event: dict, *, articles: EvidenceIndex,
-               ballots: dict, session: dict, as_of: str):
+               ballots: dict, session: dict, as_of: str, points=None):
         """仅追加已核过语义的待复核版本。上一版引用取 digest(canonical(旧事件))。"""
-        audit_event(key, event, articles=articles, ballots=ballots, session=session, as_of=as_of)
+        audit_event(key, event, articles=articles, ballots=ballots, session=session, as_of=as_of,
+                    points=points)
         if event["revision"] > 1:
             previous = self.db.execute("""
                 SELECT content FROM event_revisions

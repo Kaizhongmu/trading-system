@@ -33,6 +33,14 @@ class Target:
               "TARGET_FIELDS")
         check(self.title if self.channel == "apple_news" else self.target_ref, "TARGET_ID")
 
+    def request(self):
+        """Materialize only a final, independently verified target binding."""
+        check(self.target_ref is not None and
+              (self.channel != "apple_news" or self.screen_ref is not None), "UNBOUND_TARGET")
+        return ReadRequest(origin=self.origin, channel=self.channel, publisher=self.publisher,
+                           state_ref=self.state_ref, target_ref=self.target_ref, title=self.title,
+                           query=self.query, screen_ref=self.screen_ref, version_ref=self.version_ref)
+
     def verify(self, request: ReadRequest):
         # An unknown screen is an intent only. A null query means direct
         # navigation, never approval for an arbitrary search or a new frame.

@@ -131,7 +131,9 @@
         if (link) meta.append(" · ", link);
         item.append(meta);
       }
-      if (article?.admission === "evidence" && article.evidence_level === "body" &&
+      if (article?.incomplete !== false || article.coverage !== "complete" || article.missing_fields?.length !== 0) {
+        item.append(el("p", "daily-gap", "资料不完整 · 仅作线索 · 未判方向"));
+      } else if (article.admission === "evidence" && article.evidence_level === "body" &&
           article.time_precision === "exact" && article.published_at && Number.isFinite(entry.direction)) {
         item.append(el("p", "", "方向分 " + entry.direction + "　" + entry.reason));
       } else {

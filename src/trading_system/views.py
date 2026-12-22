@@ -6,10 +6,12 @@ No input path, URL, signature or reference is opened here.
 """
 from __future__ import annotations
 
+from collections import deque
 from fractions import Fraction
 from urllib.parse import urlsplit
 
 from .core import ET, canonical, check, decode, digest, instant, validate
+from .intake import check_original, complete_article, invalidation_sources, usable_claims
 from .sessions import validate_session
 
 _COMMON = {"news.article": "articles", "news.company": "companies", "news.score": "scores"}
@@ -61,8 +63,17 @@ def _visible(page, kind, row):
     if kind == "articles":
         item = _pick(row, _ARTICLE)
         item["source_url"] = _link(row["source_url"])
+        usable = _evidence(row)
+        item["incomplete"] = (row.get("_complete") is not True or
+                              (item["admission"] == "evidence" and not usable))
+        if not usable:
+            # Only the display copy is downgraded. Keep the registered bytes intact.
+            if item["admission"] == "evidence":
+                item["admission"] = "pending"
+            item["claim_type"] = "unverified"
         if page == "page_1":
-            item.update(_pick(row, "summary facts attributed_opinions"))
+            item.update(_pick(row, "summary facts attributed_opinions") if usable else
+                        dict(summary=None, facts=[], attributed_opinions=[]))
         return item
     if kind == "companies":
         return _pick(row, _IDENTITY + (" " + _RESEARCH if page == "page_1" else ""))
@@ -162,36 +173,108 @@ def _rank_order(ranked):
         check(a == b if left == right else a < b, "VIEW_RANK")
 
 
+def _evidence(article):
+    return (article.get("_complete") is True and article.get("admission") == "evidence"
+            and article["evidence_level"] == "body" and article["time_precision"] == "exact"
+            and article["published_at"] is not None and article["duplicate_of"] is None
+            and "pending_relation" not in article and usable_claims(article))
+
+
 def _article(rows, ref, cutoff, evidence):
     check(ref in rows and instant(rows[ref]["available_at"]) <= cutoff, "VIEW_ARTICLE_CLOCK")
     article = rows[ref]
-    check(not evidence or (article["admission"] == "evidence"
-          and article.get("evidence_level") == "body" and article.get("time_precision") == "exact"
-          and article.get("published_at") is not None), "VIEW_LEAD")
+    check(not evidence or _evidence(article), "VIEW_LEAD")
     return article
 
 
 def _article_key(row, source):
+    check(type(row["revision"]) is int, "VIEW_ARTICLE_REF")
     key = "{}@{}".format(row["article_id"], row["revision"])
     check(not any(c in key for c in "/\\\0") and source["versions"]["data"] == key
           and source["payload_ref"] == "records/" + key + ".json", "VIEW_ARTICLE_REF")
     return key
 
 
-def _trend_evidence(trend, article, original):
+def _display_article(row, source, limit):
+    """The forwarding envelope has its own checked ID and clocks in _packet."""
+    ref = _article_key(row, source)
+    check(all(row[key].strip() for key in ("article_id", "publisher", "channel", "title",
+                                           "source_record_ref")), "VIEW_ARTICLE_ID")
+    check(usable_claims(row), "VIEW_BLANK_CLAIM")
+    check(source["missing_fields"] == row["missing_fields"], "VIEW_MISSING_MISMATCH")
+    complete = complete_article(source, row)
+    check(complete or (source["status"] == "DEGRADED" and source["quality_ref"]
+                       and source["reason_codes"] and all(code.strip() for code in source["reason_codes"])),
+          "VIEW_ARTICLE_STATUS")
+    seen, ready = instant(row["first_seen_at"]), instant(row["available_at"])
+    check(seen <= ready <= min(limit, instant(source["ingested_at"]))
+          and (row["published_at"] is None or instant(row["published_at"]) <= seen),
+          "VIEW_ARTICLE_CLOCK")
+    return dict(row, ref=ref, _raw_hash=source["snapshot_hash"], _complete=complete)
+
+
+class _ArticleVersions:
+    """Index independently pinned, complete histories once per information cutoff."""
+
+    def __init__(self, manifest, displayed):
+        self._displayed = displayed
+        self._raw = manifest.get("article_history")
+        self._by_time = None
+        self._checked = {}
+        self._known = set()
+
+    def at(self, cutoff):
+        if self._by_time is None:
+            check(type(self._raw) is dict, "VIEW_ARTICLE_HISTORY")
+            self._by_time = {instant(stamp): rows for stamp, rows in self._raw.items()}
+            check(len(self._by_time) == len(self._raw), "VIEW_ARTICLE_HISTORY")
+            self._pending = deque(sorted(self._by_time))
+        check(cutoff in self._by_time, "VIEW_ARTICLE_HISTORY")
+        # Check only the prefix through this cutoff. A later revision cannot
+        # invalidate an earlier observation, even for unordered trend inputs.
+        while self._pending and self._pending[0] <= cutoff:
+            at = self._pending[0]
+            refs = self._by_time[at]
+            check(type(refs) is list, "VIEW_ARTICLE_HISTORY")
+            latest, history = {}, set()
+            for ref in refs:
+                check(type(ref) is str and ref not in history, "VIEW_ARTICLE_HISTORY")
+                name, _, suffix = ref.rpartition("@")
+                check(name.strip() and not any(c in name for c in "/\\\0") and suffix.isascii()
+                      and suffix.isdecimal() and not suffix.startswith("0"), "VIEW_ARTICLE_HISTORY")
+                history.add(ref)
+                latest[name] = max(latest.get(name, 0), int(suffix))
+            check(self._known <= history, "VIEW_HISTORY_REGRESSION")
+            check(all(ref in history or instant(row["available_at"]) > at
+                      for ref, row in self._displayed.items()), "VIEW_ARTICLE_HISTORY")
+            # Known future IDs must not be recategorized as external records.
+            self._known = history
+            self._checked[at] = (frozenset(history.union(self._displayed)), frozenset(
+                f"{name}@{number}" for name, number in latest.items()))
+            self._pending.popleft()
+        return self._checked[cutoff]
+
+    def require(self, ref, cutoff):
+        check(ref in self.at(cutoff)[1], "VIEW_SUPERSEDED")
+
+
+def _trend_evidence(trend, article, original, *, versions, seen, originals):
     """Check the original Skill2 receipt, not the subsequent display packet."""
-    cutoff = instant(trend["analysis_as_of"])
+    at = trend["analysis_as_of"]
+    check(_evidence(article) and complete_article(original, article), "VIEW_LEAD")
+    check(not original["run_id"].startswith("Q02-") and not original["depends_on"]
+          and not original["input_snapshot_refs"] and original["quality_ref"] is None,
+          "SKILL2_BINDING")
+    check_original(original, article, expected_ref="records/" + article["ref"] + ".json",
+                   route="skill2", cutoff=at, frozen_at=at, snapshot_hash=article["_raw_hash"])
+    mid = original["message_id"]
+    binding = (article["ref"], article["_raw_hash"], digest(canonical(original)))
+    check(mid not in seen and originals.setdefault(mid, binding) == binding, "VIEW_ORIGINAL_ID")
+    cutoff = instant(at)
+    versions.require(article["ref"], cutoff)
     published = instant(article["published_at"]).astimezone(ET).date().isoformat()
     check(trend["window_start"] <= published <= trend["window_end"]
           <= cutoff.astimezone(ET).date().isoformat(), "VIEW_TREND_WINDOW")
-    check(original["producer"] == "skill1" and original["consumer"] == "skill2"
-          and not original["run_id"].startswith("Q02-") and original["message_type"] == "news.article"
-          and original["snapshot_hash"] == article["_raw_hash"]
-          and _article_key(article, original) == article["ref"]
-          and not original["is_shadow"] and not original["is_backfill"]
-          and original["status"] in ("READY", "PARTIAL"), "SKILL2_BINDING")
-    check(instant(article["available_at"]) <= _clock(original, cutoff, cutoff)
-          <= cutoff, "SKILL2_CLOCK")
 
 
 def _event_binding(index, obs, item):
@@ -207,8 +290,28 @@ def _event_binding(index, obs, item):
           and item["article_ref"] in event["article_refs"], "VIEW_EVENT_REF")
 
 
-def _join(groups, manifest, published):
+def _invalidations(articles, observations, manifest, versions):
+    """Resolve a mixed evidence list by type, without exposing private refs."""
+    for key, obs in observations.items():
+        checks = obs["invalidation_checks"]
+        if not any(c["evidence_refs"] for c in checks):
+            continue
+        cutoff = instant(obs["as_of"])
+        history, latest = versions.at(cutoff)
+        other = manifest.get("other_evidence", {})
+        check(type(other) is dict and type(other.get(key, {})) is dict, "VIEW_EXTERNAL_EVIDENCE")
+        news = invalidation_sources(checks, all_articles=history,
+                                    snapshots={r["snapshot_ref"] for r in obs["observations"]},
+                                    external=other.get(key, {}),
+                                    as_of=obs["as_of"])
+        check(news <= latest, "VIEW_SUPERSEDED")
+        for ref in news:
+            _article(articles, ref, cutoff, True)
+
+
+def _join(groups, manifest, published, seen):
     articles = {r["ref"]: r for r in groups["articles"].values()}
+    versions, originals = _ArticleVersions(manifest, articles), {}
     companies, scores = groups["companies"], groups["scores"]
     if companies:
         check(manifest["list_approval_ref"].strip(), "VIEW_LIST_APPROVAL")
@@ -217,10 +320,11 @@ def _join(groups, manifest, published):
         _scores(scores, companies, manifest["effective_session"], published)
     for trend in groups["trends"].values():
         for ref in trend["article_refs"]:
-            article = _article(articles, ref, instant(trend["analysis_as_of"]), True)
+            article = _article(articles, ref, instant(trend["analysis_as_of"]), False)
             original = manifest["skill2_envelopes"][ref]
             validate("communicate.envelope", original)
-            _trend_evidence(trend, article, original)
+            _trend_evidence(trend, article, original, versions=versions, seen=seen,
+                            originals=originals)
     for key, obs in groups["observations"].items():
         check(key in companies and key in scores and obs["membership"] == companies[key]["membership"]
               and obs["category_id"] == companies[key]["primary_category_id"]
@@ -238,10 +342,14 @@ def _join(groups, manifest, published):
         check(required <= {i["article_ref"] for i in obs["news"]}, "VIEW_STRUCTURE")
         for item in obs["news"]:
             ref = item["article_ref"]
-            article = _article(articles, ref, cutoff, ref in required or item["direction"] is not None)
+            versions.require(ref, cutoff)
+            needs_body = (ref in required or item["direction"] is not None
+                          or item["event_revision_ref"] is not None)
+            article = _article(articles, ref, cutoff, needs_body)
             check(article["credibility"] == item["credibility"], "VIEW_CREDIBILITY")
             if item["direction"] is not None:
                 _event_binding(manifest["reviewed_events"], obs, item)
+    _invalidations(articles, groups["observations"], manifest, versions)
 
 
 def _quality(report):
@@ -266,6 +374,10 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
     effective_session and reviewed_events by instrument and event revision.
     Each reviewed event pins list_version, membership, direction and article_refs.
     Trend evidence needs original audited skill2_envelopes by article_id@revision.
+    For each cited analysis/observation cutoff the verifier pins article_history,
+    keyed by offset timestamp, listing all revisions known then, including those
+    outside the page. other_evidence maps instruments to the external non-news,
+    non-snapshot references and their first availability.
     """
     def pair(packet):
         return [digest(packet.envelope), digest(packet.raw)]
@@ -309,12 +421,8 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
         key = row.get("instrument_id")
         if kind == "articles":
             key = row["article_id"]
-            ref = _article_key(row, source)
-            row["_raw_hash"] = source["snapshot_hash"]
-            seen_at = instant(row["first_seen_at"])
-            check(seen_at <= instant(row["available_at"]) <= limit and
-                  (row["published_at"] is None or instant(row["published_at"]) <= seen_at),
-                  "VIEW_ARTICLE_CLOCK")
+            row = _display_article(row, source, limit)
+            ref = row["ref"]
         elif kind == "trends":
             key = row["trend_id"]
             check(instant(row["analysis_as_of"]) <= limit
@@ -336,7 +444,7 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
             check(source["review_ref"] and instant(row["as_of"]) == limit, "VIEW_REVIEW")
         check(key not in groups[kind], "DUPLICATE_VIEW_KEY")
         groups[kind][key] = dict(row, ref=ref)
-    _join(groups, manifest, v["published_at"])
+    _join(groups, manifest, v["published_at"], seen)
     result["valid_until"] = min((v for v in expiries if v), key=instant, default=None)
     for kind, rows in groups.items():
         result[kind] = [dict(_visible(page, kind, row), ref=row["ref"]) for row in rows.values()]

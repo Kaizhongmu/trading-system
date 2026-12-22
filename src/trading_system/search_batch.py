@@ -113,10 +113,7 @@ class SearchBatch:
                  and t.publisher not in unclocked
                  and t.target_ref is not None and (t.channel != "apple_news" or
                  (t.screen_ref is not None and t.publisher in source_started))}
-        requests = [ReadRequest(origin=t.origin, channel=t.channel, publisher=t.publisher,
-                                state_ref=t.state_ref, target_ref=t.target_ref, title=t.title,
-                                query=t.query, screen_ref=t.screen_ref, version_ref=t.version_ref)
-                    for t in targets if t.origin in ready and
+        requests = [t.request() for t in targets if t.origin in ready and
                     (t.fallback_for is None or t.fallback_for in ready)]
         return cls(targets, requests, approved=allowed, source_started=source_started,
                    missing=missing, ambiguous=ambiguous, **options)
