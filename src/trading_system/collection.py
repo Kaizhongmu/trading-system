@@ -12,6 +12,7 @@ from math import isfinite
 from time import monotonic
 from types import MappingProxyType
 from typing import Iterable, Optional
+from weakref import WeakValueDictionary
 
 from .core import check
 
@@ -106,6 +107,26 @@ class AXView:
     query_focused: bool = False
     opened_from: Optional[str] = None
     version_ref: Optional[str] = None
+
+
+class _ObservedViews:
+    """Remember a view only while it could still be returned by the operator.
+
+    Equal fields are normal upon a fresh inspection. The same object is not.
+    No card streams, source callbacks, or article text are retained here.
+    """
+
+    def __init__(self):
+        self._live = WeakValueDictionary()
+
+    def unused(self, view):
+        return type(view) is AXView and self._live.get(id(view)) is not view
+
+    def claim(self, view):
+        if not self.unused(view):
+            return False
+        self._live[id(view)] = view
+        return True
 
 
 @dataclass(frozen=True)
@@ -203,6 +224,7 @@ class ReadQueue:
                  fallback_for=None, clock=monotonic, source_started=None):
         self._end = _batch_deadline(batch_started, batch_seconds, source_seconds, retries)
         self._unique_revision = False
+        self._views = _ObservedViews()
         self._clock = clock
         self._clock_failed = False
         self._pinned_documents = {}
@@ -534,7 +556,7 @@ class ReadQueue:
 
     def _mismatch(self, ticket, view):
         r = ticket.group.request
-        if not (isinstance(view, AXView) and view.frontmost is True
+        if not (self._views.claim(view) and view.frontmost is True
                 and view.window_ref == self._window and _present(view.tab_ref)
                 and view.publisher == r.publisher):
             return "AX_MISMATCH"

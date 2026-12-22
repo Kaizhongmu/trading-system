@@ -203,7 +203,7 @@ class HandoffTiming(unittest.TestCase):
         step = batch.take(ax=True)
         self.assertEqual(step.stage, "recheck")
         self.now += 7
-        batch.fail(step, "LOADING", observe=lambda: FRESH)
+        batch.fail(step, "LOADING", observe=lambda: replace(FRESH))
         retry = batch.take(ax=True)
         self.assertEqual((retry.attempt, retry.stage), (2, "query"))
         self.now += 8

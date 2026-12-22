@@ -83,7 +83,6 @@ class HeadlineReview:
         self._metrics = _ReviewTiming(len(self._plans))
         self._index = _CardIndex()
         self._screens = set()
-        self._before = {}
         self._previous = None
         self._error = None
         self._halted = False
@@ -153,7 +152,6 @@ class HeadlineReview:
             self._metrics.counts["cards_fetched"] = self._guard.cards
         self._index = self._previous = self._guard = None
         self._screens.clear()
-        self._before.clear()
         self._plans = ()
         self._batch_ref = None
         self._actions = ()
@@ -193,12 +191,6 @@ class HeadlineReview:
         finally:
             self._gate.release()
 
-    def _fresh_before(self, view):
-        # Keep exact objects alive for the duration of one review. Equal metadata
-        # is expected on a freshly observed predecessor. Identity proves replay.
-        return (self._before.get(id(view)) is not view
-                and (self._previous is None or self._previous[1] is not view))
-
     def _scan(self, position, search_view, observe):
         if not (type(position) is int and position == len(self._screens) < len(self._plans)
                 and callable(observe)):
@@ -210,7 +202,7 @@ class HeadlineReview:
             # The operator has already supplied this observation. Validate
             # it even at cutoff, before asking for any new observation.
             check(_valid_before(search_view, plan, self._options, self._previous)
-                  and self._fresh_before(search_view), "AX_SEARCH")
+                  and self._guard.views.claim(search_view), "AX_SEARCH")
             if self._actions:
                 check((self._actions[position] == "scroll") == (search_view.surface == "results"),
                       "AX_SEARCH")
@@ -218,7 +210,7 @@ class HeadlineReview:
             route = "search" if search_view.surface == "search" else "scroll"
             self._metrics.start(route + "_view", self._guard.last)
             view, cards = _observation_pair(observe())
-            check(_surface(view, plan, self._options, search=False)
+            check(self._guard.views.claim(view) and _surface(view, plan, self._options, search=False)
                   and view.screen_ref not in self._screens
                   and view.screen_ref not in self._intents, "AX_SURFACE")
             self._guard.check()
@@ -232,7 +224,6 @@ class HeadlineReview:
             self._metrics.counts["cards_fetched"] = self._guard.cards
             self._metrics.counts["complete_screens"] += 1
             self._screens.add(view.screen_ref)
-            self._before[id(search_view)] = search_view
             self._previous = (scope, view)
             return "scanned"
         except Exception as exc:

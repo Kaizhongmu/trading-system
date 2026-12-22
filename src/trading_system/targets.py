@@ -163,7 +163,9 @@ def _observed_card(queue: ReadQueue, ticket: Ticket, observe) -> Optional[AXView
     """Resolve one uniquely identified target on a newly observed complete surface."""
     view, cards = _observation_pair(observe())
     r = ticket.group.request
-    if not _on_results(queue, ticket, view):
+    # Claim the supplied results before touching the stream. The derived
+    # card below is a different object and cannot detect a replay on its own.
+    if not queue._views.claim(view) or not _on_results(queue, ticket, view):
         return None
     match = _match_visible(r, queue._visible_cards(ticket, view, cards),
                            unique_revision=queue._unique_revision)

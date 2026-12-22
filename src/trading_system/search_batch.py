@@ -166,6 +166,7 @@ class SearchBatch:
                     batch_ref=batch_ref, **options)
         batch._held = scan.held
         batch._queue._unique_revision = unique_revision
+        batch._queue._views = scan.clock.views
         if reuse_first:
             offered = batch._queue._offer_first(scan.verified)
         else:
@@ -245,7 +246,7 @@ class SearchBatch:
                 except Exception:
                     view = None
                 if step.stage in ("recheck", "card"):
-                    valid = _on_results(q, ticket, view)
+                    valid = q._views.claim(view) and _on_results(q, ticket, view)
                 else:
                     valid = q._mismatch(ticket, view) is None
             else:

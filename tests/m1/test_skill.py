@@ -32,6 +32,14 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("milestones/M1/editorial.md", instructions)
             self.assertIn("editorial_work", instructions)
 
+    def test_fresh_observations_include_transfer_and_retries(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/operator.md"):
+            self.assertIn("test_replayed_views", path.read_text(encoding="utf-8"))
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("逐次实查 AXView", body)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

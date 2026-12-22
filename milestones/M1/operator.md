@@ -85,6 +85,15 @@ step 只给原位置 positions、当前阶段 stage 和尝试号 attempt。每�
 - 暂时未加载或繁忙时，用 `batch.fail(step, "LOADING", observe=read_now)` 或 TRANSIENT，观察须为仍能确认当前步骤身份的 AXView。只有核过同目标文章页后，才可按 PARTIAL 记录部分读取。不得将未加载、空页或失去权限改报为未命中。无法核实时停前台，保留其他通道进度。
 - 交接时调用 `local, report = batch.checkpoint()`。它会检查到期并回收旧步骤。local 含原始核查对象，只准在受控进程调用。report 给全计划、主渠道、备用和分段统计。主渠道缺口不会被已补的备用抹去，备用 not_needed 表示无需执行。任何已读均待独立登记、复核及覆盖验证。
 
+## 首扫、复查与失败必须重新观察
+
+允许同屏免输查询词时，仍要新查前台。初选分拣、核准后首扫、普通清单、相邻复查和重试均遵循同一规则。查询回显、结果面、详情、加载中或部分正文的报障都要读取当下的 AXView。不要把刚核过的界面从缓存传回，不得复制上一步对象冒充观察。
+
+- 结果面先核原对象，再碰任何卡片。查看详情要按实际回执号和本次文章容器分别核，换回执号不能重复使用旧容器。即使是另一个目标、用同一词或换到重试步骤，前次已用视图也不能复用。
+- 旧观察按 AX_MISMATCH 停前台，不得转 LOADING 申请重试。回执本身无效时可先报 UNVERIFIED_RECEIPT。若返回时恰好到期，保留原时限原因，后续前台停派。已核的其他结果及仍有时限的独立非前台按原状态处理。失钟停止全批。不得重置原起点。
+- 同一工作单用[弱引用](https://docs.python.org/3/library/weakref.html#weakref.WeakValueDictionary)追踪还在使用的对象，用 [id](https://docs.python.org/3/library/functions.html#id) 查找后再核是否为同一实例。不会仅为查重保留已用原件、卡流和视图，地址再用也不会误拦同值的新观察。此检查只能识别同对象重放，无法识别副本或证明实查。禁止依赖跨批缓存。
+- 在 a86faa9 可复现十二条旧对象路径，包括用核准后新屏再报故障。test_replayed_views 对照十二条同值独立观察和六种时限并发。重放时惰性卡片访问由七次降至零，四次错误开卡许可全部拦下。同值新观察仍访问七张。test_collection 补底层重试与视图可释放检查。旧版仅用于隔离复现。现场性能未测。
+
 ## 如何分析慢点
 
 如工作单接自分拣，先按[分拣计时](review-timing.md)读 `packet.timing()`。新屏与绑定已在分拣端记过，工作单的 discovery 仅供核对。票后重查和详情另见本节。
@@ -102,6 +111,7 @@ step 只给原位置 positions、当前阶段 stage 和尝试号 attempt。每�
 ```sh
 PYTHONPATH=src:tests/m1 python3 -B -S -m unittest test_search_order test_search_scope test_search_batch test_search_timing test_discovery test_first_ticket
 PYTHONPATH=src python3 -B -S tests/m1/discovery_probe.py
+PYTHONPATH=src:tests/m1 python3 -B -S -m unittest test_replayed_views test_collection test_screen_results test_headline_handoff
 ```
 
 入口问题先停受影响路径，不复用过期票、不补写历史。基线 0da1dc9 仅用于隔离回归。该版缺少对已扫描时间、查询词和父签的完整限制，不能直接恢复到现场。技术副本的撤销与原仓、真实数据恢复分开记录。

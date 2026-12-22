@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from .collection import AXView, _batch_deadline, _deadline, _number, _present
+from .collection import AXView, _ObservedViews, _batch_deadline, _deadline, _number, _present
 from .core import check
 from .targets import _locate, _observation_pair, _results_surface
 from .triage import Target, _planned
@@ -29,6 +29,9 @@ class _Guard:
         # The initial scan can still belong to a joint review. Honor its
         # earliest cutoff for every action until transfer. The queue then
         # uses the selected publisher's unchanged original start.
+        # A handed-off foreground keeps the original observation history along
+        # with the clock. There is no history shared by independent work orders.
+        self.views = clock.views if type(clock) is _Guard else _ObservedViews()
         if type(clock) is _Guard:
             self.source_end = min(self.source_end, clock.source_end)
             self.batch_end = min(self.batch_end, clock.batch_end)
@@ -124,12 +127,13 @@ def _surface(view, first, options, *, search):
 
 def _match(chosen, search_view, observe, guard, options):
     first = chosen[0]
-    check(_surface(search_view, first, options, search=True), "AX_SEARCH")
+    check(guard.views.claim(search_view) and _surface(search_view, first, options, search=True),
+          "AX_SEARCH")
     guard.check()
     # Validate the returned identity even if observation used the last
     # instant. Do not touch its card stream until the new deadline check.
     view, cards = _observation_pair(observe())
-    check(_surface(view, first, options, search=False)
+    check(guard.views.claim(view) and _surface(view, first, options, search=False)
           and all(t.screen_ref is None or t.screen_ref == view.screen_ref for t in chosen),
           "AX_SURFACE")
     guard.check()

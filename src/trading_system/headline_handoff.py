@@ -121,7 +121,7 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
         except Exception:
             focus = None
         if (not _valid_before(focus, first, packet._options, None)
-                or not packet._fresh_before(focus)):
+                or not guard.views.unused(focus)):
             packet._halted = True
             return stop("AX_MISMATCH", interrupted_search=True)
         guard.check()
