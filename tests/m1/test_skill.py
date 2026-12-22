@@ -23,6 +23,15 @@ def check_table(text):
 
 
 class SkillEntry(unittest.TestCase):
+    def test_local_editorial_work_is_linked_on_both_ends(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/editorial.md"):
+            self.assertIn("editorial_probe", path.read_text(encoding="utf-8"))
+        for role in ("news_builder", "event_builder", "company_builder", "independent_qa",
+                     "project_manager", "leakage_audit", "page_builder"):
+            instructions = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/editorial.md", instructions)
+            self.assertIn("editorial_work", instructions)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

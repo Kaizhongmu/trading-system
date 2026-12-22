@@ -142,7 +142,7 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
                 targets, approved=tuple(approved.values()), origins=tuple(t.origin for t in targets),
                 search_view=focus, observe=fresh, bindings=bindings, reuse_first=reuse_first,
                 source_started={first.publisher: packet._starts[first.publisher]},
-                clock=guard, unique_revision=True, **packet._options)
+                clock=guard, unique_revision=True, batch_ref=packet._batch_ref, **packet._options)
             _, status = batch.checkpoint()
         except _ClockFault:
             raise _InvalidClock("DISCOVERY_CLOCK") from None

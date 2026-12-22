@@ -68,7 +68,9 @@ class HeadlineReview:
     """
 
     def __init__(self, plans, *, approved, source_started, batch_started,
-                 source_seconds, batch_seconds, retries, clock=monotonic):
+                 source_seconds, batch_seconds, retries, clock=monotonic, batch_ref=None):
+        check(batch_ref is None or (type(batch_ref) is str and batch_ref.strip()), "EDITORIAL_BATCH")
+        self._batch_ref = batch_ref
         self._plans = _review_plan(plans, approved, source_started)
         self._options = dict(batch_started=batch_started, batch_seconds=batch_seconds,
                              source_seconds=source_seconds, retries=retries,
@@ -112,7 +114,7 @@ class HeadlineReview:
         intents = frozenset(r.shared_ref for r in requests if r.shared_ref is not None)
         packet = cls(plans, approved=permissions, source_started=source_started,
                      batch_started=batch_started, source_seconds=source_seconds,
-                     batch_seconds=batch_seconds, retries=retries, clock=clock)
+                     batch_seconds=batch_seconds, retries=retries, clock=clock, batch_ref=batch_ref)
         packet._actions = actions
         packet._intents = intents
         packet._routes = _ScreenResults(positions)
@@ -153,6 +155,7 @@ class HeadlineReview:
         self._screens.clear()
         self._before.clear()
         self._plans = ()
+        self._batch_ref = None
         self._actions = ()
         self._intents = frozenset()
         self._options.clear()
