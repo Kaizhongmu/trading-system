@@ -133,7 +133,7 @@ def _history(row):
                   "同一来源的长短窗口按原价核对。历史覆盖不能证明当时已收到分钟行情。")
 
 
-def _news(name, row, unit):
+def _news(name, row, unit, label="有返回的入口"):
     if row is None:
         return _block(name, "", "缺少本路采集回执，覆盖与准入均待核。")
     _check(type(row) is dict)
@@ -143,7 +143,7 @@ def _news(name, row, unit):
         row, "covered full failed attempts partial leads admitted")
     _check((plan is None or covered <= _count(plan)) and failed <= attempts
            and admitted <= full + partial)
-    return _block(name, _metric("有返回的入口", f"{covered} / {plan}" if plan else covered)
+    return _block(name, _metric(label, f"{covered} / {plan}" if plan else covered)
                   + _metric(unit, attempts) + _metric("无返回或受限", failed)
                   + _metric("审签准入", admitted) + _metric("全文", full)
                   + _metric("局部正文", partial) + _metric("仅线索", leads),
@@ -191,8 +191,42 @@ def render(summary: dict, *, live=None, verified_digest=None) -> bytes:
         raise ValueError("SHADOW_REPORT") from None
 
 
+def _durations(s):
+    t, a, w = s["timing"], s["apple"], s["web"]
+    _keys(t, "apple_ms web_ms wall_ms overlap_ms active_ms inquiries empty opens blocked conflicts bodies".split())
+    for k, v in t.items():
+        if k in ("wall_ms", "web_ms", "overlap_ms", "active_ms") and w["attempts"] == 0:
+            _check(v is None)
+        else:
+            _count(v)
+    _check(w["planned"] == w["attempts"] == t["inquiries"] + t["opens"]
+           and t["empty"] <= t["inquiries"] and t["blocked"] <= t["opens"]
+           and t["empty"] + t["blocked"] == w["failed"]
+           and w["covered"] == w["attempts"] - w["failed"]
+           and t["bodies"] <= min(a["planned"], a["full"] + a["partial"]))
+    if w["attempts"]:
+        aw, ww = t["apple_ms"], t["web_ms"]
+        use, overlap, span = t["active_ms"], t["overlap_ms"], t["wall_ms"]
+        _check(use <= overlap <= min(aw, ww) and max(aw, ww) <= span
+               and span >= aw + ww - overlap - 2
+               and (not overlap or abs(span + overlap - aw - ww) <= 2))
+    def display(v):
+        return "待核" if v is None else f"{v / 1000:.1f} 秒"
+    def missed(n, total):
+        return f"{n}/{total}（{n/total:.1%}）" if total else "无尝试"
+    values = "".join(_metric(name, display(t[key + "_ms"])) for key, name in (
+        ("wall", "两路首尾跨度"), ("apple", "Apple News"), ("web", "Web Search"), ("overlap", "采集窗口重叠")))
+    note = (f"读到正文 {t['bodies']} 刊，打开受阻 {missed(a['failed'], a['attempts'])}，"
+            f"时间冲突 {t['conflicts']} 条。网页检索无返回 {missed(t['empty'], t['inquiries'])}，"
+            f"打开失败 {missed(t['blocked'], t['opens'])}。网页请求与读报窗口实际重叠 "
+            f"{display(t['active_ms'])}，各请求耗时只算一次。")
+    return _block("本批采集实测", values, note)
+
+
 def _render(s, live, pin):
-    _keys(s, (*_DAYS, "as_of", "target_day", "gates", "slots", "history", "apple", "web"))
+    fields = (*_DAYS, "as_of", "target_day", "gates", "slots", "history", "apple", "web")
+    measured = "timing" in s
+    _keys(s, (*fields, "timing") if measured else fields)
     cutoff = _time(s["as_of"])
     _check(cutoff <= datetime.now(timezone.utc))
     start = _day(s["target_day"])
@@ -247,6 +281,6 @@ def _render(s, live, pin):
 <div class="grid"><div class="stack">{_slots(s["slots"], cutoff)}{_history(s["history"])}</div>
 <section><h2>运行条件</h2>{status}<p>同一天，预测与基准都有实测误差才算配对。全部必要对照都配对才算共同有效。停报、迟到和历史回放均不计天。</p></section>
 {_news("Apple News · 七刊深读", s["apple"], "点开文章")}
-{_news("Web Search · 网页检索", s["web"], "请求次数")}</div>
+{_news("Web Search · 网页检索", s["web"], "请求次数", "有返回的请求" if measured else "有返回的入口")}</div>{_durations(s) if measured else ""}
 <footer><span>两路采集分别登记，不相加。采集进度不决定计天资格。</span>
 <b>本机只读 · 不自动刷新 · 不下单</b></footer></main></body></html>""".encode()

@@ -33,6 +33,7 @@ def draft():
     report = live_streak.summarize(plans=plans, records={}, first_day=START, through=DAY,
                                    as_of=AT, calendar_available_at=CLOCK)
     return dict(status="DRAFT_SCOPE_FOR_INDEPENDENT_REVIEW", real_training_version=None,
+                candidate_only=True, valid_credit=False, day_credit=0,
                 registration_digest=live_streak.registry_pin(plans), plans=plans,
                 report=report, calendar_available_at=CLOCK)
 
@@ -164,6 +165,28 @@ class Projection(unittest.TestCase):
                            ("minute_gap", dict(status="APPROVED_SOURCE_ONLY"))):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 projection._latest(rows + [dict(kind=kind, data=data)])
+
+    def test_draft_flags_cannot_grant_or_hide_credit(self):
+        item = draft()
+        for key, value in (("candidate_only", False), ("valid_credit", True),
+                           ("day_credit", False), ("day_credit", 1),
+                           ("candidate_only", 1), ("valid_credit", 0)):
+            with self.subTest(field=key, change=value), self.assertRaises(ValueError):
+                projection._latest([dict(kind="registration", data=dict(item, **{key: value}),
+                                         recorded_at=AT)])
+        for field in ("candidate_only", "valid_credit", "day_credit"):
+            sample = item.copy()
+            del sample[field]
+            with self.subTest(field=field), self.assertRaises((ValueError, KeyError)):
+                projection._latest([dict(kind="registration", data=sample, recorded_at=AT)])
+        self.append("registration", dict(item, valid_credit=True))
+        self.append("registration", item)
+        self.reject("BOOK")
+
+    def test_recheck_registration_write_at_open_and_before_snapshot(self):
+        for stamp in (CLOCK, START + "T14:30:00Z"):
+            with self.subTest(stamp=stamp), self.assertRaisesRegex(ValueError, "SEAL_WINDOW"):
+                projection._latest([dict(kind="registration", data=draft(), recorded_at=stamp)])
 
     def test_draft_conflict(self):
         item = draft()

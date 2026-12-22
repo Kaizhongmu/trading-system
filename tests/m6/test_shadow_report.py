@@ -60,6 +60,26 @@ class Report(unittest.TestCase):
         for term in ("待核", "10:00:00 ET · EST", "尚未核对日志", "缺少本路采集回执"):
             self.assertIn(term, page)
 
+    def test_measured_attempts_and_overlap(self):
+        row = snapshot()
+        row["web"].update(attempts=5, planned=5, covered=3, failed=2)
+        row["timing"] = dict(apple_ms=9000, web_ms=6000, overlap_ms=5000, active_ms=3500,
+                             wall_ms=10000, inquiries=3, empty=1, opens=2, blocked=1,
+                             conflicts=1, bodies=2)
+        page = render(row).decode()
+        self.assertIn("网页检索无返回 1/3", page)
+        self.assertIn("网页请求与读报窗口实际重叠 3.5 秒", page)
+        for key, value in (("active_ms", 5001), ("overlap_ms", -1), ("wall_ms", 9000),
+                           ("apple_ms", False), ("blocked", 2), ("opens", 5), ("bodies", 4)):
+            alternate = deepcopy(row)
+            alternate["timing"][key] = value
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, "^SHADOW_REPORT$"):
+                render(alternate)
+        row["timing"].update(apple_ms=9000, web_ms=None, active_ms=None, overlap_ms=None,
+                             wall_ms=None, inquiries=0, opens=0, empty=0, blocked=0)
+        row["web"] = {k: 0 for k in row["web"]}
+        self.assertIn("网页检索无返回 无尝试", render(row).decode())
+
     def test_conflict(self):
         for key, value in (("as_of", "2025-01-01T10:00:00"),
                            ("as_of", "2999-01-01T00:00:00Z"),
