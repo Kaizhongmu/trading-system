@@ -161,7 +161,16 @@ class ReadOutcome:
 
 
 def _number(v):
-    return type(v) in (int, float) and isfinite(v)
+    try:
+        return type(v) in (int, float) and isfinite(v)
+    except OverflowError:
+        return False
+
+
+def _deadline(start, seconds):
+    end = start + seconds
+    check(_number(end) and end > start, "INVALID_DEADLINE")
+    return end
 
 
 class ReadQueue:
@@ -174,7 +183,7 @@ class ReadQueue:
 
     def __init__(self, requests, *, batch_started, batch_seconds,
                  source_seconds, retries, ax_window_ref=None, ax_tab_ref=None,
-                 fallback_for=None, clock=monotonic):
+                 fallback_for=None, clock=monotonic, source_started=None):
         # Explicit caller budgets bounded by S42, S43, S46, S47. No production
         # configuration or implicit new budget on retry.
         check(_number(batch_seconds) and 0 < batch_seconds <= 60 * 60, "BATCH_LIMIT")
@@ -183,7 +192,7 @@ class ReadQueue:
         check(_number(batch_started), "BATCH_START")
         self._clock = clock
         self._last = batch_started
-        self._end = batch_started + batch_seconds
+        self._end = _deadline(batch_started, batch_seconds)
         self._seconds = source_seconds
         self._retries = retries
         self._window = ax_window_ref
@@ -225,7 +234,15 @@ class ReadQueue:
                 self._lanes[False].append((group, 1, None))
         for batch in publishers.values():
             self._lanes[True].extend(batch)
-        self._now()
+        now = self._now()
+        # Discovery and screen matching may precede dispatch. Those actions
+        # already consumed part of this publisher's original budget.
+        if source_started is not None:
+            sources = {r.publisher for r in self._requests}
+            check(type(source_started) is dict and source_started.keys() <= sources, "SOURCE_START")
+            for publisher, start in source_started.items():
+                check(_number(start) and batch_started <= start <= now, "SOURCE_START")
+                self._deadlines[publisher] = min(self._end, _deadline(start, self._seconds))
 
     def _bind_fallbacks(self, links):
         check(links is None or isinstance(links, dict), "FALLBACK_MAP")
@@ -340,7 +357,10 @@ class ReadQueue:
             now = self._now()
             group, attempt, tab_ref = lane.popleft()
             r = group.request
-            deadline = self._deadlines.setdefault(r.publisher, min(self._end, now + self._seconds))
+            if r.publisher not in self._deadlines:
+                self._deadlines[r.publisher] = (self._end if now >= self._end else
+                                                min(self._end, _deadline(now, self._seconds)))
+            deadline = self._deadlines[r.publisher]
             if now >= deadline:
                 self._skip(group, now, self._timeout(now))
                 continue
@@ -361,6 +381,14 @@ class ReadQueue:
         check(isinstance(ticket, Ticket) and
               self._active.get(ticket.group.request.origin) is ticket, "STALE_TICKET")
         return self._now()
+
+    def ready(self, ticket: Ticket) -> bool:
+        """Check this live ticket immediately before a handoff or observation."""
+        now = self._current(ticket)
+        if now < ticket.deadline:
+            return True
+        self._finish(ticket, now, halt_ax=ticket.group.request.ax)
+        return False
 
     def _finish(self, ticket, now, reason=None, record_ref=None, *, halt_ax=False,
                 retry_tab=None):
@@ -430,19 +458,20 @@ class ReadQueue:
             return "AX_MISMATCH"
         if ticket.stage == "query":
             if (view.surface != "search" or view.query_focused is not True
-                    or (ticket.tab_ref and ticket.tab_ref != view.tab_ref)):
+                    or view.opened_from is not None or ticket.tab_ref != view.tab_ref):
                 return "AX_MISMATCH"
             return None if view.query == r.query else "QUERY_ECHO"
-        if (view.target_ref, view.title) != (r.target_ref, r.title):
+        if (view.query_focused is not False or
+                (view.target_ref, view.title) != (r.target_ref, r.title)):
             return "AX_MISMATCH"
         if ticket.stage == "card":
             valid = (view.surface == "card"
-                     and (not ticket.tab_ref or ticket.tab_ref == view.tab_ref)
+                     and view.opened_from is None and ticket.tab_ref == view.tab_ref
                      and r.query == view.query
                      and (not r.screen_ref or r.screen_ref == view.screen_ref))
         else:
-            valid = (view.surface == "article" and
-                     ticket.tab_ref in (view.tab_ref, view.opened_from))
+            parent = None if view.tab_ref == ticket.tab_ref else ticket.tab_ref
+            valid = view.surface == "article" and view.opened_from == parent
         return None if valid and self._consistent(r, view.version_ref) else "AX_MISMATCH"
 
     def _context(self, ticket):
@@ -469,8 +498,9 @@ class ReadQueue:
         check(view.window_ref == self._window and not isinstance(cards, (str, bytes, dict)),
               "AX_SURFACE")
         active = self._active.get(ticket.group.request.origin)
-        check(active is not None and active.group is ticket.group and active.reused_query
-              and active.stage == "card" and self._current(active) < active.deadline, "AX_SCOPE")
+        check(active is not None and active.group is ticket.group and active.stage == "card"
+              and (active is ticket or (active.reused_query and ticket.stage == "query"))
+              and self._current(active) < active.deadline, "AX_SCOPE")
         iterator = iter(cards)
         while True:
             check(self._current(active) < active.deadline, "AX_DEADLINE")

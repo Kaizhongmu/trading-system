@@ -104,6 +104,41 @@ def _match_visible(request: ReadRequest, cards: Iterable[dict]) -> Optional[tupl
     return None if version in other_names else (request.target_ref, version)
 
 
+def _on_results(queue: ReadQueue, ticket: Ticket, view: AXView) -> bool:
+    r = ticket.group.request
+    return (isinstance(view, AXView) and view.surface == "results" and view.window_ref == queue._window
+            and view.frontmost is True and view.query_focused is False and view.screen_ref == r.screen_ref
+            and view.publisher == r.publisher and view.query == r.query
+            and view.tab_ref == ticket.tab_ref and view.opened_from is None
+            and view.target_ref is None and view.title is None and view.version_ref is None)
+
+
+def _observed_card(queue: ReadQueue, ticket: Ticket, observe) -> Optional[AXView]:
+    """Resolve one uniquely identified target on a newly observed complete surface."""
+    view, cards = observe()
+    r = ticket.group.request
+    if not _on_results(queue, ticket, view):
+        return None
+    match = _match_visible(r, queue._visible_cards(ticket, view, cards))
+    if match is None:
+        return None
+    ref, version = match
+    return replace(view, surface="card", title=r.title, target_ref=ref, version_ref=version)
+
+
+def confirm_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ticket]:
+    """Confirm the first or direct card with the same full scan as a recheck."""
+    check(type(queue) is ReadQueue and isinstance(ticket, Ticket)
+          and ticket.stage == "card" and callable(observe), "AX_OBSERVER")
+    if not queue.ready(ticket):
+        return None
+    try:
+        view = _observed_card(queue, ticket, observe)
+    except Exception:
+        view = None
+    return queue.confirm(ticket, view)
+
+
 def recheck_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ticket]:
     """Reinspect one current AX results surface without resubmitting a search.
 
@@ -113,20 +148,4 @@ def recheck_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ti
     Identity, deadline and revision checks are shared with normal confirmation.
     """
     check(type(queue) is ReadQueue and callable(observe), "AX_OBSERVER")
-
-    def current_card():
-        view, cards = observe()
-        r = ticket.group.request
-        if not (isinstance(view, AXView) and view.surface == "results"
-                and view.frontmost is True and view.query_focused is False and view.screen_ref == r.screen_ref
-                and view.publisher == r.publisher and view.query == r.query
-                and view.tab_ref == ticket.tab_ref and view.opened_from is None
-                and view.target_ref is None and view.title is None and view.version_ref is None):
-            return None
-        match = _match_visible(r, queue._visible_cards(ticket, view, cards))
-        if match is None:
-            return None
-        ref, version = match
-        return replace(view, surface="card", title=r.title, target_ref=ref, version_ref=version)
-
-    return queue.recheck(ticket, observe=current_card)
+    return queue.recheck(ticket, observe=lambda: _observed_card(queue, ticket, observe))

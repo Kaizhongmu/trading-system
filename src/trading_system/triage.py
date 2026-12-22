@@ -21,16 +21,24 @@ class Target:
     title: Optional[str] = None
     version_ref: Optional[str] = None
     fallback_for: Optional[str] = None
+    query: Optional[str] = None
+    screen_ref: Optional[str] = None
 
     def __post_init__(self):
         required = (self.origin, self.publisher, self.channel, self.state_ref)
-        optional = (self.target_ref, self.title, self.version_ref, self.fallback_for)
+        optional = (self.target_ref, self.title, self.version_ref, self.fallback_for,
+                    self.query, self.screen_ref)
         check(all(isinstance(x, str) and x.strip() for x in required)
               and all(x is None or (isinstance(x, str) and x.strip()) for x in optional),
               "TARGET_FIELDS")
         check(self.title if self.channel == "apple_news" else self.target_ref, "TARGET_ID")
 
     def verify(self, request: ReadRequest):
+        # An unknown screen is an intent only. A null query means direct
+        # navigation, never approval for an arbitrary search or a new frame.
+        if request.ax:
+            check(self.screen_ref is not None and self.screen_ref == request.screen_ref
+                  and self.query == request.query, "UNBOUND_AX_REQUEST")
         for name in ("origin", "publisher", "channel", "state_ref", "target_ref",
                      "title", "version_ref"):
             expected = getattr(self, name)
