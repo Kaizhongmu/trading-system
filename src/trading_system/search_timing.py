@@ -6,7 +6,7 @@ from .collection import AXTiming, ReadQueue
 from .core import check
 
 
-_ROUTES = ("query", "direct", "recheck")
+_ROUTES = ("query", "direct", "recheck", "initial_recheck")
 _STATUSES = ("read", "retry", "gap")
 _STAGES = ("query", "preparation", "card", "detail", "total")
 

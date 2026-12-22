@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Optional
 
 from .collection import AXView, ReadQueue, ReadRequest, _number
 from .core import check
+from .discovery import inspect_screen
 from .search_timing import timing_summary
 from .targets import _on_results, confirm_visible, recheck_visible
 from .triage import Target, check_scope, reconcile, summarize
@@ -38,6 +39,17 @@ def _unclocked_sources(targets, approved, misses, starts):
     # discovery has begun, changing channel cannot create a new budget.
     return {t.publisher for t in targets if t in approved and t.channel == "apple_news"
             and (t.screen_ref is not None or t.origin in misses) and t.publisher not in starts}
+
+
+def _requests(targets, allowed, starts, missing, ambiguous, held):
+    absent = set(missing) | set(ambiguous)
+    unclocked = _unclocked_sources(targets, allowed, absent, starts)
+    ready = {t.origin for t in targets if t in allowed and t.origin not in absent
+             and t.origin not in held and t.publisher not in unclocked
+             and t.target_ref is not None and (t.channel != "apple_news" or
+             (t.screen_ref is not None and t.publisher in starts))}
+    return [t.request() for t in targets if t.origin in ready and
+            (t.fallback_for is None or t.fallback_for in ready)]
 
 
 class SearchBatch:
@@ -91,6 +103,8 @@ class SearchBatch:
             ax_window_ref=ax_window_ref, ax_tab_ref=ax_tab_ref, fallback_for=fallback, clock=clock)
         check(all(_number(s) and batch_started <= s <= self._queue._last
                   for s in source_started.values()), "SOURCE_START")
+        self._initial = None
+        self._held = {}
         self._pending = {}
         self._receipts = set()
         self._busy = False
@@ -107,20 +121,60 @@ class SearchBatch:
               and type(source_started) is dict, "SEARCH_SHEET")
         targets, allowed = tuple(targets), frozenset(approved)
         missing, ambiguous = tuple(missing), tuple(ambiguous)
-        absent = set(missing) | set(ambiguous)
-        unclocked = _unclocked_sources(targets, allowed, absent, source_started)
-        ready = {t.origin for t in targets if t in allowed and t.origin not in absent
-                 and t.publisher not in unclocked
-                 and t.target_ref is not None and (t.channel != "apple_news" or
-                 (t.screen_ref is not None and t.publisher in source_started))}
-        requests = [t.request() for t in targets if t.origin in ready and
-                    (t.fallback_for is None or t.fallback_for in ready)]
+        requests = _requests(targets, allowed, source_started, missing, ambiguous, ())
         return cls(targets, requests, approved=allowed, source_started=source_started,
                    missing=missing, ambiguous=ambiguous, **options)
 
+    @classmethod
+    def from_discovery(cls, targets, *, approved, origins, search_view, observe,
+                       source_started, batch_started, source_seconds, batch_seconds,
+                       retries, ax_window_ref, ax_tab_ref, reuse_first=False, bindings=None,
+                       missing=(), ambiguous=(), clock=monotonic):
+        """Inspect the current screen once. Never opens a target from that snapshot.
+
+        origins identifies the independently authorized current group. The
+        caller verifies all other bindings just as for from_sheet. A separate
+        bindings(positions) may supply independently verified final Targets
+        when this screen adds previously unknown metadata.
+        """
+        check(type(targets) in (tuple, list) and all(type(t) is Target for t in targets)
+              and type(source_started) is dict and type(origins) in (tuple, list)
+              and type(reuse_first) is bool, "DISCOVERY_SHEET")
+        starts = dict(source_started)
+        options = dict(batch_started=batch_started, batch_seconds=batch_seconds,
+                       source_seconds=source_seconds, retries=retries,
+                       ax_window_ref=ax_window_ref, ax_tab_ref=ax_tab_ref)
+        scan = inspect_screen(tuple(targets), frozenset(approved), tuple(origins),
+                              search_view=search_view, observe=observe, bindings=bindings,
+                              starts=starts, missing=tuple(missing), ambiguous=tuple(ambiguous),
+                              clock=clock, options=options)
+        requests = _requests(scan.targets, scan.approved, starts, scan.missing,
+                             scan.ambiguous, scan.held)
+        batch = cls(scan.targets, requests, approved=scan.approved, source_started=starts,
+                    missing=scan.missing, ambiguous=scan.ambiguous, clock=scan.clock, **options)
+        batch._held = scan.held
+        if reuse_first:
+            offered = batch._queue._offer_first(scan.verified)
+        else:
+            batch._queue._discard_first()
+            offered = False
+        batch._initial = dict(scan.report, offered=offered)
+        return batch
+
+    def discard_first(self):
+        """Decline the unused shortcut before dispatch, e.g. after switching tabs."""
+        check(not self._busy and not any(t.group.request.ax for t in self._pending.values()),
+              "LIVE_FOREGROUND_STEP")
+        self._queue._discard_first()
+
     def _reconcile(self):
-        return reconcile(self._targets, self._queue, approved=self._approved,
+        rows = reconcile(self._targets, self._queue, approved=self._approved,
                          missing=self._missing, ambiguous=self._ambiguous)
+        if not self._held:
+            return rows
+        return tuple(replace(row, reason=self._held[row.target.origin])
+                     if row.target.origin in self._held and row.state == "not_dispatched"
+                     else row for row in rows)
 
     def _step(self, ticket):
         if ticket is None:
@@ -238,4 +292,6 @@ class SearchBatch:
             "not_needed" if f.reason == "FALLBACK_NOT_NEEDED" else f.state
             for f in findings if f.target.fallback_for))
         report["timing"] = timing_summary(self._queue)
+        if self._initial is not None:
+            report["discovery"] = dict(self._initial)
         return findings, report

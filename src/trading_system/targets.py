@@ -104,18 +104,30 @@ def _match_visible(request: ReadRequest, cards: Iterable[dict]) -> Optional[tupl
     return None if version in other_names else (request.target_ref, version)
 
 
+def _results_surface(view, *, window, tab, publisher, query, screen):
+    return (isinstance(view, AXView) and view.surface == "results" and view.window_ref == window
+            and view.frontmost is True and view.query_focused is False and view.screen_ref == screen
+            and view.publisher == publisher and view.query == query
+            and view.tab_ref == tab and view.opened_from is None
+            and view.target_ref is None and view.title is None and view.version_ref is None)
+
+
 def _on_results(queue: ReadQueue, ticket: Ticket, view: AXView) -> bool:
     r = ticket.group.request
-    return (isinstance(view, AXView) and view.surface == "results" and view.window_ref == queue._window
-            and view.frontmost is True and view.query_focused is False and view.screen_ref == r.screen_ref
-            and view.publisher == r.publisher and view.query == r.query
-            and view.tab_ref == ticket.tab_ref and view.opened_from is None
-            and view.target_ref is None and view.title is None and view.version_ref is None)
+    return _results_surface(view, window=queue._window, tab=ticket.tab_ref,
+                            publisher=r.publisher, query=r.query, screen=r.screen_ref)
+
+
+def _observation_pair(value):
+    # Do not implicitly advance an arbitrary iterator while unpacking a provider.
+    check(type(value) is tuple and len(value) == 2 and type(value[0]) is AXView,
+          "AX_OBSERVATION")
+    return value
 
 
 def _observed_card(queue: ReadQueue, ticket: Ticket, observe) -> Optional[AXView]:
     """Resolve one uniquely identified target on a newly observed complete surface."""
-    view, cards = observe()
+    view, cards = _observation_pair(observe())
     r = ticket.group.request
     if not _on_results(queue, ticket, view):
         return None
