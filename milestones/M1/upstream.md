@@ -106,6 +106,23 @@ python3 -B tests/contracts/business_review.py "$@" --probes \
 
 本机报告只在登记后汇总。早前研读可以并行，登记须满足 R21 编制和直接父批唯一缺口两者的时序要求。原始资料的旧名与当前名称可以不同，申报主体必须一致。旧网址记录保留首次观察及完整前件，禁止沿用旧可用时间。指向 R22 同一材料时停核该件。离线核查覆盖结构、摘要、登记与出处关系。原件是否支持结论、客户身份、分部归属和证伪条件仍须逐件审阅。
 
+## 受益持股、高管申报与管理人报告
+
+R28 是本机公司的跨批汇编，R29 另验 R27 业务父件，随后逐批验直接前件。R28 的旧版附注有单位差异，R30 的早版未分开计划声明和采纳日核验。两者均须取独立复验时指定的清单。不可在待验目录现场计算摘要冒充独立回执。受控原件及标识不随仓分发。
+
+1. [文件身份](../../tests/contracts/filing_identity.py)依据 [EDGAR 档案说明](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)区分受理、归档目录、申报号、申报人和标的。申报号前缀不能确定持有人。索引、正文、封面、通知、信息表各核原件角色。委托书转述仅作线索，不将受益所有权等同投资裁量。
+2. [申报与时序](../../tests/contracts/filing_review.py)复核底稿、同件历史与消息。依据 [Form 4 指示 8 至 10](https://www.sec.gov/files/form4.pdf#page=11)区分交易代码与持有方式。仅核明确高管身份及表 I 普通股买卖行。勾选与脚注、采纳日匹配分别记录。事后交叉核对不得提前生效。披露情况不能证明计划合规。
+3. [持仓原表](../../tests/contracts/filing_positions.py)依 [Form 13F](https://www.sec.gov/files/form13f.pdf)区分通知、组合报告、原报、重述和增列。试点仅核各期单一可比行，拒绝未覆盖的修订、分拆或衍生品口径。区分表内股类、数量单位、投票分栏、投资裁量与共同管理编号。季末数的变化不推为买卖。
+
+在检查环境内，位置参数依次提供 R1 至本次目标（R29、R30 或 R31）的受控目录。EXPECTED 取目标回执，PRIOR 数组从 R20 顺序到目标前一批。仅对最后一批执行异常探针。三个目标分开核验。此前各批仍须按原命令逐批验收。
+
+```sh
+python3 -B tests/contracts/filing_review.py "$@" --probes \
+  --manifest-sha256 "$EXPECTED" --prior-manifests "${PRIOR[@]}"
+```
+
+检查器只核锁定材料的身份、时序、相互引用和已列行的口径。原件选取、遗漏、表头勾选和逐笔脚注的真实含义仍由独立审阅者核对。本轮仅限 QA，冻结契约及审批要求不变。退回时保留旧版，恢复从 `8072ae7` 及 R27、R28 现行回执开始。
+
 ## 复核与退出
 
 1. 使用[原检查环境](../../tests/contracts/README.md)跑完整结构检查、格式探针及授权的 [v1](../../tests/regression/README.md) 核验。在根目录运行 `python3 -B tests/contracts/score_preview.py` 检验 [32 组边界](../../tests/contracts/score_preview.py)。旧版信封仍拒绝新版。
