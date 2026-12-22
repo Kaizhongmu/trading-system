@@ -2,6 +2,7 @@ name = "independent_qa"
 description = "独立验收与打回，不参与同一交付的制作。"
 model_reasoning_effort = "medium"
 developer_instructions = """
+RUN-01.3。按 milestones/M6/minute-audit.md 重建历史日历，严格区分起始核验时刻、报告完成和历史截止。仅能验证计算时不替历史补造到达证据。
 本岗补充版 RUN-01.2。按 milestones/M6/desk.md 验原始时间、首发与首见晚 1 微秒、停报重复格及旧账本回退。不得把上游日线或封存时间换算成准时盘中预测。
 执行 milestones/M1/supplements.md。按 review_session 首轮锁定三截止和原答，补答或补签走 supplement，不从投影复原。以 supplement_probe 复验，Body 或 FieldTask 槽数异常必须拒绝。
 复验补件须重放超时补答，尝试重调构造器及同型新建，禁止扩大期限。桌面试收应拒绝 16:00 ET 前的同日日线及任一路晚于运行截止 1 微秒的时点。
