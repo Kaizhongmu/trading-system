@@ -163,6 +163,41 @@ class HandoffTiming(unittest.TestCase):
                                  dict(entered=1, measured=1, interrupted=0, unmeasured=0,
                                       sum_seconds=seconds))
 
+    def test_interruptions_stop_foreground_without_retry_or_new_clock_reads(self):
+        original = KeyboardInterrupt("private-marker")
+
+        def interrupt(*args):
+            raise original
+
+        def tail():
+            yield CARD
+            raise original
+
+        for role, name, samples in (
+                ("select", "select", 18), ("approve", "approve", 21),
+                ("search", "new_search", 24), ("observe", "new_scan", 27),
+                ("tail", "new_scan", 33), ("bindings", "binding", 36)):
+            with self.subTest(role=role):
+                opts = {"observe": lambda: (FRESH, tail())} if role == "tail" else {role: interrupt}
+                with self.assertRaises(KeyboardInterrupt) as caught:
+                    self.run_packet(**opts)
+                self.assertIs(caught.exception, original)
+                info = self.packet.timing()
+                self.assertEqual((info["status"], info["foreground_halted"]), ("INTERRUPTED", True))
+                self.assertEqual(info["stages"][name],
+                                 dict(entered=1, measured=0, interrupted=1, unmeasured=1,
+                                      sum_seconds=None))
+                self.assertEqual(info["counts"]["complete_screens"], 1)
+                self.assertEqual(info["counts"]["cards_fetched"], 1)
+                self.assertIsNone(self.packet._guard)
+                self.assertIsNone(self.packet._index)
+                self.assertIsNone(self.packet._metrics._active)
+                self.assertNotIn("private-marker", json.dumps(info))
+                with self.assertRaisesRegex(ValueError, "HEADLINE_INACTIVE"):
+                    self.packet.finish()
+                self.assertEqual(self.packet.timing(), info)
+                self.assertEqual(len(self.samples), samples)
+
     def test_foreground_retry_is_separate_from_prepared_handoff(self):
         info, batch = self.run_packet()
         step = batch.take(ax=True)

@@ -207,8 +207,13 @@ class HeadlineReview:
             self._closed = True
             try:
                 result = self._finish(verified, submit)
+            except ValueError:
+                self._metrics.status = "REJECTED"
+                raise
             except BaseException:
-                self._metrics.status = "INTERRUPTED"
+                # _finish has already dropped the index. A mid-call interruption
+                # leaves the foreground unknown even if a prior step succeeded.
+                self._fail("INTERRUPTED")
                 raise
             self._metrics.status = result[0]["status"]
             return result

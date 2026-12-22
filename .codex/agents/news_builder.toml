@@ -17,5 +17,6 @@ macOS 跨进程复核要确认计时端和命令端都是 3.10 或更高版本�
 按 milestones/M1/fiscal.md 用 field_inputs 只交本机尚有效的唯一位置。确认每件原始回执和实际可用时刻，普通票或多位置不能交字段。
 使用 milestones/M1/headlines.md 的整批卡片对照。新屏按获准目标建立查找表，所有实见卡仍须逐张核验。末行异刊、异题或异版不能提前滤掉。用 review_probe 复核工作量和缺口。
 分拣后依 milestones/M1/review-timing.md 读取 packet.timing()。无工作单也报终态、漏项和阶段中断。按搜索框或连续滚屏分报，与票后核卡分开。
+交接 INTERRUPTED 停前台，保留异常，不能从已见位置续读。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

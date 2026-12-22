@@ -158,6 +158,16 @@ class ReviewTiming(unittest.TestCase):
         self.assertIsNone(timing["counts"]["grouped_positions"])
         self.assertIsNone(packet._metrics._active)
 
+    def test_rejected_proofs_keep_the_original_error_and_end_the_packet(self):
+        packet = self.packet()
+        packet.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+        with self.assertRaisesRegex(ValueError, "HEADLINE_PROOFS"):
+            packet.finish(verified=list(PROOF))
+        info = self.inspect(packet)
+        self.assertEqual((info["status"], info["foreground_halted"]), ("REJECTED", False))
+        self.assertIsNone(info["stages"]["grouping"]["sum_seconds"])
+        self.assertIsNone(packet._index)
+
     def test_no_new_observation_after_precheck_failure(self):
         packet = self.packet()
         self.now += 300
