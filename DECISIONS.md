@@ -1,5 +1,7 @@
 # 项目决策台账
 
+**LIVE-01.4 · HIST-01　2026-12-22。** 采用[日线滚动收缩](milestones/M2/closed-training.md)和[分钟独立评估](milestones/M6/history-fit.md)。先固定方案再看误差，按交易日先后分隔，禁止随机打散或用测试期重新选权重。日线采用零均值同尺度对照以隔离均值边际贡献。比较对象与全部模型的完整晋级基准分开。分钟仅在[免费样件的内部评估范围](https://historicaldata.net/terms.html)内检验算法。两条路径均不得写实发账、改权重或贡献影子日。候选值与敏感性见[参数表](config/parameters/README.md)。
+
 **LIVE-01.3 补正。** 免费条件不得只看末尾字样，目录出站前后也须逐项核时。保持原件和已审范围不变，接入流程先验证上一项再发下一项。详见[缺陷 S46–47](docs/defects.md)。
 
 **LIVE-01.3 来源可用日。** 经核[匿名发现端点](https://getmarkethistory.com/docs/quickstart/)与[许可](https://getmarkethistory.com/docs/terms/)，对既有[原价核对范围](milestones/M1/history-panel.md)逐项读取目录，独立保留响应摘要。用每项观察时刻与本机当时可用日线复算，比单凭发布日程或取数成功更能定位迟到环节。同一供应商的两种记录仍缺独立价格证据。免费目录可以列出带密钥的其他路线，严禁跟随。原价接入和预测资格不变。
