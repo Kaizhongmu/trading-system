@@ -61,11 +61,18 @@ class _Locations:
         check(type(metric_map) is dict, "FISCAL_METRICS")
         self.metric_map = metric_map
 
+    def measure(self, metric):
+        # A vendor alias keeps the same meaning inside a calculation and a
+        # direct column. Never replace a standard name with a second meaning.
+        if metric in _FIELDS or metric not in self.metric_map:
+            return metric
+        name = self.metric_map[metric]
+        check(name in _FIELDS, "FISCAL_METRIC")
+        self.aliases.add(metric)
+        return name
+
     def direct_metric(self, key, metric, name):
-        if metric != name:
-            check(metric not in _FIELDS and self.metric_map.get(metric) == name,
-                  "FISCAL_METRIC")
-            self.aliases.add(metric)
+        check(self.measure(metric) == name, "FISCAL_METRIC")
         check(self.direct.setdefault(key, name) == name, "FISCAL_DIRECT_REUSE")
 
     def cell(self, item, end, currency):
@@ -102,7 +109,7 @@ def _covers(c, cells, start):
         and p.metric_ref == c.metric_ref for p in cells)
 
 
-def _applicable(name, cells, start, end):
+def _applicable(name, cells, start, end, locations):
     if name in ("debt", "cash"):
         if not all(c.span == "point" and c.period_end == end for c in cells):
             return False
@@ -112,7 +119,7 @@ def _applicable(name, cells, start, end):
     if name not in _AMOUNT:
         # A percentage such as growth can use the same amount over two periods.
         return bool(eligible)
-    measures = {c.metric_ref for c in eligible if _money(c.unit)}
+    measures = {locations.measure(c.metric_ref) for c in eligible if _money(c.unit)}
     return bool(measures) and not (len(measures) == 1 and measures <= set(_AMOUNT)
                                    and name not in measures)
 
@@ -130,9 +137,13 @@ def _field(name, entry, locations, row, start):
         # A conversion does not turn one reported measure into another.
         locations.direct_metric(resolved[0][0], cells[0].metric_ref, name)
         check(_money(cells[0].unit) if name in _AMOUNT else cells[0].unit == "%", "FISCAL_UNIT")
-    for c in cells:
-        if c.metric_ref in _FIELDS:
-            check(_money(c.unit) if c.metric_ref in _AMOUNT else c.unit == "%", "FISCAL_UNIT")
+    for key, c in resolved:
+        metric = locations.measure(c.metric_ref)
+        if metric in _FIELDS:
+            check(_money(c.unit) if metric in _AMOUNT else c.unit == "%", "FISCAL_UNIT")
+            # Bind the input measure, never the computed output, across other
+            # reviews of this exact physical cell.
+            locations.direct_metric(key, c.metric_ref, metric)
     if entry["method"] == "direct":
         c = cells[0]
         check(len(cells) == 1 and entry["calculation_ref"] is None and c.unit == unit
@@ -142,7 +153,7 @@ def _field(name, entry, locations, row, start):
         # An audited calculation names its inputs, including any comparative
         # columns. No arithmetic or substitution is performed by the receiver.
         check(entry["method"] == "reviewed" and _present(entry["calculation_ref"])
-              and _applicable(name, cells, start, end), "FISCAL_DERIVATION")
+              and _applicable(name, cells, start, end, locations), "FISCAL_DERIVATION")
     return unit, {i["record_ref"] for i in inputs}
 
 

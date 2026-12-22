@@ -229,6 +229,37 @@ class FiscalTests(unittest.TestCase):
         check_batch([one, two])
         check_batch([two, one])
 
+    def test_reviewed_cumulative_pair_cannot_evade_the_approved_alias(self):
+        h, m = zero()
+        q = h["quarters"][0]
+        review = m["quarters"][END]
+        item = review["fields"].pop("revenue")
+        item["inputs"][0].update(position=2)
+        item["inputs"][0]["cell"]["metric_ref"] = "column"
+        other = deepcopy(item)
+        earlier = deepcopy(other["inputs"][0])
+        earlier.update(position=1)
+        earlier["cell"].update(span="ytd", period_start="2023-04-01", period_end="2023-12-31")
+        annual, = other["inputs"]
+        annual.update(position=0)
+        annual["cell"].update(span="annual", period_start="2023-04-01")
+        other.update(method="reviewed", calculation_ref="calc", inputs=[annual, earlier])
+        m["metric_map"]["column"] = "free_cash_flow"
+        q["free_cash_flow"] = 0
+        del review["missing"]["free_cash_flow"]
+        for order in ((("revenue", other), ("free_cash_flow", item)),
+                      (("free_cash_flow", item), ("revenue", other))):
+            review["fields"] = dict(order)
+            with self.subTest(), self.assertRaisesRegex(ValueError, "FISCAL_DERIVATION"):
+                inspect(h, m)
+        q["revenue"] = None
+        review["missing"]["revenue"] = GAP
+        review["fields"] = {"free_cash_flow": other}
+        self.assertEqual(inspect(h, m).units, ((END, "free_cash_flow", "百万"),))
+        m["metric_map"]["column"] = "growth_pct"
+        with self.assertRaisesRegex(ValueError, "FISCAL_UNIT"):
+            inspect(h, m)
+
     def test_composite_must_wait_for_the_last_original(self):
         h, m = zero()
         q = h["quarters"][0]
