@@ -53,6 +53,12 @@ class _SourceResults:
                                                    delivered=False)
         return rows, dict(report, source_ranges=self._spans)
 
+    def editorial_from_rows(self, picks, *, materials, approved, originals, as_of):
+        """Apply only from this sealed ledger. Screen projections never issue grants."""
+        from .editorial import _from_rows
+        return _from_rows(self._pins, picks, materials=materials, approved=approved,
+                          originals=originals, batch_ref=self._batch_ref, as_of=as_of)
+
     def editorial_work(self, requests, *, approved, originals, as_of):
         """Use only whole-ledger positions and the same independent local evidence."""
         from .editorial import _prepare

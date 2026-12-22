@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, fields
 import re
 from typing import NamedTuple, Optional
 
@@ -11,7 +11,13 @@ from .triage import Target
 
 
 def _text(value):
-    return type(value) is str and bool(value.strip())
+    if type(value) is not str or not value.strip():
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 @dataclass(frozen=True, repr=False)
@@ -84,6 +90,18 @@ class EditorialRequest:
               or (_text(exempt) and "translated_title" not in self.fields), "EDITORIAL_TRANSLATION")
 
 
+@dataclass(frozen=True, repr=False)
+class RowPick:
+    """Applicant input only. Row indexes the closed reading ledger, never a screen or task."""
+    row: int
+    record_ref: str
+    article_ref: str
+    method_ref: str
+    permission_ref: str
+    fields: tuple[str, ...]
+    title_exemption_ref: Optional[str] = None
+
+
 class FieldTask(NamedTuple):
     """One field, one exact scope. Positions index the editorial sheet, not the reading queue."""
     field: str
@@ -94,23 +112,68 @@ class FieldTask(NamedTuple):
         return "<local field task>"
 
 
+def _data(value, cls):
+    """Check names before attribute access, even for sparse or modified input records."""
+    check(type(value) is cls and type(vars(value)) is dict, "EDITORIAL_FIELD_SET")
+    pairs = tuple(vars(value).items())
+    check(all(type(k) is str for k, _ in pairs), "EDITORIAL_FIELD_SET")
+    data = dict(pairs)
+    check(data.keys() == {f.name for f in fields(cls)}, "EDITORIAL_FIELD_SET")
+    return data
+
+
 def _copy(row):
-    for cls, value in ((EditorialRequest, row), (Material, row.source), (Target, row.target)):
-        check(type(value) is cls and vars(value).keys() == {f.name for f in fields(cls)},
-              "EDITORIAL_FIELD_SET")
-    check(all(v is None or _text(v) for v in vars(row.target).values()), "EDITORIAL_TARGET")
-    return replace(row, target=replace(row.target), source=replace(row.source))
+    data = _data(row, EditorialRequest)
+    target = _data(data["target"], Target)
+    check(all(v is None or _text(v) for v in target.values()), "EDITORIAL_TARGET")
+    data["target"] = Target(**target)
+    data["source"] = Material(**_data(data["source"], Material))
+    return EditorialRequest(**data)
+
+
+def _table(rows, cls):
+    check((type(rows) is tuple or type(rows) is list) and rows
+          and all(type(r) is cls for r in rows), "EDITORIAL_SHEET")
+    return tuple(rows)
 
 
 def _exact(rows):
-    check(type(rows) in (tuple, list) and rows and all(type(r) is EditorialRequest for r in rows),
-          "EDITORIAL_SHEET")
-    return tuple(_copy(r) for r in rows)
+    return tuple(_copy(r) for r in _table(rows, EditorialRequest))
+
+
+def _from_rows(pins, picks, *, materials, approved, originals, batch_ref, as_of):
+    """Rebuild only the application. Approval is an independent full sheet, never a lookup."""
+    check(picks is not approved and _text(as_of), "EDITORIAL_PERMISSION")
+    sources = {}
+    for item in _table(materials, Material):
+        src = Material(**_data(item, Material))
+        check(src.key not in sources, "EDITORIAL_MATERIAL")
+        sources[src.key] = src
+
+    rows, used = [], set()
+    for item in _table(picks, RowPick):
+        data = _data(item, RowPick)
+        position = data.pop("row")
+        key = data.pop("record_ref"), data.pop("article_ref")
+        check(type(position) is int and position >= 0 and all(map(_text, key)), "EDITORIAL_PICK")
+        pin = pins.get(position)
+        check(pin is not None and pin.position == position and pin.record_ref == key[0],
+              "EDITORIAL_RECEIPT")
+        check(key in sources, "EDITORIAL_MATERIAL")
+        rows.append(EditorialRequest(position, pin.target, sources[key], as_of, **data))
+        used.add(key)
+    check(used == sources.keys(), "EDITORIAL_MATERIAL")
+    return _prepare(pins, rows, approved=approved, originals=originals,
+                    batch_ref=batch_ref, as_of=as_of)
 
 
 def _source_gaps(sources, originals):
     """Rehash once per distinct original in this pass. Never keep the bytes."""
     check(type(originals) is dict, "EDITORIAL_ORIGINALS")
+    items = tuple(originals.items())
+    check(all(type(k) is tuple and len(k) == 2 and all(map(_text, k)) for k, _ in items),
+          "EDITORIAL_ORIGINALS")
+    originals = dict(items)
     gaps = {}
     for key, expected in sources.items():
         raw = originals.get(key)
@@ -155,7 +218,7 @@ def _authorize(pins, rows, batch_ref, as_of):
 
 
 def _prepare(pins, requests, *, approved, originals, batch_ref, as_of):
-    """Only SearchBatch supplies actual observed editions, leaders and source outcomes."""
+    """Only confirmed reads supply actual observed editions, leaders and source outcomes."""
     check(_text(batch_ref) and _text(as_of) and requests is not approved, "EDITORIAL_PERMISSION")
     rows = _exact(requests)
     check(rows == _exact(approved), "EDITORIAL_PERMISSION")

@@ -12,7 +12,7 @@
 
 ## 当前交接
 
-[Skill1 搜索工作台](milestones/M1/desk.md) · [静态检查命令](milestones/M1/ax-input.md) · [映射缺口](milestones/M1/ax-gaps.md) · [原位复核](milestones/M1/held-screen.md) · [逐卡开销](milestones/M1/held-cost.md) · [分刊时限](milestones/M1/publisher-review.md) · [多刊多词](milestones/M1/sequence.md) · [前台原字段](milestones/M1/ax-cards.md) · [未知标题分拣](milestones/M1/headlines.md) · [首屏与工作单](milestones/M1/operator.md) · [读后整理](milestones/M1/editorial.md) · [缺项和拟稿](milestones/M1/draft-checks.md) · [财报位置核查](milestones/M1/statements.md) · [原件分源封存](milestones/M1/field-seals.md) · [财季签前核对](milestones/M1/fiscal-drafts.md) · [财季与证据](milestones/M1/fiscal.md) · [原件、时点与核销](milestones/M1/evidence.md) · [工程边界](AGENTS.md)
+[Skill1 搜索工作台](milestones/M1/desk.md) · [静态检查命令](milestones/M1/ax-input.md) · [映射缺口](milestones/M1/ax-gaps.md) · [原位复核](milestones/M1/held-screen.md) · [逐卡开销](milestones/M1/held-cost.md) · [分刊时限](milestones/M1/publisher-review.md) · [多刊多词](milestones/M1/sequence.md) · [前台原字段](milestones/M1/ax-cards.md) · [未知标题分拣](milestones/M1/headlines.md) · [首屏与工作单](milestones/M1/operator.md) · [总账转整理表](milestones/M1/route.md) · [读后整理](milestones/M1/editorial.md) · [缺项和拟稿](milestones/M1/draft-checks.md) · [财报位置核查](milestones/M1/statements.md) · [原件分源封存](milestones/M1/field-seals.md) · [财季签前核对](milestones/M1/fiscal-drafts.md) · [财季与证据](milestones/M1/fiscal.md) · [原件、时点与核销](milestones/M1/evidence.md) · [工程边界](AGENTS.md)
 
 [M5 停发与换格](milestones/M5/build.md) · [M4 研究页](milestones/M4/build.md) · [M3 盘中模块](milestones/M3/build.md)。无已核数据时仅显示空态。
 
