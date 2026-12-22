@@ -13,6 +13,17 @@ from statement_review import amount, validate_amounts
 from upstream_research import ET, check, controlled, read
 
 
+def identical(value, original):
+    """逐项核对终版，布尔值、整数和浮点数不能互相替代。"""
+    if type(value) is not type(original):
+        return False
+    if isinstance(value, dict):
+        return value.keys() == original.keys() and all(identical(v, original[k]) for k, v in value.items())
+    if isinstance(value, list):
+        return len(value) == len(original) and all(identical(a, b) for a, b in zip(value, original))
+    return value == original
+
+
 def table(text):
     return [[part.strip() for part in line.strip("|").split("|")]
             for line in text.splitlines() if line.startswith("| [")]
@@ -133,10 +144,12 @@ def paragraph(block, refs, source, text, area, term, original_block):
           "段落措辞或引证与说明不符")
     if area == "设备":
         check(body.count(term) <= len(support), "修订限定语超出所引事实")
+    check(body == original_block["text"], "段落文字与终版不符")
     return used, len(links)
 
 
-def comparisons(doc, area, text, overview, term, matrix, expected, manifests, original_bytes):
+def comparisons(doc, area, text, overview, term, matrix, expected, manifests, original_bytes,
+                text_bytes, overview_bytes):
     fields(doc, "version scope business_use manifests baseline design upstream_indexed_at indexed_at "
                 "time_zone coverage notes issuers sources")
     header(doc, 39, "upstream_indexed_at", matrix["indexed_at"], manifests)
@@ -152,7 +165,8 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests, or
               and item["research"] in text and ref in text, "引证原件、字段或归属不符")
     groups = {item["group"] for item in source.values()}
     subjects = doc["issuers"]
-    originals = read(original_bytes)["issuers"]
+    original_doc = read(original_bytes)
+    originals = original_doc["issuers"]
     check(len(originals) == len(subjects), "对照底稿主体数变化")
     members = {i["symbols"][0]: (i["cik"], i["issuer"]) for i in matrix["issuers"]}
     used, peers = set(), set()
@@ -177,6 +191,7 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests, or
               and peer in (other, None)
               and summary == [f"[{symbol}]({area}/对照.md)", peer or "暂缺", row["need"],
                               row["invalidation"]["text"]], "总览、对照关系或留空约束冲突")
+        check(row["need"] == original["need"], "需求与终版不符")
         if peer:
             peers.add(frozenset((symbol, peer)))
             matched += 1
@@ -216,6 +231,10 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests, or
         used.update(sides)
     check(used == set(source) and doc["coverage"] == dict(subjects=len(subjects), with_comparator=matched,
           references=len(source), groups=len(groups)), "覆盖汇总不符")
+    start = ("园区", "设备").index(area) * 10
+    check(identical(doc, original_doc), "对照底稿与终版不符")
+    check(identical(text, text_bytes.decode()), "对照说明与终版不符")
+    check(identical(overview, table(overview_bytes.decode())[start:start+10]), "总览列与终版不符")
     return len(peers), len(groups), matched, total
 
 
@@ -341,6 +360,9 @@ def validate_financial(doc, summary, details, roots, matrix, earlier, records, m
           and sum(r["held"] for r in rows) == 3 and sum(r["operating_margin"] is None for r in rows) == 16
           and sum(r["yoy"] is not None and r["operating_margin"] is not None for r in rows) == 61,
           "复算覆盖不符")
+    check(identical(doc, original), "逐季核查与终版不符")
+    check(identical(summary, controlled(roots[39], "财务可比性.md").decode()), "财务说明与终版不符")
+    check(identical(details, table(controlled(roots[39], "四季明细.md").decode())), "明细列与终版不符")
 
 
 def mutations(fn, args, changes):
@@ -350,7 +372,7 @@ def mutations(fn, args, changes):
         slot = candidate
         for part in path[:-1]:
             slot = slot[part]
-        check(slot[path[-1]] != value, "无效的对照检查探针")
+        check(not identical(slot[path[-1]], value), "无效的对照检查探针")
         slot[path[-1]] = value
         reject(fn, candidate, *args[1:])
     return len(changes)
@@ -369,6 +391,23 @@ def citation_changes(obj):
         (("issuers", i, "subject", "product", "citations", j, "facts"), [alternate]),
         (("issuers", k, "subject", "product", "citations"), blocks[k][::-1]),
     ]
+
+
+def wording_changes(args):
+    """保留引证，分别改说明、同步替换段落与正文、同步替换需求与总览。"""
+    obj, area, text, overview, *rest = args
+    reject(comparisons, obj, area, "#" + text, overview, *rest)
+    candidate = deepcopy(obj)
+    row = candidate["issuers"][0]
+    before, after = row["fit"]["text"], row["inference"]["text"]
+    check(before in text and before != after, "段落替换探针无效")
+    row["fit"]["text"] = after
+    reject(comparisons, candidate, area, text.replace(before, after), overview, *rest)
+    candidate, lines = deepcopy(obj), deepcopy(overview)
+    rows = candidate["issuers"]
+    rows[0]["need"] = lines[0][2] = next(r["need"] for r in rows if r["need"] != rows[0]["need"])
+    reject(comparisons, candidate, area, text, lines, *rest)
+    return 3
 
 
 def review(roots, probes=False):
@@ -403,7 +442,8 @@ def review(roots, probes=False):
         obj = local(folder, "对照.json")
         text = controlled(folder, "对照.md").decode()
         args = (obj, area, text, lines[10*i:10*i+10], terms[0], matrix, expected,
-                manifests(business), controlled(folder, "对照.json"))
+                manifests(business), controlled(folder, "对照.json"),
+                controlled(folder, "对照.md"), controlled(roots[38], "竞品对照总览.md"))
         counts.append(comparisons(*args))
         check(obj["baseline"] == financial["commit"][:7]
               and time(obj["indexed_at"]) <= time(times[0]) <= datetime.now(ET)
@@ -411,8 +451,10 @@ def review(roots, probes=False):
         used.update(obj["sources"])
         if probes:
             key, other = list(obj["sources"])[:2]
+            tests += wording_changes(args)
             tests += mutations(comparisons, args, [
                 *citation_changes(obj),
+                (("coverage", "groups"), float(obj["coverage"]["groups"])),
                 (("business_use",), True),
                 (("indexed_at",), wrong_offset(obj["indexed_at"])),
                 (("sources", key, "hash"), obj["sources"][other]["hash"]),
@@ -434,7 +476,9 @@ def review(roots, probes=False):
         inferred = next(i for i, r in enumerate(rows) if r["op_basis"] == "derived")
         coarse = next(i for i, r in enumerate(rows)
                       if r["display_steps"][0] > r["display_steps"][1] > 0)
+        integer = next(i for i, r in enumerate(rows) if type(r["display_steps"][0]) is int)
         tests += mutations(validate_financial, args, [
+            (("rows", integer, "display_steps", 0), float(rows[integer]["display_steps"][0])),
             (("rows", coarse, "display_steps", 0), rows[coarse]["display_steps"][1]),
             (("rows", coarse, "source_unit_precision_note"), financial["definitions"]["display_steps"]),
             (("definitions", "yoy"), financial["definitions"]["operating_margin"]),
@@ -452,5 +496,9 @@ def review(roots, probes=False):
             (("rows", inferred, "source_refs"), rows[inferred]["source_refs"][:-1]),
         ])
         reject(validate_financial, financial, summary.rsplit("\n", 2)[0], *args[2:])
-        tests += 1
+        reject(validate_financial, financial, "#" + summary, *args[2:])
+        altered = deepcopy(details)
+        altered[0][-1] += " "
+        reject(validate_financial, financial, summary, altered, *args[3:])
+        tests += 3
     return tests
