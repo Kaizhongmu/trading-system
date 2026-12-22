@@ -1,5 +1,9 @@
 # 项目决策台账
 
+**LIVE-01.3 补正。** 免费条件不得只看末尾字样，目录出站前后也须逐项核时。保持原件和已审范围不变，接入流程先验证上一项再发下一项。详见[缺陷 S46–47](docs/defects.md)。
+
+**LIVE-01.3 来源可用日。** 经核[匿名发现端点](https://getmarkethistory.com/docs/quickstart/)与[许可](https://getmarkethistory.com/docs/terms/)，对既有[原价核对范围](milestones/M1/history-panel.md)逐项读取目录，独立保留响应摘要。用每项观察时刻与本机当时可用日线复算，比单凭发布日程或取数成功更能定位迟到环节。同一供应商的两种记录仍缺独立价格证据。免费目录可以列出带密钥的其他路线，严禁跟随。原价接入和预测资格不变。
+
 **LIVE-01.2 原价收盘和夜间缺口。** [日线收件](milestones/M1/close-receipts.md)取实际访问前后两份可用记录，区分旧窗口、同日缓存和当次新到。与只比最新日期相比，可识别同日旧记录修订、断源和错用缓存。绑定[同批手动更新、停报格及夜间原件](milestones/M6/close-log.md)，禁止用下载耗时推定源端延迟。美股日线[匿名访问范围](https://getmarkethistory.com/docs/quickstart/)和[本机使用权](https://getmarkethistory.com/docs/can-i/)仅按已核原价研究使用。SEC 的[受理与网页可得](https://www.sec.gov/about/webmaster-frequently-asked-questions)可能不同，不能用受理钟、签字日或假定的固定延迟补新闻首发。
 
 **LIVE-01.1 独立复审补正。** S41–43 按原时间验冻结和拍照顺序，按原返回核实正文。只补用量说明不能算新观察。初次待核包的源码标记和历史快照不改，重放源版本另记。两轮真实原件逐条核对，未发现需要撤销的计日。
