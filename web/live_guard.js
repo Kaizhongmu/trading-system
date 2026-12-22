@@ -74,6 +74,7 @@
       check(Array.isArray(reason_codes) && reason_codes.length &&
         new Set(reason_codes).size === reason_codes.length && reason_codes.every(code));
       check(affected_scope === "ALL" || !reason_codes.some(c => /^(market|sector)_/i.test(c)));
+      check(affected_scope === "INSTRUMENT" || !reason_codes.some(c => /^(equity_|HALTED$|WARMING$)/i.test(c)));
       const end = stamp(slot_end);
       const elapsed = end.minute - (9 * 60 + 30);
       // The server verifies the exchange calendar including early closes.

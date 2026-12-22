@@ -69,6 +69,9 @@ test("duplicate or mixed rows cannot hide a global stop", () => {
   const all = {affected_scope: "ALL", reason_codes: ["CIRCUIT_OPEN", "sector_STALE"]};
   const rows = [stop("a", all), stop("b", all)];
   assert.deepEqual(resolve(projection({rows}), t).rows, rows);
+  for (const code of ["equity_STALE", "EQUITY_UNAVAILABLE", "WARMING", "HALTED"]) {
+    cleared(projection({rows: [stop("a", {affected_scope:"ALL", reason_codes:[code]})]}));
+  }
   for (const code of ["market_STALE", "SECTOR_INVALID"]) {
     cleared(projection({rows: [stop("a", {reason_codes: [code]})]}));
   }

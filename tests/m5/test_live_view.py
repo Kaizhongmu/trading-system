@@ -91,7 +91,21 @@ class LiveBoundaries(unittest.TestCase):
 
     def test_daily_age_and_missing_feed_evidence(self):
         t = instant("2000-01-01T00:00:00Z")
-        _freshness(1, None, t, t, 2)
+        frozen = t + timedelta(seconds=1)
+        names = ("equity", "sector", "market")
+        health = {name: dict(status="READY", end=t.isoformat(), available_at=frozen.isoformat())
+                  for name in names}
+        for age in (0, 1, None):
+            _freshness(age, health, t, frozen, 2)
+            with self.assertRaisesRegex(ValueError, "LIVE_HEALTH"):
+                _freshness(age, None, t, frozen, 2)
+            for name in names:
+                missing = dict(health)
+                item = missing.pop(name)
+                late = dict(item, available_at=(frozen + timedelta(microseconds=1)).isoformat())
+                for invalid in (missing, {**missing, name: late}):
+                    with self.assertRaisesRegex(ValueError, "LIVE_HEALTH"):
+                        _freshness(age, invalid, t, frozen, 2)
         for age, health in ((None, None), (None, {}), (1.001, None), (0, {})):
             with self.assertRaisesRegex(ValueError, "LIVE_(AGE|HEALTH)"):
                 _freshness(age, health, t, t, 2)
@@ -118,6 +132,12 @@ class LiveBoundaries(unittest.TestCase):
                 _scope([code], "INSTRUMENT")
         with self.assertRaisesRegex(ValueError, "LIVE_CODE"):
             _scope(["x=1"], "ALL")
+
+    def test_local_fault_never_broadcast(self):
+        for code in ("equity_STALE", "EQUITY_UNAVAILABLE", "WARMING", "HALTED"):
+            _scope([code], "INSTRUMENT")
+            with self.assertRaisesRegex(ValueError, "LIVE_LOCAL_FAULT"):
+                _scope(["CIRCUIT_OPEN", code], "ALL")
 
     def test_shadow_duration_requires_specific_provenance(self):
         fields = dict(h_state="h", g_state="g", mature_event_days=0, shadow_days=0, report_id="r")

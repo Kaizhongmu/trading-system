@@ -56,8 +56,7 @@ def _freshness(age_slots, health, end, freeze, minutes):
     # A nullable daily metric cannot on its own certify current required sources.
     if age_slots is not None:
         check(0 <= age_slots <= 1, "LIVE_AGE")
-    if health is not None or age_slots is None:
-        check(not source_faults(health, end, freeze, minutes), "LIVE_HEALTH")
+    check(not source_faults(health, end, freeze, minutes), "LIVE_HEALTH")
 
 
 def _audit_cost(decision, bps, instrument_id, proof, refs):
@@ -101,6 +100,8 @@ def _scope(reasons, scope):
     check(all(_CODE.fullmatch(code) for code in reasons), "LIVE_CODE")
     check(scope == "ALL" or not any(code.lower().startswith(("market_", "sector_"))
                                     for code in reasons), "LIVE_GLOBAL_FAULT")
+    check(scope == "INSTRUMENT" or not any(code.lower().startswith("equity_")
+          or code.upper() in {"HALTED", "WARMING"} for code in reasons), "LIVE_LOCAL_FAULT")
 
 
 def _stop(row, env, company, manifest, report, published, close):
