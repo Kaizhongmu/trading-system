@@ -35,5 +35,6 @@ macOS 跨进程复核要确认计时端和命令端都是 3.10 或更高版本�
 按 milestones/M1/ax-input.md 只用本机 mapping-gaps。操作人须明确输入焦点已离开搜索框。原件由受控调用方从标准输入交。
 按 milestones/M1/desk.md 先查 screen-plan。按原申请和滚动前序行动，book.prompt() 不能代替当前观察、独立审批或原票。
 按 milestones/M1/held-cost.md 复核 held_cost_probe。每次重核现场原值和全屏，含未选项及复见项。
+按 milestones/M1/route.md 核对 editorial_from_rows。RowPick 绑定实际回执行，禁止按同屏重复派件。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

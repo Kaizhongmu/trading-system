@@ -394,6 +394,16 @@ class SearchBatch:
 
     def editorial_work(self, requests, *, approved, originals, as_of):
         """Review existing local reads only. No new search budget, dispatch or registration."""
+        from .editorial import _prepare
+        return self._editorial(_prepare, requests, approved=approved, originals=originals, as_of=as_of)
+
+    def editorial_from_rows(self, picks, *, materials, approved, originals, as_of):
+        """Bind applicant rows to this settled reading queue under the usual guard."""
+        from .editorial import _from_rows
+        return self._editorial(_from_rows, picks, materials=materials, approved=approved,
+                               originals=originals, as_of=as_of)
+
+    def _editorial(self, prepare, sheet, **options):
         check(not self._busy, "OBSERVATION_IN_PROGRESS")
         check(self._batch_ref is not None, "EDITORIAL_BATCH")
         self._busy = True
@@ -405,10 +415,7 @@ class SearchBatch:
             from .editorial_reads import _confirmed
 
             pins = _confirmed(findings, self._queue.history)
-            from .editorial import _prepare
-
-            return _prepare(pins, requests, approved=approved, originals=originals,
-                            batch_ref=self._batch_ref, as_of=as_of)
+            return prepare(pins, sheet, batch_ref=self._batch_ref, **options)
         finally:
             self._busy = False
 
