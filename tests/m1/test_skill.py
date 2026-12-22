@@ -49,6 +49,13 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("milestones/M1/headlines.md", body)
             self.assertIn("packet.handoff", body)
 
+    def test_review_comparison_is_in_the_live_role_instructions(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/headlines.md"):
+            self.assertIn("review_probe", path.read_text(encoding="utf-8"))
+        for role in ("news_builder", "project_manager", "independent_qa", "leakage_audit"):
+            instruction = ROOT / ".codex/agents" / (role + ".toml")
+            self.assertIn("review_probe", instruction.read_text(encoding="utf-8"))
+
     def test_discovery_handoff_is_reachable_from_each_responsible_role(self):
         guide = ROOT / "milestones/M1/operator.md"
         self.assertIn("SearchBatch.from_discovery", guide.read_text(encoding="utf-8"))

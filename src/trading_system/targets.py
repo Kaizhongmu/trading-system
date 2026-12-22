@@ -27,6 +27,16 @@ def _fields(row, required):
           "AX_METADATA_VALUE")
 
 
+def _card_fields(row):
+    """Same shape-first checks as _fields, without building sets for every card."""
+    check(type(row) is dict and (len(row) == 3 or len(row) == 4 and "version_ref" in row)
+          and "publisher" in row and "title" in row and "target_ref" in row,
+          "AX_METADATA_FIELDS")
+    version = row.get("version_ref")
+    check(_text(row["publisher"]) and _text(row["title"]) and _text(row["target_ref"])
+          and (version is None or _text(version)), "AX_METADATA_VALUE")
+
+
 def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
            query: Optional[str] = None, unique_revision: bool = False) -> MatchPlan:
     """Index each observed card once. Exact publisher and full title are mandatory.
@@ -36,13 +46,24 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
     a verified immutable revision. Missing or ambiguous applies to this screen
     only. Each match still needs fresh ReadQueue checks before opening.
     """
+    # Generic callers may supply lazy, untrusted targets. Do not inspect
+    # them until the entire card stream has passed its checks.
+    return _locate(screen_ref=screen_ref, cards=cards, targets=targets, query=query,
+                   unique_revision=unique_revision, selectors=None)
+
+
+_ALL_SELECTORS = ((False, False), (False, True), (True, False), (True, True))
+
+
+def _locate(*, screen_ref, cards, targets, query, unique_revision, selectors):
+    """Only an already approved discovery group can narrow the lookup index."""
     check(_text(screen_ref) and (query is None or _text(query)), "AX_SNAPSHOT")
     check(not isinstance(cards, (str, bytes, dict)), "AX_CARDS")
     check(type(unique_revision) is bool, "REVISION_POLICY")
     index, names, conflicts = {}, {}, set()
     first_versions = {}
     for card in cards:
-        _fields(card, {"publisher", "title", "target_ref"})
+        _card_fields(card)
         name = (card["publisher"], card["title"])
         ref, version = card["target_ref"], card.get("version_ref")
         identity = (ref, version)
@@ -54,13 +75,15 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
             first = first_versions.setdefault(ref, version)
             if first != version:
                 conflicts.update(((ref, first), identity))
-        # At most four keys per card. A collision holds a marker, not a
-        # potentially unbounded list to re-scan for every matching request.
-        for target_id in (None, ref):
-            for revision in ((None, version) if version is not None else (None,)):
-                key = (name, target_id, revision)
-                if index.setdefault(key, identity) != identity:
-                    index[key] = None
+        # Only lookup keys can be skipped. An unrequested name can still
+        # invalidate a match, including one observed later in the scan.
+        patterns = _ALL_SELECTORS if selectors is None else selectors.get(name, ())
+        for exact_target, exact_version in patterns:
+            if exact_version and version is None:
+                continue
+            key = (name, ref if exact_target else None, version if exact_version else None)
+            if index.setdefault(key, identity) != identity:
+                index[key] = None
 
     seen, hits, missing, ambiguous = set(), [], [], []
     for target in targets:
@@ -97,9 +120,8 @@ def _match_visible(request: ReadRequest, cards: Iterable[dict], *,
     """
     mixed = False
     matches, other_names = set(), set()
-    required = {"publisher", "title", "target_ref"}
     for card in cards:
-        _fields(card, required)
+        _card_fields(card)
         if card["target_ref"] != request.target_ref:
             continue
         version = card.get("version_ref")

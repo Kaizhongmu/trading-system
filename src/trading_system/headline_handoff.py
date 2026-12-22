@@ -73,7 +73,7 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
     """The only source of a report is the completed, locked packet itself."""
     check(type(packet) is HeadlineReview, "HEADLINE_PACKET")
 
-    def submit(report):
+    def submit(report, allowed):
         guard = packet._guard
 
         def stop(reason):
@@ -85,8 +85,6 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
         if (not all(callable(f) for f in (select, approve, search, observe, bindings))
                 or _same_reader(select, approve) or type(reuse_first) is not bool):
             return stop("APPROVAL_MISMATCH")
-        allowed = packet._index.eligible(groups=report["groups"], verified=verified,
-                                         check_time=guard.check)
         if not allowed:
             return stop("NO_VERIFIED_GROUP")
         fixed = {ReviewGroup(p): (p, key) for p, key in allowed.items()}

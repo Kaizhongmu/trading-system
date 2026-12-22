@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .core import check
-from .targets import _fields
+from .targets import _card_fields
 
 
 class _CardIndex:
@@ -17,7 +17,7 @@ class _CardIndex:
               and all(type(x) is str and x.strip() for x in scope), "CARD_SCOPE")
         position = (screen_number, card_number)
         check(all(type(n) is int and n >= 0 for n in position), "CARD_POSITION")
-        _fields(row, {"publisher", "title", "target_ref"})
+        _card_fields(row)
         identity = (row["target_ref"], row.get("version_ref"))
         name = (row["publisher"], row["title"])
 
@@ -28,10 +28,18 @@ class _CardIndex:
         if name[0] == scope[0]:
             self._positions.append((position, scope, identity))
 
-    def finish(self, *, verified, check_time):
-        """Apply late conflicts before grouping. Proof is independent of the scan."""
+    def _group(self, verified, check_time, *, transfer):
+        """Apply late conflicts once. Private candidates share the full position lists."""
         check(type(verified) is frozenset, "CARD_PROOFS")
-        groups, conflicts = {}, []
+        unique = {}
+        if transfer:
+            # Every observed edition counts, even outside the approved scope.
+            # Any second edition or an unknown revision prevents handoff.
+            for ref, revision in self._names:
+                check_time()
+                unique[ref] = None if ref in unique else revision
+
+        groups, conflicts, candidates = {}, [], []
         for position, scope, identity in self._positions:
             check_time()
             name = self._names[identity]
@@ -42,39 +50,40 @@ class _CardIndex:
             # independently verified immutable revisions can span screens.
             shared = identity[1] is not None and name + identity in verified
             key = (scope, identity, None if shared else position[0])
-            groups.setdefault(key, []).append(position)
+            group = groups.get(key)
+            if group is None:
+                group = groups[key] = []
+                if transfer and shared and unique[identity[0]] is not None:
+                    candidates.append((group, name + identity + scope[1:]))
+            group.append(position)
         result = dict(groups=list(groups.values()), conflicts=conflicts)
         check_time()
-        return result
+        return result, candidates
+
+    def finish(self, *, verified, check_time):
+        """Return only the original positions for a review without a transfer."""
+        return self._group(verified, check_time, transfer=False)[0]
+
+    def finish_transfer(self, *, verified, check_time):
+        """Freeze complete groups only after the last occurrence. Keep bindings private."""
+        report, candidates = self._group(verified, check_time, transfer=True)
+        allowed = {}
+        for positions, binding in candidates:
+            check_time()
+            allowed[tuple(positions)] = binding
+        check_time()
+        return report, allowed
 
     def eligible(self, *, groups, verified, check_time):
-        """Private comparison keys for a one-time handoff. Never serialize them."""
-        check(type(verified) is frozenset, "CARD_PROOFS")
-        # _names has one entry per observed (resource, revision), including
-        # other publishers. A missing revision or a second entry blocks reuse.
-        unique = {}
-        for ref, revision in self._names:
-            check_time()
-            unique[ref] = None if ref in unique else revision
-
-        # Reconstruct the full group from original positions. A subset or a
-        # mixture of scopes must not acquire a binding from its first card.
-        observed = {}
-        for position, scope, identity in self._positions:
-            check_time()
-            name = self._names[identity]
-            if name is None or unique[identity[0]] is None or name + identity not in verified:
-                continue
-            observed.setdefault(name + identity + scope[1:], []).append(position)
-
+        """Check detached groups against a full reconstruction, never just a first card."""
+        _, allowed = self.finish_transfer(verified=verified, check_time=check_time)
         requested = set()
         for group in groups:
             check_time()
             requested.add(tuple(group))
         result = {}
-        for binding, positions in observed.items():
+        for key, binding in allowed.items():
             check_time()
-            key = tuple(positions)
             if key in requested:
                 result[key] = binding
         check_time()
