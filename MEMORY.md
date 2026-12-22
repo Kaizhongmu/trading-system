@@ -1,6 +1,8 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/skill1-editorial-route，接续[草稿 #30](https://github.com/Kaizhongmu/trading-system/pull/30) 的 a811215。见[总账转整理表](milestones/M1/route.md)。Mu 已指定 Mac 本机先用研究页，只在本机重读免费获准来源准备新候选待审。不得改投旧件，正式评分和真实投递须另批。预测通过真实影子后再放行。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/mac-research-desk，接续[草稿 #31](https://github.com/Kaizhongmu/trading-system/pull/31) 的 9bcea10。先看 [Mac 研究候选](milestones/M4/mac.md)和[验证版本](config/parameters/README.md)。Mu 已确认 R01–R05 和 S65、S66 七项作为验证起点。以当前状态覆盖下文历史待定标记。正式参数未生效。候选审阅与原三页隔离，名单、评分、交付、发布、合并另批。真实预测仍须真实影子通过后再核准。
+
+总账转整理批接续[草稿 #30](https://github.com/Kaizhongmu/trading-system/pull/30) 的 a811215。见[总账转整理表](milestones/M1/route.md)。Mu 已指定 Mac 本机先用研究页，只在本机重读免费获准来源准备新候选待审。不得改投旧件，正式评分和真实投递须另批。预测通过真实影子后再放行。
 
 逐卡开销批接续[草稿 #29](https://github.com/Kaizhongmu/trading-system/pull/29) 的 d1645d6。按[逐卡核查开销](milestones/M1/held-cost.md)用同一路径前后对照，任何提速都不能取消新观察和全屏核验。
 

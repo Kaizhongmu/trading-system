@@ -114,7 +114,13 @@
     return groups;
   }
 
-  const api = Object.freeze({keys, defaults, preview, percent, effective});
+  // An isolated trial has neither list membership nor a rank.
+  function trial(scores, weights) {
+    const {total, interval, covered, missing, contributions} = project({scores}, percentages(weights)).row;
+    return {total, interval, covered, missing, contributions};
+  }
+
+  const api = Object.freeze({keys, defaults, preview, percent, effective, trial});
   globalThis.ResearchRank = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

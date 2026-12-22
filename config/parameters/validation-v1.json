@@ -1,0 +1,74 @@
+{
+  "version": "validation-v1",
+  "mode": "review_only",
+  "base_version": "0.1.0",
+  "approved_by": "Mu",
+  "approved_at": "2026-12-22T10:52:57-05:00",
+  "scope": "validation_start_only",
+  "production_enabled": false,
+  "real_shadow_enabled": false,
+  "release_allowed": false,
+  "decisions": {
+    "R01": {
+      "choice": "B",
+      "group_events": 30,
+      "instrument_events": 100,
+      "mature_sessions": 60,
+      "fallback_sessions": 3,
+      "half_life_sessions": 0.9,
+      "rule": "按成熟独立事件计数，修订和重复报道不增样本。第 0–10 日逐日分别报告隔夜和日内样本。库龄达标先按主类、类型、方向、预期差分组。不足时只合并预期差，仍须达标且核验通过。同组个股另过缩放门槛。库龄或分组不足仅衰减已有信号，零样本无新推断。"
+    },
+    "R02": {
+      "completed_sessions": 40,
+      "comparison_only_sessions": 20,
+      "bucket_minutes": 30,
+      "winsor_sessions": 252,
+      "winsor_percentiles": [1, 99],
+      "volume_ratio_sessions": 20,
+      "rule": "不含当日，只取同桶。20 日标准化只作影子对照。零方差或缺样本标缺失，禁止自动换窗。"
+    },
+    "R03": {
+      "searchable_log_days": 365,
+      "restorable_backup_days": 90,
+      "archive": "independent_encrypted_local",
+      "credential_holder": "Mu",
+      "remote_copy": "deferred",
+      "dual_copy_implemented": false,
+      "transfer_allowed": false,
+      "deletion_allowed": false,
+      "rule": "超期转本地独立加密归档，保留至另批删除。外置介质启用前另核，敏感资料不发远端。未执行备份、转移或清理。"
+    },
+    "R04": {
+      "window_sessions": 21,
+      "recent_sessions": 7,
+      "daily_free_parameters": {"7": 0, "21": 2},
+      "volatility_only_sessions": 22,
+      "rule": "近期三分之一仅作状态与诊断。沿用已验证的 α、市场与板块 β、隔夜波动及原系数，日内 α 与漂移仅计一次。缺合格先验停相关项。截距计入上限，盘中样本和 22 日 RV 不增加日频样本。"
+    },
+    "R05": {
+      "timezone": "America/New_York",
+      "initial_et": "23:59:00",
+      "freeze_previous_calendar_day_et": "23:59:00",
+      "previous_session_from_et": "07:00:00",
+      "prior_sessions": 3,
+      "checks_only_minutes": 30,
+      "rule": "上个实际交易日晚 Agent 3 整理初版，周末依次更新阶段一和二。Agent 1 补新闻，Agent 3 核增量、修订与去重。覆盖取前三交易日与长休市窗口的并集。盘前只取上个实际交易日并标日期，缺则 NA。目标交易日前一自然日晚冻结系统已知材料，复核通过再出卡，禁用目标日盘前与开盘。训练排不上顺延，必要时停发。"
+    },
+    "S65": {
+      "night_percent_of_week": 5,
+      "rule": "按实际订阅周额度百分比。重试归原夜，每次尝试只记一次。ET 零点分日报，不重置周额度。"
+    },
+    "S66": {
+      "milestone_percent_of_week": 25,
+      "rule": "按工程环与每晚限额取紧。跨周分窗记账，不清环账。共享读数不代表项目实耗，窗口缺失不推定可用。保留原续作停止条件，接近上限保存并暂停。硬熔断恢复仍须 Mu 确认。"
+    }
+  },
+  "updates": {
+    "S27": ["R02", "时段 z 主窗取 40 个已结束交易日，同一 30 分钟桶，不含当日"],
+    "S65": ["S65", "每晚最多周订阅额度 5%"],
+    "S66": ["S66", "每工程环最多周订阅额度 25%，与每晚上限取紧"],
+    "S70": ["R03", "日志快速查询 365 日，超期本地独立加密归档"],
+    "S71": ["R03", "每日备份快速恢复 90 日，超期本地独立加密归档"],
+    "S72": ["R03", "本地独立加密归档。远端暂缓，未实现双副本"]
+  }
+}

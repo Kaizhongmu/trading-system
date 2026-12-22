@@ -174,6 +174,17 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("milestones/M1/route.md", body)
             self.assertIn("editorial_from_rows", body)
 
+    def test_separate_mac_candidate_and_validation_start(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M4/mac.md"):
+            body = path.read_text(encoding="utf-8")
+            for term in ("review_packet", "CandidateDesk", "validation-v1", "check_pack", "review_browser"):
+                self.assertIn(term, body)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit", "page_builder"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M4/mac.md", body)
+            self.assertIn("review_packet", body)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

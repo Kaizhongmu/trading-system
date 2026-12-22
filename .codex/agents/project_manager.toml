@@ -36,5 +36,6 @@ developer_instructions = """
 按 milestones/M1/desk.md 先查 screen-plan。分刊用 book.prompt() 读当前状态并核实际许可和原定时。整单封账后独占 result.accounting()。按真实区间核原申请和待登记位置，两种超时同数不可拼接。
 按 milestones/M1/held-cost.md 复核 held_cost_probe。分普通重搜与原位路径各自对照，实机时间另验。
 按 milestones/M1/route.md 核对 editorial_from_rows。总账号由实收确认，申请和完整批准分开。不得把本机试阅送正式页。
+按 milestones/M4/mac.md 核对 review_packet。按独立清单和来源版本复核，正式投递须另批。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
