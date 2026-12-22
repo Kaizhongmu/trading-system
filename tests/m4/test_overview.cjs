@@ -100,3 +100,85 @@ select(1);
 assert.equal(root.textContent,snapshot);
 assert.deepEqual(selected,["AAA",4]);
 assert.equal(layout.hidden,true);
+
+// No private input. Arithmetic fixtures exercise stage boundaries and unequal denominators.
+assert.equal(find("tab").length,4);
+document.createElementNS = () => new Element();
+const blank = {phase:"warmup",issued:0,scored:0,hits:0,votes:0,mae:null,rmse:null,zero_mae:null,
+  zero_rmse:null,gain:null,version:null,through:null,updated:null,unavailable:0,pre:null,p80:null,p90:null,high:null};
+const scored = {...blank,phase:"development",issued:1,scored:1,hits:1,votes:1,mae:1,rmse:1,
+  zero_mae:2,zero_rmse:2,gain:0.2,version:"a".repeat(12),updated:"b".repeat(12),through:"2001-01-02"};
+const report = {schema:"HIST-03",run_at:at,eligible:false,day_credit:0,daily:[
+  {...blank,day:"2001-01-02"},
+  {...scored,day:"2001-01-03",pre:321,p80:1,p90:1,high:0},
+  {...scored,day:"2001-01-04",pre:0,issued:4,scored:3,votes:3,mae:3,rmse:3,gain:-0.4,updated:"c".repeat(12)},
+  {...blank,day:"2001-01-05",phase:"missing",unavailable:4}
+],minute:[
+  {...scored,day:"2001-02-01",unavailable:17},
+  {...blank,day:"2001-02-02",phase:"embargo"},
+  {...scored,day:"2001-02-05",phase:"frozen",version:"d".repeat(12),updated:null,mae:7,rmse:7,gain:0,votes:0,hits:0}
+]};
+function mountReport(data) {
+  let removed = false;
+  document.querySelector = key => {
+    assert.equal(key,"template#replay-data");
+    return {content:{textContent:typeof data === "string" ? data : JSON.stringify(data)},remove(){removed = true;}};
+  };
+  root.replaceChildren(layout);
+  mount(root,layout,{companies,runtime},() => {},() => active);
+  assert.equal(removed,true);
+}
+active = true;
+for (const invalid of ["{", {...report,minute:[{...report.minute[0],pre:22}]}, {...report,eligible:true},{...report,day_credit:1},
+  {...report,daily:[report.daily[2],report.daily[1]]},
+  {...report,daily:[{...report.daily[1],through:"2001-01-03"}]},
+  {...report,daily:[{...report.daily[1],votes:2}]},
+  {...report,daily:[{...report.daily[1],gain:null}]}]) {
+  mountReport(invalid);
+  assert.equal(find("tab").length,4);
+}
+mountReport(report);
+assert.equal(find("tab").length,5);
+select(3);
+assert.equal(layout.hidden,false);
+select(4);
+assert.equal(layout.hidden,true);
+assert.match(get("view").textContent,/不晋级.*不计真实影子日/);
+assert.equal(get("date").textContent,"2001-01-05");
+assert.match(get("stage-note").textContent,/缺数据.*截至 2001-01-04/);
+const totals = () => find("strip")[1].textContent;
+assert.match(totals(),/50.0%2 \/ 4.*2.50.*差 \+0.50.*2.65.*-0.1000/);
+assert.equal(find("strip")[0].textContent.includes("—"),true);
+assert.equal(get("plot").children[1].children.length,5);
+find("step")[1].onclick();
+assert.match(get("coverage").textContent,/4 \/ 3 \/ 1.*0 \/ 330 分钟.*321 \/ 660 分钟/);
+assert.equal(get("date").textContent,"2001-01-04");
+const move = index => { get("cursor").value = String(index); get("cursor").oninput(); };
+move(1);
+assert.match(totals(),/100.0%.*差 -1.00.*\+0.2000/);
+assert.doesNotMatch(get("view").textContent,/2001-01-04|2001-01-05|cccccccccccc|冻结验证累计/);
+assert.equal(get("plot").children[1].children.length,4);
+assert.match(get("coverage").textContent,/0 \/ 1.*1 \/ 1.*321 \/ 330 分钟/);
+find("step")[0].onclick();
+assert.equal(find("strip").length,0);
+assert.doesNotMatch(get("view").textContent,/aaaaaaaaaaaa|2001-01-03/);
+find("toggle")[1].onclick();
+assert.match(get("progress").textContent,/2001-02-05冻结验证/);
+assert.match(totals(),/冻结验证累计1 条已核.*无非零结果.*7.00.*0.0000/);
+assert.doesNotMatch(get("view").textContent,/开发回放累计|aaaaaa|2001-02-01/);
+find("toggle")[3].onclick();
+assert.match(get("chart").textContent,/暂无可绘制/);
+move(1);
+assert.match(get("phase").textContent,/隔离/);
+assert.doesNotMatch(get("view").textContent,/dddddddddddd|2001-02-05/);
+move(0);
+assert.match(get("coverage").textContent,/17.*无同期/);
+assert.doesNotMatch(get("coverage").textContent,/ETF/);
+const held = root.textContent;
+active = false;
+move(2);
+find("step")[3].onclick();
+find("toggle")[0].onclick();
+find("toggle")[4].onclick();
+select(3);
+assert.equal(root.textContent,held);

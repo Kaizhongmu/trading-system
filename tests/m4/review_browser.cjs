@@ -23,6 +23,7 @@ async function exercise(browser, raw, width, file) {
   const load = s => page.evaluate(data => window.CandidateDesk.accept(data),s);
   const fits = async () => assert.equal(await page.evaluate(() =>
     document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  const replay = await page.locator('template#replay-data').count() === 1;
   assert.equal(await visible(),false);
   assert.equal(await load(raw),true);
   assert.equal(await page.locator(".company").count(),desk.companies.length);
@@ -32,7 +33,23 @@ async function exercise(browser, raw, width, file) {
   };
   if (desk.runtime) {
     const pages = page.locator(".ov-tab"), total = desk.companies.length;
-    assert.equal(await pages.count(),4);
+    assert.equal(await pages.count(),replay ? 5 : 4);
+    if (replay) {
+      assert.equal(await page.locator("template#replay-data").count(),0);
+      await pages.nth(4).click();
+      for (let i = 0; i < 2; i++) {
+        await page.locator(".ov-replay-title .ov-toggle").nth(i).click();
+        const cursor = page.locator(".ov-cursor");
+        assert.equal(await cursor.inputValue(),await cursor.getAttribute("max"));
+        await fits();
+        await shot(i ? "minute-replay" : "daily-replay");
+        await page.locator(".ov-step").first().click();
+        assert.equal(await cursor.inputValue(),"0");
+        assert.equal(await page.locator(".ov-strip").count(),0);
+        await fits();
+      }
+      await pages.nth(0).click();
+    }
     assert.equal(await page.locator(".layout").isVisible(),false);
     assert.equal(await page.locator(".ov-company").count(),total);
     await shot("overview");
