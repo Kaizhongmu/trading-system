@@ -19,5 +19,6 @@ developer_instructions = """
 按 milestones/M1/draft-checks.md 核 open_items 和 check_drafts 的本地边界。分开核内容、接收、冻结与最晚签件，禁止晚修订倒填、跨用途拼稿或转投旧档。
 核原任务身份与冻结的签件摘要、依据和时间。改签件应拒收，单行诊断不能改写邻行。
 按 milestones/M1/ax-cards.md 核 AXCards 与 ScreenPin。旧屏、缺末行、重设表和跨屏映射冲突不交前缀。诊断不得含链接和原题。
+回调恰到截止仍核已交头部，失核停前台，到期不启动卡流。原节点换壳改号不证明重新观察。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

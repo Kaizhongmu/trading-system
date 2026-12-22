@@ -117,6 +117,11 @@ class AXCards:
             self._reject("AX_SCOPE")
         if not views.reserve_capture(pin.capture_ref):
             self._reject("AX_CAPTURE_USED")
+        # Check the header immediately. Waiting for the first iteration can
+        # turn an invalid observation at expiry into an ordinary timeout.
+        return self._rows(pin, table, nodes, views, read)
+
+    def _rows(self, pin, table, nodes, views, read):
         seen = set()
         for i, node in enumerate(read(nodes, pin.total)):
             if i >= pin.total:

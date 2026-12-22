@@ -63,7 +63,11 @@ class _Guard:
 
     def stream(self, cards, tracked, *, view, batch, state):
         from .ax_cards import _items
-        for row in _items(cards, view, self.views, batch, state, self._raw):
+        observed = _items(cards, view, self.views, batch, state, self._raw)
+        return self._track(observed, tracked)
+
+    def _track(self, observed, tracked):
+        for row in observed:
             if type(row) is dict and row.get("target_ref") in tracked:
                 self.seen.add(row["target_ref"])
             yield row
@@ -145,9 +149,11 @@ def _match(chosen, search_view, observe, guard, options):
     check(guard.views.claim(view) and _surface(view, first, options, search=False)
           and all(t.screen_ref is None or t.screen_ref == view.screen_ref for t in chosen),
           "AX_SURFACE")
+    tracked, selectors = set(), {}
+    observed = guard.stream(cards, tracked, view=view, batch=options.get("batch_ref"),
+                            state=first.state_ref)
     guard.check()
     guard.screen = view.screen_ref
-    tracked, selectors = set(), {}
     for t in chosen:
         if t.target_ref is not None:
             tracked.add(t.target_ref)
@@ -156,8 +162,6 @@ def _match(chosen, search_view, observe, guard, options):
     wanted = (dict(origin=t.origin, publisher=t.publisher, title=t.title, state_ref=t.state_ref,
                    target_ref=t.target_ref, version_ref=t.version_ref) for t in chosen)
     guard.check()
-    observed = guard.stream(cards, tracked, view=view, batch=options.get("batch_ref"),
-                            state=first.state_ref)
     matched = _locate(screen_ref=view.screen_ref, query=first.query,
                       cards=observed, targets=wanted, selectors=selectors,
                       unique_revision=options["unique_revision"])

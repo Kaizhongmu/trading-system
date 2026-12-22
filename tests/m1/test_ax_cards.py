@@ -285,6 +285,71 @@ class RawCardFlow(unittest.TestCase):
             self.assertEqual(_fault(error), "AX_FIELDS")
         self.assertEqual(_fault(ValueError("AX_LINK")), "AX_LINK")
 
+    def test_header_already_returned_at_deadline_is_checked_without_starting_nodes(self):
+        class Stream:
+            def __iter__(inner):
+                self.calls.append("iter")
+                return iter(())
+
+        for mode in ("scan", "discovery", "card", "recheck"):
+            for fault in ("batch", "scope", "window", "tab", "screen", "count", "view", "used",
+                          "recapture", "none"):
+                if fault == "recapture" and mode not in ("scan", "recheck"):
+                    continue
+                with self.subTest(mode=mode, fault=fault):
+                    self.now = 12
+                    v = replace(NEXT if mode == "scan" else VIEW)
+                    pin = PIN._replace(screen_ref=v.screen_ref, capture_ref="new")
+                    changes = {"batch": dict(batch_ref="other"), "scope": dict(state_ref="x"),
+                               "window": dict(window_ref="x"), "tab": dict(tab_ref="x"),
+                               "screen": dict(screen_ref="x"), "count": dict(total=3),
+                               "recapture": dict(capture_ref=PIN.capture_ref)}
+                    cards = inputs(replace(v) if fault == "view" else v, Stream(),
+                                   pin._replace(**changes.get(fault, {})))
+                    if fault == "used":
+                        cards = inputs()
+                        self.assertEqual(self.scan(cards)[1].finish()["status"], "review")
+
+                    def observe():
+                        self.now = 310
+                        return v, cards
+
+                    if mode == "scan":
+                        _, packet = self.scan(inputs(), two=True)
+                        status = packet.scan(1, search_view=replace(VIEW), observe=observe)
+                        self.assertEqual(status, "SOURCE_TIMEOUT")
+                        report = packet.finish()
+                        self.assertEqual(report["foreground_halted"], fault != "none")
+                        self.assertFalse(report["groups"])
+                    else:
+                        a = replace(INTENT, screen_ref="frame")
+                        b = replace(a, origin="b", publisher="z", target_ref="z", screen_ref="other")
+                        targets = (a, b, Target("c", "z", "web", "s", "x"))
+                        opts = dict(self.options, approved=targets, ax_window_ref="w", ax_tab_ref="tab",
+                                    source_started={"p": 10, "z": 11})
+                        if mode == "card":
+                            batch = SearchBatch.from_sheet(targets, **opts)
+                            step = batch.advance(batch.take(ax=True), observe=lambda: SEARCH)
+                            self.assertIsNone(batch.advance(step, observe=observe))
+                        else:
+                            batch = SearchBatch.from_discovery(
+                                targets, origins=("a",), search_view=SEARCH, reuse_first=True,
+                                observe=observe if mode == "discovery" else lambda: (VIEW, inputs()),
+                                **opts)
+                            if mode == "recheck":
+                                step = batch.take(ax=True)
+                                self.assertEqual(step.stage, "recheck")
+                                self.assertIsNone(batch.advance(step, observe=observe))
+                        rows, _ = batch.checkpoint()
+                        self.assertEqual(rows[0].reason, "SOURCE_TIMEOUT")
+                        if mode == "discovery" and fault == "none":
+                            self.assertEqual(batch.take(ax=True).positions, (1,))
+                        else:
+                            self.assertEqual(rows[1].reason, "AX_HALTED")
+                            self.assertIsNone(batch.take(ax=True))
+                        self.assertEqual(batch.take(ax=False).positions, (2,))
+                    self.assertFalse(self.calls)
+
     def test_missing_end_at_expiry_halts_another_foreground_on_discovery_and_recheck(self):
         a = replace(INTENT, screen_ref="frame")
         b = replace(a, origin="b", target_ref="z", publisher="z", screen_ref="other")

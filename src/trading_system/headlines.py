@@ -213,12 +213,12 @@ class HeadlineReview:
             check(self._guard.views.claim(view) and _surface(view, plan, self._options, search=False)
                   and view.screen_ref not in self._screens
                   and view.screen_ref not in self._intents, "AX_SURFACE")
+            observed = self._guard.stream(cards, (), view=view, batch=self._batch_ref,
+                                          state=plan.state_ref)
             self._guard.check()
             self._metrics.end(self._guard.last)
             self._metrics.start(route + "_cards", self._guard.last)
             scope = plan.scope
-            observed = self._guard.stream(cards, (), view=view, batch=self._batch_ref,
-                                          state=plan.state_ref)
             for i, card in enumerate(observed):
                 self._index.add(position, i, scope, card)
             self._guard.check()

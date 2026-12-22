@@ -1,6 +1,6 @@
 # 当前进度
 
-**Skill1 前台原字段**　[草稿 #20](https://github.com/Kaizhongmu/trading-system/pull/20) 的 b9bcbc7 通过 739 项与独立复验。接入[原观察处理](milestones/M1/ax-cards.md)。七个匿名来源共六十三对，初选到相邻复查逐行位置、时钟与回执一致。已修同屏表重设及跨屏映射被改指。原程序只读学习，未接界面、实际订阅或模型。
+**Skill1 前台原字段**　[草稿 #20](https://github.com/Kaizhongmu/trading-system/pull/20) 的 b9bcbc7 通过 739 项与独立复验。接入[原观察处理](milestones/M1/ax-cards.md)。七个匿名来源共六十三对，初选到相邻复查逐行位置、时钟与回执一致。已修同屏表重设及跨屏映射被改指。34fdd6b 退回后补验回调与截止重合时的头部身份，十七种漏停全部修复。原程序只读学习，未接界面、实际订阅或模型。
 
 **Skill1 拟稿核对**　[草稿 #19](https://github.com/Kaizhongmu/trading-system/pull/19) 的 9e2c1af 通过 712 项和独立复验。新增[分项缺口和登记前核对](milestones/M1/draft-checks.md)。修复十种答复时间误判。74023cc 退回后补上交接时的签件快照和不可改写的单行诊断。匿名二十一个字段位置中缺一组译题只返回三处，其余十八处保留。原 QA 单版低层对照无变化。未进行真实登记、采集、模型调用或投递。
 
