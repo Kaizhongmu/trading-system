@@ -20,5 +20,7 @@ developer_instructions = """
 按 milestones/M1/headlines.md 的 review_probe 比两版完整观察、动作和结果。另核未选刊冲突、无版、失效时限及不完整位置组，缺项或提前停读不得计作提速。
 按 milestones/M1/review-timing.md 查 packet.timing() 和 clock_probe。逐点失钟不补零、保留已完成阶段。票前诊断不能影响独立核准、原时限、重试、动作或终态。
 逐一打断选择、许可、重搜、观察、末卡与绑定，确认停前台、异常原样传播且无新增取时。
+按 milestones/M1/shared-screen.md 复验 HeadlineReview.from_requests 和 positions_for(i)。与人工计划对照，查二次搜索、滚动、末卡冲突、异常和一次许可。
+两个入口都实测旧对象重放与取时到期并发，核零观察、零位置及前台停用，同值新观察仍通过。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

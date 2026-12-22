@@ -18,5 +18,7 @@ developer_instructions = """
 按 milestones/M1/headlines.md 的 review_probe 同一范围分报实见位置、重查、回执、缺口及本机用时。位置只在当前包内分组，不凭聚合数宣称七刊覆盖。
 按 milestones/M1/review-timing.md 读 packet.timing()。先对全批屏、位置、实际组与原请求，再看累计实测段和缺测。票后回执另核，不重复加新屏、绑定或包络时间。
 交接 INTERRUPTED 停前台后重新核实权限与视图，不能重开旧包。
+按 milestones/M1/shared-screen.md 逐行核准 HeadlineReview.from_requests。冻结前只合并显式同次相邻搜索。按 request_groups() 排物理屏，positions_for(i) 只投原申请人，分开核申请、观察和回执。
+每次前台操作用新的实见视图。旧视图重放时撤销该包全部位置，明确到期与失核。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

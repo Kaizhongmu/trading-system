@@ -121,7 +121,7 @@ class ReviewTiming(unittest.TestCase):
     def test_bad_clock_on_second_visit_keeps_only_the_first_settled_duration(self):
         packet = self.packet(FIRST, SECOND)
         packet.scan(0, search_view=SEARCH, observe=lambda: self.observe(VIEW, (CARD,), 2, 3))
-        packet.scan(1, search_view=SEARCH, observe=lambda: self.observe(NEXT, (CARD,), -1, 1))
+        packet.scan(1, search_view=replace(SEARCH), observe=lambda: self.observe(NEXT, (CARD,), -1, 1))
         status = self.inspect(packet)
         self.assertEqual(status["status"], "INVALID_CLOCK")
         self.assertTrue(status["foreground_halted"])

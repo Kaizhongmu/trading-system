@@ -121,7 +121,7 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
         except Exception:
             focus = None
         if (not _valid_before(focus, first, packet._options, None)
-                or any(focus is previous for previous in packet._before)):
+                or not packet._fresh_before(focus)):
             packet._halted = True
             return stop("AX_MISMATCH", interrupted_search=True)
         guard.check()
@@ -129,7 +129,8 @@ def _transfer(packet, *, verified, select, approve, search, observe, bindings, r
 
         def fresh():
             view, cards = _observation_pair(observe())
-            check(view.screen_ref not in packet._screens, "OLD_REVIEW_SCREEN")
+            check(view.screen_ref not in packet._screens and view.screen_ref not in packet._intents,
+                  "OLD_REVIEW_SCREEN")
             return view, cards
 
         # A checkpoint can record a clock failure instead of throwing it.

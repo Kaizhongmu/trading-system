@@ -81,12 +81,57 @@ class HeadlineReview:
         self._metrics = _ReviewTiming(len(self._plans))
         self._index = _CardIndex()
         self._screens = set()
-        self._before = []
+        self._before = {}
         self._previous = None
         self._error = None
         self._halted = False
         self._gate = Lock()
         self._closed = False
+        self._actions = ()
+        self._intents = frozenset()
+        self._routes = None
+
+    @classmethod
+    def from_requests(cls, requests, *, approved, batch_ref, draft=False, untouched=False,
+                      no_retries=False, source_started, batch_started, source_seconds,
+                      batch_seconds, retries, clock=monotonic):
+        """Pre-plan only. Each row needs independent approval for this observation.
+
+        The coordinator verifies the original clock, scope, permissions and
+        absence of outstanding actions. A shared intent is not a live screen.
+        """
+        from .screen_plan import _compile
+        from .screen_results import _ScreenResults
+
+        check(cls is HeadlineReview and type(requests) in (tuple, list)
+              and type(approved) in (tuple, list) and requests is not approved, "SCREEN_SHEETS")
+        requests, approved = tuple(requests), tuple(approved)
+        plans, permissions, positions, actions = _compile(
+            requests, approved=approved, batch_ref=batch_ref, draft=draft, untouched=untouched,
+            no_retries=no_retries)
+        intents = frozenset(r.shared_ref for r in requests if r.shared_ref is not None)
+        packet = cls(plans, approved=permissions, source_started=source_started,
+                     batch_started=batch_started, source_seconds=source_seconds,
+                     batch_seconds=batch_seconds, retries=retries, clock=clock)
+        packet._actions = actions
+        packet._intents = intents
+        packet._routes = _ScreenResults(positions)
+        return packet
+
+    def request_groups(self):
+        """Coordinator only. One tuple of original request positions per physical step."""
+        check(self._routes is not None, "NO_SCREEN_REQUESTS")
+        return self._routes.requests
+
+    def positions_for(self, position):
+        """After closing, project just one applicant's local card numbers."""
+        check(self._gate.acquire(False), "HEADLINE_INACTIVE")
+        try:
+            check(self._routes is not None, "NO_SCREEN_REQUESTS")
+            check(self._closed, "REVIEW_UNFINISHED")
+            return self._routes.read(position, self._metrics.status)
+        finally:
+            self._gate.release()
 
     def __getstate__(self):
         raise TypeError("PROCESS_LOCAL_REVIEW")
@@ -108,6 +153,8 @@ class HeadlineReview:
         self._screens.clear()
         self._before.clear()
         self._plans = ()
+        self._actions = ()
+        self._intents = frozenset()
         self._options.clear()
         self._starts.clear()
 
@@ -143,6 +190,12 @@ class HeadlineReview:
         finally:
             self._gate.release()
 
+    def _fresh_before(self, view):
+        # Keep exact objects alive for the duration of one review. Equal metadata
+        # is expected on a freshly observed predecessor. Identity proves replay.
+        return (self._before.get(id(view)) is not view
+                and (self._previous is None or self._previous[1] is not view))
+
     def _scan(self, position, search_view, observe):
         if not (type(position) is int and position == len(self._screens) < len(self._plans)
                 and callable(observe)):
@@ -153,13 +206,18 @@ class HeadlineReview:
         try:
             # The operator has already supplied this observation. Validate
             # it even at cutoff, before asking for any new observation.
-            check(_valid_before(search_view, plan, self._options, self._previous), "AX_SEARCH")
+            check(_valid_before(search_view, plan, self._options, self._previous)
+                  and self._fresh_before(search_view), "AX_SEARCH")
+            if self._actions:
+                check((self._actions[position] == "scroll") == (search_view.surface == "results"),
+                      "AX_SEARCH")
             self._guard.check()
             route = "search" if search_view.surface == "search" else "scroll"
             self._metrics.start(route + "_view", self._guard.last)
             view, cards = _observation_pair(observe())
             check(_surface(view, plan, self._options, search=False)
-                  and view.screen_ref not in self._screens, "AX_SURFACE")
+                  and view.screen_ref not in self._screens
+                  and view.screen_ref not in self._intents, "AX_SURFACE")
             self._guard.check()
             self._metrics.end(self._guard.last)
             self._metrics.start(route + "_cards", self._guard.last)
@@ -171,7 +229,7 @@ class HeadlineReview:
             self._metrics.counts["cards_fetched"] = self._guard.cards
             self._metrics.counts["complete_screens"] += 1
             self._screens.add(view.screen_ref)
-            self._before.append(search_view)
+            self._before[id(search_view)] = search_view
             self._previous = (scope, view)
             return "scanned"
         except Exception as exc:
@@ -218,6 +276,8 @@ class HeadlineReview:
             self._metrics.status = result[0]["status"]
             return result
         finally:
+            if self._routes is not None and self._metrics.status not in ("review", "prepared"):
+                self._routes.discard()
             self._gate.release()
 
     def _finish(self, verified, submit):
@@ -240,6 +300,8 @@ class HeadlineReview:
             else:
                 groups, allowed = self._index.finish_transfer(
                     verified=verified, check_time=self._guard.check)
+            if self._routes is not None:
+                self._routes.prepare(groups)
             self._guard.check()
             self._metrics.end(self._guard.last)
             self._metrics.grouped(groups, None if submit is None else len(allowed))

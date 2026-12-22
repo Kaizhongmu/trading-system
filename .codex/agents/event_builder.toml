@@ -12,5 +12,6 @@ M1-B01 已获并行工程许可。与下游建造者完成整环技术验收，�
 按 milestones/M1/headlines.md 核 packet.handoff 原组与选择位置的归属，确认仅待登记，禁据交接判方向。
 按 milestones/M1/statements.md 核 inspect_fields。先核最终 checkpoint 中本版各组均无冲突。位置和已读票不当作事件依据，另核来源、可见时刻及登记。
 按 milestones/M1/fiscal.md 单条观测和整批出件都核 check_company。逐证券核名单、快照、主类及证据，缺成员或同版异件不可组批。旧对账摘要停止沿用。
+与其他岗位共用一次已授权分拣时按 milestones/M1/shared-screen.md 仅收本申请的局部卡号。不得据此取正文、复制工单或增记为另一来源。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
