@@ -39,6 +39,7 @@ class _Guard:
         self._review_timing = None
         self.empty = False
         self._count_fault = False
+        self._unverified_row = False
         self.seen = set()
         self.screen = None
 
@@ -59,7 +60,8 @@ class _Guard:
     def foreground_failed(self, cause):
         # A source timeout alone says nothing about the state of another
         # window. A simultaneous observation fault does invalidate the lane.
-        return self.empty or self._count_fault or not isinstance(cause, _Expired)
+        return (self.empty or self._count_fault or self._unverified_row
+                or not isinstance(cause, _Expired))
 
     def stream(self, cards, tracked, *, view, batch, state):
         from .ax_cards import _items
@@ -91,7 +93,11 @@ class _Guard:
                 return
             self.cards += 1
             self._count_fault = total is not None and self.cards - before > total
+            # A newly returned row could contradict an earlier independent
+            # publisher. At cutoff neither inspect it nor export a prefix.
+            self._unverified_row = self.views._seen is not None
             self.check()
+            self._unverified_row = False
             yield row
 
 

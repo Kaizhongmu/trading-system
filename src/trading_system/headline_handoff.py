@@ -7,7 +7,7 @@ from types import MethodType, MethodWrapperType
 
 from .collection import _ClockFault
 from .core import check
-from .discovery import _InvalidClock
+from .discovery import _Expired, _InvalidClock
 from .headlines import HeadlineReview, _valid_before
 from .search_batch import SearchBatch
 from .targets import _observation_pair
@@ -37,7 +37,18 @@ def _same_reader(left, right):
             and left.__self__ is right.__self__ and left.__func__ is right.__func__))
 
 
-def _choices(reader, handles, fixed, packet, stage):
+def _source_error(sheet, fixed, expected, views):
+    """Check accepted positions and occupied origins before asking the next reader."""
+    if (not sheet or tuple(sheet) != tuple(g for g in fixed if g in sheet)
+            or any(g.positions != p for g, (p, _) in fixed.items())
+            or (expected is not None and (tuple(sheet) != tuple(expected) or sheet != expected))):
+        return "APPROVAL_MISMATCH"
+    if any(t.origin in views.reserved_origins for t in sheet.values()):
+        return "DUPLICATE_ORIGIN"
+    return None
+
+
+def _choices(reader, handles, fixed, packet, stage, expected=None):
     """Freeze an independently supplied sheet and compare every group to the original."""
     guard = packet._guard
     interrupted = False
@@ -48,15 +59,36 @@ def _choices(reader, handles, fixed, packet, stage):
     except Exception:
         answer = None
         interrupted = True
-    guard.check()
-    packet._metrics.end(guard.last, interrupted=interrupted)
+    try:
+        guard.check()
+        packet._metrics.end(guard.last, interrupted=interrupted)
+        return _sheet(answer, fixed, guard.check)
+    except _Expired:
+        # No new provider call or permission. Only distinguish an already
+        # returned rejection from an otherwise valid, late response.
+        if guard.views._seen is not None:
+            try:
+                sheet = _sheet(answer, fixed, None)
+                issue = _source_error(sheet, fixed, expected, guard.views)
+            except Exception:
+                issue = "APPROVAL_MISMATCH"
+            if issue:
+                empty = answer is None or (type(answer) in (tuple, list) and not answer)
+                guard.views.response_error = ("CONTROL_INTERRUPTED" if interrupted else
+                                              "CANCELLED" if stage == "select" and empty
+                                              else issue)
+        raise
+
+
+def _sheet(answer, fixed, guard_check):
     if answer is None:
         return None
     if type(answer) not in (tuple, list):
         return False
     sheet, origins = {}, set()
     for pair in answer:
-        guard.check()
+        if guard_check is not None:
+            guard_check()
         if type(pair) not in (tuple, list) or len(pair) != 2:
             return False
         group, target = pair
@@ -87,7 +119,11 @@ def _authorized(packet, allowed, select, approve, *, ordered=False):
         packet._metrics.counts["selected_groups"] = len(selected)
     if not selected:
         return "CANCELLED", (), (), ()
-    approved = _choices(approve, handles, fixed, packet, "approve")
+    if packet._guard.views._seen is not None:
+        issue = _source_error(selected, fixed, None, packet._guard.views)
+        if issue:
+            return issue, (), (), ()
+    approved = _choices(approve, handles, fixed, packet, "approve", selected)
     if selected != approved or any(g.positions != p for g, (p, _) in fixed.items()):
         return "APPROVAL_MISMATCH", (), (), ()
     packet._metrics.counts["approved_groups"] = len(approved)

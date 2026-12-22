@@ -1,0 +1,49 @@
+"""One closed read-only ledger of independent source blocks. No tickets or storage."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+from .core import check
+from .editorial_reads import _confirmed
+from .triage import Finding, summarize
+
+
+class _SourceResults:
+    def __init__(self, batch_ref, blocks, views):
+        self._batch_ref = batch_ref
+        findings, history, spans = [], [], []
+        for i, (outcome, routes, batch, targets) in enumerate(blocks):
+            start = len(findings)
+            if batch is None:
+                # A timed-out source may have finished some tickets before
+                # another step expired. No prefix or quarantined receipt leaves it.
+                findings.extend(Finding(t, "gap", reason=outcome) for t in targets)
+            else:
+                rows, report = batch.checkpoint()
+                check(not report.get("clock_failed"), "INVALID_CLOCK")
+                check(not {"queued", "active", "retry"}.intersection(report["by_request"]),
+                      "SOURCE_PENDING")
+                findings.extend(rows)
+                history.extend(batch._queue.history)
+                routes.dispute(views.withdrawn(i))
+            spans.append((start, len(findings)))
+        self._spans = tuple(spans)
+        self._rows = tuple(findings)
+        self._pins = _confirmed(self._rows, history) if findings else {}
+
+    def __getstate__(self):
+        raise TypeError("LOCAL_SOURCE_RESULTS")
+
+    def checkpoint(self):
+        """Return a detached copy, including each selected but withheld source position."""
+        rows = tuple(replace(f, target=replace(f.target)) for f in self._rows)
+        report = summarize(rows) if rows else dict(by_request={}, fallback_requests=0,
+                                                   read_groups=0, coverage_verified=False,
+                                                   delivered=False)
+        return rows, dict(report, source_ranges=self._spans)
+
+    def editorial_work(self, requests, *, approved, originals, as_of):
+        """Use only whole-ledger positions and the same independent local evidence."""
+        from .editorial import _prepare
+        return _prepare(self._pins, requests, approved=approved, originals=originals,
+                        batch_ref=self._batch_ref, as_of=as_of)

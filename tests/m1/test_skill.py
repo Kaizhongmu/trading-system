@@ -74,6 +74,18 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("packet.sequence", body)
             self.assertIn("series.finish", body)
 
+    def test_independent_sources_have_prior_scope_and_timeout_instructions(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/publisher-review.md"):
+            text = path.read_text(encoding="utf-8")
+            for field in ("PublisherReview", "finish_source", "budget_probe", "SOURCE_TIMEOUT"):
+                self.assertIn(field, text)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            text = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/publisher-review.md", text)
+            self.assertIn("PublisherReview", text)
+            self.assertIn("finish_source", text)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

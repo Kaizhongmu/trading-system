@@ -73,5 +73,8 @@
 | 同批核准多刊或多词被单范围入口拒绝 | 未操作前按[逐段交接](../../../../milestones/M1/sequence.md)选 packet.sequence。保留原段序，单队列接回各刊原截止和重试。旧单已封不能再用 | sequence_probe 对照两路整屏、首票免输、同刊重试、重号，test_sequence_queue 查原序与单钟 |
 | 已核计划被改，后屏末行否定早先原件或仍交出初选位置 | 在第一次核准时留独立副本。series.finish 之前禁交前缀。DOCUMENT_CONFLICT 连同每个原申请位置撤回，回执号不释放。停前台只交匿名诊断 | test_review_sequence 查改词、未选中间段、尾行争议、坏钟和中断。复查原工作单及申请岗 |
 | 收尾核账或分发位置时中断 | INTERRUPTED 先停前台，原异常抛回，再取报告仅留匿名诊断。只有正常 SEQUENCE_UNFINISHED 可继续同单 | test_review_sequence 验首段、中断三类信号、位置投影，无再次取时或发票 |
+| 多刊同起且要等最早截止，慢刊影响所有结果 | 只有事先获准独立且尚未开始的连续来源按[分刊时限](../../../../milestones/M1/publisher-review.md)用 PublisherReview。每刊首动前调用 begin。finish_source 保留本刊全部耗时及缺口，SOURCE_TIMEOUT 同时失核或收回未核行则全停，已核过的冲突保留 | budget_probe 核每刊与总用时、等待、总截止和原申请数。test_publisher_review 复查超时、坏钟和中断 |
+| 较后来源改口、旧回执或屏号被借用 | 全批共用视图、映射、占号和冲突账，闭账再核全部来源。晚到异版撤回原申请及整理资格。禁止手拼缺失时段或按来源补起点 | test_source_views、test_publisher_review 核较早异刊行、共享申请与本机整理位置 |
+| 审批、绑定失核恰到截止或内层已永久拒绝 | 同查 response_error、foreground_halted 和各状态。保留时间诊断，失核停整批。有效等待与明确空绑定不补发。不得把处理失败等成纯超时 | test_publisher_review 验三种交回、七类答复、原序、版本、早刊已占 origin 和可纠正的外层预检 |
 
 修复后在原交接追加缺陷、主责、改动、验证命令、失败探针、恢复点和仍未覆盖的情况。恢复前先确定剩余预算、失败范围和获准版本。没有独立回执时不复用进程退出前的成功状态。

@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import Iterable, Optional
 from weakref import WeakValueDictionary
 
-from .core import check
+from .core import canonical, check, digest
 
 
 def _present(value) -> bool:
@@ -122,15 +122,34 @@ class _ObservedViews:
         self._bindings = {}
         self._editions = None
         self._disputed = set()
+        self._seen = self._initial_positions = None
+        self.response_error = None
+        self.reserved_origins = frozenset()
+
+    def _for_source(self, seen, initial):
+        """Keep each approval sheet local but share the foreground's observation history."""
+        views = _ObservedViews()
+        views._live, views._captures = self._live, self._captures
+        views._bindings, views._disputed = self._bindings, self._disputed
+        views._seen, views._initial_positions = seen, initial
+        return views
 
     def track(self, row):
-        """A later observation may contradict any selected lead, even on another query."""
-        if self._editions is not None and type(row) is dict:
-            ref = row.get("target_ref")
-            if isinstance(ref, str) and ref in self._editions:
-                seen = row.get("publisher"), row.get("title"), row.get("version_ref")
-                if seen != self._editions[ref]:
-                    self._disputed.add(ref)
+        """A different source can contradict a lead before either selection has begun."""
+        if type(row) is not dict or (self._editions is None and self._seen is None):
+            return row
+        ref = row.get("target_ref")
+        if not isinstance(ref, str):
+            return row
+        if self._seen is not None:
+            # Compare exact identities without holding every unselected headline.
+            stamp = digest(canonical((row.get("publisher"), row.get("title"), row.get("version_ref"))))
+            if self._seen.setdefault(ref, stamp) != stamp:
+                self._disputed.add(ref)
+        if self._editions is not None and ref in self._editions:
+            seen = row.get("publisher"), row.get("title"), row.get("version_ref")
+            if seen != self._editions[ref]:
+                self._disputed.add(ref)
         return row
 
     def disputed(self, ref):

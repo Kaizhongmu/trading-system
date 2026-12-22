@@ -27,5 +27,6 @@ macOS 跨进程复核要确认计时端和命令端都是 3.10 或更高版本�
 按 milestones/M1/ax-cards.md 核 AXCards 与 ScreenPin。原字段或核准码位取题，不按逗号切。实核同节点双动作、链接与独立版本。
 回调恰到截止仍核已交头部，失核停前台，到期不启动卡流。原节点换壳改号不证明重新观察。
 按 milestones/M1/sequence.md 核 packet.sequence 与 series.finish。收尾或分发位置中断即停前台，禁止重取、续刊或使用前缀。核新焦点、新屏和完整核卡。首票免输仍逐张查。跨域末行冲突同步隔离原回执及各申请的卡号，整批闭账前不得交出。
+按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。选择表先核原序及早刊占号，再申请核准。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。实见行已交而来不及核身份按失核整批停。核本刊局部屏位与全批物理屏序。先计刊钟再操作。纯刊超时整刊留缺，失核全停。禁止逐刊交出前缀。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
