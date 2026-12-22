@@ -1,7 +1,7 @@
 """Anonymous algebra and calendar boundaries, no market observations."""
 import unittest
 from datetime import date, timedelta
-from math import cos, sin, tau
+from math import cos, exp, log, sin, tau
 
 from trading_system.core import ET, instant
 from trading_system.seasonality import normalize_seasonal
@@ -42,7 +42,7 @@ class SeasonalTests(unittest.TestCase):
         r = normalize_seasonal(self.current, reversed(self.rows), **self.opts)
         t = tau * 2.5 / 13
         base = 20 + 3 * sin(t) - 4 * cos(t)
-        weights = [(19 / 21) ** j for j in range(20)]
+        weights = [exp(-j * log(2) / 10) for j in range(20)]
         xs = [(251 - j) % 20 for j in range(20)]
         m = sum(w * x for w, x in zip(weights, xs)) / sum(weights)
         sd = (sum(w * (x - m)**2 for w, x in zip(weights, xs)) / sum(weights)) ** .5
@@ -77,7 +77,7 @@ class SeasonalTests(unittest.TestCase):
         rows = [point(day, 6, i == 19) for i, day in enumerate(days[:-1])]
         cur = point(days[-1], 6, True)
         r = normalize_seasonal(cur, rows, **opts)
-        self.assertAlmostEqual(r["value"], 1 - 1 / sum((19/21)**j for j in range(20)))
+        self.assertAlmostEqual(r["value"], 1 - 1 / sum(exp(-j * log(2) / 10) for j in range(20)))
         self.assertIsNone(r["scale"])
         self.assertEqual(normalize_seasonal(point(days[-1], 7, True), rows, **opts)["reason"],
                          "AFTER_CLOSE")
@@ -102,3 +102,21 @@ class SeasonalTests(unittest.TestCase):
                 normalize_seasonal(self.current, [row, bad], **self.opts)
         with self.assertRaisesRegex(ValueError, "FUTURE_FIT"):
             normalize_seasonal(self.current, [], **dict(self.opts, fit_at=self.current["slot_end"]))
+
+    def test_live_ten_session_half_life_inside_finite_window(self):
+        days = [session(i) for i in range(21)]
+
+        def center(active):
+            history = [point(day, 0, 19-i in active) for i, day in enumerate(days[:-1])]
+            result = normalize_seasonal(point(days[-1], 0, False), history, sessions=days,
+                                        fit_at=days[-1]["open_at"], series_ref="s", binary=True)
+            self.assertEqual(result["method_version"], "LIVE-01")
+            return result["center"]
+
+        # Two ten-day blocks carry 2/3 and 1/3 of all mass respectively.
+        self.assertAlmostEqual(center(range(10)), 2/3, places=14)
+        self.assertAlmostEqual(center(range(10, 20)), 1/3, places=14)
+        self.assertAlmostEqual(center({0}), 2 * center({10}), places=14)
+        alpha = 1 - exp(-log(2) / 10)
+        self.assertAlmostEqual(center({0}), alpha / .75, places=14)
+        self.assertAlmostEqual(center(range(20)), 1., places=14)

@@ -1,5 +1,11 @@
 # 当前进度
 
+**LIVE-01 实账复核。** 新增[本机影子快照](milestones/M6/shadow-report.md)，按原件核对观察、停报和缺失，不外发运行记录。独立复审发现对照均值、时钟和跨目标绑定问题，修复见[台账](docs/defects.md)。首轮本机实收仍未产生共同有效日。首日只在全部证据具备时计入，独立双备份尚无恢复证据。
+
+**LIVE-01 接续。** [PR #38](https://github.com/Kaizhongmu/trading-system/pull/38) 已合并，RUN-01.6 指向 733b1e8，受验 66abbc6。公开回归 1,251 项及本机 5 项通过，旧参数仅作离线复现。当前按[前瞻运行](milestones/M6/forward-session.md)核对真实日线、新闻、合格输入、停报和每项对照。已留本机前瞻零点预案及三目标观察范围，未交付模型信号。另有[未获准的分钟输入](milestones/M3/minute-intake.md)、计量缺口及备份状态需持续追踪。不得重建覆盖旧账。
+
+**LIVE-01　2026-12-22 优先级调整**　暂停同业扩展和无指标的读报打磨，先接真实行情、新闻，写运行日志、做影子对账。两路并行，Skill1 读 Apple News，Web Search 查公告和快讯。按 [本轮裁决](DECISIONS.md) 和 [常驻指令](AGENTS.md) 执行。已启用日线与目录核验，日线只能用于事后核账。分钟必需源、完整可比输入与独立备份仍需实际核验。当天开盘后才切换，不能倒发开盘前的卡。连续合格交易日从 **0** 起，首个可候选的完整交易日是 2026-12-23 ET，能否计入取决于实发、成熟与对账证据。真实记录仅留本机。
+
 **RUN-01.6 影子输入**　[PR #37](https://github.com/Kaizhongmu/trading-system/pull/37) 已合并，RUN-01.5 指向 9e30fbb，受验 b346fc9。公开 1,169 项和五个仓外案例通过。历史四档仅验证聚合、标签窗口及时钟，独立复核一致。接续[周度和每日](milestones/M2/weekly-daily.md)及[因子复算](milestones/M3/factor-delivery.md)。新路径在普通交易日可做隔离计算，研究台无权由展示记录签发。真实计分仍 0 日，未签真实先验，短市缺同长历史。
 
 **RUN-01.5 分钟同步核验**　[PR #36](https://github.com/Kaizhongmu/trading-system/pull/36) 已合并，RUN-01.4 指向 f624d08，受验 33c3227。公开 1,152 项通过，另有五个本机案例。研究版 v3 已在 Mac 上打开，手动刷新入口与受控新包已验。接续[调整价同步回放](milestones/M6/split-replay.md)，只核受控样件，未接实时源，真实影子有效日仍为零。

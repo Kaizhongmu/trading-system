@@ -73,9 +73,9 @@ def point(row, bucket, ref, feeds, value):
 class Delivery(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cut = "2026-03-09T09:00:00-04:00"
+        cls.cut = "2026-03-09T08:30:00-04:00"
         rows = calendar_rows(date(2025, 1, 1), date(2026, 3, 9), available_at="2025-01-01T00:00:00Z")
-        cls.clock = dict(sessions=rows, cutoff_at=cls.cut, frozen_at="2026-03-09T13:00:15Z")
+        cls.clock = dict(sessions=rows, cutoff_at=cls.cut, frozen_at="2026-03-09T12:30:15Z")
         day = rows[-1]
         days = [r for r in rows[:-1] if r["session_type"] == "regular"][-252:]
         feeds = {k: dict(instrument_id=v, source_ref=k, venue_scope="v", currency="USD",
@@ -387,4 +387,17 @@ class Delivery(unittest.TestCase):
         self.review = original
         self.model["training_sessions"] = 60
         with self.assertRaisesRegex(ValueError, "R02_POLICY"):
+            self.run_slot()
+
+    def test_verified_v1_survives_optional_v2_window(self):
+        cutoff = "2026-03-08T23:59:00-04:00"
+        self.clock = dict(self.clock, cutoff_at=cutoff, frozen_at=cutoff)
+        self.prior.update(cutoff_at=cutoff, flag_available_at=cutoff, premarket_session="2026-03-06")
+        self.review["prior_envelope"].update(as_of=cutoff, snapshot_hash=pin(self.prior),
+                                              payload_ref="local:" + pin(self.prior))
+        self.assertIsNotNone(self.run_slot()["diagnostic"])
+
+    def test_legacy_review_cannot_reinterpret_factor(self):
+        self.review["decision"] = "RUN-01.1/R02"
+        with self.assertRaisesRegex(ValueError, "R02_VERSION"):
             self.run_slot()

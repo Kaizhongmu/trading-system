@@ -30,10 +30,10 @@ class CalendarTests(TestCase):
         for point, source in ((first, previous), (second, target)):
             cut = point.cutoff_at
             self.assertEqual(_clock(cut, previous, target, cut), point)
-            premarket_clock(source, source+"T08:59:59-05:00", cut, cut, checkpoint=point)
+            premarket_clock(source, source+"T08:29:59-05:00", cut, cut, checkpoint=point)
             other = target if source == previous else previous
             with self.assertRaisesRegex(ValueError, "PREMARKET_CLOCK"):
-                premarket_clock(other, other+"T08:59:59-05:00", cut, cut, checkpoint=point)
+                premarket_clock(other, other+"T08:29:59-05:00", cut, cut, checkpoint=point)
         with self.assertRaisesRegex(ValueError, "PREMARKET_CLOCK"):
             premarket_clock(target, cut, cut, cut, checkpoint=second)
 
@@ -83,14 +83,14 @@ class CalendarTests(TestCase):
                                      ("2026-10-30", "2026-11-02", ["-04:00", "-05:00"])]:
             friday, v1, v2 = plan(rows(left, right))
             self.assertEqual([p.cutoff_at[-6:] for p in (friday, v1)], offsets)
-            self.assertEqual(v2.cutoff_at, right + "T09:00:00" + offsets[-1])
+            self.assertEqual(v2.cutoff_at, right + "T08:30:00" + offsets[-1])
 
     def test_live_clock(self):
         calendar = rows("2026-03-06", "2026-03-09")
-        for at in ("08:59:59", "09:01:00", "09:30:00", "09:00:30"):
+        for at in ("08:29:59", "08:31:00", "09:00:00", "09:30:00", "08:30:30"):
             now = instant("2026-03-09T" + at + "-04:00")
             with patch.object(clock, "_now", return_value=now):
-                if at == "09:00:30":
+                if at == "08:30:30":
                     self.assertEqual(clock.live_checkpoint(date(2026, 3, 9), calendar),
                                      plan(calendar)[-1])
                 else:
@@ -100,7 +100,7 @@ class CalendarTests(TestCase):
     def test_closed_bars_only(self):
         _, v1, v2 = plan(rows("2026-03-06", "2026-03-09"))
         bar = dict(instrument_id="test", kind="equity", session_date=v2.target_session,
-                   session="premarket", bar_start="2026-03-09T08:59:00-04:00",
+                   session="premarket", bar_start="2026-03-09T08:29:00-04:00",
                    bar_end=v2.cutoff_at, received_at=v2.cutoff_at, available_at=v2.cutoff_at,
                    source_ref="test", venue_scope="test", open=1, high=1, low=1, close=1,
                    volume=1, vwap=1, spread_bps=1, missing_fields=[], price_basis="raw",
@@ -112,7 +112,7 @@ class CalendarTests(TestCase):
                                           approved_sources={"test"})
 
         self.assertIsInstance(checked(v2, [bar])[0], bytes)
-        late = "2026-03-09T09:00:01-04:00"
+        late = "2026-03-09T08:30:01-04:00"
         for point, bars in [(v1, [bar]), (v2, []), (v2, [bar, bar])] + [
             (v2, [dict(bar, **diff)]) for diff in [
                 dict(session="regular"), dict(source_ref="unknown"), dict(halt_status="halted"),
@@ -120,3 +120,26 @@ class CalendarTests(TestCase):
                 dict(bar_end=late), dict(received_at=late), dict(corporate_action_as_of=late)]]:
             with self.assertRaises(ValueError):
                 checked(point, bars)
+
+    def test_live_prior_is_selected_by_its_own_freeze(self):
+        days = rows("2026-03-06", "2026-03-09")
+        target = date(2026, 3, 9)
+        friday, first, second = plan(days)
+        self.assertEqual(first.cutoff_at, "2026-03-08T23:59:00-04:00")
+        for point in (second, first):
+            self.assertEqual(clock.prior_checkpoint(target, days, cutoff_at=point.cutoff_at), point)
+        for stamp in (friday.cutoff_at, "2026-03-09T09:00:00-04:00", "2026-03-09T12:30:01Z"):
+            with self.assertRaisesRegex(ValueError, "PRIOR_CHECKPOINT"):
+                clock.prior_checkpoint(target, days, cutoff_at=stamp)
+        with self.assertRaisesRegex(ValueError, "BATCH_CLOCK"):
+            clock.check_batch_clock(second.cutoff_at, "2026-03-06", "2026-03-09",
+                                    "2026-03-09T12:31:00Z")
+
+    def test_holiday_shift_and_ordinary_day(self):
+        tuesday = plan(rows("2026-09-04", "2026-09-08"))
+        self.assertEqual([p.cutoff_at for p in tuesday],
+                         ["2026-09-04T23:59:00-04:00", "2026-09-06T23:59:00-04:00",
+                          "2026-09-07T23:59:00-04:00", "2026-09-08T08:30:00-04:00"])
+        with self.assertRaisesRegex(ValueError, "PRIOR_CHECKPOINT"):
+            clock.prior_checkpoint(date(2026, 9, 9), rows("2026-09-08", "2026-09-09"),
+                                   cutoff_at="2026-09-09T08:30:00-04:00")

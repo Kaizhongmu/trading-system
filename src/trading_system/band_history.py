@@ -9,7 +9,7 @@ from .calibration import _contains, _interval, _real, next_error_rate, rank
 from .core import canonical, check, digest, instant
 from .observations import checked_bar, log_bps
 from .run_policy import decision_ref, overlay
-from .trading_clock import calendar_rows, check_batch_clock, version_plan
+from .trading_clock import calendar_rows, check_batch_clock, prior_checkpoint
 
 TARGETS = ("overnight", "close_to_close")
 
@@ -81,9 +81,8 @@ def _bands(reports):
 
 def _origin(issue, *, day, previous, calendar, instrument_id, basis, approved_refs):
     cutoff, issued = instant(issue["cutoff_at"]), instant(issue["issued_at"])
-    point = version_plan(date.fromisoformat(day["session_date"]),
-                         [r for r in calendar if previous["session_date"] <= r["session_date"]
-                          <= day["session_date"]], as_of=issue["cutoff_at"])[-1]
+    rows = [r for r in calendar if previous["session_date"] <= r["session_date"] <= day["session_date"]]
+    point = prior_checkpoint(date.fromisoformat(day["session_date"]), rows, cutoff_at=issue["cutoff_at"])
     check(point.target_session == issue["target_session"] and
           instant(point.cutoff_at) == cutoff <= instant(issue["frozen_at"]) <= issued <
           instant(day["open_at"]) and point == check_batch_clock(
@@ -129,9 +128,8 @@ def interval_report(update, *, reference, history, sessions, history_digest, ver
                                         available_at=sessions[0]["available_at"]),
           "BAND_CALENDAR")
     days = [s for s in sessions if s["open_at"]]
+    prior_checkpoint(date.fromisoformat(target), sessions, cutoff_at=as_of)
     check(len(days) >= 2 and instant(sessions[0]["available_at"]) <= instant(as_of)
-          and instant(version_plan(date.fromisoformat(target), sessions, as_of=as_of)[-1].cutoff_at)
-          == instant(as_of)
           and history["instrument_id"] == update["instrument_id"]
           and history["rv_basis"] == update["rv_basis"] in ("RV_5MIN", "RANGE_PROXY")
           and history["version"] == decision_ref("S22"), "BAND_SERIES")
