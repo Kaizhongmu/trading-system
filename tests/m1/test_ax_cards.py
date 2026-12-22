@@ -274,7 +274,12 @@ class RawCardFlow(unittest.TestCase):
         self.assertEqual(start, "scanned")
         self.assertEqual(packet.finish(verified=PROOF)["groups"], [[(0, 0), (0, 1)]])
         reset()
+        # An explicitly short tuple fails its header before any node is touched.
         stream = inputs(rows=(B,))
+        self.stopped(stream, reason="AX_COUNT", position=1)
+        self.assertEqual(stream.summary()["checked"], 0)
+        reset()
+        stream = inputs(rows=iter((B,)))
         self.stopped(stream, reason="AX_ORDER", position=0)
         reset()
 

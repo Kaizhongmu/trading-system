@@ -21,5 +21,6 @@ M1-B01 已获并行工程许可。与下游建造者完成整环技术验收，�
 按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。选择表先核原序及早刊占号，再申请核准。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。核全批结论和各申请冲突。超时刊早先完成的回执也不能用于登记。仅在全批闭账后查逐项核准版本。
 按 milestones/M1/field-seals.md 用 FieldReview 核原件。只核独立原件与收尾清单。位置或回执不得当作登记和方向证据，同版异件需同步隔离。
 按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。主件、原表与财季附属位置各自核时。拟稿不能代替业务登记、方向和批准。
+按 milestones/M1/held-screen.md 检查 inspect_here。保留全文、发布时刻和独立登记要求。追踪末行异版撤回，未核卡片不定方向。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

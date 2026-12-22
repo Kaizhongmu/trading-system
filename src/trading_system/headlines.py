@@ -73,6 +73,8 @@ class HeadlineReview:
 
     def __init__(self, plans, *, approved, source_started, batch_started,
                  source_seconds, batch_seconds, retries, clock=monotonic, batch_ref=None):
+        check(not hasattr(self, "_gate"), "HEADLINE_INITIALIZED")
+        self._gate = Lock()
         check(batch_ref is None or (type(batch_ref) is str and batch_ref.strip()), "EDITORIAL_BATCH")
         self._batch_ref = batch_ref
         self._plans = _review_plan(plans, approved, source_started)
@@ -87,10 +89,9 @@ class HeadlineReview:
         self._metrics = _ReviewTiming(len(self._plans))
         self._index = _CardIndex()
         self._screens = set()
-        self._previous = None
+        self._previous = self._hold = None
         self._error = None
         self._halted = False
-        self._gate = Lock()
         self._closed = False
         self._actions = ()
         self._intents = frozenset()
@@ -155,7 +156,7 @@ class HeadlineReview:
         self._metrics.end(None, interrupted=True)
         if self._guard is not None:
             self._metrics.counts["cards_fetched"] = self._guard.cards
-        self._index = self._previous = self._guard = None
+        self._index = self._previous = self._guard = self._hold = None
         self._screens.clear()
         self._plans = ()
         self._batch_ref = None
@@ -214,7 +215,17 @@ class HeadlineReview:
             self._guard.check()
             route = "search" if search_view.surface == "search" else "scroll"
             self._metrics.start(route + "_view", self._guard.last)
-            view, cards = _observation_pair(observe())
+            from .held_screen import HeldScreen, _Hold
+            observed_screen = observe()
+            if type(observed_screen) is HeldScreen:
+                # The complete original packet must be a single independently
+                # authorized search. No old focus or scroll becomes a shortcut.
+                check(self._actions == ("search",) and len(self._plans) == 1 and position == 0,
+                      "HOLD_SCOPE")
+                self._hold = _Hold(observed_screen, plan=plan, batch_ref=self._batch_ref)
+                view, cards = observed_screen.view, observed_screen.cards
+            else:
+                view, cards = _observation_pair(observed_screen)
             check(self._guard.views.claim(view) and _surface(view, plan, self._options, search=False)
                   and view.screen_ref not in self._screens
                   and view.screen_ref not in self._intents, "AX_SURFACE")
@@ -229,6 +240,8 @@ class HeadlineReview:
                 self._index.add(position, i, scope, card)
                 if initial is not None and card["publisher"] == plan.publisher:
                     initial.append((card["target_ref"], (position, i)))
+            if self._hold is not None:
+                check(self._hold.matches(view), "HOLD_SURFACE")
             self._guard.check()
             self._metrics.end(self._guard.last)
             self._metrics.counts["cards_fetched"] = self._guard.cards

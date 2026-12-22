@@ -79,6 +79,15 @@ def _convert(table, node, slot, seen, views):
     return card
 
 
+def _invalid_source(rows):
+    """Inspect only explicit built-ins. Never call a provider to decide whether it is empty."""
+    kind = type(rows)
+    if kind is list or kind is tuple:
+        return not rows
+    return rows is None or any(kind is t for t in (
+        bool, int, float, complex, str, bytes, bytearray, memoryview, dict, set, frozenset, range))
+
+
 class AXCards:
     """Optional one-use input to the existing foreground operator.
 
@@ -117,6 +126,11 @@ class AXCards:
             self._reject("AX_SCOPE")
         if not views.reserve_capture(pin.capture_ref):
             self._reject("AX_CAPTURE_USED")
+        if _invalid_source(nodes):
+            self._reject("AX_COUNT", 0)
+        if (type(nodes) is list or type(nodes) is tuple) and len(nodes) != pin.total:
+            # The supplied header already proves this cannot be a complete screen.
+            self._reject("AX_COUNT", min(len(nodes), pin.total))
         # Check the header immediately. Waiting for the first iteration can
         # turn an invalid observation at expiry into an ordinary timeout.
         return self._rows(pin, table, nodes, views, read)
@@ -142,4 +156,5 @@ class AXCards:
 def _items(cards, view, views, batch, state, read):
     if type(cards) is AXCards:
         return cards._items(view, views, batch, state, read)
+    check(not _invalid_source(cards), "AX_CARDS")
     return read(cards, None)

@@ -145,15 +145,17 @@ def _surface(view, first, options, *, search):
                                  query=first.query, screen=view.screen_ref))
 
 
-def _match(chosen, search_view, observe, guard, options):
+def _match(chosen, search_view, observe, guard, options, *, hold=None):
     first = chosen[0]
-    check(guard.views.claim(search_view) and _surface(search_view, first, options, search=True),
-          "AX_SEARCH")
+    check(guard.views.claim(search_view)
+          and _surface(search_view, first, options, search=hold is None)
+          and (hold is None or hold.matches(search_view)), "AX_SEARCH")
     guard.check()
     # Validate the returned identity even if observation used the last
     # instant. Do not touch its card stream until the new deadline check.
     view, cards = _observation_pair(observe())
     check(guard.views.claim(view) and _surface(view, first, options, search=False)
+          and (hold is None or hold.matches(view))
           and all(t.screen_ref is None or t.screen_ref == view.screen_ref for t in chosen),
           "AX_SURFACE")
     tracked, selectors = set(), {}
@@ -172,6 +174,8 @@ def _match(chosen, search_view, observe, guard, options):
     matched = _locate(screen_ref=view.screen_ref, query=first.query,
                       cards=observed, targets=wanted, selectors=selectors,
                       unique_revision=options["unique_revision"])
+    if hold is not None:
+        check(hold.matches(search_view) and hold.matches(view), "AX_SURFACE")
     guard.check()
     return matched
 
@@ -213,6 +217,14 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     Callers supply the actual selected search field observed before submission,
     a fresh results observer and (optionally) a separate final binding reader.
     """
+    return _inspect_screen(targets, approved, origins, search_view=search_view, observe=observe,
+                           bindings=bindings, starts=starts, missing=missing, ambiguous=ambiguous,
+                           clock=clock, options=options, hold=None)
+
+
+def _inspect_screen(targets, approved, origins, *, search_view, observe, bindings, starts,
+                    missing, ambiguous, clock, options, hold):
+    """The ordinary API always requires the search field. Only a sealed sequence may resume."""
     check(callable(observe) and (bindings is None or callable(bindings)), "DISCOVERY_OBSERVER")
     chosen = _scope(targets, approved, origins, missing, ambiguous, starts, options)
     first = chosen[0]
@@ -230,7 +242,7 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     try:
         # _match validates the supplied search field before checking
         # time, then checks time before the first provider call.
-        matched = _match(chosen, search_view, observe, guard, options)
+        matched = _match(chosen, search_view, observe, guard, options, hold=hold)
         scanned = guard.last
         if timing is not None:
             timing.end(scanned)

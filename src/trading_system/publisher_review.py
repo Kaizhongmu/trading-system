@@ -11,6 +11,7 @@ from .collection import _batch_deadline, _deadline, _number
 from .core import check
 from .discovery import _InvalidClock
 from .headlines import HeadlineReview
+from .held_screen import HeldScreen
 from .publisher_results import _SourceResults
 from .screen_plan import _compile
 from .screen_results import _ScreenResults
@@ -44,6 +45,8 @@ class PublisherReview:
     def __init__(self, requests, *, approved, batch_ref, draft=False, untouched=False,
                  no_retries=False, independent=False, unstarted=False, batch_started,
                  batch_seconds, source_seconds, retries, clock=monotonic):
+        check(not hasattr(self, "_gate"), "PUBLISHER_INITIALIZED")
+        self._gate = Lock()
         check(independent is True and unstarted is True, "INDEPENDENT_SOURCES")
         plans, permissions, groups, actions = _compile(
             requests, approved=approved, batch_ref=batch_ref, draft=draft, untouched=untouched,
@@ -57,7 +60,6 @@ class PublisherReview:
         self._end = _batch_deadline(batch_started, batch_seconds, source_seconds, retries)
         self._clock = clock
         self._last = batch_started
-        self._gate = Lock()
         self._views = _SourceViews()
         self._screens = {r.shared_ref for r in requests if r.shared_ref is not None}
         self._receipts, self._origins, self._retries = set(), set(), set()
@@ -156,9 +158,13 @@ class PublisherReview:
                 return _info(self._set("SOURCE_TIMEOUT"))
             return _info("started")
 
-    def _watch(self, observe):
+    def _watch(self, observe, *, allow_hold=False):
         def observed():
-            view, cards = _observation_pair(observe())
+            result = observe()
+            if allow_hold and type(result) is HeldScreen:
+                self._screens.add(result.view.screen_ref)
+                return result
+            view, cards = _observation_pair(result)
             self._screens.add(view.screen_ref)
             return view, cards
         return observed
@@ -171,7 +177,7 @@ class PublisherReview:
                   and callable(observe), "PUBLISHER_SCREEN")
             packet = self._packet
             status = packet.scan(position - self._current[0], search_view=search_view,
-                                 observe=self._watch(observe))
+                                 observe=self._watch(observe, allow_hold=True))
             return self._set(status, packet._halted)
 
     def sequence(self, *, verified, select, approve):
@@ -193,6 +199,13 @@ class PublisherReview:
                         response_error=self._control.response_error)
 
     def inspect(self, positions, *, search, observe, bindings, reuse_first=False):
+        return self._inspect(positions, search, observe, bindings, reuse_first, here=None)
+
+    def inspect_here(self, positions, *, approved_hold, before, observe, bindings, reuse_first=False):
+        """Only one continuous, independently verified search screen in this publisher."""
+        return self._inspect(positions, before, observe, bindings, reuse_first, here=(approved_hold,))
+
+    def _inspect(self, positions, search, observe, bindings, reuse_first, *, here):
         with self._access():
             self._active()
             check(self._series is not None and callable(observe) and callable(bindings),
@@ -201,9 +214,9 @@ class PublisherReview:
 
             def fresh():
                 nonlocal screen
-                view, rows = self._watch(observe)()
-                screen = view.screen_ref
-                return view, rows
+                result = self._watch(observe, allow_hold=here is not None)()
+                screen = (result.view if type(result) is HeldScreen else result[0]).screen_ref
+                return result
 
             def verify(hits):
                 try:
@@ -222,8 +235,12 @@ class PublisherReview:
                     self._control.response_error = None
                 return answers
 
-            scan = self._series.inspect(positions, search=search, observe=fresh,
-                                        bindings=verify, reuse_first=reuse_first)
+            if here is None:
+                scan = self._series.inspect(positions, search=search, observe=fresh,
+                                            bindings=verify, reuse_first=reuse_first)
+            else:
+                scan = self._series.inspect_here(positions, approved_hold=here[0], before=search,
+                                                 observe=fresh, bindings=verify, reuse_first=reuse_first)
             status = self._set(scan["status"], scan["foreground_halted"] or self._control.response_error)
             return dict(scan, status=status, foreground_halted=bool(self._fault),
                         response_error=self._control.response_error)
