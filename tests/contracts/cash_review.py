@@ -32,6 +32,14 @@ def local(root, name):
     return read(controlled(root, name))
 
 
+def research_code(n):
+    if 5 <= n <= 8:
+        return "Q02-0c7bd3e"
+    if 9 <= n <= 14:
+        return "Q02-70927c4"
+    raise ValueError("未核定研究版本")
+
+
 def prior_message(n, key, m, data, schema, earlier):
     """只允许本研究引用的待核版本。已更正的署名须保留原版依赖。"""
     check(n >= 2, "未经核定的前件类型")
@@ -68,7 +76,7 @@ def prior_message(n, key, m, data, schema, earlier):
         if data["duplicate_of"]:
             codes.append("RECHECKED_SOURCE" if n == 3 else "PREVIOUSLY_REGISTERED")
     else:
-        version = VERSIONS if n == 4 else dict(VERSIONS, code="Q02-0c7bd3e",
+        version = VERSIONS if n == 4 else dict(VERSIONS, code=research_code(n),
                                                prompt="D10-D48-" + run, rules=run + "-01")
         missing = ["full_document_scope", "published_at"]
         codes = ["RESEARCH_ONLY", "UNKNOWN_PUBLICATION_TIME", "PARTIAL_COVERAGE"]
@@ -102,10 +110,11 @@ def archive(roots, urls, schema, probes):
                     changes = [dict(duplicate_of=m["message_id"]),
                                dict(duplicate_of="Q02-R9/future@1")]
                     if earlier:
-                        other = next(group for url, group in history.items()
-                                     if url != record["source_url"] and group)
-                        changes.extend([dict(duplicate_of=other[0][1]),
-                                        dict(first_seen_at=record["available_at"])])
+                        other = next((group for url, group in history.items()
+                                      if url != record["source_url"] and group), None)
+                        if other:
+                            changes.append(dict(duplicate_of=other[0][1]))
+                        changes.append(dict(first_seen_at=record["available_at"]))
                     for change in changes:
                         check(any(record[k] != v for k, v in change.items()), "历史探针未生效")
                         reject(prior_message, n, key, m, {**record, **change}, schema, earlier)
@@ -165,7 +174,7 @@ def batch(pairs, index, raw, history, selection, schema, n):
         envelope(ref, m, record, schema, run, f"Q02-R{n - 1}", kind)
         for field in ("as_of", "ingested_at", "generated_at", "available_at", "effective_from"):
             time(m[field])
-        check(m["versions"] == dict(code="Q02-0c7bd3e", data=ref,
+        check(m["versions"] == dict(code=research_code(n), data=ref,
               prompt="D10-D48-" + run, model=None, factor=None,
               parameter="D16-D48-RESEARCH-ONLY", rules=run + "-01"), "非本批研究版本")
         if kind == ARTICLE:
