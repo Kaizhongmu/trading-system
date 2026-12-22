@@ -116,6 +116,7 @@ class Ticket:
     deadline: float
     stage: str
     tab_ref: Optional[str] = None
+    reused_query: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,22 @@ class Attempt:
     reason: Optional[str]
     record_ref: Optional[str]
     observed_version: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class AXTiming:
+    """Local elapsed seconds for one finished foreground attempt. No content or IDs."""
+
+    history_index: int
+    attempt: int
+    route: str
+    status: str
+    timed_out: bool
+    query_seconds: Optional[float]
+    preparation_seconds: Optional[float]
+    card_seconds: Optional[float]
+    detail_seconds: Optional[float]
+    total_seconds: float
 
 
 @dataclass(frozen=True)
@@ -144,7 +161,16 @@ class ReadOutcome:
 
 
 def _number(v):
-    return type(v) in (int, float) and isfinite(v)
+    try:
+        return type(v) in (int, float) and isfinite(v)
+    except OverflowError:
+        return False
+
+
+def _deadline(start, seconds):
+    end = start + seconds
+    check(_number(end) and end > start, "INVALID_DEADLINE")
+    return end
 
 
 class ReadQueue:
@@ -157,7 +183,7 @@ class ReadQueue:
 
     def __init__(self, requests, *, batch_started, batch_seconds,
                  source_seconds, retries, ax_window_ref=None, ax_tab_ref=None,
-                 fallback_for=None, clock=monotonic):
+                 fallback_for=None, clock=monotonic, source_started=None):
         # Explicit caller budgets bounded by S42, S43, S46, S47. No production
         # configuration or implicit new budget on retry.
         check(_number(batch_seconds) and 0 < batch_seconds <= 60 * 60, "BATCH_LIMIT")
@@ -166,7 +192,7 @@ class ReadQueue:
         check(_number(batch_started), "BATCH_START")
         self._clock = clock
         self._last = batch_started
-        self._end = batch_started + batch_seconds
+        self._end = _deadline(batch_started, batch_seconds)
         self._seconds = source_seconds
         self._retries = retries
         self._window = ax_window_ref
@@ -174,12 +200,17 @@ class ReadQueue:
         self._deadlines, self._active, self._retried = {}, {}, set()
         self._attempts = {}
         self._history = []
+        # The single foreground lane already samples every stage boundary.
+        self._ax_timings = []
+        self._card_since = self._detail_since = None
         # A late version can make a read fail. It never grants permission
         # to reuse the read across targets, screens or future batches.
         self._observed = {}
         self._lanes = {False: deque(), True: deque()}
         self._ax_busy = False
         self._ax_halted = False
+        self._last_search = None
+        self._planned_recheck = None
         # Finish a publisher before switching the foreground to another one.
         publishers = {}
         self._requests = tuple(requests)
@@ -204,7 +235,15 @@ class ReadQueue:
                 self._lanes[False].append((group, 1, None))
         for batch in publishers.values():
             self._lanes[True].extend(batch)
-        self._now()
+        now = self._now()
+        # Discovery and screen matching may precede dispatch. Those actions
+        # already consumed part of this publisher's original budget.
+        if source_started is not None:
+            sources = {r.publisher for r in self._requests}
+            check(type(source_started) is dict and source_started.keys() <= sources, "SOURCE_START")
+            for publisher, start in source_started.items():
+                check(_number(start) and batch_started <= start <= now, "SOURCE_START")
+                self._deadlines[publisher] = min(self._end, _deadline(start, self._seconds))
 
     def _bind_fallbacks(self, links):
         check(links is None or isinstance(links, dict), "FALLBACK_MAP")
@@ -230,6 +269,28 @@ class ReadQueue:
     @property
     def history(self) -> tuple[Attempt, ...]:
         return tuple(self._history)
+
+    def ax_timings(self) -> tuple[AXTiming, ...]:
+        """A passive snapshot. No clock read, expiry, active or undispatched work."""
+        return tuple(self._ax_timings)
+
+    def _record_ax_timing(self, entry: Attempt):
+        ticket, end = entry.ticket, entry.ended
+        recheck = ticket.reused_query or ticket is self._planned_recheck
+        self._planned_recheck = None
+        route = "recheck" if recheck else ("query" if ticket.group.request.query else "direct")
+        card, detail = self._card_since, self._detail_since
+        initial = (card if card is not None else end) - ticket.started
+        self._ax_timings.append(AXTiming(
+            history_index=len(self._history) - 1, attempt=ticket.attempt, route=route,
+            status=entry.status, timed_out=end >= ticket.deadline,
+            query_seconds=initial if route == "query" else None,
+            preparation_seconds=initial if route == "recheck" else None,
+            card_seconds=None if card is None else (detail if detail is not None else end) - card,
+            detail_seconds=None if detail is None else end - detail,
+            total_seconds=end - ticket.started,
+        ))
+        self._card_since = self._detail_since = None
 
     def outcomes(self) -> dict[str, ReadOutcome]:
         """Expire overdue work and fan the latest state out to every original origin.
@@ -281,6 +342,8 @@ class ReadQueue:
                 self._lanes[ax].append((group, 1, self._source_tab if ax else None))
 
     def _skip(self, group, now, reason):
+        # No foreground attempt occurred. An unused backup on another
+        # channel must not invalidate the selected tab of a live recheck.
         deadline = self._deadlines.get(group.request.publisher, self._end)
         ticket = Ticket(group, 0, now, deadline, "skipped")
         entry = Attempt(ticket, now, "gap", reason, None)
@@ -297,7 +360,10 @@ class ReadQueue:
             now = self._now()
             group, attempt, tab_ref = lane.popleft()
             r = group.request
-            deadline = self._deadlines.setdefault(r.publisher, min(self._end, now + self._seconds))
+            if r.publisher not in self._deadlines:
+                self._deadlines[r.publisher] = (self._end if now >= self._end else
+                                                min(self._end, _deadline(now, self._seconds)))
+            deadline = self._deadlines[r.publisher]
             if now >= deadline:
                 self._skip(group, now, self._timeout(now))
                 continue
@@ -307,6 +373,7 @@ class ReadQueue:
             self._attempts[r.origin] = attempt
             if ax:
                 self._ax_busy = True
+                self._card_since = now if stage == "card" else None
             return ticket
         return None
 
@@ -317,6 +384,14 @@ class ReadQueue:
         check(isinstance(ticket, Ticket) and
               self._active.get(ticket.group.request.origin) is ticket, "STALE_TICKET")
         return self._now()
+
+    def ready(self, ticket: Ticket) -> bool:
+        """Check this live ticket immediately before a handoff or observation."""
+        now = self._current(ticket)
+        if now < ticket.deadline:
+            return True
+        self._finish(ticket, now, halt_ax=ticket.group.request.ax)
+        return False
 
     def _finish(self, ticket, now, reason=None, record_ref=None, *, halt_ax=False,
                 retry_tab=None):
@@ -333,8 +408,12 @@ class ReadQueue:
             self._lanes[r.ax].appendleft((ticket.group, ticket.attempt + 1,
                                           ticket.tab_ref or retry_tab))
             status = "retry"
+        if r.ax:
+            self._last_search = self._context(ticket) if status == "read" else None
         entry = Attempt(ticket, now, status, reason, record_ref, self._observed.get(r.origin))
         self._history.append(entry)
+        if r.ax:
+            self._record_ax_timing(entry)
         if halt_ax:
             self._ax_halted = True
             lane = self._lanes[True]
@@ -382,20 +461,100 @@ class ReadQueue:
             return "AX_MISMATCH"
         if ticket.stage == "query":
             if (view.surface != "search" or view.query_focused is not True
-                    or (ticket.tab_ref and ticket.tab_ref != view.tab_ref)):
+                    or view.opened_from is not None or ticket.tab_ref != view.tab_ref):
                 return "AX_MISMATCH"
             return None if view.query == r.query else "QUERY_ECHO"
-        if (view.target_ref, view.title) != (r.target_ref, r.title):
+        if (view.query_focused is not False or
+                (view.target_ref, view.title) != (r.target_ref, r.title)):
             return "AX_MISMATCH"
         if ticket.stage == "card":
             valid = (view.surface == "card"
-                     and (not ticket.tab_ref or ticket.tab_ref == view.tab_ref)
+                     and view.opened_from is None and ticket.tab_ref == view.tab_ref
                      and r.query == view.query
                      and (not r.screen_ref or r.screen_ref == view.screen_ref))
         else:
-            valid = (view.surface == "article" and
-                     ticket.tab_ref in (view.tab_ref, view.opened_from))
+            parent = None if view.tab_ref == ticket.tab_ref else ticket.tab_ref
+            valid = view.surface == "article" and view.opened_from == parent
         return None if valid and self._consistent(r, view.version_ref) else "AX_MISMATCH"
+
+    def _context(self, ticket):
+        r = ticket.group.request
+        if (ticket.attempt != 1 or r.channel != "apple_news" or not r.query
+                or not r.screen_ref or not r.state_ref or ticket.tab_ref != self._source_tab):
+            return None
+        # A versioned read may serve several screens. That alone never
+        # authorizes reuse of a visible search across those screens.
+        if any(item.screen_ref != r.screen_ref or item.origin in self._fallback_for
+               for item in ticket.group.requests):
+            return None
+        return (self._window, ticket.tab_ref, r.publisher, r.channel, r.query,
+                r.screen_ref, r.state_ref)
+
+    def can_recheck(self, ticket: Ticket) -> bool:
+        """A hint to inspect the current result surface, never permission to open."""
+        now = self._current(ticket)
+        return (ticket.stage == "query" and now < ticket.deadline and not self._ax_halted
+                and self._last_search is not None and self._context(ticket) == self._last_search)
+
+    def _select_recheck(self, ticket):
+        """The operator reserved preparation time, but has not observed cards."""
+        if not self.can_recheck(ticket):
+            return False
+        self._planned_recheck = ticket
+        return True
+
+    def _visible_cards(self, ticket, view, cards):
+        """Never touch a lazy AX card source after losing its verified surface."""
+        check(view.window_ref == self._window and not isinstance(cards, (str, bytes, dict)),
+              "AX_SURFACE")
+        active = self._active.get(ticket.group.request.origin)
+        check(active is not None and active.group is ticket.group and active.stage == "card"
+              and (active is ticket or (active.reused_query and ticket.stage == "query"))
+              and self._current(active) < active.deadline, "AX_SCOPE")
+        iterator = iter(cards)
+        while True:
+            check(self._current(active) < active.deadline, "AX_DEADLINE")
+            try:
+                item = next(iterator)
+            except StopIteration:
+                return
+            check(self._current(active) < active.deadline, "AX_DEADLINE")
+            yield item
+
+    def _begin_recheck(self, ticket: Ticket) -> Optional[Ticket]:
+        now = self._current(ticket)
+        check(ticket.stage == "query" and self._last_search is not None
+              and not self._ax_halted and self._context(ticket) == self._last_search, "NO_CURRENT_SEARCH")
+        self._last_search = None
+        if now >= ticket.deadline:
+            self._finish(ticket, now)
+            return None
+        card = replace(ticket, stage="card", reused_query=True)
+        self._active[ticket.group.request.origin] = card
+        self._card_since = now
+        return card
+
+    def recheck(self, ticket: Ticket, *, observe) -> Optional[Ticket]:
+        """Skip retyping only after successful adjacent work and a fresh card.
+
+        The foreground owner must observe a unique live match after this ticket
+        was issued. Do not pass a cached view. The callback performs no action.
+        Replacing the ticket before observation closes the old search path.
+        """
+        check(callable(observe), "NO_CURRENT_SEARCH")
+        card = self._begin_recheck(ticket)
+        if card is None:
+            return None
+        try:
+            view = observe()
+        except Exception:
+            # No provider details cross into the attempt ledger.
+            view = None
+        if isinstance(view, AXView) and (view.query_focused is not False or view.opened_from is not None):
+            view = None
+        if self._active.get(ticket.group.request.origin) is not card:
+            return None
+        return self.confirm(card, view)
 
     def confirm(self, ticket, view: AXView) -> Optional[Ticket]:
         """Check the search field before Return and current card before opening.
@@ -416,6 +575,10 @@ class ReadQueue:
         stage = "card" if ticket.stage == "query" else "open"
         next_ticket = replace(ticket, stage=stage, tab_ref=view.tab_ref)
         self._active[ticket.group.request.origin] = next_ticket
+        if stage == "card":
+            self._card_since = now
+        else:
+            self._detail_since = now
         return next_ticket
 
     def complete(self, ticket, *, record_ref, target_ref, version_ref, state_ref,

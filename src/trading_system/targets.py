@@ -1,10 +1,10 @@
 """One verified AX snapshot, many exact target requests. No UI or network access."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Optional
 
-from .collection import ReadGroup, ReadRequest, plan
+from .collection import AXView, ReadGroup, ReadQueue, ReadRequest, Ticket, plan
 from .core import check
 
 
@@ -76,3 +76,76 @@ def locate(*, screen_ref: str, cards: Iterable[dict], targets: Iterable[dict],
                                 query=query))
     check(seen, "AX_TARGETS")
     return MatchPlan(plan(hits), tuple(missing), tuple(ambiguous))
+
+
+def _match_visible(request: ReadRequest, cards: Iterable[dict]) -> Optional[tuple[str, Optional[str]]]:
+    """Single known resource on a fresh surface. Still validate the entire scan.
+
+    Only revisions of this resource can collide. Keep other names by revision
+    even before the first hit. A conflicting name under a different revision
+    does not invalidate the hit. None is itself a possible observed revision.
+    """
+    matches, other_names = set(), set()
+    required = {"publisher", "title", "target_ref"}
+    for card in cards:
+        _fields(card, required)
+        if card["target_ref"] != request.target_ref:
+            continue
+        version = card.get("version_ref")
+        if request.version_ref is not None and version != request.version_ref:
+            continue
+        if card["publisher"] == request.publisher and card["title"] == request.title:
+            matches.add(version)
+        else:
+            other_names.add(version)
+    if len(matches) != 1:
+        return None
+    version = matches.pop()
+    return None if version in other_names else (request.target_ref, version)
+
+
+def _on_results(queue: ReadQueue, ticket: Ticket, view: AXView) -> bool:
+    r = ticket.group.request
+    return (isinstance(view, AXView) and view.surface == "results" and view.window_ref == queue._window
+            and view.frontmost is True and view.query_focused is False and view.screen_ref == r.screen_ref
+            and view.publisher == r.publisher and view.query == r.query
+            and view.tab_ref == ticket.tab_ref and view.opened_from is None
+            and view.target_ref is None and view.title is None and view.version_ref is None)
+
+
+def _observed_card(queue: ReadQueue, ticket: Ticket, observe) -> Optional[AXView]:
+    """Resolve one uniquely identified target on a newly observed complete surface."""
+    view, cards = observe()
+    r = ticket.group.request
+    if not _on_results(queue, ticket, view):
+        return None
+    match = _match_visible(r, queue._visible_cards(ticket, view, cards))
+    if match is None:
+        return None
+    ref, version = match
+    return replace(view, surface="card", title=r.title, target_ref=ref, version_ref=version)
+
+
+def confirm_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ticket]:
+    """Confirm the first or direct card with the same full scan as a recheck."""
+    check(type(queue) is ReadQueue and isinstance(ticket, Ticket)
+          and ticket.stage == "card" and callable(observe), "AX_OBSERVER")
+    if not queue.ready(ticket):
+        return None
+    try:
+        view = _observed_card(queue, ticket, observe)
+    except Exception:
+        view = None
+    return queue.confirm(ticket, view)
+
+
+def recheck_visible(queue: ReadQueue, ticket: Ticket, *, observe) -> Optional[Ticket]:
+    """Reinspect one current AX results surface without resubmitting a search.
+
+    Call only when can_recheck(ticket) holds. observe() must capture a fresh
+    (AXView, cards) from the selected source tab, with surface="results".
+    Never accept a stale index or an article body in lieu of a results view.
+    Identity, deadline and revision checks are shared with normal confirmation.
+    """
+    check(type(queue) is ReadQueue and callable(observe), "AX_OBSERVER")
+    return queue.recheck(ticket, observe=lambda: _observed_card(queue, ticket, observe))
