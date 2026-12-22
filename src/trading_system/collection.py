@@ -173,6 +173,15 @@ def _deadline(start, seconds):
     return end
 
 
+def _batch_deadline(batch_started, batch_seconds, source_seconds, retries):
+    """Bound both discovery and dispatch by the caller's original S42/S43/S46/S47 limits."""
+    check(_number(batch_seconds) and 0 < batch_seconds <= 60 * 60, "BATCH_LIMIT")
+    check(_number(source_seconds) and 0 < source_seconds <= 5 * 60, "SOURCE_LIMIT")
+    check(type(retries) is int and retries in (0, 1), "RETRY_LIMIT")
+    check(_number(batch_started), "BATCH_START")
+    return _deadline(batch_started, batch_seconds)
+
+
 class ReadQueue:
     """Single-owner dispatcher with one AX lane and independent non-AX tickets.
 
@@ -184,15 +193,9 @@ class ReadQueue:
     def __init__(self, requests, *, batch_started, batch_seconds,
                  source_seconds, retries, ax_window_ref=None, ax_tab_ref=None,
                  fallback_for=None, clock=monotonic, source_started=None):
-        # Explicit caller budgets bounded by S42, S43, S46, S47. No production
-        # configuration or implicit new budget on retry.
-        check(_number(batch_seconds) and 0 < batch_seconds <= 60 * 60, "BATCH_LIMIT")
-        check(_number(source_seconds) and 0 < source_seconds <= 5 * 60, "SOURCE_LIMIT")
-        check(type(retries) is int and retries in (0, 1), "RETRY_LIMIT")
-        check(_number(batch_started), "BATCH_START")
+        self._end = _batch_deadline(batch_started, batch_seconds, source_seconds, retries)
         self._clock = clock
         self._last = batch_started
-        self._end = _deadline(batch_started, batch_seconds)
         self._seconds = source_seconds
         self._retries = retries
         self._window = ax_window_ref
@@ -211,6 +214,10 @@ class ReadQueue:
         self._ax_halted = False
         self._last_search = None
         self._planned_recheck = None
+        # An initial scan is never a successful previous read. Its one
+        # opportunity belongs to the original first group, not the next hit.
+        self._offer_open = True
+        self._first_recheck = None
         # Finish a publisher before switching the foreground to another one.
         publishers = {}
         self._requests = tuple(requests)
@@ -279,13 +286,16 @@ class ReadQueue:
         recheck = ticket.reused_query or ticket is self._planned_recheck
         self._planned_recheck = None
         route = "recheck" if recheck else ("query" if ticket.group.request.query else "direct")
+        if recheck and self._first_recheck is not None and ticket.group is self._first_recheck[0]:
+            route = "initial_recheck"
+        self._discard_first()
         card, detail = self._card_since, self._detail_since
         initial = (card if card is not None else end) - ticket.started
         self._ax_timings.append(AXTiming(
             history_index=len(self._history) - 1, attempt=ticket.attempt, route=route,
             status=entry.status, timed_out=end >= ticket.deadline,
             query_seconds=initial if route == "query" else None,
-            preparation_seconds=initial if route == "recheck" else None,
+            preparation_seconds=initial if recheck else None,
             card_seconds=None if card is None else (detail if detail is not None else end) - card,
             detail_seconds=None if detail is None else end - detail,
             total_seconds=end - ticket.started,
@@ -344,6 +354,8 @@ class ReadQueue:
     def _skip(self, group, now, reason):
         # No foreground attempt occurred. An unused backup on another
         # channel must not invalidate the selected tab of a live recheck.
+        if self._first_recheck is not None and group is self._first_recheck[0]:
+            self._discard_first()
         deadline = self._deadlines.get(group.request.publisher, self._end)
         ticket = Ticket(group, 0, now, deadline, "skipped")
         entry = Attempt(ticket, now, "gap", reason, None)
@@ -477,24 +489,69 @@ class ReadQueue:
             valid = view.surface == "article" and view.opened_from == parent
         return None if valid and self._consistent(r, view.version_ref) else "AX_MISMATCH"
 
-    def _context(self, ticket):
-        r = ticket.group.request
-        if (ticket.attempt != 1 or r.channel != "apple_news" or not r.query
-                or not r.screen_ref or not r.state_ref or ticket.tab_ref != self._source_tab):
+    def _query_scope(self, group, attempt, tab):
+        r = group.request
+        if (attempt != 1 or r.channel != "apple_news" or not r.query
+                or not r.screen_ref or not r.state_ref or tab != self._source_tab):
             return None
         # A versioned read may serve several screens. That alone never
         # authorizes reuse of a visible search across those screens.
         if any(item.screen_ref != r.screen_ref or item.origin in self._fallback_for
-               for item in ticket.group.requests):
+               for item in group.requests):
             return None
-        return (self._window, ticket.tab_ref, r.publisher, r.channel, r.query,
+        return (self._window, tab, r.publisher, r.channel, r.query,
                 r.screen_ref, r.state_ref)
+
+    def _context(self, ticket):
+        return self._query_scope(ticket.group, ticket.attempt, ticket.tab_ref)
+
+    def _offer_first(self, requests: tuple[ReadRequest, ...]) -> bool:
+        """Reserve one fresh inspection of the independently verified initial screen.
+
+        The owner has just checked the current source window, tab and exact
+        approved bindings. A declined offer grants no new read permission.
+        """
+        if not self._offer_open:
+            return False
+        self._offer_open = False
+        if (self._attempts or self._history or not self._lanes[True]
+                or type(requests) is not tuple or not requests):
+            return False
+        group, attempt, tab = self._lanes[True][0]
+        context = self._query_scope(group, attempt, tab)
+        if context is None or group.request.publisher not in self._deadlines:
+            return False
+        by_origin = {r.origin: r for r in self._requests}
+        offered = set()
+        for item in requests:
+            if (type(item) is not ReadRequest or item.origin in offered
+                    or item.origin in self._fallback_for or item != by_origin.get(item.origin)
+                    or (item.publisher, item.channel, item.query, item.screen_ref,
+                        item.state_ref) != context[2:]):
+                return False
+            offered.add(item.origin)
+        if (not offered.issuperset(group.origins)
+                or self._now() >= self._deadlines[group.request.publisher]):
+            return False
+        self._first_recheck = (group, context)
+        return True
+
+    def _discard_first(self):
+        """Drop an unused initial surface, without changing the last completed read."""
+        self._offer_open = False
+        self._first_recheck = None
+
+    def _same_search(self, ticket):
+        if self._first_recheck is not None:
+            group, context = self._first_recheck
+            return ticket.group is group and self._context(ticket) == context
+        return self._last_search is not None and self._context(ticket) == self._last_search
 
     def can_recheck(self, ticket: Ticket) -> bool:
         """A hint to inspect the current result surface, never permission to open."""
         now = self._current(ticket)
         return (ticket.stage == "query" and now < ticket.deadline and not self._ax_halted
-                and self._last_search is not None and self._context(ticket) == self._last_search)
+                and self._same_search(ticket))
 
     def _select_recheck(self, ticket):
         """The operator reserved preparation time, but has not observed cards."""
@@ -523,8 +580,8 @@ class ReadQueue:
 
     def _begin_recheck(self, ticket: Ticket) -> Optional[Ticket]:
         now = self._current(ticket)
-        check(ticket.stage == "query" and self._last_search is not None
-              and not self._ax_halted and self._context(ticket) == self._last_search, "NO_CURRENT_SEARCH")
+        check(ticket.stage == "query" and not self._ax_halted and self._same_search(ticket),
+              "NO_CURRENT_SEARCH")
         self._last_search = None
         if now >= ticket.deadline:
             self._finish(ticket, now)
@@ -535,7 +592,7 @@ class ReadQueue:
         return card
 
     def recheck(self, ticket: Ticket, *, observe) -> Optional[Ticket]:
-        """Skip retyping only after successful adjacent work and a fresh card.
+        """Skip retyping after a verified initial scan or adjacent successful work.
 
         The foreground owner must observe a unique live match after this ticket
         was issued. Do not pass a cached view. The callback performs no action.

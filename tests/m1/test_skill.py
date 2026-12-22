@@ -38,6 +38,15 @@ class SkillEntry(unittest.TestCase):
                 path = (page.parent / link.split("#")[0]).resolve()
                 self.assertTrue(ROOT in path.parents and path.is_file())
 
+    def test_discovery_handoff_is_reachable_from_each_responsible_role(self):
+        guide = ROOT / "milestones/M1/operator.md"
+        self.assertIn("SearchBatch.from_discovery", guide.read_text(encoding="utf-8"))
+        self.assertIn("SearchBatch.from_discovery", (SKILL / "SKILL.md").read_text(encoding="utf-8"))
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/operator.md", body)
+
     def test_role_handoffs(self):
         for role in ("news_builder", "company_builder", "event_builder",
                      "project_manager", "independent_qa", "page_builder", "part1_builder",

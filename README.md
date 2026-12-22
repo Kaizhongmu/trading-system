@@ -10,6 +10,8 @@
 
 ## 当前交接
 
+[Skill1 首屏与工作单](milestones/M1/operator.md) · [原件、时点与核销](milestones/M1/evidence.md) · [工程边界](AGENTS.md)
+
 [M5 停发与换格](milestones/M5/build.md) · [M4 研究页](milestones/M4/build.md) · [M3 盘中模块](milestones/M3/build.md)。无已核数据时仅显示空态。
 
 [Part 1 建造与复验](milestones/M2/build.md) · [M1 工程交接](milestones/M1/handoff.md) · [M1 草稿](https://github.com/Kaizhongmu/trading-system/pull/2)。各环工程独立验收。正式运行走单独审批。

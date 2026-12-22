@@ -109,7 +109,7 @@ def _account(rows, registrations, evidence, run_id, as_of, verified):
             reason = f.reason if f.reason in (
                 "AX_HALTED", "AX_MISMATCH", "SOURCE_TIMEOUT", "BATCH_TIMEOUT",
                 "QUERY_ECHO", "NOT_FOUND", "PARTIAL", "UNAVAILABLE", "CHANGED",
-                "TRANSIENT", "LOADING", "INTERRUPTED"
+                "TRANSIENT", "LOADING", "INTERRUPTED", "BINDING_REQUIRED", "DISCOVERY_REQUIRED"
             ) else f.state.upper()
             gaps.add(reason)
             continue
