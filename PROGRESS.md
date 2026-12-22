@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.3 真实来源时间。** [PR #41](https://github.com/Kaizhongmu/trading-system/pull/41) 合并为 5a16530，已核对 LIVE-01.2 和受验 c5acbf7。公开回归 1,399 项，连同本机 5 项合计 1,404 项。已获授权并实际读到[免费更新目录](milestones/M1/source-catalog.md)，首次原件按固定摘要在本机重放，与当时可见的日线逐项比对，未计作行情交付或预测。当前真实分钟源仍缺。
+
 **LIVE-01.2 真实收盘核对。** [PR #40](https://github.com/Kaizhongmu/trading-system/pull/40) 已合并，LIVE-01.1 指向 a6c63d6。受验 9f1035b，公开回归 1,384 项与 5 项本机限定用例通过。新安全核算已经沿用同一待核包，未重复投递。盘中原批核对通过，也验证收盘入口拒绝把该批当作收盘件。盘后收件和当夜截止各自以[实账见证](milestones/M6/close-log.md)为准。无合格分钟实收和训练版本，仍按零有效日运行。
 
 **LIVE-01.1 实账接续。** [PR #39](https://github.com/Kaizhongmu/trading-system/pull/39) 已合并，LIVE-01 标签指向 eaabcfe，受验 8a29f40。干净克隆 1,358 项，本机含 5 项受控用例共 1,363 项。已用真实并行回执核对网页请求和七刊读取，[一次核对入口](milestones/M6/observed-run.md)保留来源、重叠时长与待核信封。启动资格未变。分钟端缺获准实收，日线仅核原价，预测、备份恢复和逐次用量各自待证。
