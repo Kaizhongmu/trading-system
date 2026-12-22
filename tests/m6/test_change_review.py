@@ -1,9 +1,10 @@
 """Change gate boundaries only. No approval, portfolio, scores or deployment."""
 import unittest
+from unittest.mock import patch
 
 from trading_system.change_review import (
     _WEIGHTS, _artifacts, _day, _duration, _effective, _regression, _rollback,
-    _single, _versions, _weights, _winner, preflight,
+    _single, _versions, _weights, _winner, _calendar_scope, _part2_gate, preflight,
 )
 from trading_system.core import instant
 
@@ -15,6 +16,34 @@ class ChangeReviewBoundaries(unittest.TestCase):
         for kind in ("model", "weights", "rollback"):
             with self.assertRaisesRegex(ValueError, "CHANGE_EVIDENCE"):
                 _artifacts(dict(kind=kind), {}, {}, "", None)
+
+    def test_unit_gate_reuses_m3_and_only_accepts_verified_fallback_without_win(self):
+        training = dict(disposition="PROPOSE_SHADOW", g=dict(mode="LOOKUP"))
+        pin = dict(training=training, family={}, verified_digest="p")
+        report = dict(blockers=(), comparisons=dict(g_equal_one=False))
+        with patch("trading_system.change_review.inspect_candidate", return_value=report) as check:
+            with self.assertRaisesRegex(ValueError, "OOS_UNIT_GATE"):
+                _part2_gate({}, pin, None)
+            check.assert_called_once_with(training, {}, family={}, verified_digest="p", t22=None)
+            training["g"] = dict(mode="FALLBACK", value=1)
+            _part2_gate({}, pin, None)
+            training["g"]["value"] = 2
+            with self.assertRaisesRegex(ValueError, "OOS_FALLBACK"):
+                _part2_gate({}, pin, None)
+            report["blockers"] = ("ofi_only",)
+            with self.assertRaisesRegex(ValueError, "OOS_TRAINING"):
+                _part2_gate({}, pin, None)
+
+    def test_claim_cannot_exceed_completed_sessions_in_test_window(self):
+        day = "2026-11-27"
+        end = day + "T13:00:00-05:00"
+        rows = [dict(session_type="early_close", close_at=end)]
+        with patch("trading_system.change_review.trading_days", return_value=(day,)):
+            _calendar_scope(day, day, 1, rows, instant(end))
+            with self.assertRaisesRegex(ValueError, "OOS_CALENDAR"):
+                _calendar_scope(day, day, 60, rows, instant(end))
+            with self.assertRaisesRegex(ValueError, "OOS_CALENDAR"):
+                _calendar_scope(day, day, 1, rows, instant(day + "T12:59:59-05:00"))
 
     def test_no_batch_even_when_versions_match(self):
         _single(["x@1"], "x@1")

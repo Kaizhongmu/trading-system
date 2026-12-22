@@ -8,7 +8,7 @@ from .core import ET, canonical, check, digest, instant, validate
 from .sessions import trading_days
 from .shadow import _FIRST, assess
 from .slots import step
-from .training import _comparison, _net_gate
+from .training import _comparison, _net_gate, inspect_candidate
 
 _WEIGHTS = {"barrier", "growth", "profitability", "maturity", "demand_fit", "rule40"}
 _PROMOTION = {"regression", "shadow", "comparison", "out_of_sample", "net_cost"}
@@ -143,6 +143,29 @@ def _shadow(current, candidate, args, wins):
         _winner(report, wins[name])
 
 
+def _calendar_scope(start, end, n, sessions, ready):
+    days = trading_days(sessions, ready.isoformat())
+    check(all(start <= d <= end for d in days) and n <= len(days)
+          and all(instant(s["close_at"]) <= ready for s in sessions
+                  if s["session_type"] != "closed"), "OOS_CALENDAR")
+
+
+def _part2_gate(evaluation, pin, t22):
+    """Reuse M3 family and g checks. Only a verified unit fallback can omit a win."""
+    training = pin["training"]
+    result = inspect_candidate(training, evaluation, family=pin["family"],
+                               verified_digest=pin["verified_digest"], t22=t22)
+    check(training["disposition"] in ("PROPOSE_SHADOW", "CONTINUE_SHADOW")
+          and not result["blockers"], "OOS_TRAINING")
+    gate = training["g"]
+    if gate["mode"] == "LOOKUP":
+        check(result["comparisons"]["g_equal_one"] is True
+              and evaluation["controls"]["g_equal_one"]["mean_log_score_delta_nats_day"] > 0,
+              "OOS_UNIT_GATE")
+    else:
+        check(gate["mode"] == "FALLBACK" and gate["value"] == 1, "OOS_FALLBACK")
+
+
 def _oos(evaluation, plan, candidate, cost, ready):
     validate("predictions.evaluation", evaluation)
     controls, n = evaluation["controls"], evaluation["effective_sessions"]
@@ -151,6 +174,10 @@ def _oos(evaluation, plan, candidate, cost, ready):
           and controls["part"] == plan["part"] and type(n) is int
           and 60 <= n <= evaluation["observations"]
           and evaluation["window_start"] <= evaluation["window_end"] <= _day(ready), "OOS_SCOPE")
+    _calendar_scope(evaluation["window_start"], evaluation["window_end"], n,
+                    candidate["evaluation_sessions"], ready)
+    if plan["part"] == "PART2":
+        _part2_gate(evaluation, candidate["training_evidence"], cost["t22"])
     for name in _FIRST[plan["part"]]:
         row = controls[name]
         if name == "ofi_only":
@@ -186,7 +213,9 @@ def preflight(*, change, manifest, sessions, as_of, verified_digest):
     approval and proofs by topic. Each accepted proof pins its own artifact,
     availability, reference and scope_digest over [change, current, candidate].
     The shadow artifact contains assess keyword arguments. comparison maps
-    each control to an independently reviewed result and report_digest.
+    each control to an independently reviewed result and report_digest. On promotion,
+    candidate includes evaluation_sessions for the test window and for PART2
+    training_evidence (training, family, verified_digest for inspect_candidate).
     """
     check(verified_digest == digest(canonical([change, manifest, sessions, as_of])), "CHANGE_BINDING")
     validate("communicate.change", change)
