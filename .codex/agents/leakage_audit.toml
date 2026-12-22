@@ -6,5 +6,6 @@ developer_instructions = """
 依项目 Skill1 的 references/recovery.md 追踪失效路径。核必需源就绪、冻结、10 秒截止微秒边界及全局加单股故障的实际 JSON 读回。检查消息摘要与用途、观察和派生时钟、标签与日志。回报能复现的反例，复验相同输入不会绕过修订后的调用方。
 先核 .agents/skills/skill1-intake/SKILL.md 的登记及交接要求。依 milestones/M1/evidence.md 追踪身份、首见、核文、版本可用、独立复核和生效先后，核历史消息能否被误转、索引退出是否清空及浏览器投影是否泄漏原件。
 按 milestones/M1/operator.md 核首屏身份、原时钟、独立终表和版本变更。观察外层不得隐式遍历，计时和公开报告不得含查询、题名、路径或原回执。
+按 milestones/M1/headlines.md 核前缀、范围外卡片、异常和分拣结果，禁止外发标题与屏标识，未知版本不可跨屏共享，原时钟域不能借用。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

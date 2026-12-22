@@ -4,7 +4,7 @@ Mu 已放行与 Q02 并行的工程实现和技术验证。正式名单和评分
 
 ## 先使用共用入口
 
-从仓库根目录使用 Python 3.9 或更高版本，需有系统时区数据。纯计划及单屏匹配只需标准库。登记、归档和完整测试还需[契约测试依赖](../../tests/contracts/README.md)。以下命令只处理标准输入中的受控数据，输出从零开始的请求位置，不保存输入。参数和访问条件见 [Skill1](../../.agents/skills/skill1-intake/SKILL.md)。
+从仓库根目录使用 Python 3.9 或更高版本，需有系统时区数据。纯计划及单屏匹配只需标准库。[多屏复核](headlines.md)使用标准库。macOS 的跨进程 shortlist 仅限计时端和命令端均为 Python 3.10 或以上且共用同机同次启动的时钟。Python 3.9 使用原进程内的 HeadlineReview。登记、归档和完整测试还需[契约测试依赖](../../tests/contracts/README.md)。以下命令只处理标准输入中的受控数据，输出从零开始的请求位置，不保存输入。参数和访问条件见 [Skill1](../../.agents/skills/skill1-intake/SKILL.md)。
 
 ```sh
 PYTHONPATH=src python3 -B -m trading_system plan < "$REQUESTS"

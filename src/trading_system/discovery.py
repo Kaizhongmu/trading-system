@@ -45,16 +45,22 @@ class _Guard:
         if self() >= min(self.source_end, self.batch_end):
             raise _Expired
 
+    def foreground_failed(self, cause):
+        # A source timeout alone says nothing about the state of another
+        # window. A simultaneous observation fault does invalidate the lane.
+        return self.empty or not isinstance(cause, _Expired)
+
     def stream(self, cards, tracked):
         self.check()
         check(not isinstance(cards, (str, bytes, dict)), "AX_CARDS")
+        before = self.cards
         it = iter(cards)
         while True:
             self.check()
             try:
                 row = next(it)
             except StopIteration:
-                self.empty = self.cards == 0
+                self.empty = self.cards == before
                 self.check()
                 check(not self.empty, "AX_EMPTY_SCREEN")
                 return
@@ -195,7 +201,7 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     except Exception as exc:
         # A provider failure still invalidates the foreground if the same
         # observation also exceeded its deadline. A pure timeout does not.
-        halted = (error == "AX_MISMATCH" and not isinstance(exc, _Expired)) or guard.empty
+        halted = error == "AX_MISMATCH" and guard.foreground_failed(exc)
         now = guard()
         if now >= guard.batch_end:
             error = "BATCH_TIMEOUT"
