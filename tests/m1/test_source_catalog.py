@@ -21,7 +21,8 @@ BASE = dict(kind="source_run", recorded_at=START,
 def body(name):
     minute = dict(timeframe="1m", first="2025-11-10T17:00:00Z", last=START,
                   updated=UPDATE, venue="US consolidated tape", feed="consolidated")
-    daily = dict(minute, timeframe="1d", last="2026-02-05T05:00:00Z", derived_from="1m")
+    daily = dict(minute, timeframe="1d", first="2025-11-10T05:00:00Z",
+                 last="2026-02-05T05:00:00Z", derived_from="1m")
     return dict(dataset="stocks/us", ticker=name, currency="USD", billing="Discovery is free",
                 contract=dict(asset_class="us_equity"), freshness=dict(next_refresh=NEXT),
                 bars=dict(timeframes=[minute, daily], route="/ignore-this"))
@@ -35,6 +36,9 @@ class Catalog(unittest.TestCase):
         clock = patch.object(api, "timestamp", return_value=AT)
         self.clock = clock.start()
         self.addCleanup(clock.stop)
+        notice = patch.object(api, "_NOTICE", digest(b"Discovery is free"))
+        notice.start()
+        self.addCleanup(notice.stop)
         self.read_one = api._read_one
         fake = patch.object(api, "_read_one", side_effect=lambda name: (200, canonical(body(name))))
         self.provider = fake.start()
@@ -99,6 +103,7 @@ class Catalog(unittest.TestCase):
         for keys, value in [(("billing",), "paid"), (("currency",), "EUR"),
                             (("dataset",), "other"), (("contract","asset_class"), "bond"),
                             (("bars", "timeframes", 1, "last"), "2026-02-07T05:00:00Z"),
+                            (("bars", "timeframes", 1, "first"), "2025-11-10T17:00:00Z"),
                             (("bars", "timeframes", 0, "updated"), NEXT),
                             (("bars", "timeframes", 0, "last"), "2026-02-05T19:00:00Z"),
                             (("bars", "timeframes", 1, "last"), "2026-02-05T06:00:00Z"),
@@ -164,6 +169,32 @@ class Catalog(unittest.TestCase):
         self.assertEqual(same["compared"]["same_date"], 2)
         self.assertEqual(same["received_bars"], 0)
         self.assertEqual(same["day_credit"], 0)
+
+    def test_changed_tariff_stops_before_second_request(self):
+        item = dict(body("X"), billing="Only the first Discovery is free")
+        self.provider.side_effect = lambda _: (200, canonical(item))
+        report = api.verify(self.folder, source=BASE, pin=self.capture())
+        self.assertEqual(report["counts"]["invalid"], 1)
+        self.assertEqual(report["counts"]["not_requested"], 1)
+        self.assertEqual(self.provider.call_count, 1)
+
+    def test_wall_and_monotonic_clocks_checked_before_next_request(self):
+        first = self.folder
+        for n, (wall, ticks, calls) in enumerate([
+                (["2026-02-01T10:00:00Z"], [], 0), ([AT, BEFORE], [1, 2], 1),
+                ([AT, AT, BEFORE], [1, 2], 1), ([AT, AT], [2, 1], 1),
+                ([AT, AT, AT, AT, BEFORE], [1, 1, 2, 2], 2)]):
+            self.folder = first.with_name(f"clock-{n}")
+            self.clock.side_effect = wall
+            self.provider.reset_mock()
+            with self.subTest(n=n), patch.object(api.time, "monotonic", side_effect=ticks), \
+                    self.assertRaisesRegex(ValueError, "DISCOVERY_CLOCK"):
+                self.capture()
+            self.assertEqual(self.provider.call_count, calls)
+            self.assertEqual(len(list(self.folder.glob("*.req"))), calls)
+            self.assertFalse((self.folder/"batch.json").exists())
+            for i in range(1, calls+1):
+                self.assertTrue((self.folder/f"{i:02}.json").exists())
 
     def test_invalid_request_pin_even_inside_new_batch(self):
         self.capture()

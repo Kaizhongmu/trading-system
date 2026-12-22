@@ -16,6 +16,9 @@ from .trading_clock import calendar_rows
 _LIMIT = 128 * 1024
 _TIMEOUT = 15
 _ROUTE = "/api/v1/stocks/us/"
+# Reviewed public tariff notice, independent of the symbol, not a data or authentication token.
+_NOTICE = ("d0bc2acb0ad688d6977f96b5eeb8bca4"
+           "39088cf2f5115edeb7a1fac1aeebf3e7")
 
 
 def _pin(value):
@@ -67,13 +70,14 @@ def _frame(payload, name):
 def _detail(payload, symbol, observed):
     check(payload["dataset"] == "stocks/us" and payload["ticker"] == symbol
           and payload["currency"] == "USD" and payload["contract"]["asset_class"] == "us_equity"
-          and payload["billing"].strip().endswith("Discovery is free"), "CATALOG_SCOPE")
+          and digest(payload["billing"].strip().encode("utf-8")) == _NOTICE, "CATALOG_SCOPE")
     minute, daily = _frame(payload, "1m"), _frame(payload, "1d")
+    first = instant(daily["first"]).astimezone(ET)
     local = instant(daily["last"]).astimezone(ET)
     end = instant(observed)
-    check(daily["derived_from"] == "1m" and local == local.replace(hour=0, minute=0, second=0,
-                                                                    microsecond=0)
-          and instant(daily["first"]) <= local <= end, "CATALOG_DATE")
+    check(daily["derived_from"] == "1m" and first <= local <= end
+          and all(t == t.replace(hour=0, minute=0, second=0, microsecond=0)
+                  and t.weekday() < 5 for t in (first, local)), "CATALOG_DATE")
     sessions = calendar_rows(local.date(), end.astimezone(ET).date(), available_at=observed)
     closed = [r for r in sessions if r["close_at"] and instant(r["close_at"]) <= end]
     check(closed and closed[0]["session_date"] == local.date().isoformat(), "CATALOG_SESSION")
@@ -102,6 +106,11 @@ def _parse(raw, symbol, observed):
         return None
 
 
+def _clocks(start, seen, seconds):
+    check(instant(start) <= instant(seen) and type(seconds) in (int, float)
+          and isfinite(seconds) and seconds >= 0, "DISCOVERY_CLOCK")
+
+
 def capture(folder, *, book, anchor):
     """Once per symbol from a pinned source_run. Stop the batch on a failed or changed reply."""
     rows = live_book.read(book, anchor=anchor)
@@ -110,9 +119,11 @@ def capture(folder, *, book, anchor):
     names, scope = _scope(source)
     folder = private_dir(Path(folder), create=True)
     pins = []
+    prior = rows[-1]["recorded_at"]
     for index, name in enumerate(names, 1):
         prefix = f"{index:02}"
         req = _call(name, scope, timestamp())
+        check(instant(prior) <= instant(req["started_at"]), "DISCOVERY_CLOCK")
         request_pin = store_new(folder / (prefix+".req"), canonical(req))
         start = time.monotonic()
         status, raw = _read_one(name)
@@ -121,9 +132,12 @@ def capture(folder, *, book, anchor):
         meta = dict(status=status, observed_at=seen, sha256=pin, request_pin=request_pin,
                     elapsed_seconds=time.monotonic()-start)
         pins.append(store_new(folder / (prefix+".json"), canonical(meta)))
+        _clocks(req["started_at"], seen, meta["elapsed_seconds"])
+        prior = seen
         if status != 200 or _parse(raw, name, seen) is None:
             break
     summary = dict(pins=pins, source_scope=scope, finished_at=timestamp())
+    check(instant(prior) <= instant(summary["finished_at"]), "DISCOVERY_CLOCK")
     return store_new(folder / "batch.json", canonical(summary))
 
 
@@ -135,8 +149,8 @@ def _read(folder, number, key, symbol, scope, prior, end):
     check(canonical(request) == canonical(_call(symbol, scope, start))
           and instant(prior) <= instant(start) <= instant(seen) <= instant(end), "DISCOVERY_CLOCK")
     seconds = entry["elapsed_seconds"]
-    check(type(seconds) in (int, float) and isfinite(seconds) and seconds >= 0
-          and set(entry) == {"status", "observed_at", "sha256", "request_pin", "elapsed_seconds"},
+    _clocks(start, seen, seconds)
+    check(set(entry) == {"status", "observed_at", "sha256", "request_pin", "elapsed_seconds"},
           "DISCOVERY_FORMAT")
     status = entry["status"]
     extra = {prefix+".json", prefix+".req"}
