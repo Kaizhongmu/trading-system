@@ -1,10 +1,16 @@
 # trading-system
 
-投资研究与预测提醒系统。M0 契约已合并，已接续 M5。[盘中预测页](web/live.html)和两张研究页与 [M3 盘中模块](milestones/M3/build.md) 隔离。尚无运行中的预测服务，系统不自动下单。
+投资研究与预测提醒系统。M0 契约已合并，工程分支推进至 [M6 影子评估](milestones/M6/build.md)。当前仅供离线核验，尚未运行真实影子或上线预测。系统不自动下单。
+
+## 本机使用
+
+[研究总览](web/index.html) · [每日跟踪](web/daily.html) · [盘中预测](web/live.html) · [使用手册](docs/manual/pages.md)
+
+从仓库根运行 `PYTHONPATH=src python3 -B -m trading_system.review status` 核对当前参数和权限。该命令不读取业务文件、不联网。其他检查见[运行核验](docs/operations/checks.md)。
 
 ## 当前交接
 
-[研究总览](web/index.html) 与 [每日跟踪](web/daily.html) 支持本机打开。使用步骤及可见范围见 [M4](milestones/M4/build.md)。[三页使用手册](docs/manual/pages.md) · [M5 停发及复验](milestones/M5/build.md)。无获准数据时为可操作的空态。
+[M5 停发与换格](milestones/M5/build.md) · [M4 研究页](milestones/M4/build.md) · [M3 盘中模块](milestones/M3/build.md)。无已核数据时仅显示空态。
 
 [Part 1 建造与复验](milestones/M2/build.md) · [M1 工程交接](milestones/M1/handoff.md) · [M1 草稿](https://github.com/Kaizhongmu/trading-system/pull/2)。各环工程独立验收。正式运行走单独审批。
 

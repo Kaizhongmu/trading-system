@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from fractions import Fraction
-from math import fsum, sqrt
+from math import inf, nextafter, sqrt
 from sys import float_info
 
 from .baseline import _number, _references
@@ -128,18 +128,23 @@ def day_test(clusters, *, aggregation, alternative):
         if not values or None in values:
             missing.append(day)
             continue
-        total = fsum(_number(v) for v in values)
-        daily.append(_number(total / len(values) if aggregation == "mean" else total))
+        total = sum(Fraction(str(_number(v))) for v in values)
+        daily.append(total / len(values) if aggregation == "mean" else total)
     n = len(daily)
-    mean = _number(fsum(daily) / n) if n else None
+    summed = sum(daily)
+    mean = _number(float(summed / n)) if n else None
     report = dict(paired_sessions=n, mean=mean, excluded_sessions=tuple(missing),
                   alternative=alternative, aggregation=aggregation)
     if n < 2 or min(daily) == max(daily):
         return dict(report, status="UNAVAILABLE", reason="NO_STANDARD_ERROR")
-    se = sqrt(_number(fsum((x - mean) ** 2 for x in daily) / n / (n - 1)))
-    if not se:
-        return dict(report, status="UNAVAILABLE", reason="NO_STANDARD_ERROR")
-    t = _number(mean / se)
+    # S34/S39 use strict boundaries. Keep daily decimal sums exact through
+    # t squared, including which side of 2 and 3 survives float conversion.
+    square = summed * summed
+    t2 = (n - 1) * square / (n * sum(x * x for x in daily) - square)
+    magnitude = _number(sqrt(t2))
+    if magnitude in (2, 3) and t2 != magnitude * magnitude:
+        magnitude = nextafter(magnitude, inf if t2 > magnitude * magnitude else 0)
+    t = -magnitude if summed < 0 else magnitude
     p_value = _p_value(t if alternative == "greater" else -t, n - 1)
     check(0 <= p_value <= 1, "P_VALUE")
     return dict(report, status="MEASURED", t=t, p_raw=p_value)

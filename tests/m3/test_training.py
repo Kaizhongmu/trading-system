@@ -16,6 +16,25 @@ class TrainingChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RESERVED_PREOPEN"):
             _check_fit(-limit, timedelta())
 
+    def test_exact_t_boundary_survives_float_output(self):
+        for a, b in ((-0.0105, 0.0021), (-0.021, 0.0042)):
+            result = shadow_deterioration(enumerate([a, b] * 5))
+            self.assertEqual(result["test"]["t"], -2)
+            self.assertFalse(result["shadow_alert"])
+            mirror = shadow_deterioration(enumerate([-a, -b] * 5))
+            self.assertEqual(mirror["test"]["t"], 2)
+            self.assertFalse(factor_screen(60, mirror["test"]["t"], 0))
+        for sign in (-1, 1):
+            x = -0.021
+            other = nextafter(x, sign)
+            alarm = shadow_deterioration(enumerate([other, 0.0042] * 5))
+            self.assertEqual(alarm["shadow_alert"], sign < 0)
+        for zero in (0, -1e-19, 1e-19):
+            result = day_test(dict(enumerate([[zero], [1]] * 5)),
+                              aggregation="sum", alternative="greater")
+            self.assertEqual(result["t"] == 3, zero == 0)
+            self.assertEqual(factor_screen(60, result["t"], 1), zero >= 0)
+
     def test_shadow_strict_amplitude_and_missing_days(self):
         equality = [-0.004, -0.006] * 5
         self.assertFalse(shadow_deterioration(enumerate(equality))["shadow_alert"])
