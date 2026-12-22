@@ -22,8 +22,19 @@ class Review(unittest.TestCase):
         result = data["summary"]
         self.assertFalse(result["production_enabled"])
         self.assertEqual(len(result["reserved"]), 5)
-        self.assertEqual(result["pending"], ["S65", "S66"])
-        self.assertEqual(result["validation_start"], 67)
+        self.assertEqual(result["version"], "validation-v1")
+        self.assertEqual(result["validation_start"], 73)
+        self.assertEqual((result["pending"], result["conflicts"]), ([], []))
+        self.assertEqual(result["production_values"], 0)
+        self.assertEqual(result["scope"], "validation_start_only")
+        self.assertEqual(result["approved_at"], "2026-12-22T10:52:57-05:00")
+        self.assertEqual(set(result["decisions"]), {*result["reserved"], "S65", "S66"})
+        self.assertEqual(result["m0"]["version"], "0.1.0")
+        self.assertEqual(result["m0"]["validation_start"], 67)
+        self.assertEqual(result["m0"]["pending"], ["S65", "S66"])
+        self.assertEqual(result["m0"]["conflicts"], ["S27", "S70", "S71", "S72"])
+        for key in ("real_shadow_enabled", "release_allowed", "validation_complete"):
+            self.assertIs(result[key], False)
         self.assertEqual(result["shadow_evidence"], "NOT_SUPPLIED")
 
     def test_errors_do_not_echo_payload_or_trace(self):
@@ -56,3 +67,7 @@ class Review(unittest.TestCase):
         self.assertEqual(summary["attempts"], 0)
         self.assertIsNone(summary["milestone"]["cpu_core_hours"])
         self.assertIsNone(summary["milestone"]["usage_percent"])
+        self.assertEqual(summary["limits_pending_scope"], "production")
+        self.assertEqual(summary["validation"], dict(
+            night_limit_pct=5, milestone_limit_pct=25, nights={}, milestone="unknown",
+            combined="unknown", weekly_basis_verified=False, resumed=False))

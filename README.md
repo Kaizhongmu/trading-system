@@ -4,6 +4,8 @@
 
 ## 本机使用
 
+[Mac 研究版](milestones/M4/mac.md)可从应用直接查看单独核验的本机候选包、逐项追溯原件和试调六项权重。包与原始材料均不随仓库分发。下方三个正式页面在没有获准投递时显示空态。
+
 [研究总览](web/index.html) · [每日跟踪](web/daily.html) · [盘中预测](web/live.html) · [使用手册](docs/manual/pages.md)
 
 从仓库根运行 `PYTHONPATH=src python3 -B -m trading_system.review status` 核对当前参数和权限。该命令不读取业务文件、不联网。其他检查见[运行核验](docs/operations/checks.md)。

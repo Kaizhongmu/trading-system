@@ -29,5 +29,6 @@ developer_instructions = """
 按 milestones/M1/desk.md 先查 screen-plan。只接收本岗申请对应的本屏位置。总控封账前没有交付，禁止按屏号推断阅读回执。
 按 milestones/M1/held-cost.md 复核 held_cost_probe。同题同刊仍重核版号，遇异版撤回。
 按 milestones/M1/route.md 核对 editorial_from_rows。Mac 研究试阅另读获准原件，只备候选，旧件不转投。
+按 milestones/M4/mac.md 核对 review_packet。逐件复算，T01 只试算。无足够同业列 NA，不排名。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

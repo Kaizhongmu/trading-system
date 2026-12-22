@@ -8,29 +8,18 @@ import sys
 from .core import SafeParser, check, decode
 from .operations import account_usage, fault_state, latency_summary, plan_night
 from .recovery import audit_backup, audit_restore
+from .validation_plan import read_plan, usage_boundaries
 
 _COMMANDS = ("status", "schedule", "usage", "faults", "latency", "shadow", "backup", "restore", "safety", "change")
 _ROOT = Path(__file__).resolve().parents[2]
 
 
 def status():
-    """Validate the checked-out review-only registry. Never infer operations from a branch."""
-    registry = decode((_ROOT / "config/parameters/registry.json").read_bytes())
-    check(registry["mode"] == "review_only" and registry["production_enabled"] is False, "NOT_OFFLINE")
-    rows = registry["parameters"]
-    reserved = [f"R{i:02d}" for i in range(1, 6)]
-    check(registry["mu_reserved"] == reserved and len(rows) == 73
-          and {r["id"] for r in rows} == {f"S{i:02d}" for i in range(1, 74)}
-          and all(r["production_value"] is None and r["status"] in
-                  ("validation_start", "pending", "conflict") for r in rows), "REGISTRY")
-    return dict(mode="review_only", reserved=reserved,
-                validation_start=sum(r["status"] == "validation_start" for r in rows),
-                conflicts=[r["id"] for r in rows if r["status"] == "conflict"],
-                pending=[r["id"] for r in rows if r["status"] == "pending"],
-                production_enabled=False, shadow_evidence="NOT_SUPPLIED")
+    """Show the current validation choices alongside the unchanged M0 register."""
+    return read_plan(_ROOT / "config/parameters")[1]
 
 
-def _project(cmd, args):
+def _project(cmd, args, config):
     if cmd == "schedule":
         result = plan_night(**args)
         return dict(checks_only_from=result["checks_only_from"], gaps=result["gaps"],
@@ -39,7 +28,8 @@ def _project(cmd, args):
         result = account_usage(**args)
         return dict(attempts=result["attempts"], nights=len(result["nights"]),
                     milestone={k:v for k,v in result["milestone"].items() if k != "usage_by_window"},
-                    limits_pending=result["limits_pending"],
+                    limits_pending=result["limits_pending"], limits_pending_scope="production",
+                    validation=usage_boundaries(config["decisions"], result),
                     nights_at_cpu_limit=sum(r["cpu_limit_reached"] is True for r in result["nights"].values()),
                     nights_unverified=sum(r["cpu_limit_reached"] is None for r in result["nights"].values()))
     if cmd == "faults":
@@ -89,7 +79,7 @@ def _project(cmd, args):
 def inspect(cmd, raw):
     # Pins supplied on stdin cannot authenticate the person or approve a release.
     config = status()
-    result = config if cmd == "status" else _project(cmd, decode(raw))
+    result = config if cmd == "status" else _project(cmd, decode(raw), config)
     return dict(check=cmd, summary=result, production_changed=False, released=False)
 
 
@@ -100,7 +90,7 @@ def main():
     try:
         raw = b"" if args.command == "status" else sys.stdin.buffer.read()
         result = inspect(args.command, raw)
-        print(json.dumps(result, sort_keys=True, allow_nan=False))
+        print(json.dumps(result, sort_keys=True, ensure_ascii=False, allow_nan=False))
         if result["summary"].get("alarm"):
             raise SystemExit(1)
     except (ValueError, TypeError, ArithmeticError, LookupError, AttributeError,

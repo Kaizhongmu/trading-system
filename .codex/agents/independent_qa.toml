@@ -38,5 +38,6 @@ developer_instructions = """
 按 milestones/M1/desk.md 先查 screen-plan。以 desk_probe 比原序与逐动作。核空段、别名、滚动、撤回和原钟。未完成刊冲突数留空。
 按 milestones/M1/held-cost.md 复核 held_cost_probe。抽查同长换键、真假值混用和末行冲突，核新旧动作与时钟。
 按 milestones/M1/route.md 核对 editorial_from_rows。用 route_probe 验两种超时、别名与错位；畸形键和缺件核三阶段。
+按 milestones/M4/mac.md 核对 review_packet。用 check_pack 与 review_browser 核失效、错件、切页和试算。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """
