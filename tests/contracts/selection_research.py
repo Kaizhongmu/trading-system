@@ -116,6 +116,11 @@ def check_history(root, pairs, index, schemas):
     old_root = root / "历史"
     check(old_root.is_dir() and not old_root.is_symlink(), "缺历史隔离目录")
     archive = load_batch(old_root)
+    review_history(archive, pairs, index, schemas)
+    return archive
+
+
+def review_history(archive, pairs, index, schemas):
     active = {k: pair for k, pair in pairs.items() if pair[0]["message_type"] == "news.article"}
     listing = {row["ref"]: row for row in index["active"]}
     retired = {row["ref"]: row for row in index["history"]}
@@ -152,10 +157,19 @@ def check_history(root, pairs, index, schemas):
         check(schemas["envelope"].is_valid(old) and schemas["news.article"].is_valid(previous)
               and previous["revision"] == 1 and old["run_id"] == m["run_id"]
               and old["message_id"] == m["run_id"] + "/" + key and old["versions"]["data"] == key
+              and old["parent_run_id"] == m["parent_run_id"]
+              and old["schema_version"] == m["schema_version"] == "0.1.0"
+              and old["versions"] == dict(m["versions"], data=key)
+              and old["time_zone"] == m["time_zone"] == "America/New_York"
+              and old["calendar_version"] == m["calendar_version"]
+              and old["is_backfill"] is False and old["is_shadow"] is False
+              and old["valid_until"] is None and old["quality_ref"] is None
+              and old["missing_fields"] == previous["missing_fields"]
+              and old["reason_codes"] and all(code.strip() for code in old["reason_codes"])
               and old["message_type"] == "news.article" and old["producer"] == "skill1"
               and old["consumer"] == "qa" and old["status"] == "REVIEW_REQUIRED"
               and retired[key]["use"] == "HISTORY_ONLY" and retired[key]["sha256"] == old["snapshot_hash"]
-              and not old["approval_ref"] and not old["review_ref"], "旧版身份不符")
+              and old["approval_ref"] is None and old["review_ref"] is None, "旧版身份不符")
         require_refs(old, [])
         require_refs(m, [old["message_id"]])
         check(time(previous["first_seen_at"]) <= time(previous["available_at"])
@@ -187,7 +201,7 @@ def audit(batch, prior, probes=False):
     schemas["envelope"] = rules("communicate/envelope", checker)
     args = (selection, source, trend, "方向确认.json#sha256=" + digest(raw), schemas)
     index = read(controlled(batch, "登记索引.json"))
-    check_history(batch, pairs, index, schemas)
+    history = check_history(batch, pairs, index, schemas)
     count = review(pairs, *args)
     print(f"已核研究原件 {count}，仅供 QA。方向预览和批次阻断均已核对。")
     if probes:
@@ -213,7 +227,32 @@ def audit(batch, prior, probes=False):
             except ValueError:
                 continue
             raise ValueError("拒收探针未触发")
-        print(f"内存拒收探针通过 {len(edits)} 项，未修改原件。")
+        # 使用同一批次的真实旧信封，每次只替换一个字段，保持原件不变。
+        rejected = 0
+        for key, (old, payload) in history.items():
+            changes = {
+                "parent_run_id": old["run_id"],
+                "is_backfill": True,
+                "is_shadow": True,
+                "valid_until": source["as_of"],
+                "missing_fields": [],
+                "reason_codes": [],
+                "versions": dict(old["versions"], code=source["versions"]["code"]),
+                "calendar_version": old["versions"]["data"],
+                "ingested_at": pairs[gap][0]["available_at"],
+            }
+            for field, value in changes.items():
+                check(old[field] != value, "历史探针未改值")
+                trial = dict(history)
+                trial[key] = (dict(old, **{field: value}), payload)
+                try:
+                    review_history(trial, pairs, index, schemas)
+                except ValueError:
+                    rejected += 1
+                    continue
+                raise ValueError("历史信封误放行")
+        review_history(history, pairs, index, schemas)
+        print(f"现行拒收探针 {len(edits)} 项，历史拒收探针 {rejected} 项通过，原件复验通过。")
 
 
 if __name__ == "__main__":
