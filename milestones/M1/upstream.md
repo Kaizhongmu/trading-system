@@ -91,6 +91,21 @@ python3 -B tests/contracts/eligibility_review.py "$@" --probes \
 
 技术复核只覆盖相应清单及固定提交。不同页和不同股类分别核实。若以后确有停牌证据，应保留该证券并标注其时点与适用范围，新增事实须另批处理。
 
+## 业务与风险的逐件核验
+
+R23–R27 按既有工作单的主体分批，不跨股类重复统计。参考 [Regulation S-K 第 101 条](https://www.ecfr.gov/current/title-17/chapter-II/part-229/subpart-229.100/section-229.101) 的业务、客户依赖和竞争说明，以及[第 105 条](https://www.ecfr.gov/current/title-17/chapter-II/part-229/subpart-229.100/section-229.105)的特定风险要求。未披露不代表不存在。三项风险上限与两季观察期由项目设计给定。
+
+每项分别核原件、定位、日期、报告期、单位、分母和结论类别。区分合同签署、验收、计费、收入确认与回款。管理层目标按原窗口和定义核对，不能把全年展望拆成季度阈值。没有同范围数值时保留缺项。风险条件须能由披露或直接可查的事实证伪。
+
+[检查器](../../tests/contracts/business_review.py)从 R1 开始依次读取至目标批，先复核 R22 及更早的材料。位置参数为目录序列。EXPECTED 取目标批独立回执，PRIOR 数组从 R20 开始至目标前一批，使用修订后的 R22 清单。例示命令在支持数组的 shell 中运行。
+
+```sh
+python3 -B tests/contracts/business_review.py "$@" --probes \
+  --manifest-sha256 "$EXPECTED" --prior-manifests "${PRIOR[@]}"
+```
+
+本机报告只在登记后汇总。早前研读可以并行，登记须满足 R21 编制和直接父批唯一缺口两者的时序要求。原始资料的旧名与当前名称可以不同，申报主体必须一致。旧网址记录保留首次观察及完整前件，禁止沿用旧可用时间。指向 R22 同一材料时停核该件。离线核查覆盖结构、摘要、登记与出处关系。原件是否支持结论、客户身份、分部归属和证伪条件仍须逐件审阅。
+
 ## 复核与退出
 
 1. 使用[原检查环境](../../tests/contracts/README.md)跑完整结构检查、格式探针及授权的 [v1](../../tests/regression/README.md) 核验。在根目录运行 `python3 -B tests/contracts/score_preview.py` 检验 [32 组边界](../../tests/contracts/score_preview.py)。旧版信封仍拒绝新版。
