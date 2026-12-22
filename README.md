@@ -1,5 +1,11 @@
 # trading-system
 
+## Mac 研究与影子检查
+
+[运行说明](milestones/M6/desk.md) · [运行参数](config/parameters/README.md) · [日志核验](milestones/M6/journal.md) · [缺陷与回归](docs/defects.md)
+
+本机可读候选研究、来源索引、日线图、每日观测、分层诊断和停报原因。实际运行由有原件的本机独立封存，公开克隆可运行工程测试。缺当前分钟输入和经过核查的先验或模型时只登记缺口。无下单通道。
+
 投资研究与预测提醒系统。M0–M6 工程版已合并并打标。运行状态按实际数据核验。[监工抽核与缺陷修复](docs/defects.md)记录已知限制。系统只提示，不自动下单。
 
 [免费日线](milestones/M1/feed.md) · [官方时钟](milestones/M2/clock.md) · [部分池化](milestones/M2/hierarchical.md) · [时段因子](milestones/M3/seasonality.md) · [同单补件](milestones/M1/supplements.md)

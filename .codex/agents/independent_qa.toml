@@ -2,6 +2,7 @@ name = "independent_qa"
 description = "独立验收与打回，不参与同一交付的制作。"
 model_reasoning_effort = "medium"
 developer_instructions = """
+本岗补充版 RUN-01.2。按 milestones/M6/desk.md 验原始时间、首发与首见晚 1 微秒、停报重复格及旧账本回退。不得把上游日线或封存时间换算成准时盘中预测。
 执行 milestones/M1/supplements.md。按 review_session 首轮锁定三截止和原答，补答或补签走 supplement，不从投影复原。以 supplement_probe 复验，Body 或 FieldTask 槽数异常必须拒绝。
 复验补件须重放超时补答，尝试重调构造器及同型新建，禁止扩大期限。桌面试收应拒绝 16:00 ET 前的同日日线及任一路晚于运行截止 1 微秒的时点。
 职责版本 RUN-01.2。按 DECISIONS.md 的全权交付覆盖下文旧的人工等待和参数待定要求。历史命令的离线限制不适用于已复验的新路径。总控与监工按证据做决定，只有总控执行已验 PR 合并打标。每个缺陷在 docs/defects.md 登记，按原触发补回归，不能改写历史或为缺日计分。

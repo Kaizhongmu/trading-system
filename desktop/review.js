@@ -360,7 +360,7 @@
       const c = current, top = entry("div","headline");
       const name = entry("h2","name",c.symbol);
       name.append(entry("small","",c.name));
-      top.append(name,entry("span","tag","待确认 · 不排名"));
+      top.append(name,entry("span","tag",run ? "评分暂定 · 不排名" : "待确认 · 不排名"));
       const intro = entry("div","context");
       intro.append(note(c.assessment[0]));
       const stats = entry("div","metrics-line");
@@ -430,7 +430,7 @@
           section.append(row,reason);
           content.append(section);
         });
-        content.append(entry("p","callout","按设计权重起步。增速和盈利能力需至少五家同类可比公司。壁垒、成熟度、需求契合按证据强度试分，重复使用不能单独证明客户一定无法迁移。Rule of 40 按待批 T01 试算。四季同比增速加同期经营利润率，以 0、20、40、60 个百分点为上界依次标 1 至 4 分，超过 60 标 5 分。所有分项仍待确认。"));
+        content.append(entry("p","callout","按设计权重起步。增速和盈利能力需至少五家同类可比公司。壁垒、成熟度、需求契合按证据强度试分，重复使用不能单独证明客户一定无法迁移。Rule of 40 按 T01 试算。四季同比增速加同期经营利润率，以 0、20、40、60 个百分点为上界依次标 1 至 4 分，超过 60 标 5 分。缺项不计总分，试算不影响模型。"));
         recalc();
       }
       function switchTo() {
@@ -489,7 +489,8 @@
       const data = JSON.parse(raw);
       until = validate(data);
       document.querySelector("#topic").textContent = data.topic;
-      document.querySelector("#cutoff").textContent = "材料封存 " + time(data.as_of) +
+      document.querySelector("#cutoff").textContent = "研究封存 " + time(data.as_of) +
+        (data.runtime ? "\n运行快照 " + runTime(data.runtime.as_of) : "") +
         "\n试阅截止 " + time(data.valid_until) + " · 交易资格待核";
       mount(data);
       empty.hidden = true;

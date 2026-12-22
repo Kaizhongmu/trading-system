@@ -101,6 +101,14 @@ def check_original(env, row, *, expected_ref, route, cutoff, frozen_at, snapshot
     _original_fields(env, row, expected_ref, route, cutoff, frozen_at)
 
 
+def publication_order(row):
+    """Shared by ingestion and read-only projection. Missing publication stays unknown."""
+    seen = instant(row["first_seen_at"])
+    check(seen <= instant(row["available_at"]), "ARTICLE_CUTOFF")
+    if row["published_at"] is not None:
+        check(instant(row["published_at"]) <= seen, "FUTURE_PUBLICATION")
+
+
 def _original_fields(env, row, expected_ref, route, cutoff, frozen_at):
     check(type(row["revision"]) is int, "ARTICLE_ID")
     key = "{}@{}".format(row["article_id"], row["revision"])
@@ -120,8 +128,7 @@ def _original_fields(env, row, expected_ref, route, cutoff, frozen_at):
           <= instant(env["available_at"]) <= instant(env["effective_from"]) <= frozen,
           "ARTICLE_CLOCK")
     check(env["valid_until"] is None or frozen < instant(env["valid_until"]), "EXPIRED")
-    if row["published_at"] is not None:
-        check(instant(row["published_at"]) <= seen, "FUTURE_PUBLICATION")
+    publication_order(row)
     if route == "qa":
         check(env["status"] == "REVIEW_REQUIRED", "RESEARCH_ROUTE")
     else:

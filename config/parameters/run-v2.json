@@ -1,0 +1,74 @@
+{
+  "version": "RUN-01.1",
+  "mode": "shadow",
+  "owner": "build_team",
+  "production_signals": false,
+  "orders": false,
+  "calendar_version": "US-equities-20261222.1",
+  "R01": {
+    "mature_sessions": 10,
+    "group_events": 15,
+    "instrument_events": 30,
+    "strength": 30,
+    "scale_bounds": [
+      0.7,
+      1.3
+    ],
+    "fallback_sessions": 3,
+    "half_life": 0.9
+  },
+  "R02": {
+    "sessions": 20,
+    "alpha": "2/21",
+    "harmonics": 1,
+    "bucket_minutes": 30,
+    "winsor_sessions": 252,
+    "quantiles": [
+      0.01,
+      0.99
+    ]
+  },
+  "R03": {
+    "permanent": true,
+    "independent_copies": 2,
+    "require_encrypted_media": true
+  },
+  "R04": {
+    "sessions": 21,
+    "recent_sessions": 7,
+    "estimator": "hierarchical",
+    "peers_exclude_self": true
+  },
+  "R05": {
+    "night_et": "23:59:00",
+    "friday": true,
+    "sunday": true,
+    "first_session_after_weekend": "v2",
+    "premarket_reserve_minutes": 30,
+    "revision": "append_only"
+  },
+  "S65": {
+    "night_pct": 5
+  },
+  "S66": {
+    "milestone_pct": 25
+  },
+  "stop_remaining_pct": 5,
+  "slot_minutes": 2,
+  "horizon_minutes": 6,
+  "shadow_minimum": 10,
+  "score_weights": [
+    25,
+    15,
+    15,
+    15,
+    20,
+    10
+  ],
+  "rule40_upper": [
+    0,
+    20,
+    40,
+    60
+  ]
+}

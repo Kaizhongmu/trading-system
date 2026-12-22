@@ -9,6 +9,7 @@ from .costs import checked_cost, cost_display
 from .health import stopped
 from .kernel import diagnostics, gate_branch, lookup, mix
 from .sessions import validate_session
+from .trading_clock import recorded_checkpoint
 from .slots import HORIZON, latency_status, next_slot, step, variance_table
 
 
@@ -85,15 +86,24 @@ class Replay:
     No diagnostic value is copied into the outbound stop message.
     """
     def __init__(self, *, prior, session, model, table, as_of, slot_minutes,
-                 verified_digest, threshold, gate_evidence):
-        check(verified_digest == digest(canonical([prior, session, model, table, as_of,
-              slot_minutes, threshold, gate_evidence])), "UNVERIFIED_INPUT")
+                 verified_digest, threshold, gate_evidence, clock=None):
+        inputs = [prior, session, model, table, as_of, slot_minutes, threshold, gate_evidence]
+        if clock is not None:
+            inputs.append(clock)
+        check(verified_digest == digest(canonical(inputs)), "UNVERIFIED_INPUT")
         validate("predictions.prior", prior)
         validate("predictions.training", model)
         validate_session(session, as_of)
+        premarket = session["previous_session"]
+        if clock is not None or session["session_date"] >= "2025-01-01":
+            point = recorded_checkpoint(session, clock, as_of=as_of)
+            check(point.version in ("v1", "v2") and
+                  instant(point.cutoff_at) == instant(prior["cutoff_at"]), "PRIOR_CHECKPOINT")
+            if point.version == "v2":
+                premarket = point.target_session
         check(session["session_type"] != "closed" and prior["target_session"] == session["session_date"]
               and prior["half_day"] == (session["session_type"] == "early_close")
-              and prior["premarket_session"] == session["previous_session"]
+              and prior["premarket_session"] == premarket
               and instant(prior["flag_available_at"]) <= instant(prior["cutoff_at"])
               <= instant(as_of) < instant(session["open_at"]), "WRONG_PRIOR_DAY")
         required = {model["g_diagnostics_ref"], model["review_ref"]}

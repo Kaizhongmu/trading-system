@@ -1,5 +1,7 @@
 # 当前进度
 
+**RUN-01.2 运行交接**　[PR #33](https://github.com/Kaizhongmu/trading-system/pull/33) 8cea5e6 已合并，RUN-01.1 指向 6508553。受验版本在干净克隆通过 1,054 项，另有五个受控案例。当前接入[本机真实单次扫描](milestones/M6/desk.md)，已完成日线、研究评分复算、消息、停报与日志核对，Mac WebKit 及宽窄窗口验证通过。未获得连续有效日，待接足分钟记录、成熟样本及独立备份。下文是历次里程碑记录，旧授权覆盖规则见 DECISIONS.md。
+
 **RUN-01**　M0 在 main 合并并已标 M0，基线 5593cc8。M1–M6 工程已按[最新授权](DECISIONS.md)分别合并并核树、打标。Mac 试阅通过独立复验。本批接入[日线回执](milestones/M1/feed.md)、[收盘诊断](milestones/M2/hierarchical.md)、[时段方法](milestones/M3/seasonality.md)、[官方日历](milestones/M2/clock.md)和[补件](milestones/M1/supplements.md)。下一步用新参数接通真实数据、运行日志与影子对账，不拿历史技术复验计天。
 
 **Mac 本机研究版**　[草稿 #31](https://github.com/Kaizhongmu/trading-system/pull/31) 的 9bcea10 已过 993 项及独立复验。新增[只读审阅](milestones/M4/mac.md)。独立清单决定选择范围，绑定每件登记和候选。可在独立原件索引与分项试算间核对。原三页不读候选。用户原件及技术试阅包只留本机。已批准的七项先以[验证版本](config/parameters/README.md)核查，当前 73 项为验证起点，0 项正式生效。部分旧路径保留阻断，尚无真实影子、训练或生产用途。
