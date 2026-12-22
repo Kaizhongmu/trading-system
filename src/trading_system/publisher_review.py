@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from threading import Lock
 from time import monotonic
 
@@ -15,6 +16,7 @@ from .screen_plan import _compile
 from .screen_results import _ScreenResults
 from .source_views import _SourceViews
 from .targets import _observation_pair
+from .triage import Target
 
 
 def _blocks(plans):
@@ -62,6 +64,7 @@ class PublisherReview:
         self._blocks, self._reports = [], []
         self._packet = self._series = self._current = None
         self._status = self._fault = None
+        self._control = None
         self._closed = False
         self._projections = ()
         self._sample()
@@ -100,6 +103,12 @@ class PublisherReview:
                 # resume after an interrupted observation or a failed clock.
                 if not isinstance(exc, ValueError):
                     self._fault = self._fault or "INTERRUPTED"
+                elif self._packet is not None and not self._fault:
+                    packet = self._packet
+                    if packet._error or packet._metrics.status == "REJECTED":
+                        self._fault = packet._error or "REJECTED"
+                    elif self._series is not None and self._series._failure:
+                        self._fault = self._series._failure
                 raise
         finally:
             self._gate.release()
@@ -137,7 +146,7 @@ class PublisherReview:
                                         batch_ref=self._batch_ref, clock=self._sample, **self._options)
             except _InvalidClock:
                 return _info(self._set("INVALID_CLOCK", True))
-            packet._guard.views = self._views.begin(i)
+            self._control = packet._guard.views = self._views.begin(i)
             packet._routes = _ScreenResults(self._groups[s])
             packet._actions = self._actions[s]
             packet._intents = frozenset(self._screens)
@@ -178,17 +187,45 @@ class PublisherReview:
                 batch._receipts = self._receipts
                 batch._queue._retried = self._retries
                 self._series = series
-            status = self._set(entry["status"], entry["foreground_halted"])
-            return dict(entry, status=status)
+            status = self._set(entry["status"], entry["foreground_halted"] or self._control.response_error)
+            return dict(entry, status=status, foreground_halted=bool(self._fault),
+                        response_error=self._control.response_error)
 
     def inspect(self, positions, *, search, observe, bindings, reuse_first=False):
         with self._access():
             self._active()
-            check(self._series is not None and callable(observe), "SOURCE_NOT_SEALED")
-            scan = self._series.inspect(positions, search=search, observe=self._watch(observe),
-                                        bindings=bindings, reuse_first=reuse_first)
-            status = self._set(scan["status"], scan["foreground_halted"])
-            return dict(scan, status=status)
+            check(self._series is not None and callable(observe) and callable(bindings),
+                  "SOURCE_NOT_SEALED")
+            screen = None
+
+            def fresh():
+                nonlocal screen
+                view, rows = self._watch(observe)()
+                screen = view.screen_ref
+                return view, rows
+
+            def verify(hits):
+                try:
+                    answers = bindings(hits)
+                except Exception:
+                    self._control.response_error = "CONTROL_INTERRUPTED"
+                    raise
+                # Pin the returned identities before expiry can mask a
+                # rejection. The original, timed binder alone can accept them.
+                plan = self._series._batch._targets
+                self._control.response_error = "BINDING_MISMATCH"
+                allowed = {replace(plan[i], screen_ref=screen) for i in hits}
+                if (type(answers) in (list, tuple) and len(answers) <= len(allowed)
+                        and all(type(r) is Target and r in allowed for r in answers)
+                        and len(set(answers)) == len(answers)):
+                    self._control.response_error = None
+                return answers
+
+            scan = self._series.inspect(positions, search=search, observe=fresh,
+                                        bindings=verify, reuse_first=reuse_first)
+            status = self._set(scan["status"], scan["foreground_halted"] or self._control.response_error)
+            return dict(scan, status=status, foreground_halted=bool(self._fault),
+                        response_error=self._control.response_error)
 
     def _step(self, operation, **kwargs):
         with self._access():
@@ -250,7 +287,8 @@ class PublisherReview:
             diagnostic = series.progress()
         elapsed = None if self._fault in ("INVALID_CLOCK", "INTERRUPTED") else self._last - self._start
         info = _info(status, seconds=elapsed, screens=len(self._current),
-                     review=packet.timing(), sequence=diagnostic, foreground_halted=bool(self._fault))
+                     review=packet.timing(), sequence=diagnostic, foreground_halted=bool(self._fault),
+                     response_error=self._control.response_error)
         self._reports.append(info)
         self._blocks.append((status, packet._routes, batch, targets))
         self._packet = self._series = self._current = self._status = None
@@ -314,6 +352,7 @@ class PublisherReview:
                            sources=tuple(self._reports), foreground_halted=bool(self._fault))
             self._projections = projections
             self._closed = True
+            self._control = None
             self._blocks.clear()
             self._packet = self._series = self._views = self._clock = None
             self._screens.clear()

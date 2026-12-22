@@ -18,6 +18,6 @@ M1-B01 已获并行工程许可。与下游建造者完成整环技术验收，�
 按 milestones/M1/draft-checks.md 核 open_items 和 check_drafts 的本地边界。保留初稿首见与逐版可用，不由拟稿推首发、定向或事件证据。
 按 milestones/M1/ax-cards.md 核 AXCards 与 ScreenPin。版本未知留线索，不以相对时间、链接或同题代替定向证据。
 按 milestones/M1/sequence.md 核 packet.sequence 与 series.finish。收尾或分发位置中断即停前台，禁止重取、续刊或使用前缀。各查询仍共用回执账。未闭账、后见冲突及被撤回的早期位置一律不得入事件，零卡不算没有新闻。
-按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。核全批结论和各申请冲突。超时刊早先完成的回执也不能用于登记。仅在全批闭账后查逐项核准版本。
+按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。核全批结论和各申请冲突。超时刊早先完成的回执也不能用于登记。仅在全批闭账后查逐项核准版本。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

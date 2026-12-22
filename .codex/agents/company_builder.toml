@@ -20,6 +20,6 @@ developer_instructions = """
 按 milestones/M1/draft-checks.md 核 open_items 和 check_drafts 的本地边界。只查本人获准字段，不能从邻行补齐证据或据此评分。
 按 milestones/M1/ax-cards.md 核 AXCards 与 ScreenPin。未核卡片不能作为公司证据，保留异刊冲突与原缺口。
 按 milestones/M1/sequence.md 核 packet.sequence 与 series.finish。收尾或分发位置中断即停前台，禁止重取、续刊或使用前缀。只用各自申请位置及同批最终已核回执。其他刊、词与用途的观察不等于当前原件批准。已撤回或有争议时不进公司证据。
-按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。闭账后依据 source_ranges 核对实际全批位置。原申请即使无可用目标也须列缺。禁止按局部号跨刊借用资料。
+按 milestones/M1/publisher-review.md 核 PublisherReview 与 finish_source。同时核 response_error 和停前台标志。失核或内层拒绝不能等成纯超时。闭账后依据 source_ranges 核对实际全批位置。原申请即使无可用目标也须列缺。禁止按局部号跨刊借用资料。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

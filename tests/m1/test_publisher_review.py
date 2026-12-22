@@ -297,6 +297,89 @@ class Publishers(TestCase):
         return result.editorial_work([row], approved=[replace(row)],
                                      originals={row.source.key: RAW}, as_of=T[3])
 
+    def test_expired_decisions_and_identity_failures_are_not_pure_waits(self):
+        for stage in ("select", "approve", "bindings"):
+            for behavior in ("throw", "none", "number", "empty", "foreign", "repeated", "late"):
+                with self.subTest(stage=stage, behavior=behavior):
+                    self.now = 10
+                    b = self.runbook(("p0", "p1", "p2"))
+                    self.complete(b, 0)
+                    self.start(b, 1)
+
+                    def selected(groups):
+                        return [(groups[0], task(ITEMS[1], screen_ref=None))]
+
+                    def callback(positions):
+                        self.now = 310
+                        if behavior == "throw":
+                            raise RuntimeError("private-marker")
+                        if behavior in ("none", "number", "empty"):
+                            return {"none": None, "number": 2, "empty": []}[behavior]
+                        t = ITEMS[0] if behavior == "foreign" else ITEMS[1]
+                        values = ([task(t)] if stage == "bindings"
+                                  else [(positions[0], task(t, screen_ref=None))])
+                        return values * (2 if behavior == "repeated" else 1)
+
+                    if stage == "bindings":
+                        self.select(b, 1)
+                        info = self.inspect(b, 1, bindings=callback)
+                    else:
+                        info = b.sequence(verified=frozenset({tuple(item(1).values())}),
+                                          select=callback if stage == "select" else selected,
+                                          approve=callback if stage == "approve" else selected)
+                    pure = behavior == "late" or (behavior == "empty" and stage == "bindings")
+                    self.assertEqual(info["status"], "SOURCE_TIMEOUT")
+                    source = b.finish_source()
+                    self.assertNotIn("private", json.dumps(source))
+                    self.assertEqual(source["foreground_halted"], not pure)
+                    self.assertEqual(source["response_error"] is None, pure)
+                    if pure:
+                        self.complete(b, 2)
+                        _, result = b.finish()
+                        self.assertEqual(result.checkpoint()[1]["read_groups"], 2)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "PUBLISHER_ORDER"):
+                            b.begin((2,))
+                        self.assertIsNone(b.finish()[1])
+
+    def test_rejected_inner_packets_stay_rejected_after_deadline(self):
+        for cause in ("empty", "type", "order"):
+            self.now = 10
+            b = self.runbook(("p0", "p1", "p1", "p2"))
+            self.complete(b, 0)
+            b.begin((1, 2))
+            if cause == "order":
+                with self.assertRaisesRegex(ValueError, "HEADLINE_ORDER"):
+                    b.scan(2, search_view=focus(1), observe=self.fail)
+            else:
+                for i in (1, 2):
+                    b.scan(i, search_view=focus(1), observe=lambda: screen(1, ref=f"old-{i}"))
+                proofs = set() if cause == "type" else frozenset({("p1", "h1", "t1", "")})
+                with self.assertRaisesRegex(ValueError, "HEADLINE_PROOFS"):
+                    b.sequence(verified=proofs, select=self.fail, approve=self.fail)
+            expected = "HEADLINE_ORDER" if cause == "order" else "REJECTED"
+            self.assertEqual(b.progress()["status"], expected)
+            self.now = 310
+            self.assertEqual(b.finish_source()["status"], expected)
+            with self.assertRaises(ValueError):
+                b.begin((3,))
+            self.assertIsNone(b.finish()[1])
+
+    def test_early_outer_check_can_be_corrected_without_another_clock(self):
+        b = self.runbook()
+        b.begin((0,))
+        with self.assertRaisesRegex(ValueError, "PUBLISHER_SCREEN"):
+            b.scan(1, search_view=focus(1), observe=self.fail)
+        b.scan(0, search_view=focus(0), observe=lambda: screen(0, ref="old-0"))
+        self.select(b, 0)
+        with self.assertRaisesRegex(ValueError, "SEQUENCE_UNFINISHED"):
+            b.finish_source()
+        self.inspect(b, 0)
+        self.read(b, 0)
+        b.finish_source()
+        self.complete(b, 1)
+        self.assertEqual(b.finish()[1].checkpoint()[1]["read_groups"], 2)
+
     def test_final_results_are_private_detached_and_not_new_tickets(self):
         b = self.runbook()
         for i in range(2):
