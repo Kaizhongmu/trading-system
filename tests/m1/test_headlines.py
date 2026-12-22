@@ -163,6 +163,20 @@ class Headlines(unittest.TestCase):
         self.closed(packet, "SOURCE_TIMEOUT")
         self.assertEqual(calls, [11, 309, 310])
 
+    def test_already_observed_search_or_scroll_identity_counts_at_cutoff(self):
+        calls = []
+        for scroll in (False, True):
+            for valid in (False, True):
+                self.now = 11
+                packet = self.packet(FIRST, SECOND)
+                if scroll:
+                    packet.scan(0, search_view=SEARCH, observe=lambda: (VIEW, [CARD]))
+                self.now = 310
+                before = replace(VIEW if scroll else SEARCH, frontmost=valid)
+                packet.scan(int(scroll), search_view=before, observe=lambda: calls.append(1))
+                self.closed(packet, "SOURCE_TIMEOUT", halted=not valid)
+        self.assertFalse(calls)
+
     def test_concurrent_fault_suspends_foreground_even_at_source_cutoff(self):
         def at_end(empty):
             if not empty:

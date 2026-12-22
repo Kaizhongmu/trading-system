@@ -120,7 +120,8 @@ class HeadlineReview:
         plan = self._plans[position]
         self._busy = True
         try:
-            self._guard.check()
+            # The operator has already supplied this observation. Validate
+            # it even at cutoff, before asking for any new observation.
             check(_valid_before(search_view, plan, self._options, self._previous), "AX_SEARCH")
             self._guard.check()
             view, cards = _observation_pair(observe())

@@ -184,7 +184,8 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     halted = False
     error = "AX_MISMATCH"
     try:
-        guard.check()
+        # _match validates the supplied search field before checking
+        # time, then checks time before the first provider call.
         matched = _match(chosen, search_view, observe, guard, options)
         scanned = guard.last
         error = "BINDING_REQUIRED"

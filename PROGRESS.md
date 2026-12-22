@@ -1,6 +1,6 @@
 # 当前进度
 
-**Skill1 未知标题**　[草稿 #10](https://github.com/Kaizhongmu/trading-system/pull/10) 的 cf1fed2 已过 463 项测试与独立复验。新增[本机线索核查](milestones/M1/headlines.md)。匿名 5 屏保留全部 30 个获准位置，隔离 9 个冲突。余下 21 个位置按独立版本证据分成 17、16 或 14 组。仅核查工作量，未实测前台。复现并处置 macOS 3.9 跨进程时钟不兼容和分拣超时漏报前台失核。
+**Skill1 未知标题**　[草稿 #10](https://github.com/Kaizhongmu/trading-system/pull/10) 的 cf1fed2 已过 463 项测试与独立复验。新增[本机线索核查](milestones/M1/headlines.md)。匿名 5 屏保留全部 30 个获准位置，隔离 9 个冲突。余下 21 个位置按独立版本证据分成 17、16 或 14 组。仅核查工作量，未实测前台。复现并处置 macOS 3.9 跨进程时钟不兼容和分拣超时漏报前台失核。7779c6e 退回的动作前失焦已在两条入口补查。
 
 **Skill1 首屏接续**　[草稿 #9](https://github.com/Kaizhongmu/trading-system/pull/9) 的 2efee06 已通过 431 项测试和独立复验。新增[首扫工作单](milestones/M1/operator.md#首扫直接交给工作单)，将首扫观察、核定、首项复查接回同一进程。十组匿名输入按双方均计首次查询的口径，共 18 → 10 次查询，逐项处置和回执一致。监工与 QA 在 d7bbbff 复现零卡和超时并发失核，已将两类状态拆开并补回归。没有实机操作、生产投递和自动排班。
 

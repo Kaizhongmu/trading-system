@@ -282,6 +282,22 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(rows[0].reason, "BINDING_REQUIRED")
         self.assertEqual(b.take(ax=True).positions, (1,))
 
+    def test_supplied_search_identity_counts_at_cutoff(self):
+        self.now = 310
+        other = replace(self.second, publisher="other", screen_ref="other-frame")
+        web = replace(self.web, publisher="other")
+        calls = []
+        for valid in (False, True):
+            b = self.batch(self.original, other, web, source_started={"p": 10, "other": 20},
+                           search_view=replace(self.focus, frontmost=valid),
+                           observe=lambda: calls.append(1))
+            rows, info = b.checkpoint()
+            self.assertEqual(rows[0].reason, "SOURCE_TIMEOUT")
+            self.assertEqual(info["discovery"]["foreground_halted"], not valid)
+            self.assertEqual(bool(b.take(ax=True)), valid)
+            self.assertEqual(b.take(ax=False).positions, (2,))
+        self.assertFalse(calls)
+
     def test_never_resets_original_source_or_batch_budget(self):
         calls = []
         self.now = 310
