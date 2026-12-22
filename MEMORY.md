@@ -1,5 +1,7 @@
 # 接手必读
 
+**LIVE-01.1 实账接续。** [PR #39](https://github.com/Kaizhongmu/trading-system/pull/39) 已合并，LIVE-01 标签指向 eaabcfe，受验 8a29f40。干净克隆 1,358 项，本机含 5 项受控用例共 1,363 项。已用真实并行回执核对网页请求和七刊读取，[一次核对入口](milestones/M6/observed-run.md)保留来源、重叠时长与待核信封。启动资格未变。分钟端缺获准实收，日线仅核原价，预测、备份恢复和逐次用量各自待证。
+
 **LIVE-01 实账复核。** 新增[本机影子快照](milestones/M6/shadow-report.md)，按原件核对观察、停报和缺失，不外发运行记录。独立复审发现对照均值、时钟和跨目标绑定问题，修复见[台账](docs/defects.md)。首轮本机实收仍未产生共同有效日。首日只在全部证据具备时计入，独立双备份尚无恢复证据。
 
 **LIVE-01 接续。** [PR #38](https://github.com/Kaizhongmu/trading-system/pull/38) 已合并，RUN-01.6 指向 733b1e8，受验 66abbc6。公开回归 1,251 项及本机 5 项通过，旧参数仅作离线复现。当前按[前瞻运行](milestones/M6/forward-session.md)核对真实日线、新闻、合格输入、停报和每项对照。已留本机前瞻零点预案及三目标观察范围，未交付模型信号。另有[未获准的分钟输入](milestones/M3/minute-intake.md)、计量缺口及备份状态需持续追踪。不得重建覆盖旧账。

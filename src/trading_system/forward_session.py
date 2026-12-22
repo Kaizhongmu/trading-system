@@ -74,7 +74,8 @@ def _window(kind, data):
         session, = calendar_rows(first, first, available_at=data["calendar_available_at"])
         check(session["open_at"] and data["status"] == "DRAFT_SCOPE_FOR_INDEPENDENT_REVIEW"
               and data["candidate_only"] is True and data["valid_credit"] is False
-              and data["real_training_version"] is None and data["day_credit"] == 0
+              and data["real_training_version"] is None and type(data["day_credit"]) is int
+              and data["day_credit"] == 0
               and instant(data["calendar_available_at"]) <= instant(report["as_of"])
               and data["plans"] and all(p["first_day"] == report["first_day"]
                   and instant(p["locked_at"]) <= instant(report["as_of"])
@@ -85,6 +86,14 @@ def _window(kind, data):
     check(kind == "checkpoint", "SEAL_KIND")
     cutoff = data["checkpoint"]["cutoff_at"]
     return cutoff, (instant(cutoff) + timedelta(minutes=1)).isoformat()
+
+
+def verify_observation_window(record):
+    """Unify the clock check for a confirmed observation and its read-only projection."""
+    lower, before = _window(record["kind"], record["data"])
+    written = instant(record["recorded_at"])
+    check(instant(lower) <= written and (before is None or written < instant(before)), "SEAL_WINDOW")
+    return before
 
 
 def _confirmed(root, book, *, anchor, kind, identity, data):
@@ -110,9 +119,8 @@ def verified_seal(root, *, confirmation, book):
     record = decode(private_read(book / live_book._name(signed["anchor"]["count"]), key))
     check(record["seq"] == signed["anchor"]["count"] and record["kind"] == signed["kind"]
           and instant(record["recorded_at"]) <= instant(signed["synced_at"]), "SEAL_CLOCK")
-    lower, before = _window(record["kind"], record["data"])
-    check(instant(lower) <= instant(record["recorded_at"]) and before == signed["before"]
-          and (before is None or instant(record["recorded_at"]) < instant(before)), "SEAL_WINDOW")
+    before = verify_observation_window(record)
+    check(before == signed["before"], "SEAL_WINDOW")
     check(signed["in_time"] is (before is None or instant(signed["synced_at"]) < instant(before)),
           "SEAL_DEADLINE")
     return record

@@ -5,6 +5,7 @@ import re
 import stat
 
 from trading_system import forward_session, history_panel, live_book, live_streak, news_routes
+from trading_system.news_receipts import assess_run
 from trading_system.core import ET, canonical, decode, digest, instant
 from trading_system.shadow_exchange import private_dir, private_read, timestamp
 from trading_system.slots import slot_schedule
@@ -41,8 +42,7 @@ def _latest(rows):
             if "as_of" in data:
                 _require(instant(data["as_of"]) <= instant(row["recorded_at"]))
         elif kind == "registration":
-            _require(data["status"] == "DRAFT_SCOPE_FOR_INDEPENDENT_REVIEW"
-                     and data["real_training_version"] is None)
+            forward_session.verify_observation_window(row)
         last[kind] = row
     _require({"registration", "source_run", "news_run", "minute_gap", "safety"} <= last.keys())
     return last
@@ -121,7 +121,24 @@ def _route(merged, channel, counts, attempts):
                 leads=summary["leads"], admitted=merged["admitted"])
 
 
-def _news(row, root, apple_key, web_key, merged_key):
+def _verified_coverage(assessed):
+    """Use request-level denominators and current revisions only."""
+    def summary(data):
+        names = ("planned", "covered", "attempts", "failed", "full", "partial", "leads")
+        return dict({k: data[k] for k in names}, admitted=0)
+    a, w = assessed["apple"], assessed["web"]
+    def ms(value):
+        return None if value is None else round(value * 1000)
+    span = dict(apple_ms=ms(a["elapsed_seconds"]), web_ms=ms(w["elapsed_seconds"]),
+                wall_ms=ms(assessed["wall_seconds"]), overlap_ms=ms(assessed["overlap_seconds"]),
+                active_ms=ms(assessed["overlap_active_seconds"]),
+                inquiries=w["search"]["attempts"], empty=w["search"]["failed"],
+                opens=w["open"]["attempts"], blocked=w["open"]["failed"],
+                conflicts=a["timing_conflicts"], bodies=a["body_publishers"])
+    return summary(a), summary(w), span
+
+
+def _news(row, root, apple_key, web_key, merged_key, trace_key=None):
     files = _manifest(root, row["data"]["routes"])
     _require(len({apple_key, web_key, merged_key}) == 3)
     apple, web, merged = (decode(files[k]) for k in (apple_key, web_key, merged_key))
@@ -133,13 +150,18 @@ def _news(row, root, apple_key, web_key, merged_key):
                                       failures=[f for route in routes for f in route["failures"]])
     _require(canonical(replay) == canonical(merged) and replay["admitted"] == 0
              and canonical(row["data"]["access"]) == canonical(replay["summary"]))
+    if trace_key is not None:
+        _require(trace_key not in (apple_key, web_key, merged_key))
+        metrics = assess_run(replay, apple=apple, web=web, trace=files[trace_key], at=merged["cutoff"])
+        _require(_count(row["data"]["web_attempts"]) == metrics["web"]["attempts"])
+        return _verified_coverage(metrics)
     _require(type(apple["first_view"]) is list and len(apple["first_view"]) == 7)
     views = [_count(r["story_cards"]) for r in apple["first_view"]]
     groups = [source["requests"] for source in web.values()]
     _require(all(type(requests) is list for requests in groups))
     hits = [sum(_count(r["url_count"]) for r in requests) for requests in groups]
     return (_route(replay, channels[0], views, _count(apple["body_attempts"])),
-            _route(replay, channels[1], hits, sum(map(len, groups))))
+            _route(replay, channels[1], hits, sum(map(len, groups))), None)
 
 
 def _safety(row, symbols, book, seals, confirmation):
@@ -170,7 +192,7 @@ def _safety(row, symbols, book, seals, confirmation):
 
 
 def project(book, *, anchor, history_root, prices_root, news_root, apple_key, web_key, merged_key,
-            seals, confirmation):
+            seals, confirmation, trace_key=None):
     """Read a draft under an external book anchor and the latest independent safety seal."""
     stage = "BOOK"
     try:
@@ -183,7 +205,8 @@ def project(book, *, anchor, history_root, prices_root, news_root, apple_key, we
         stage = "HISTORY"
         history = _history(last["source_run"], history_root, prices_root, symbols)
         stage = "NEWS"
-        apple, web = _news(last["news_run"], news_root, apple_key, web_key, merged_key)
+        apple, web, timing = _news(last["news_run"], news_root, apple_key, web_key, merged_key,
+                                   trace_key)
         stage = "SAFETY"
         slots = _safety(last["safety"], symbols, book, seals, confirmation)
         stage = "CUTOFF"
@@ -193,10 +216,13 @@ def project(book, *, anchor, history_root, prices_root, news_root, apple_key, we
                  and instant(confirmation["synced_at"]) <= instant(now))
         if instant(started).astimezone(ET).date() != instant(now).astimezone(ET).date():
             _scope(last["registration"], now)
-        return dict(as_of=now, target_day=start, collection_days=0, baseline_days=0,
-                    paired_days=0, common_days=0, streak=0, slots=slots, history=history,
-                    apple=apple, web=web, gates=dict(minutes=False, ofi=False, prior=False,
-                                                   model=False, backup=None))
+        report = dict(as_of=now, target_day=start, collection_days=0, baseline_days=0,
+                      paired_days=0, common_days=0, streak=0, slots=slots, history=history,
+                      apple=apple, web=web, gates=dict(minutes=False, ofi=False, prior=False,
+                                                      model=False, backup=None))
+        if timing is not None:
+            report["timing"] = timing
+        return report
     except (ValueError, TypeError, KeyError, IndexError, OSError, AttributeError, ArithmeticError,
             RuntimeError):
         raise ValueError("FORWARD_PROJECTION_" + stage) from None
