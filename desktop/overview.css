@@ -130,3 +130,9 @@
  .ov-nav[data-replay=true]{grid-template-columns:repeat(3,minmax(0,1fr))}
  .ov-nav[data-replay=true] .ov-tab:last-child{grid-column:span 2}
 }
+.ov-quality{margin-top:10px;padding:8px 12px;font-size:13px;line-height:1.6;border-left:3px solid #bb7924;background:#fff7e6;color:#71480b}
+.ov-tracks[data-midpoint=true] .ov-toggle{padding-inline:clamp(8px,3vw,22px)}
+@media(max-width:600px){
+ .ov-tracks[data-midpoint=true]{display:grid;grid-template-columns:1fr 1fr 1.6fr;width:100%}
+ .ov-tracks[data-midpoint=true] .ov-toggle{padding:7px 3px;font-size:13px}
+}

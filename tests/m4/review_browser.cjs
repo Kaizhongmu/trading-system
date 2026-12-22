@@ -37,12 +37,15 @@ async function exercise(browser, raw, width, file) {
     if (replay) {
       assert.equal(await page.locator("template#replay-data").count(),0);
       await pages.nth(4).click();
-      for (let i = 0; i < 2; i++) {
+      const tracks = await page.locator(".ov-replay-title .ov-toggle").count();
+      assert([2,3].includes(tracks));
+      if (process.argv.includes("--require-midpoint")) assert.equal(tracks,3);
+      for (let i = 0; i < tracks; i++) {
         await page.locator(".ov-replay-title .ov-toggle").nth(i).click();
         const cursor = page.locator(".ov-cursor");
         assert.equal(await cursor.inputValue(),await cursor.getAttribute("max"));
         await fits();
-        await shot(i ? "minute-replay" : "daily-replay");
+        await shot(["daily-replay","minute-replay","midpoint-replay"][i]);
         await page.locator(".ov-step").first().click();
         assert.equal(await cursor.inputValue(),"0");
         assert.equal(await page.locator(".ov-strip").count(),0);

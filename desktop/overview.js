@@ -215,6 +215,33 @@
         r.gain === null && errorKeys.every(k => r[k] === null)));
   }
 
+  function midpointClock(raw) {
+    if (typeof raw !== "string" ||
+        !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|\+00:00|-0[45]:00)$/u.test(raw) ||
+        !isoDay(raw.slice(0,10))) return false;
+    const date = new Date(raw.replace(/\.\d+/u,""));
+    if (!Number.isFinite(date.getTime())) return false;
+    if (raw.endsWith("Z") || raw.endsWith("+00:00")) return true;
+    const parts = Object.fromEntries(clock.formatToParts(date).map(p => [p.type,p.value]));
+    return raw.slice(0,19) === parts.year+"-"+parts.month+"-"+parts.day+"T"+
+      parts.hour+":"+parts.minute+":"+parts.second;
+  }
+
+  function validMidpoint(h) {
+    const rows = h.midpoint;
+    if (h.midpoint_quality !== "S57" || !midpointClock(h.midpoint_at) ||
+        !Array.isArray(rows) || rows.length !== 225 || !validTrack(rows,true)) return false;
+    return rows.every((r,i) => {
+      const phase = i < 60 ? "warmup" : i === 60 || i === 164 ? "embargo" : i < 164 ? "development" : "frozen";
+      if (r.phase !== phase || r.high !== null || r.issued > 177 ||
+          (r.scored ? !(count(r.p80) && count(r.p90) && r.p80 <= r.p90) : r.p80 !== null || r.p90 !== null)) return false;
+      if ((i <= 60 || i === 164) && r.issued) return false;
+      if (r.issued && (!r.version || !r.through || r.through > rows[i-2].day)) return false;
+      if (i >= 164 && r.updated !== null) return false;
+      return i < 165 || (r.version === rows[165].version && r.through === rows[165].through);
+    });
+  }
+
   function readReplay() {
     const template = document.querySelector?.("template#replay-data");
     if (!template) return null;
@@ -224,7 +251,13 @@
       if (h.schema === "HIST-03" && h.eligible === false && h.day_credit === 0 &&
           typeof h.run_at === "string" && /T.*(?:Z|[+-]\d\d:\d\d)$/u.test(h.run_at) &&
           Number.isFinite(Date.parse(h.run_at)) && validTrack(h.daily,false) &&
-          validTrack(h.minute,true)) return h;
+          validTrack(h.minute,true)) {
+        // A damaged optional track must not withdraw either independent archive.
+        try {
+          if (!validMidpoint(h)) delete h.midpoint;
+        } catch { delete h.midpoint; }
+        return h;
+      }
     } catch { /* A malformed optional supplement must not break the company pages. */ }
     return null;
   }
@@ -235,7 +268,7 @@
   function cumulative(rows) {
     const total = key => rows.reduce((n,r) => n+r[key],0);
     const scored = total("scored"), days = rows.filter(r => r.scored).length;
-    const result = {scored,days,hits:total("hits"),votes:total("votes"),
+    const result = {scored,days,issued:total("issued"),hits:total("hits"),votes:total("votes"),
       gain:days ? rows.reduce((n,r) => n+(r.gain ?? 0),0)/days : null};
     for (const k of errorKeys) {
       const square = k.endsWith("rmse");
@@ -245,7 +278,7 @@
     return result;
   }
 
-  function measures(title,r) {
+  function measures(title,r,midpoint=false) {
     const strip = node("div","strip");
     function item(label,value,note) {
       const box = node("div","measure");
@@ -253,14 +286,15 @@
       strip.append(box);
     }
     const heading = node("div","strip-title");
-    heading.append(node("b","",title),node("small","",r.scored+" 条已核"));
+    heading.append(node("b","",title),node("small","",midpoint ? "预测 "+r.issued+" · 已核 "+r.scored : r.scored+" 条已核"));
     strip.append(heading);
     item("方向命中",ratio(r.hits,r.votes),r.votes ? r.hits+" / "+r.votes : "无非零结果");
     for (const k of ["mae","rmse"]) {
       const zero = r["zero_"+k];
-      item(k.toUpperCase()+" · bp",num(r[k]),r.scored ? "零基准 "+num(zero)+" · 差 "+signed(r[k]-zero) : "无可核结果");
+      const digits = midpoint ? 4 : 2;
+      item(k.toUpperCase()+" · bp",num(r[k],digits),r.scored ? "零基准 "+num(zero,digits)+" · 差 "+signed(r[k]-zero,digits) : "无可核结果");
     }
-    item("日均对数分差",signed(r.gain,4),"相对零预测 · nat");
+    item("日均对数分差",signed(r.gain,midpoint ? 6 : 4),"相对零预测 · nat");
     return strip;
   }
 
@@ -305,13 +339,18 @@
     return box;
   }
 
-  function replay(view,history,active) {
-    let minute = false, cursor = history.daily.length-1, metric = "gain";
+  function replay(view,history,active,when) {
+    let track = 0, cursor = history.daily.length-1, metric = "gain";
     const switches = node("div","tracks"), title = node("div","replay-title");
     const intro = node("span","scope");
-    const trackButtons = ["日线","分钟"].map((label,i) => action("toggle",label,() => {
-      if (!active() || minute === Boolean(i)) return;
-      minute = Boolean(i);
+    const labels = ["日线","分钟"];
+    if (history.midpoint) {
+      labels.push("市场中间价");
+      switches.setAttribute("data-midpoint","true");
+    }
+    const trackButtons = labels.map((label,i) => action("toggle",label,() => {
+      if (!active() || track === i) return;
+      track = i;
       cursor = rows().length-1;
       render();
     }));
@@ -334,30 +373,38 @@
     rail.append(start,prev,slider,next,end);
     const timeline = node("div","timeline"), body = node("div","replay-body");
     timeline.append(title,progress,rail);
-    view.append(timeline,body,node("p","status",
-      "两个样本的时期和名单不同，分开核算。均用原价，缺少当时的实收版本和有时间凭据的新闻。冻结验证沿用已看过的历史样本，只能检查时间顺序，不能充当新的独立验证。"));
-    function rows() { return minute ? history.minute : history.daily; }
+    const disclaimer = node("p","status");
+    view.append(timeline,body,disclaimer);
+    function rows() { return [history.daily,history.minute,history.midpoint][track]; }
     function move(i) {
       if (!active() || !Number.isInteger(i) || i < 0 || i >= rows().length) return;
       cursor = i;
       render();
     }
     function render() {
+      const minute = track === 1, midpoint = track === 2;
+      const stageName = key => midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
       const stage = past.length ? past[past.length-1].phase : null;
       const span = past.filter(r => r.phase === stage), sum = cumulative(span);
       const warm = prefix.filter(r => r.phase === "warmup").length;
       const updated = prefix.filter(r => r.updated).length;
-      trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === Number(minute))));
-      intro.textContent = minute ? "历史样件 · 每 2 分钟估计未来 6 分钟合计收益" : "日线样本 · 按交易日核对原价收益";
+      trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === track)));
+      const time = midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
+      when.title = when.dateTime = time.dateTime;
+      when.textContent = time.textContent;
+      disclaimer.textContent = midpoint ?
+        "单独核算市场报价中间价。市场与自身比较不适用 β 对照。缺少当时的实收版本，不能据此确认实时可用性。" :
+        "两个样本的时期和名单不同，分开核算。均用原价，缺少当时的实收版本和有时间凭据的新闻。冻结验证沿用已看过的历史样本，只能检查时间顺序，不能充当新的独立验证。";
+      intro.textContent = midpoint ? "研究用报价中间价 · 与实际成交价有别 · 每 2 分钟估计未来 6 分钟收益" : minute ? "历史样件 · 每 2 分钟估计未来 6 分钟合计收益" : "日线样本 · 按交易日核对原价收益";
       slider.max = String(series.length-1);
       slider.value = String(cursor);
-      slider.setAttribute("aria-valuetext",day.day+" "+stages[day.phase]);
+      slider.setAttribute("aria-valuetext",day.day+" "+stageName(day.phase));
       start.disabled = prev.disabled = !cursor;
       next.disabled = end.disabled = cursor === series.length-1;
       date.textContent = day.day;
-      phase.textContent = stages[day.phase];
+      phase.textContent = stageName(day.phase);
       phase.setAttribute("data-stage",day.phase);
       counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 个交易日　·　已热身 "+warm+" 日";
       body.replaceChildren();
@@ -367,17 +414,19 @@
       const score = node("div","scorecard");
       const line = node("div","stage-note");
       line.append(node("b","",note));
-      if (stage) line.append(node("span","",stages[stage]+"累计 · "+sum.days+" 个已核交易日 · 截至 "+span[span.length-1].day));
+      if (stage) line.append(node("span","",stageName(stage)+"累计 · "+sum.days+" 个已核交易日 · 截至 "+span[span.length-1].day));
       score.append(line);
+      if (midpoint) score.append(node("p","quality",
+        "S57 · 样本已查看，隔离异常后重跑。冻结期只复核固定模型，不能作为独立验证。"));
       if (stage || day.issued) {
-        score.append(measures("当日",day));
-        if (stage) score.append(measures(stages[stage]+"累计",sum));
+        score.append(measures("当日",day,midpoint));
+        if (stage) score.append(measures(stageName(stage)+"累计",sum,midpoint));
         score.append(node("p","explain","命中只看实际非零结果。MAE 为平均绝对误差，RMSE 为均方根误差。差值均为模型减零预测，误差差为负、对数分差为正时模型较好。"));
       }
       body.append(score);
       const panels = node("div","panels"), graph = node("section","graph"), info = node("section","coverage");
       const heading = node("div","graph-head"), metrics = node("div","tracks");
-      heading.append(node("h3","",stage ? stages[stage]+" · 逐日趋势" : "逐日趋势"),metrics);
+      heading.append(node("h3","",stage ? stageName(stage)+" · 逐日趋势" : "逐日趋势"),metrics);
       graph.append(heading);
       const chart = node("div","chart");
       const choices = {gain:"对数分差",hits:"方向命中",mae:"MAE",rmse:"RMSE"};
@@ -401,9 +450,17 @@
         row.append(node("span","",label),node("b","",value));
         info.append(row);
       }
-      pair("已发 / 已核 / 缺结果",day.issued+" / "+day.scored+" / "+(day.issued-day.scored));
-      pair(minute ? "缺档停算格数" : "缺数据标的数",day.unavailable);
-      if (minute) {
+      pair(midpoint ? "预测 / 已核 / 缺结果" : "已发 / 已核 / 缺结果",day.issued+" / "+day.scored+" / "+(day.issued-day.scored));
+      pair(minute || midpoint ? "缺档停算格数" : "缺数据标的数",day.unavailable);
+      if (midpoint) {
+        const fractions = ["p80","p90"].map(k => day.scored ? day[k]+" / "+day.scored : "—");
+        pair("当天 80% / 90% 区间命中",fractions.join("　·　"));
+        if (stage) {
+          const coverage = k => ratio(span.reduce((n,r) => n+(r[k] ?? 0),0),sum.scored);
+          pair(stageName(stage)+" 80% / 90% 覆盖率",coverage("p80")+"　·　"+coverage("p90"));
+        }
+        info.append(node("small","","按已核格统计高斯区间覆盖，未使用 ACI 校准。开盘无中间价，最早从美东 10:02 开始预测。"));
+      } else if (minute) {
         info.append(node("small","","缺档格不含开盘后窗口不足。无同期可核的盘前数据。"));
       } else {
         const part = v => v == null || !day.scored ? "—" : v+" / "+day.scored;
@@ -469,10 +526,10 @@
       const header = node("div","header");
       header.append(node("h2","",titles[index]));
       if (index === 4) {
-        header.append(node("span","badge","只供研究 · 不晋级 · 不计真实影子日"),
-          timestamp("回放资料截止 ",history.run_at));
+        const when = timestamp("回放资料截止 ",history.run_at);
+        header.append(node("span","badge","只供研究 · 不晋级 · 不计真实影子日"),when);
         view.append(header);
-        replay(view,history,() => current === 4 && isActive());
+        replay(view,history,() => current === 4 && isActive(),when);
         return;
       }
       if (index !== 2) {

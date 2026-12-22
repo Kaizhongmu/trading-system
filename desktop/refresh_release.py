@@ -168,8 +168,10 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
         extra = {}
         if replay is not None:
             from .replay_projection import project
-            daily, daily_sha, minute, minute_sha, projection_sha = replay
-            history = project(daily, daily_sha, minute, minute_sha)
+            check(len(replay) in (5, 6), "REPLAY_INPUT_COUNT")
+            daily, daily_sha, minute, minute_sha, projection_sha = replay[:5]
+            midpoint = replay[5] if len(replay) == 6 else None
+            history = project(daily, daily_sha, minute, minute_sha, midpoint=midpoint)
             check(digest(history) == projection_sha, "REPLAY_PROJECTION")
             extra["history"] = history
         files = build.build(stage, pin.copy(), shell=shell, seconds=seconds, **extra)
@@ -186,6 +188,8 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
         if replay is not None:
             manifest["replay"] = dict(schema="HIST-03", projection_sha256=projection_sha,
                                       daily_sha256=daily_sha, minute_sha256=minute_sha, day_credit=0)
+            if midpoint is not None:
+                manifest["replay"].update(midpoint_sha256=midpoint[1], quality_plan_sha256=midpoint[3])
         store_new(stage / "manifest.json", canonical(manifest))
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
               and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")

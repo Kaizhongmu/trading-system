@@ -182,3 +182,69 @@ find("toggle")[0].onclick();
 find("toggle")[4].onclick();
 select(3);
 assert.equal(root.textContent,held);
+
+// Optional third track, with synthetic counts and dates unrelated to the private sample.
+active = true;
+const dayAt = i => new Date(Date.UTC(2002,0,i+1)).toISOString().slice(0,10);
+const midpoint = Array.from({length:225},(_,i) => {
+  const day = dayAt(i);
+  if (i<60) return {...blank,day};
+  if (i===60 || i===164) return {...blank,day,phase:"embargo"};
+  if (i<164) return {...scored,day,p80:0,p90:0,through:dayAt(i-2)};
+  const frozen = {...blank,day,phase:"frozen",version:"e".repeat(12),through:dayAt(163)};
+  if (i===165) return {...frozen,unavailable:177};
+  if (i===224) return {...scored,...frozen,issued:4,scored:3,hits:2,votes:3,
+    mae:3,rmse:3,zero_mae:2,zero_rmse:2,gain:-0.4,p80:1,p90:2};
+  return {...scored,day,phase:"frozen",version:frozen.version,through:frozen.through,updated:null,p80:1,p90:1};
+});
+const third = {...report,midpoint,midpoint_quality:"S57",midpoint_at:"2003-01-02T12:00:03.234567-05:00"};
+const trackNames = () => get("tracks").children.map(b => b.textContent);
+const change = (i,values) => midpoint.map((r,j) => i===j ? {...r,...values} : r);
+for (const problem of [
+  {midpoint_quality:null}, {midpoint_quality:"S58"}, {midpoint_at:"2003-01-02T12:00:00"},
+  {midpoint_at:"2003-02-30T12:00:00Z"}, {midpoint_at:"2003-07-01T12:00:00-05:00"},
+  {midpoint:midpoint.slice(0,-1)}, {midpoint:change(0,{day:"2002-13-01"})},
+  {midpoint:change(59,{phase:"development"})}, {midpoint:change(60,{phase:"warmup"})},
+  {midpoint:change(164,{phase:"frozen"})}, {midpoint:change(165,{phase:"development"})},
+  {midpoint:change(61,{through:dayAt(60)})}, {midpoint:change(61,{issued:178})},
+  {midpoint:change(164,{updated:"a".repeat(12)})}, {midpoint:change(165,{p80:0,p90:0})},
+  {midpoint:change(224,{p90:null})}, {midpoint:change(224,{p80:3})},
+  {midpoint:change(224,{p90:4})}, {midpoint:change(224,{updated:"b".repeat(12)})},
+  {midpoint:change(224,{version:"a".repeat(12)})}, {midpoint:change(224,{through:dayAt(161)})}
+]) {
+  mountReport({...third,...problem});
+  select(4);
+  assert.deepEqual(trackNames(),["日线","分钟"]);
+  assert.equal(find("quality").length,0);
+}
+mountReport(third);
+select(4);
+assert.deepEqual(trackNames(),["日线","分钟","市场中间价"]);
+find("toggle")[2].onclick();
+assert.equal(get("time").title,third.midpoint_at);
+assert.equal(get("date").textContent,dayAt(224));
+assert.match(get("scope").textContent,/中间价.*实际成交价/);
+assert.match(get("quality").textContent,/S57.*已查看.*隔离.*重跑.*不能作为独立验证/);
+assert.match(get("view").textContent,/不适用 β/);
+assert.match(get("phase").textContent,/冻结复核/);
+assert.match(find("strip")[0].textContent,/预测 4 · 已核 3.*66.7%.*差 \+1.00/);
+assert.match(totals(),/冻结复核累计预测 62 · 已核 61.*60 \/ 61/);
+assert.match(get("coverage").textContent,/1 \/ 3.*2 \/ 3.*96.7%.*98.4%.*高斯区间.*未使用 ACI/);
+assert.doesNotMatch(get("coverage").textContent,/ETF|高波动/);
+move(165);
+assert.match(get("coverage").textContent,/177.*—.*—/);
+assert.doesNotMatch(get("coverage").textContent,/96.7%|NaN|Infinity/);
+move(61);
+assert.match(totals(),/开发回放累计预测 1 · 已核 1/);
+assert.match(get("coverage").textContent,/0.0%.*0.0%/);
+assert.doesNotMatch(get("view").textContent,/eeeeeeeeeeee|冻结复核累计/);
+find("toggle")[0].onclick();
+assert.equal(get("time").title,report.run_at);
+assert.doesNotMatch(get("view").textContent,/中间价方案封存|S57|冻结复核累计/);
+assert.match(totals(),/50.0%2 \/ 4/);
+find("toggle")[1].onclick();
+assert.equal(get("date").textContent,"2001-02-05");
+assert.match(totals(),/冻结验证累计1 条已核/);
+active = false;
+find("toggle")[2].onclick();
+assert.equal(get("date").textContent,"2001-02-05");
