@@ -1,6 +1,12 @@
 # trading-system
 
-投资研究与预测提醒系统。当前处于契约审阅阶段，尚无可运行服务。系统不自动下单。
+投资研究与预测提醒系统。M0 契约已合并，正在并行准备 Q02 上游材料和构建 M1 离线模块。尚无运行中的预测服务，系统不自动下单。
+
+## 当前交接
+
+[M0 合并记录](https://github.com/Kaizhongmu/trading-system/pull/1) · [Q02 上游交接](milestones/M1/upstream.md) · [评分预览变更单](docs/changes/Q02-CR01.md)
+
+上游交付顺序为方向选择、公司研究、评分快照。首轮方向由 Mu 选择，后续由监工代选。正式名单与评分由 Mu 确认。进入 [M1 构建和验证](milestones/M1/build.md) 或 [Skill1 采集流程](.agents/skills/skill1-intake/SKILL.md)。团队验收后可继续下个模块。真实投递和发布仍未放行。下列 M0 材料按当时阶段保存。
 
 ## M0 审阅入口
 

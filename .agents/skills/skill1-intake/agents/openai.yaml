@@ -1,0 +1,4 @@
+interface:
+  display_name: "交易系统 · Skill1 采集"
+  short_description: "合并同批检索请求，单屏定位多篇报道，核验来源、时限与缺口"
+  default_prompt: "用 $skill1-intake 核对此批已授权请求，列出共用读取任务、歧义与应补项。"

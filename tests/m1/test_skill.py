@@ -1,0 +1,48 @@
+"""The shared skill must be readable from the project's agent entry points."""
+import re
+import unittest
+from pathlib import Path
+
+from trading_system.core import check
+
+ROOT = Path(__file__).resolve().parents[2]
+SKILL = ROOT / ".agents/skills/skill1-intake"
+GUIDE = SKILL / "references/recovery.md"
+
+
+def check_table(text):
+    lines = text.splitlines()
+    rows = [i for i, line in enumerate(lines) if line.startswith("|")]
+    check(len(rows) >= 3, "NO_TABLE")
+    for offset, line in enumerate(lines[rows[0]:rows[-1] + 1]):
+        check(line.startswith("|") and line.endswith("|"), "BROKEN_TABLE")
+        cells = [s.strip() for s in line[1:-1].split("|")]
+        check(len(cells) == 3 and all(cells), "MISSING_CELL")
+        if offset == 1:
+            check(all(re.fullmatch(r"-{3,}", cell) for cell in cells), "SEPARATOR")
+
+
+class SkillEntry(unittest.TestCase):
+    def test_recovery_rows(self):
+        data = GUIDE.read_text(encoding="utf-8")
+        check_table(data)
+        split = data.rfind("\n|")
+        with self.assertRaises(ValueError):
+            check_table(data[:split] + "\n" + data[split:])
+
+    def test_local_references(self):
+        for page in [SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/build.md"]:
+            links = re.findall(r"\]\(([^)]+)\)", page.read_text(encoding="utf-8"))
+            self.assertTrue(links)
+            for link in links:
+                path = (page.parent / link.split("#")[0]).resolve()
+                self.assertTrue(ROOT in path.parents and path.is_file())
+
+    def test_role_handoffs(self):
+        for role in ("news_builder", "company_builder", "event_builder",
+                     "project_manager", "independent_qa"):
+            text = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            paths = re.findall(r"\.agents/skills/skill1-intake/[A-Za-z0-9_/.-]+\.md", text)
+            self.assertTrue(paths)
+            for path in paths:
+                self.assertIn((ROOT / path).resolve(), {SKILL / "SKILL.md", GUIDE})
