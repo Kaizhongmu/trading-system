@@ -4,6 +4,7 @@ from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from email.utils import format_datetime
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from jsonschema import FormatChecker
@@ -12,13 +13,52 @@ from business_review import GAP_CODES, fields
 from cash_review import local, reject, time, wrong_offset
 from disclosure_research import ARTICLE, FAULT, ROUTES, envelope
 from eligibility_review import stamps
-from filing_review import gap_ready
+from filing_review import gap_ready, stamp
 from selection_research import digest, load_batch, require_refs
 from upstream_research import ET, check, controlled, rules
 
 
 def project(row, keys):
     return {k: row[k] for k in keys.split()}
+
+
+class Sources(NamedTuple):
+    byline: str
+    publication: tuple
+    facts: tuple
+    index: str
+    messages: tuple
+    parent: str
+    press: str
+    search: str
+
+
+def sources(roots):
+    """在入口逐件核验后单独读原件，不从待测副本或其自报摘要取得基准。"""
+    root = roots[40]
+    index = local(root, "登记索引.json")
+    pairs = {key: (local(root / "communicate", key + ".json"), local(root / "records", key + ".json"))
+             for key in ("R41-F-01@1", "R41-Gap@1")}
+    article = pairs["R41-F-01@1"][1]
+    messages = tuple((key, stamp(msg), stamp(payload)) for key, (msg, payload) in pairs.items())
+    return Sources(index["attempts"][1]["byline"], (article["published_text"], article["published_at"]),
+                   tuple(article["facts"]), stamp(index), messages,
+                   stamp(local(roots[34] / "communicate", "R35-Gap@1.json")),
+                   stamp(local(roots[35] / "研究", "读报复核.json")),
+                   stamp(local(roots[36] / "研究", "覆盖缺口.json")))
+
+
+def check_sources(batch, fixed):
+    index, pairs = batch["index"], batch["pairs"]
+    article = pairs["R41-F-01@1"][1]
+    check(index["attempts"][1]["byline"] == fixed.byline, "署名与核准记录不符")
+    check((article["published_text"], article["published_at"]) == fixed.publication, "刊发字面或归一化时刻被改写")
+    check(tuple(article["facts"]) == fixed.facts, "局部事实与登记原件不符")
+    check(stamp(batch["parent"]) == fixed.parent and stamp(index) == fixed.index, "父阻断或访问索引被替换")
+    for key, message, payload in fixed.messages:
+        check(stamp(pairs[key][0]) == message and stamp(pairs[key][1]) == payload, "登记或阻断与原件不符")
+    check(stamp(batch["press"]) == fixed.press and stamp(batch["search"]) == fixed.search,
+          "前批归属或覆盖记录被改写")
 
 
 def check_article(row, original, excluded, cutoff):
@@ -211,7 +251,9 @@ def check_followup(index, pairs, parent, search, earliest, schema, history):
     check(index["version"] == "Q02-R41-01" and index["commit"].startswith("d5d712b")
           and index["scope"] == "LOCAL_QA_ONLY" and parent["run_id"] == "Q02-R35"
           and parent["message_id"] == index["parent_gap"] == "Q02-R35/R35-Gap@1"
-          and parent["status"] == "BLOCKED" and parent["reason_codes"] == GAP_CODES,
+          and parent["message_type"] == FAULT and parent["reason_codes"] == GAP_CODES
+          and (parent["producer"], parent["consumer"], parent["status"]) == ROUTES[FAULT]
+          and parent["approval_ref"] is None,
           "业务父件或版本不符")
     ref, gap = "R41-F-01@1", "R41-Gap@1"
     check(set(pairs) == {ref, gap}, "只接受唯一登记和阻断")
@@ -221,7 +263,8 @@ def check_followup(index, pairs, parent, search, earliest, schema, history):
         versions = dict(code="Q02-d5d712b", data=key, prompt="D10-D48-" + run, model=None,
                         factor=None, parameter="D16-D48-RESEARCH-ONLY", rules=index["version"])
         check(m["schema_version"] == "0.1.0" and m["versions"] == versions
-              and stamps(m) == sorted(stamps(m)), "版本或纽约时刻有误")
+              and m["payload_ref"] == f"records/{key}.json"
+              and stamps(m) == sorted(stamps(m)), "版本、载荷引用或纽约时刻有误")
         if kind == FAULT:
             envelope(key, m, data, schema, run, parent["run_id"], kind)
         else:
@@ -251,7 +294,7 @@ def check_followup(index, pairs, parent, search, earliest, schema, history):
           "普通缺口、依赖或就绪有误")
 
 
-def validate(batch, original, trend, catalog, pins, archive_at, schema, history, checked_at):
+def validate(batch, original, trend, catalog, pins, archive_at, schema, history, checked_at, fixed):
     press, search, index = (batch[key] for key in ("press", "search", "index"))
     for item, prefix, refs in ((press, "R", (1, 28)), (search, "R", (28, 36)), (index, "", (35, 36, 37, 38))):
         check(item["business_use"] is False and item["manifests"] == {prefix + str(n): pins[n] for n in refs},
@@ -261,6 +304,8 @@ def validate(batch, original, trend, catalog, pins, archive_at, schema, history,
     check(time(search["indexed_at"]) <= archive_at <= time(index["indexed_at"]) <= checked_at,
           "取用早于前件或编制晚于核查")
     check_followup(index, batch["pairs"], batch["parent"], search, archive_at, schema, history)
+    # 各项语义检查在前，最后才核独立锁定的原件，避免仅凭版本差异通过反例。
+    check_sources(batch, fixed)
 
 
 def mutations(batch, *args):
@@ -274,6 +319,7 @@ def mutations(batch, *args):
         (("press", "articles", 0, "record_sha256"), first["envelope_sha256"]),
         (("press", "articles", 0, "scope", "consumer"), "qa"),
         (("press", "articles", 0, "fact", "field"), first["attributed_views"][0]["field"]),
+        (("press", "articles", 0, "fact", "claim"), press["articles"][1]["fact"]["claim"]),
         (("press", "articles", 0, "attributed_views", 0, "speaker"), first["origin"]["publisher"]),
         (("press", "articles", 0, "D34_applicable"), True),
         (("press", "articles", 1, "D32_applicable"), True),
@@ -291,18 +337,24 @@ def mutations(batch, *args):
         (("search", "failed_opens", 0, "published_at"), search["through"]),
         (("parent", "run_id"), msg["run_id"]),
         (("parent", "effective_from"), msg["as_of"]),
+        (("parent", "approval_ref"), msg["message_id"]),
+        (("parent", "consumer"), "qa"),
+        (("parent", "snapshot_hash"), msg["snapshot_hash"]),
         (("index", "business_use"), True),
         (("index", "manifests", "35"), batch["index"]["manifests"]["38"]),
         (("index", "parent_gap"), msg["message_id"]),
         (("index", "attempts", 0, "opened"), True),
         (("index", "attempts", 1, "position"), 2),
         (("index", "attempts", 1, "terms"), batch["index"]["attempts"][0]["terms"]),
+        (("index", "attempts", 1, "byline"), article["publisher"]),
         (("index", "attempts", 1, "first_card"), article["available_at"]),
         (("index", "attempts", 1, "verified_excerpt_at"), article["first_seen_at"]),
         (("index", "ready"), msg["as_of"]),
         (("pairs", ref, 0, "parent_run_id"), "Q02-R38"),
         (("pairs", ref, 0, "status"), "READY"),
         (("pairs", ref, 0, "consumer"), "skill2"),
+        (("pairs", ref, 0, "payload_ref"), batch["pairs"][gap][0]["payload_ref"]),
+        (("pairs", ref, 1, "facts"), [first["fact"]["claim"]]),
         (("pairs", ref, 1, "published_at"), article["first_seen_at"]),
         (("pairs", ref, 1, "published_at"), wrong_offset(article["published_at"])),
         (("pairs", ref, 1, "admission"), "evidence"),
@@ -311,6 +363,7 @@ def mutations(batch, *args):
         (("pairs", ref, 1, "claim_type"), "mixed"),
         (("pairs", gap, 0, "parent_run_id"), "Q02-R40"),
         (("pairs", gap, 0, "input_snapshot_refs"), []),
+        (("pairs", gap, 0, "payload_ref"), msg["payload_ref"]),
         (("pairs", gap, 1, "affected_refs"), []),
         (("pairs", gap, 1, "was_tripped"), True),
         (("pairs", gap, 1, "detected_at"), article["first_seen_at"]),
@@ -323,13 +376,21 @@ def mutations(batch, *args):
         target[path[-1]] = value
         reject(validate, changed, *args)
     reject(validate, dict(batch, pairs={ref: batch["pairs"][ref]}), *args)
-    return len(cases) + 1
+    # 同时更改刊发字面与归一化时刻，仍可自洽，必须按原件拒收。
+    moved = deepcopy(batch)
+    earlier = time(article["published_at"]) - timedelta(days=1)
+    label = format_datetime(earlier).rsplit(" ", 1)[0]
+    moved["pairs"][ref][1].update(published_at=earlier.isoformat(),
+                                  published_text=f"Published {label} pm {earlier.tzname()}")
+    reject(validate, moved, *args)
+    return len(cases) + 2
 
 
 def review(roots, probes=False):
     check(len(roots) == 43 and all(not (root / folder).exists() for root in roots[35:40]
                                    for folder in ("communicate", "records")), "非消息批夹带业务文件")
     pins = {n: digest(controlled(roots[n-1], "SHA256SUMS")) for n in (1, 28, 35, 36, 37, 38)}
+    fixed = sources(roots)
     checker = FormatChecker()
     schema = {k: rules(k.replace(".", "/"), checker) for k in (ARTICLE, FAULT)}
     schema["envelope"] = rules("communicate/envelope", checker)
@@ -344,6 +405,6 @@ def review(roots, probes=False):
                  search=local(roots[36] / "研究", "覆盖缺口.json"),
                  index=local(roots[40], "登记索引.json"), pairs=load_batch(roots[40]), parent=parent)
     args = (original, first["S2-01@1"][1], local(roots[27], "研究证据.json"), pins,
-            time(local(roots[37], "核查索引.json")["indexed_at"]), schema, history, datetime.now(ET))
+            time(local(roots[37], "核查索引.json")["indexed_at"]), schema, history, datetime.now(ET), fixed)
     validate(batch, *args)
     return mutations(batch, *args) if probes else 0

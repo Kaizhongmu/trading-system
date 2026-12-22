@@ -10,7 +10,7 @@ from business_review import fields
 from cash_review import local, reject, time, wrong_offset
 from selection_research import digest
 from statement_review import amount, validate_amounts
-from upstream_research import ET, check, controlled
+from upstream_research import ET, check, controlled, read
 
 
 def table(text):
@@ -95,8 +95,10 @@ def business_sources(roots, matrix, records):
     return result
 
 
-def paragraph(block, refs, source, text, area, term):
+def paragraph(block, refs, source, text, area, term, original_block):
     fields(block, "text citations")
+    # 文件链接不能区分同一原件内的事实和意见。逐段核对受验序列，再做越界与归属检查。
+    check(block["citations"] == original_block["citations"], "段落引证、次序或原件内序号不符")
     links, used, support = [], set(), set()
     for cite in block["citations"]:
         ref = cite["ref"]
@@ -134,7 +136,7 @@ def paragraph(block, refs, source, text, area, term):
     return used, len(links)
 
 
-def comparisons(doc, area, text, overview, term, matrix, expected, manifests):
+def comparisons(doc, area, text, overview, term, matrix, expected, manifests, original_bytes):
     fields(doc, "version scope business_use manifests baseline design upstream_indexed_at indexed_at "
                 "time_zone coverage notes issuers sources")
     header(doc, 39, "upstream_indexed_at", matrix["indexed_at"], manifests)
@@ -150,6 +152,8 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests):
               and item["research"] in text and ref in text, "引证原件、字段或归属不符")
     groups = {item["group"] for item in source.values()}
     subjects = doc["issuers"]
+    originals = read(original_bytes)["issuers"]
+    check(len(originals) == len(subjects), "对照底稿主体数变化")
     members = {i["symbols"][0]: (i["cik"], i["issuer"]) for i in matrix["issuers"]}
     used, peers = set(), set()
     total = matched = 0
@@ -164,7 +168,7 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests):
     blocks = [line.strip("|").split("|") for line in text.splitlines()
               if line.startswith("| ") and line.count("|") == 4 and line.count("](") >= 2]
     check(len(blocks) % len(keys) == 0, "对照表行数不完整")
-    for row, summary in zip(subjects, overview):
+    for row, summary, original in zip(subjects, overview, originals):
         fields(row, "symbol cik issuer peer need subject comparator incumbent_share fit inference invalidation refs")
         symbol, peer = row["symbol"], row["peer"]
         other = row["comparator"]["symbol"]
@@ -183,7 +187,8 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests):
                         and row["comparator"][k]["text"] in blocks[offset+j][right]
                         for j, k in enumerate(keys))]
         check(pairs, "主体行与对照行的字段或归属不符")
-        for side in (row["subject"], row["comparator"]):
+        for role in ("subject", "comparator"):
+            side = row[role]
             fields(side, "symbol cik issuer incumbent_share product delivery customer constraint statement "
                          "share_gap native_capability refs")
             refs = set(side["refs"])
@@ -192,7 +197,7 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests):
                   and all(source[r]["cik"] == side["cik"] for r in refs), "主体错配或虚填市场份额")
             cited = set()
             for key in keys:
-                ids, count = paragraph(side[key], refs, source, text, area, term)
+                ids, count = paragraph(side[key], refs, source, text, area, term, original[role][key])
                 cited.update(ids)
                 total += count
             check(cited == refs, "主体引证不完整")
@@ -204,7 +209,7 @@ def comparisons(doc, area, text, overview, term, matrix, expected, manifests):
         check(len(matches) == 1, "可比范围、推断或反证串位")
         sections.remove(matches[0])
         for key, line in zip(sections_keys, matches[0]):
-            ids, count = paragraph(row[key], sides, source, line, area, term)
+            ids, count = paragraph(row[key], sides, source, line, area, term, original[key])
             if key != "invalidation":
                 check({source[r]["symbol"] for r in ids} == {symbol, other}, "对照缺一侧证据")
             total += count
@@ -224,7 +229,7 @@ def clock(ref, records, versions):
                 effective_from=src["effective"], sha256=src["hash"])
 
 
-def quarter(row, statement, detail, summary, clocks, note, disposition, latest):
+def quarter(row, statement, detail, summary, clocks, note, disposition, latest, original):
     fields(row, "symbol cik end yoy operating_margin held unit op_basis inputs source_note source_refs "
                 "ready_at measured evidence_status source_note_path source_clocks display_steps "
                 "source_unit_precision_note op_scope why_held")
@@ -257,6 +262,11 @@ def quarter(row, statement, detail, summary, clocks, note, disposition, latest):
           and ("暂挂" in detail[8]) == held and ("累计" in detail[8]) == (basis == "derived")
           and ("处置" in detail[8]) == disposition and ("合并" in detail[8]) == (basis == "missing"),
           "明细口径、数值或证据说明冲突")
+    # 原披露精度不能靠金额能否整除反推。三列步长与说明须同主体、同一期。
+    check(row["display_steps"] == original["display_steps"]
+          and row["source_unit_precision_note"] == original["source_unit_precision_note"]
+          and (row["cik"], row["end"]) == (original["cik"], original["end"]),
+          "金额步长、精度说明或所属财季不符")
     check(len(row["inputs"]) == len(row["display_steps"]) == 3, "输入列数不符")
     for i, key in enumerate(("revenue", "prior", "operating")):
         value = amount(row["inputs"][i])
@@ -274,6 +284,10 @@ def validate_financial(doc, summary, details, roots, matrix, earlier, records, m
     fields(doc, "version commit scope business_use manifests latest_input indexed_at "
                 "comparison_approved definitions rows")
     header(doc, 40, "latest_input", matrix["indexed_at"], manifests)
+    original = read(controlled(roots[39], "逐季核查.json"))
+    fields(doc["definitions"], "inputs display_steps operating_margin yoy")
+    check(doc["definitions"] == original["definitions"] and len(doc["rows"]) == len(original["rows"]),
+          "财务定义或原表行数不符")
     times = re.findall(r"\d{4}-\d+-\d+T[\d:.+-]+", summary)
     correction = summary.splitlines()[-1]
     check(doc["comparison_approved"] is False and len(times) == 2 and times[0] == doc["indexed_at"]
@@ -314,7 +328,8 @@ def validate_financial(doc, summary, details, roots, matrix, earlier, records, m
             check(all(note == f"../{roots[n-1].name}/" + records[k][0]["source_file"].replace(".json", "说明.md")
                       for k in links), "原件说明链接错配")
             clocks = [clock(k, records, earlier["source_versions"]) for k in links]
-            quarter(r, st, details[4*i+j], summary, clocks, note, disposition, doc["latest_input"])
+            quarter(r, st, details[4*i+j], summary, clocks, note, disposition, doc["latest_input"],
+                    original["rows"][4*i+j])
             covered += r["yoy"] is not None and r["operating_margin"] is not None
             refs.extend(links)
         last = max(subset, key=lambda r: r["end"])
@@ -339,6 +354,21 @@ def mutations(fn, args, changes):
         slot[path[-1]] = value
         reject(fn, candidate, *args[1:])
     return len(changes)
+
+
+def citation_changes(obj):
+    """保留原件和可用序号，只换同原件内的事实，另验整组引证次序。"""
+    blocks = [row["subject"]["product"]["citations"] for row in obj["issuers"]]
+    i, j, alternate = next(
+        (i, j, pos) for i, cites in enumerate(blocks) for j, cite in enumerate(cites)
+        if len(cite.get("facts", [])) == 1
+        for pos in range(1, len(obj["sources"][cite["ref"]]["facts"]) + 1)
+        if pos not in cite["facts"])
+    k = next(i for i, cites in enumerate(blocks) if len(cites) > 1)
+    return [
+        (("issuers", i, "subject", "product", "citations", j, "facts"), [alternate]),
+        (("issuers", k, "subject", "product", "citations"), blocks[k][::-1]),
+    ]
 
 
 def review(roots, probes=False):
@@ -372,7 +402,8 @@ def review(roots, probes=False):
         folder = roots[38] / area
         obj = local(folder, "对照.json")
         text = controlled(folder, "对照.md").decode()
-        args = obj, area, text, lines[10*i:10*i+10], terms[0], matrix, expected, manifests(business)
+        args = (obj, area, text, lines[10*i:10*i+10], terms[0], matrix, expected,
+                manifests(business), controlled(folder, "对照.json"))
         counts.append(comparisons(*args))
         check(obj["baseline"] == financial["commit"][:7]
               and time(obj["indexed_at"]) <= time(times[0]) <= datetime.now(ET)
@@ -381,6 +412,7 @@ def review(roots, probes=False):
         if probes:
             key, other = list(obj["sources"])[:2]
             tests += mutations(comparisons, args, [
+                *citation_changes(obj),
                 (("business_use",), True),
                 (("indexed_at",), wrong_offset(obj["indexed_at"])),
                 (("sources", key, "hash"), obj["sources"][other]["hash"]),
@@ -400,7 +432,13 @@ def review(roots, probes=False):
         held = next(i for i, r in enumerate(rows) if r["held"])
         missing = next(i for i, r in enumerate(rows) if r["operating_margin"] is None)
         inferred = next(i for i, r in enumerate(rows) if r["op_basis"] == "derived")
+        coarse = next(i for i, r in enumerate(rows)
+                      if r["display_steps"][0] > r["display_steps"][1] > 0)
         tests += mutations(validate_financial, args, [
+            (("rows", coarse, "display_steps", 0), rows[coarse]["display_steps"][1]),
+            (("rows", coarse, "source_unit_precision_note"), financial["definitions"]["display_steps"]),
+            (("definitions", "yoy"), financial["definitions"]["operating_margin"]),
+            (("definitions",), {**financial["definitions"], "comparison_approved": True}),
             (("comparison_approved",), True),
             (("business_use",), True),
             (("rows", 0, "source_clocks", 0, "seen_at"), financial["indexed_at"]),
