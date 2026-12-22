@@ -1,0 +1,4 @@
+interface:
+  display_name: "交易系统 · Web Search"
+  short_description: "并行核实公告、突发及盘前动态，记录来源和无法验证的部分"
+  default_prompt: "用 $web-search 查本轮公开快讯和公告，交 Skill1 合并并记录实际覆盖与缺口。"

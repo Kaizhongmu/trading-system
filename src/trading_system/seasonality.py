@@ -1,17 +1,15 @@
-"""RUN-01 R02. Pure calculation on a verified, single-series as-of panel."""
+"""LIVE-01 R02. Pure calculation on a verified, single-series as-of panel."""
 from math import cos, fsum, hypot, sin, tau
 
 from .core import check, instant
 from .intraday import _finite, _quantile, _slot_position
+from .live_policy import live_settings
 from .sessions import trading_days
 from .slots import MINUTE, latency_status
 
-_WEIGHTS = tuple((19 / 21) ** age for age in reversed(range(20)))
-_TOTAL = fsum(_WEIGHTS)
 
-
-def _average(values):
-    return fsum(w * x for w, x in zip(_WEIGHTS, values)) / _TOTAL
+def _average(values, weights):
+    return fsum(w * x for w, x in zip(weights, values))
 
 
 def _fourier(means, count, target):
@@ -36,8 +34,15 @@ def _fourier(means, count, target):
 
 
 def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary):
-    """Normalize one closed slot. See milestones/M3/seasonality.md for panel scope."""
+    """Normalize one closed slot. See milestones/M6/live-clock.md for the active weights."""
     check(type(binary) is bool and type(series_ref) is str and series_ref.strip(), "REFERENCE")
+    live = live_settings()
+    rule = live["R02"]
+    window = rule["sessions"]
+    # Trading-day age zero is the most recent closed observation. No infinite tail.
+    decay = tuple(2 ** (-age / rule["half_life_sessions"]) for age in reversed(range(window)))
+    total = fsum(decay)
+    weights = tuple(w / total for w in decay)
     sessions = tuple(sessions)
     dates = trading_days(sessions, fit_at)
     calendar = {s["session_date"]: s for s in sessions}
@@ -62,18 +67,18 @@ def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary)
               "FACTOR_TYPE")
         return pos, value
 
-    result = dict(value=None, center=None, scale=None, bounds=None, fit_at=fit_at,
-                  series_ref=series_ref, position=None, buckets=(), observations=0,
+    result = dict(method_version=live["version"], value=None, center=None, scale=None, bounds=None,
+                  fit_at=fit_at, series_ref=series_ref, position=None, buckets=(), observations=0,
                   missing_by_bucket={}, phase_df=None)
     check(current["session_date"] == dates[-1], "TARGET_SESSION")
     if instant(current["slot_end"]) > close:
         return dict(result, reason="AFTER_CLOSE")
     (bucket, offset), value = read(current, dates[-1], False)
     result["position"] = (bucket, offset)
-    count, partial = divmod(close - opening, 30 * MINUTE)
+    count, partial = divmod(close - opening, rule["bucket_minutes"] * MINUTE)
     if partial:
         return dict(result, reason="PARTIAL_BUCKET")
-    required = 20 if binary else 252
+    required = window if binary else rule["winsor_sessions"]
     days = tuple(d for d in dates[:-1] if instant(calendar[d]["close_at"])
                  - instant(calendar[d]["open_at"]) == close - opening)[-required:]
     allowed = set(days)
@@ -100,7 +105,7 @@ def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary)
             ordered = sorted(history)
             lo, hi = (_quantile(ordered, p, "linear") for p in (1, 99))
             bounds[i] = lo, hi
-            samples[i] = [min(hi, max(lo, v)) for v in history[-20:]]
+            samples[i] = [min(hi, max(lo, v)) for v in history[-window:]]
     result["buckets"] = tuple(samples)
     if value is None:
         return dict(result, reason="MISSING_CURRENT")
@@ -108,15 +113,15 @@ def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary)
         return dict(result, reason="MISSING_OR_WARMUP")
     sample = samples[bucket]
     if binary:
-        center = _average(sample)
+        center = _average(sample, weights)
         return dict(result, reason=None, value=int(value) - center, center=center)
     result["phase_df"] = len(samples) - 3
     if len(samples) < 3:
         return dict(result, reason="INSUFFICIENT_PHASES")
-    center = _fourier({i: _average(v) for i, v in samples.items()}, count, bucket)
+    center = _fourier({i: _average(v, weights) for i, v in samples.items()}, count, bucket)
     lo, hi = bounds[bucket]
     result.update(center=center, bounds=(lo, hi))
-    scale = hypot(*((x - center) * (w / _TOTAL) ** .5 for w, x in zip(_WEIGHTS, sample)))
+    scale = hypot(*((x - center) * w ** .5 for w, x in zip(weights, sample)))
     check(_finite(center) and _finite(scale), "INVALID_FIT")
     if min(sample) == max(sample) or scale == 0:
         return dict(result, reason="ZERO_SCALE")

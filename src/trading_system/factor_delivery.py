@@ -1,4 +1,4 @@
-"""RUN-01 shadow replay. Verify the frozen panel and reconstruct the current slot.
+"""LIVE-01 shadow replay. Verify the frozen panel and reconstruct the current slot.
 
 The independent reader authenticates the review, history records and original
 minute bytes through communicate. No approval authority or publishing here.
@@ -11,11 +11,11 @@ from .desk_inputs import settings
 from .intraday import MinuteTape, raw_factors
 from .run_policy import decision_ref, overlay
 from .seasonality import normalize_seasonal
-from .trading_clock import version_plan
+from .trading_clock import prior_checkpoint
 from .training import inspect_candidate
 
 RULE = "RUN-01.1"
-DECISION = RULE + "/R02"
+DECISION = "LIVE-01/R02"
 _FEEDS = {"equity": "equity", "market": "market_index", "sector": "sector_index"}
 _RAW = {"slot_bps", "market_bps", "sector_bps", "spread_bps", "ma10_distance", "vwap_distance"}
 
@@ -50,9 +50,8 @@ def freeze_review(review, *, inputs, required):
           and width == config["slot_minutes"] == 2 and model["rule_version"] == RULE
           and review["decision"] == DECISION and config["horizon_minutes"] == 6
           and session["calendar_version"] == config["calendar_version"], "R02_VERSION")
-    # A v1 frozen before the weekend v2 deadline cannot be used after that deadline.
-    final = version_plan(date.fromisoformat(session["session_date"]), clock["sessions"], as_of=as_of)[-1]
-    check(instant(clock["cutoff_at"]) == instant(final.cutoff_at), "R02_STALE_CHECKPOINT")
+    prior_checkpoint(date.fromisoformat(session["session_date"]), clock["sessions"],
+                     cutoff_at=clock["cutoff_at"])
     check(review["input_hash"] == digest(canonical(
         [prior, session, model, table, as_of, width, threshold, clock]))
         and digest(canonical(review)) in gates, "R02_REVIEW")

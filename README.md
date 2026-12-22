@@ -1,5 +1,9 @@
 # trading-system
 
+## LIVE-01　真实采集与前瞻影子
+
+[本机运行与对账](milestones/M6/forward-session.md)从受控来源、原始回执和实际运行时钟开始。先看[新闻双路](milestones/M1/news-routes.md)、[日线对账](milestones/M1/history-panel.md)和[基准预登记](milestones/M6/daily-capture.md)。[逐日核算](milestones/M6/live-streak.md)分别列出采集缺口、已成熟的基准、配对和三目标共同交易日。历史原价与停报记录不能替代真实预测。规则和参数见 [LIVE-01 时钟](milestones/M6/live-clock.md) 及[台账](DECISIONS.md)。本机只读研究，不发订单。
+
 [周度估计和每日校准](milestones/M2/weekly-daily.md)可离线复核隔夜与日内基线、事件响应、两档区间和只读先验候选。[盘中因子](milestones/M3/factor-delivery.md)核三路分钟原件并复算标准化，入口仍只给离线诊断。缺件停报，不把算术用例记成真实预测。
 
 [四档分钟同步复验](milestones/M6/split-replay.md)在本机交叉检查独立提供的一分钟与五分钟数据，保留缺格和时段外记录。真实样件不随仓库分发，不用于预测或有效日计数。

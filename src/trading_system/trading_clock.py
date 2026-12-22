@@ -1,4 +1,4 @@
-"""RUN-01 US cash equities. Calendar facts and local gates, never a card issuer."""
+"""LIVE-01 US cash equities. Calendar facts and local gates, never a card issuer."""
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
 from .core import ET, canonical, check, instant, validate
+from .live_policy import live_settings
 from .sessions import trading_days
 
 # Official schedules and exceptional notices are indexed in milestones/M2/clock.md.
@@ -65,6 +66,8 @@ class Checkpoint:
 
 
 def _plan(previous, target, open_at):
+    rule = live_settings()["R05"]
+    night = time.fromisoformat(rule["night_et"])
     eve = target - _DAY
     nights = {previous: "initial"}
     for day in _dates(previous, eve):
@@ -72,11 +75,11 @@ def _plan(previous, target, open_at):
             nights[day] = "friday" if day.weekday() == 4 else "sunday"
     nights[eve] = "v1"
     plan = [Checkpoint(target.isoformat(), nights[d],
-                       datetime.combine(d, time(23, 59), ET).isoformat(), open_at)
+                       datetime.combine(d, night, ET).isoformat(), open_at)
             for d in sorted(nights)]
     if any(day.weekday() == 6 for day in nights):
-        cutoff = instant(open_at) - timedelta(minutes=30)
-        plan.append(Checkpoint(target.isoformat(), "v2", cutoff.astimezone(ET).isoformat(), open_at))
+        cutoff = datetime.combine(target, time.fromisoformat(rule["v2_et"]), ET)
+        plan.append(Checkpoint(target.isoformat(), "v2", cutoff.isoformat(), open_at))
     return tuple(plan)
 
 
@@ -90,6 +93,14 @@ def version_plan(target: date, sessions, *, as_of: str) -> tuple[Checkpoint, ...
                                 exchange=rows[0]["exchange"], available_at=rows[0]["available_at"]),
           "CALENDAR_SNAPSHOT")
     return _plan(date.fromisoformat(days[-2]), target, rows[-1]["open_at"])
+
+
+def prior_checkpoint(target: date, sessions, *, cutoff_at: str) -> Checkpoint:
+    """Select the explicitly frozen prior. An optional revision never invalidates v1."""
+    for point in version_plan(target, sessions, as_of=cutoff_at):
+        if point.version in ("v1", "v2") and instant(point.cutoff_at) == instant(cutoff_at):
+            return point
+    raise ValueError("PRIOR_CHECKPOINT")
 
 
 def check_batch_clock(as_of, previous, target, frozen_at):

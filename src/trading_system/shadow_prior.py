@@ -9,7 +9,7 @@ from .observations import checked_bar
 from .part1 import replay_weekly_to_daily
 from .prior_check import _buckets, _references, regime
 from .run_policy import decision_ref, overlay
-from .trading_clock import version_plan
+from .trading_clock import prior_checkpoint
 
 _TARGETS = ("overnight", "close_to_close")
 
@@ -140,11 +140,11 @@ def build_shadow_prior(*, handoff, close_bar, evidence, verified_refs, reviewed_
           handoff=handoff, as_of=as_of),
           "DAILY_REVIEW")
     sessions = source["sessions"]
-    plan = version_plan(date.fromisoformat(update["target_session"]), sessions,
-                        as_of=update["cutoff_at"])
+    point = prior_checkpoint(date.fromisoformat(update["target_session"]), sessions,
+                             cutoff_at=update["cutoff_at"])
     target = sessions[-1]
     check(target["session_date"] == update["target_session"]
-          and instant(plan[-1].cutoff_at) == instant(update["cutoff_at"])
+          and instant(point.cutoff_at) == instant(update["cutoff_at"])
           <= instant(daily["run_at"]) <= instant(as_of) < instant(target["open_at"]),
           "DAILY_CLOCK")
     previous, = (s for s in sessions if s["session_date"] == target["previous_session"])
@@ -180,7 +180,7 @@ def build_shadow_prior(*, handoff, close_bar, evidence, verified_refs, reviewed_
     if calibration is None:
         blocked.append("INSUFFICIENT_HISTORY")
     outcome = dict(published=False, scored=False, prior_card=None, point=None,
-                   blockers=tuple(dict.fromkeys(blocked)), version=plan[-1].version)
+                   blockers=tuple(dict.fromkeys(blocked)), version=point.version)
     if blocked:
         if set(blocked) <= {"INSUFFICIENT_HISTORY", "T09_REQUIRED"}:
             outcome["point"] = {k: update[k] for k in (

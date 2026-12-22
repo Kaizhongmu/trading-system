@@ -1,0 +1,32 @@
+{
+  "version": "LIVE-01",
+  "base": "RUN-01.1",
+  "overlay": "RUN-01.6",
+  "mode": "shadow",
+  "production_signals": false,
+  "orders": false,
+  "R02": {
+    "sessions": 20,
+    "half_life_sessions": 10,
+    "alpha": "1-2^(-1/10)",
+    "harmonics": 1,
+    "bucket_minutes": 30,
+    "winsor_sessions": 252,
+    "quantiles": [0.01, 0.99]
+  },
+  "R03": {
+    "prediction_log_retention": "permanent",
+    "event_library_retention": "permanent",
+    "backup_rolling_days": 30,
+    "independent_copies": 2,
+    "require_encrypted_media": true
+  },
+  "R05": {
+    "night_et": "23:59:00",
+    "friday": true,
+    "sunday": true,
+    "first_session_after_weekend": "optional_v2",
+    "v2_et": "08:30:00",
+    "revision": "append_only"
+  }
+}

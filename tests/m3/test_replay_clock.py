@@ -13,8 +13,8 @@ class ReplayClock(unittest.TestCase):
         rows = calendar_rows(date(2026, 3, 6), date(2026, 3, 9),
                              available_at="2026-03-06T20:00:00Z")
         self.session = rows[-1]
-        self.cut = "2026-03-09T09:00:00-04:00"
-        self.clock = dict(sessions=rows, cutoff_at=self.cut, frozen_at="2026-03-09T13:00:15Z")
+        self.cut = "2026-03-09T08:30:00-04:00"
+        self.clock = dict(sessions=rows, cutoff_at=self.cut, frozen_at="2026-03-09T12:30:15Z")
 
     def replay(self, as_of="2026-03-09T13:10:00Z", **overrides):
         day = self.session
@@ -48,8 +48,8 @@ class ReplayClock(unittest.TestCase):
 
     def test_monday_after_dst(self):
         self.assertTrue(self.replay().windows)
-        for bad in (dict(premarket_session="2026-03-06"), dict(as_of="2026-03-09T13:00:14Z"),
-                    dict(flag_available_at="2026-03-09T13:00:00.000001Z"),
+        for bad in (dict(premarket_session="2026-03-06"), dict(as_of="2026-03-09T12:30:14Z"),
+                    dict(flag_available_at="2026-03-09T12:30:00.000001Z"),
                     dict(cutoff_at="2026-03-09T13:01:00Z"), dict(as_of=self.session["open_at"])):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.replay(**bad)

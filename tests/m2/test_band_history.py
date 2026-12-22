@@ -117,12 +117,22 @@ class BandTests(unittest.TestCase):
                                 ("outcome", dict(adjustment_version="other")),
                                 ("previous", dict(close=.5)), ("outcome", dict(source_ref="other")),
                                 ("issue", dict(issued_at="2026-01-05T14:30:00Z")),
-                                ("issue", dict(cutoff_at="2026-01-04T23:59:00-05:00")),
+                                ("issue", dict(cutoff_at="2026-01-05T09:00:00-05:00")),
                                 ("issue", dict(intervals=[]))):
             a = _fixture(1)
             a["history"]["entries"][0][branch].update(changes)
             with self.assertRaises(ValueError):
                 _report(a)
+
+    def test_optional_revision_does_not_erase_v1_error(self):
+        args = _fixture(1)
+        issue = args["history"]["entries"][0]["issue"]
+        cutoff = "2026-01-04T23:59:00-05:00"
+        issue.update(cutoff_at=cutoff, issued_at=cutoff, frozen_at=cutoff)
+        self.assertEqual(_report(args)["reports"]["overnight"]["seed_count"], 1)
+        empty = _fixture(0)
+        empty["update"]["cutoff_at"] = cutoff
+        self.assertIsNone(_report(empty)["intervals"])
 
     def test_maturity_before_next_cutoff_only(self):
         a = _fixture(2)

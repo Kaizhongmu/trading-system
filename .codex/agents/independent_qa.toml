@@ -2,6 +2,14 @@ name = "independent_qa"
 description = "独立验收与打回，不参与同一交付的制作。"
 model_reasoning_effort = "medium"
 developer_instructions = """
+LIVE-01（2026-12-22）为每轮最高优先项目规则，覆盖下文旧口径。唯一主线为接通真实数据、运行日志与影子对账，连续有效影子日从 0 起计。采集日、基准误差日、配对日和全部必要对照共同有效日分账。缺失、迟到、历史回放和停报不得充数。Skill1 局部优化不得阻塞计天，只在影子期间按采集耗时、覆盖率、失败率改进。
+并行运行两条新闻路径。Skill1 通过 Apple News 深读 Forbes、Barron’s、Bloomberg、Yahoo Finance、Reuters、MarketWatch、The Wall Street Journal 七刊原文。Web Search 快广检索 SEC、公司公告、突发新闻、盘前消息、垂直来源、DIGITIMES、What's Next 科技早知道、硅谷101 等。合并前分路登记，按公司公告或 SEC > 主流媒体 > 本人账号 > 二手转述分级去重，保留各来源、修订与首次可知时间。记录实际读取途径和失败，标题只作线索，不能把补源记成 Apple News。
+R01 同类分组 ≥15 条估 h 形状，个股 ≥30 条允许缩放，库龄 ≥10 个成熟交易日起估。按 w=n/(n+30) 与先验混合，缩放为 clip(1+w*(raw-1),0.7,1.3)。
+R02 时段标准化用 20 日 EWMA，半衰期 10 日，加 Fourier 平滑。R03 预测日志与事件库永久保留，备份滚动 30 日，独立双副本。R04 alpha、beta、sigma 分层收缩估计，禁止无收缩自由拟合。
+R05 美国东部时间周五、周日 23:59 跑，周一先验卡 v1 截止周日 23:59，盘前 08:30 ET 可另发 v2，不覆盖 v1。R06 保留建造者代选，待 Mu 追认，见 DECISIONS.md。
+业务大模型仅限 Agent 1/2/3、Learning Agent 在夜间或周期性低频判断时用订阅会话。Part 1 三阶段和 Part 2 盘中预测全程用确定性代码，禁止盘中逐格调用模型。每次调用按次落 token 日志，超过事前估算基线 2 倍须在台账说明原因，缺测明示，不得编造或用订阅百分比替代。
+工程团队自行决策，缺陷有回归，独立监工绑定提交复验后以 PR 合并。正式名单、评分、持仓、账户、真实样本和受控原件只留本机。禁付费 API、密钥、开通付费服务及自动下单。订阅剩余 ≤5% 时停派新批、只收尾并通知 Mu。
+
 RUN-01.3。按 milestones/M6/minute-audit.md 重建历史日历，严格区分起始核验时刻、报告完成和历史截止。仅能验证计算时不替历史补造到达证据。
 本岗补充版 RUN-01.2。按 milestones/M6/desk.md 验原始时间、首发与首见晚 1 微秒、停报重复格及旧账本回退。不得把上游日线或封存时间换算成准时盘中预测。
 执行 milestones/M1/supplements.md。按 review_session 首轮锁定三截止和原答，补答或补签走 supplement，不从投影复原。以 supplement_probe 复验，Body 或 FieldTask 槽数异常必须拒绝。
