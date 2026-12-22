@@ -141,6 +141,33 @@ class FiscalCells(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "FISCAL_METRIC"):
                     self.field(name, entry, seen=seen)
 
+    def test_reviewed_amount_requires_an_amount_and_the_correct_reported_measure(self):
+        other = dict(metric_ref="free_cash_flow")
+        wrong_unit = replace(FLOW, unit="%")
+        unrelated = replace(FLOW, metric_ref="growth_pct", unit="%")
+        for entry in (dict(reviewed(wrong_unit), unit="millions"),
+                      reviewed(replace(ANNUAL, **other), replace(NINE, **other)),
+                      reviewed(ANNUAL, replace(NINE, period_end="2023-09-30"), unrelated)):
+            with self.subTest(), self.assertRaises(ValueError):
+                self.field("revenue", entry)
+
+    def test_known_measure_dimensions_and_legitimate_multi_input_growth(self):
+        previous = replace(FLOW, period_start="2023-01-01", period_end="2023-03-31")
+        entry = dict(reviewed(FLOW, previous), unit="%")
+        self.assertEqual(self.field("growth_pct", entry), ("%", {"a"}))
+        for unit in ("%", " % ", "％", "％ ", "percent", "百分比"):
+            value = replace(FLOW, unit=unit)
+            with self.assertRaisesRegex(ValueError, "FISCAL_UNIT"):
+                self.field("revenue", direct(value))
+            with self.assertRaisesRegex(ValueError, "FISCAL_UNIT"):
+                self.field("revenue", dict(reviewed(value), unit="thousands"))
+            with self.assertRaisesRegex(ValueError, "FISCAL_UNIT"):
+                self.field("revenue", dict(reviewed(FLOW), unit=unit))
+        current = replace(FLOW, metric_ref="growth_pct", unit="%")
+        self.assertEqual(self.field("growth_pct", reviewed(current)), ("%", {"a"}))
+        with self.assertRaisesRegex(ValueError, "FISCAL_UNIT"):
+            self.field("growth_pct", dict(reviewed(replace(current, unit="ones")), unit="%"))
+
     def test_reviewed_unit_conversion_keeps_the_original_measure(self):
         for source in (POINT, FLOW):
             name = source.metric_ref

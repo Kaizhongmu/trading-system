@@ -182,6 +182,53 @@ class FiscalTests(unittest.TestCase):
         m["originals"]["rc"]["version_ref"] = "v2"
         check_batch([first, inspect(h, m)])
 
+    def test_cross_share_class_conflicts_check_cell_identity_and_output_in_both_orders(self):
+        def balance(instrument, name, metric, pos=1):
+            h, m = zero()
+            m["scope"]["instrument_id"] = h["instrument_id"] = instrument
+            q = h["quarters"][0]
+            q["revenue"], q[name] = None, 0
+            review = m["quarters"][END]
+            review["missing"] = {k: GAP for k in _FIELDS if k != name}
+            entry = review["fields"].pop("revenue")
+            review["fields"][name] = entry
+            inp = entry["inputs"][0]
+            inp["position"] = pos
+            inp["cell"].update(period_start=None, span="point", metric_ref=metric)
+            if metric != name:
+                m["metric_map"][metric] = name
+            return inspect(h, m)
+
+        one = balance("x", "cash", "cash")
+        alias = balance("x", "cash", "column")
+        check_batch([one, balance("y", "cash", "cash")])
+        check_batch([alias, balance("z", "cash", "column")])
+        for left, right in ((one, balance("y", "debt", "debt")),
+                            (alias, balance("y", "debt", "column")),
+                            (one, balance("y", "cash", "cash", pos=2))):
+            for a, b in ((left, right), (right, left)):
+                with self.subTest(), self.assertRaisesRegex(ValueError, "FISCAL_"):
+                    check_batch([a, b])
+
+    def test_reused_calculation_inputs_do_not_claim_exclusive_single_cell_ownership(self):
+        h, m = zero()
+        one = inspect(h, m)
+        h["instrument_id"] = m["scope"]["instrument_id"] = "second"
+        q = h["quarters"][0]
+        q["growth_pct"], q["revenue"] = 0, None
+        review = m["quarters"][END]
+        review["missing"] = {k: GAP for k in _FIELDS if k != "growth_pct"}
+        field = review["fields"].pop("revenue")
+        prev = deepcopy(field["inputs"][0])
+        prev.update(position=2)
+        prev["cell"].update(period_start="2023-01-01", period_end="2023-03-31")
+        field["inputs"].append(prev)
+        field.update(method="reviewed", unit="%", calculation_ref="calc")
+        review["fields"]["growth_pct"] = field
+        two = inspect(h, m)
+        check_batch([one, two])
+        check_batch([two, one])
+
     def test_composite_must_wait_for_the_last_original(self):
         h, m = zero()
         q = h["quarters"][0]

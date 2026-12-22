@@ -85,18 +85,54 @@ class _Locations:
         return key, cell
 
 
+def _money(unit):
+    # Unknown monetary scales stay unknown. Even padded or full-width percent
+    # symbols must never be treated as an unknown monetary scale.
+    return "%" not in unit and "％" not in unit and unit.strip().casefold() not in (
+        "percent", "percentage", "百分比")
+
+
+def _covers(c, cells, start):
+    if c.span == "quarter":
+        return c.period_start == start
+    return c.span in ("annual", "ytd") and any(
+        p.period_start == c.period_start and (_day(start) - _day(p.period_end)).days == 1
+        and p.span in ("ytd", "quarter") and p.basis_ref == c.basis_ref
+        and p.scope_ref == c.scope_ref and p.unit == c.unit
+        and p.metric_ref == c.metric_ref for p in cells)
+
+
+def _applicable(name, cells, start, end):
+    if name in ("debt", "cash"):
+        if not all(c.span == "point" and c.period_end == end for c in cells):
+            return False
+        eligible = cells
+    else:
+        eligible = [c for c in cells if c.period_end == end and _covers(c, cells, start)]
+    if name not in _AMOUNT:
+        # A percentage such as growth can use the same amount over two periods.
+        return bool(eligible)
+    measures = {c.metric_ref for c in eligible if _money(c.unit)}
+    return bool(measures) and not (len(measures) == 1 and measures <= set(_AMOUNT)
+                                   and name not in measures)
+
+
 def _field(name, entry, locations, row, start):
     _exact(entry, "method calculation_ref unit inputs")
     unit, inputs = entry["unit"], entry["inputs"]
     end = row["period_end"]
     check(_present(unit) and type(inputs) is list and inputs
-          and (unit != "%" if name in _AMOUNT else unit == "%"), "FISCAL_UNIT")
+          and (_money(unit) if name in _AMOUNT else unit == "%"), "FISCAL_UNIT")
     resolved = [locations.cell(i, end, row["currency"]) for i in inputs]
     check(len(set(k for k, _ in resolved)) == len(resolved), "FISCAL_REPEAT")
     cells = [cell for _, cell in resolved]
     if len(cells) == 1:
         # A conversion does not turn one reported measure into another.
         locations.direct_metric(resolved[0][0], cells[0].metric_ref, name)
+        check(_money(cells[0].unit) if name in _AMOUNT else cells[0].unit == "%", "FISCAL_UNIT")
+    for c in cells:
+        if c.metric_ref in _FIELDS:
+            check(_money(c.unit) if c.metric_ref in _AMOUNT else c.unit == "%", "FISCAL_UNIT")
     if entry["method"] == "direct":
         c = cells[0]
         check(len(cells) == 1 and entry["calculation_ref"] is None and c.unit == unit
@@ -105,21 +141,8 @@ def _field(name, entry, locations, row, start):
     else:
         # An audited calculation names its inputs, including any comparative
         # columns. No arithmetic or substitution is performed by the receiver.
-        current = [c for c in cells if c.period_end == end]
-        if name in ("debt", "cash"):
-            applicable = current and all(c.span == "point" and c.period_end == end for c in cells)
-        else:
-            direct_period = any(c.span == "quarter" and c.period_start == start for c in current)
-            # A cumulative bridge must include an earlier closing column from
-            # the same reporting basis. The reviewer checks the arithmetic.
-            bridge = any(c.span in ("annual", "ytd") and any(
-                p.period_start == c.period_start and (_day(start) - _day(p.period_end)).days == 1
-                and p.span in ("ytd", "quarter") and p.basis_ref == c.basis_ref
-                and p.scope_ref == c.scope_ref and p.unit == c.unit
-                and p.metric_ref == c.metric_ref for p in cells) for c in current)
-            applicable = direct_period or bridge
         check(entry["method"] == "reviewed" and _present(entry["calculation_ref"])
-              and applicable, "FISCAL_DERIVATION")
+              and _applicable(name, cells, start, end), "FISCAL_DERIVATION")
     return unit, {i["record_ref"] for i in inputs}
 
 
@@ -169,4 +192,5 @@ def verified_fields(company, at, sources, manifest):
     check(locations.aliases == locations.metric_map.keys(), "FISCAL_UNUSED_MAPPING")
     originals = {(d.publisher, d.channel, d.target_ref, d.version_ref, d.sha256)
                  for d in docs.values()}
-    return tuple(sorted(units)), tuple(sorted(originals))
+    cells = tuple((k, c, locations.direct.get(k)) for k, c in locations.positions.items())
+    return tuple(sorted(units)), tuple(sorted(originals)), cells

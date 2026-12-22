@@ -16,16 +16,23 @@ class FiscalCheck:
     pin: str
     units: tuple  # (period_end, metric, approved display multiplier)
     originals: tuple  # (publisher, channel, target, immutable version, checksum)
+    cells: tuple = ()  # local only, never projected or used in a message
 
 
 def check_batch(checks):
     """Before releasing any part of one batch, check each immutable edition once."""
-    seen = {}
+    seen, columns, positions, measures = {}, {}, {}, {}
     for reviewed in checks:
         check(type(reviewed) is FiscalCheck, "FISCAL_BATCH")
         for publisher, channel, target, version, sha in reviewed.originals:
             key = publisher, channel, target, version
             check(seen.setdefault(key, sha) == sha, "DOCUMENT_CONFLICT")
+        for key, cell, direct in reviewed.cells:
+            sha, pos = key
+            check(columns.setdefault(key, cell) == cell
+                  and positions.setdefault((sha, cell), pos) == pos, "FISCAL_AMBIGUOUS")
+            if direct is not None:
+                check(measures.setdefault(key, direct) == direct, "FISCAL_DIRECT_REUSE")
 
 
 def _scope(company):
@@ -112,7 +119,7 @@ def check_company(company, cutoff, *, proof=None):
                   and manifest["quarter_gap"] in gaps, "NO_QUARTER_EVIDENCE")
             return FiscalCheck(pin, (), ())
         from .fiscal_evidence import verified_fields
-        units, originals = verified_fields(company, at, sources, manifest)
-        return FiscalCheck(pin, units, originals)
+        units, originals, cells = verified_fields(company, at, sources, manifest)
+        return FiscalCheck(pin, units, originals, cells)
     except (KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         raise ValueError("FISCAL_INPUT") from None
