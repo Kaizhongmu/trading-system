@@ -14,7 +14,7 @@ from trading_system.trading_clock import calendar_rows
 
 _ALLOWED = {"daily_plan", "registration", "minute_gap", "safety", "source_run", "news_run",
             "checkpoint", "backup_audit", "defect", "call_start", "call_finish",
-            "call_gap", "meter_note"}
+            "call_gap", "meter_note", "close_receipt"}
 
 
 def _require(ok):
@@ -41,7 +41,7 @@ def _latest(rows):
                      and data["ofi_mode"] == "MISSING" and data.get("released", False) is False)
             if "as_of" in data:
                 _require(instant(data["as_of"]) <= instant(row["recorded_at"]))
-        elif kind == "registration":
+        elif kind in ("registration", "close_receipt"):
             forward_session.verify_observation_window(row)
         last[kind] = row
     _require({"registration", "source_run", "news_run", "minute_gap", "safety"} <= last.keys())
