@@ -27,6 +27,7 @@ class _Guard:
                                          options["source_seconds"], options["retries"])
         self.source_end = _deadline(source_start, options["source_seconds"])
         self.cards = 0
+        self.empty = False
         self.seen = set()
         self.screen = None
 
@@ -53,7 +54,9 @@ class _Guard:
             try:
                 row = next(it)
             except StopIteration:
+                self.empty = self.cards == 0
                 self.check()
+                check(not self.empty, "AX_EMPTY_SCREEN")
                 return
             self.cards += 1
             self.check()
@@ -110,12 +113,13 @@ def _match(chosen, search_view, observe, guard, options):
     first = chosen[0]
     check(_surface(search_view, first, options, search=True), "AX_SEARCH")
     guard.check()
-    value = observe()
-    guard.check()
-    view, cards = _observation_pair(value)
+    # Validate the returned identity even if observation used the last
+    # instant. Do not touch its card stream until the new deadline check.
+    view, cards = _observation_pair(observe())
     check(_surface(view, first, options, search=False)
           and all(t.screen_ref is None or t.screen_ref == view.screen_ref for t in chosen),
           "AX_SURFACE")
+    guard.check()
     guard.screen = view.screen_ref
     tracked = {t.target_ref for t in chosen if t.target_ref is not None}
     wanted = (dict(origin=t.origin, publisher=t.publisher, title=t.title, state_ref=t.state_ref,
@@ -171,6 +175,7 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     started = guard()
     check(all(options["batch_started"] <= v <= started for v in starts.values()), "SOURCE_START")
     scanned = None
+    halted = False
     error = "AX_MISMATCH"
     try:
         guard.check()
@@ -187,9 +192,10 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
         error = None
     except _InvalidClock:
         raise
-    except Exception:
-        # Provider exceptions are private. If a deadline was reached, that
-        # takes precedence over every partial result and observed prefix.
+    except Exception as exc:
+        # A provider failure still invalidates the foreground if the same
+        # observation also exceeded its deadline. A pure timeout does not.
+        halted = (error == "AX_MISMATCH" and not isinstance(exc, _Expired)) or guard.empty
         now = guard()
         if now >= guard.batch_end:
             error = "BATCH_TIMEOUT"
@@ -206,13 +212,14 @@ def inspect_screen(targets, approved, origins, *, search_view, observe, bindings
     for t in targets:
         if t.channel != "apple_news" or t not in approved or t.origin in handled:
             continue
-        if error == "AX_MISMATCH":
+        if halted:
             held[t.origin] = "AX_HALTED"
         elif error == "BATCH_TIMEOUT" or (error == "SOURCE_TIMEOUT" and t.publisher == first.publisher):
             held[t.origin] = error
         elif guard.screen is not None and t.screen_ref == guard.screen:
             held[t.origin] = "DISCOVERY_REQUIRED"
-    report = dict(status=error or "inspected", requested=len(chosen), cards_fetched=guard.cards,
+    report = dict(status=error or "inspected", foreground_halted=halted,
+                  requested=len(chosen), cards_fetched=guard.cards,
                   bound=len(verified), missing=len(absent), ambiguous=len(ambiguous_here),
                   held=sum(key in held for key in origins),
                   not_scanned=sum(reason == "DISCOVERY_REQUIRED" for reason in held.values()),

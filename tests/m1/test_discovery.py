@@ -113,6 +113,92 @@ class DiscoveryTests(unittest.TestCase):
             self.assertNotIn("private-marker", json.dumps(b.checkpoint()[1]))
             self.assertEqual(b.take(ax=False).positions, (2,))
 
+    def test_one_empty_surface_is_unverified_but_nonempty_misses_are_local(self):
+        other = replace(self.second, publisher="other", screen_ref="other-frame")
+        web = replace(self.web, publisher="other")
+        for cards in ([], iter(())):
+            b = self.batch(self.original, other, web, source_started={"p": 10, "other": 15},
+                           observe=lambda: (results(), cards))
+            rows, report = self.check_held(b, "AX_MISMATCH")
+            self.assertTrue(report["foreground_halted"])
+            self.assertEqual((report["missing"], report["cards_fetched"]), (0, 0))
+            self.assertEqual(rows[1].reason, "AX_HALTED")
+            self.assertEqual(b.take(ax=False).positions, (2,))
+        normal = self.batch(self.original, other, source_started={"p": 10, "other": 15},
+                            observe=lambda: (results(), [visible("z")]))
+        rows, info = normal.checkpoint()
+        self.assertEqual(rows[0].state, "missing")
+        self.assertFalse(info["discovery"]["foreground_halted"])
+        self.assertEqual(normal.take(ax=True).positions, (1,))
+
+    def test_fault_at_source_deadline_stops_foreground_without_masking_timeout(self):
+        other = replace(self.second, publisher="other", screen_ref="other-frame")
+        web = replace(self.web, publisher="other")
+
+        def failed(empty):
+            if not empty:
+                yield visible("a")
+            self.now = 310
+            if not empty:
+                raise RuntimeError("private-marker")
+
+        for empty in (False, True):
+            self.now = 20
+            b = self.batch(self.original, other, web, source_started={"p": 10, "other": 20},
+                           observe=lambda: (results(), failed(empty)))
+            rows, report = self.check_held(b, "SOURCE_TIMEOUT")
+            self.assertTrue(report["foreground_halted"])
+            self.assertEqual(rows[1].reason, "AX_HALTED")
+            self.assertEqual(b.take(ax=False).positions, (2,))
+
+        def took_too_long():
+            self.now = 310
+            yield visible("a")
+        self.now = 20
+        b = self.batch(self.original, other, source_started={"p": 10, "other": 20},
+                       observe=lambda: (results(), took_too_long()))
+        rows, report = b.checkpoint()
+        self.assertEqual(rows[0].reason, "SOURCE_TIMEOUT")
+        self.assertFalse(report["discovery"]["foreground_halted"])
+        self.assertEqual(b.take(ax=True).positions, (1,))
+
+    def test_observation_at_deadline_still_checks_identity_without_iterating(self):
+        other = replace(self.second, publisher="other", screen_ref="other-frame")
+        web = replace(self.web, publisher="other")
+        calls = []
+
+        class NoCards:
+            def __iter__(self):
+                calls.append("cards")
+                return iter(())
+
+        for view in (results(frontmost=False), results(window_ref="other"), results(tab_ref="other"),
+                     results(screen_ref="other"), None, False, results()):
+            self.now = 20
+
+            def observe():
+                calls.append("observe")
+                self.now = 310
+                if view is None:
+                    raise RuntimeError("private-marker")
+                return view, NoCards()
+
+            b = self.batch(self.original, other, web, source_started={"p": 10, "other": 20},
+                           observe=observe)
+            rows, info = b.checkpoint()
+            self.assertEqual(calls, ["observe"])
+            calls.clear()
+            self.assertEqual(rows[0].reason, "SOURCE_TIMEOUT")
+            self.assertEqual(info["discovery"]["cards_fetched"], 0)
+            if view == results():
+                self.assertFalse(info["discovery"]["foreground_halted"])
+                self.assertEqual(b.take(ax=True).positions, (1,))
+            else:
+                self.assertTrue(info["discovery"]["foreground_halted"])
+                self.assertEqual(rows[1].reason, "AX_HALTED")
+                self.assertIsNone(b.take(ax=True))
+            self.assertEqual(b.take(ax=False).positions, (2,))
+
     def test_first_sight_replaces_neither_permission_nor_state(self):
         unbound = replace(self.original, target_ref=None, screen_ref=None)
         fallback = replace(self.web, fallback_for="a")
