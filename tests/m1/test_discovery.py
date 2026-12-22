@@ -413,7 +413,7 @@ class DiscoveryTests(unittest.TestCase):
             b = self.batch(reuse_first=reuse)
             step = b.take(ax=True)
             if not reuse:
-                step = b.advance(step, observe=lambda: self.focus)
+                step = b.advance(step, observe=lambda: replace(self.focus))
             self.assertIsNone(b.advance(step, observe=deferred))
             self.assertEqual(b.checkpoint()[0][0].reason, "AX_MISMATCH")
         self.assertFalse(calls)

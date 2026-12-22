@@ -127,7 +127,7 @@ class ScreenResults(unittest.TestCase):
                     self.assertTrue(p.finish()["foreground_halted"])
                     for i in range(3):
                         self.assertEqual(p.positions_for(i), self.expected(status))
-                    self.assertFalse(p._before)
+                    self.assertIsNone(p._guard)
 
             self.now = 20
             fresh = self.packet(*SHARED, last)
@@ -166,7 +166,7 @@ class ScreenResults(unittest.TestCase):
                     self.assertEqual(result, "scanned")
                 self.assertEqual(calls, list(range(2 if replay is None else replay)))
                 self.assertEqual(p.finish()["foreground_halted"], replay is not None)
-                self.assertFalse(p._before)
+                self.assertIsNone(p._guard)
 
     def test_planned_intent_is_never_a_physical_screen_reference(self):
         for new in (False, True):
@@ -204,7 +204,7 @@ class ScreenResults(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HEADLINE_INACTIVE"):
             self.transfer(p)
         step = batch.take(ax=True)
-        opened = batch.advance(step, observe=lambda: (FRESH, [CARD]))
+        opened = batch.advance(step, observe=lambda: (replace(FRESH), [CARD]))
         item = request("a", target_ref="r", title=CARD["title"], version_ref="v", screen_ref="fresh")
         batch.advance(opened, observe=lambda: evidence(item, "sole"))
         self.assertIsNone(batch.take(ax=True))

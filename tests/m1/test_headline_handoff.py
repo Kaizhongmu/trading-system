@@ -324,13 +324,13 @@ class HandoffTests(unittest.TestCase):
             step = batch.take(ax=True)
             if retry:
                 self.assertEqual(step.stage, "recheck")
-                batch.fail(step, "LOADING", observe=lambda: FRESH)
+                batch.fail(step, "LOADING", observe=lambda: replace(FRESH))
                 step = batch.take(ax=True)
             self.assertEqual((step.stage, step.attempt), ("query", 2 if retry else 1))
             current = batch.advance(step, observe=lambda: replace(SEARCH))
             self.assertEqual(current.stage, "card")
             rows = [CARD, dict(CARD, version_ref=None)]
-            self.assertIsNone(batch.advance(current, observe=lambda: (FRESH, rows)))
+            self.assertIsNone(batch.advance(current, observe=lambda: (replace(FRESH), rows)))
             self.assertEqual(batch.checkpoint()[0][0].reason, "AX_MISMATCH")
 
     def test_concurrent_and_nested_calls_cannot_claim_a_second_review(self):

@@ -21,5 +21,6 @@ developer_instructions = """
 按 milestones/M1/shared-screen.md 逐行核准 HeadlineReview.from_requests。冻结前只合并显式同次相邻搜索。按 request_groups() 排物理屏，positions_for(i) 只投原申请人，分开核申请、观察和回执。
 每次前台操作用新的实见视图。旧视图重放时撤销该包全部位置，明确到期与失核。
 按 milestones/M1/editorial.md 核 editorial_work。整理开始和收尾分别核原件，独立同序许可表与原票据逐项对，按整理行号只还本人的结果，禁止传整表。用 editorial_probe 报任务和位置。
+按 milestones/M1/operator.md 从初选到交接、报障和重试逐次实查 AXView。重放停前台，超时并发保留原因，独立非前台核原时限。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

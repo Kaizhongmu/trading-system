@@ -266,9 +266,39 @@ class QueueTests(unittest.TestCase):
             card = q.confirm(q.take(ax=True), self.search)
             opened = q.confirm(card, replace(self.view, version_ref="first"))
             self.assertEqual(q.fail(opened, "LOADING").status, "retry")
-            next_card = q.confirm(q.take(ax=True), self.search)
+            next_card = q.confirm(q.take(ax=True), replace(self.search))
+            self.assertEqual(next_card.stage, "card")
             self.assertIsNone(q.confirm(next_card, replace(self.view, version_ref=new)))
             self.assertEqual(q.history[-1].reason, "AX_MISMATCH")
+
+    def test_queue_refuses_a_consumed_search_or_card_before_resuming(self):
+        for stage in ("query", "card"):
+            q = self.queue(self.ax, replace(self.ax, origin="b", publisher="p2"))
+            card = q.confirm(q.take(ax=True), self.search)
+            self.assertEqual(q.fail(q.confirm(card, self.view), "LOADING").status, "retry")
+            step = q.take(ax=True)
+            if stage == "card":
+                step = q.confirm(step, replace(self.search))
+            self.assertEqual(step.stage, stage)
+            self.assertIsNone(q.confirm(step, self.search if stage == "query" else self.view))
+            self.assertEqual([e.reason for e in q.history], ["LOADING", "AX_MISMATCH", "AX_HALTED"])
+
+    def test_no_strong_reference_to_search_card_or_detail_in_a_long_lived_queue(self):
+        import gc
+        from weakref import ref
+
+        q = self.queue(self.ax)
+        search, view = replace(self.search), replace(self.view)
+        detail = replace(view, surface="article")
+        probes = tuple(map(ref, (search, view, detail)))
+        step = q.confirm(q.confirm(q.take(ax=True), search), view)
+        self.assertEqual(q.complete(step, view=detail, record_ref="one",
+                                    target_ref=self.ax.target_ref, version_ref=None,
+                                    state_ref=self.ax.state_ref).status, "read")
+        del search, view, detail
+        gc.collect()
+        self.assertTrue(all(probe() is None for probe in probes))
+        self.assertEqual(q.history[-1].status, "read")
 
     def test_abandoned_foreground_worker_fails_closed(self):
         q = self.queue(self.ax, replace(self.ax, origin="b", publisher="p2"))
