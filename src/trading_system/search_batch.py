@@ -109,6 +109,7 @@ class SearchBatch:
         self._held = {}
         self._pending = {}
         self._receipts = set()
+        self._field_hits = {}
         self._busy = False
         self._reconcile()  # Reject conflicting partitions before issuing a step.
 
@@ -294,18 +295,21 @@ class SearchBatch:
         supplies an independently observed SourceDocument, record and bytes.
         The extractor supplies ordered cell identities from those same bytes.
         """
-        from .statements import _FieldFailure, _inspect
+        from .statements import _FieldFailure, _FieldHit, _inspect
 
         check(not self._busy and type(step) is Step and step in self._pending
               and step.stage == "read" and callable(read) and callable(extract), "INVALID_STEP")
         ticket = self._pending[step]
+        positions = tuple(self._positions[o] for o in ticket.group.origins)
+        check(ticket.stage == "read" and step.positions == positions
+              and step.attempt == ticket.attempt, "INVALID_STEP")
         # A field-authorization error cannot justify activating a web backup.
         # Leave unsuitable tickets untouched for the ordinary operator.
         check(ticket.group.request.publisher in self._started_sources
               and self._linked.isdisjoint(ticket.group.origins), "FIELD_LANE")
 
         def held(reason):
-            return dict(status=reason, positions=step.positions, matches=(), missing=(),
+            return dict(status=reason, positions=positions, matches=(), missing=(),
                         ambiguous=(), delivered=False, coverage_verified=False)
 
         q = self._queue
@@ -321,10 +325,10 @@ class SearchBatch:
                 check(q._current(ticket) < ticket.deadline, "FIELD_TIMEOUT")
 
             try:
-                targets = tuple(self._targets[i] for i in step.positions)
-                doc, record, report = _inspect(step.positions, targets, requests, approved, read,
-                                               extract, check_time, self._receipts,
-                                               lambda checksum: q._pin_document(ticket, checksum))
+                targets = tuple(self._targets[i] for i in positions)
+                doc, record, report, unique = _inspect(
+                    positions, targets, requests, approved, read, extract, check_time,
+                    self._receipts, lambda checksum: q._pin_document(ticket, checksum))
             except _FieldFailure as exc:
                 if q.clock_failed:
                     return held("INVALID_CLOCK")
@@ -335,7 +339,11 @@ class SearchBatch:
                 raise
             attempt = q.complete(ticket, record_ref=record, target_ref=doc.target_ref,
                                  state_ref=doc.state_ref, version_ref=doc.version_ref)
-            return report if attempt.status == "read" else held(attempt.reason)
+            if attempt.status != "read":
+                return held(attempt.reason)
+            for i, request, position in unique:
+                self._field_hits[i] = _FieldHit(request, record, position, ticket.deadline)
+            return report
         except _ClockFault:
             return held("INVALID_CLOCK")
         finally:
@@ -343,9 +351,36 @@ class SearchBatch:
                 self._pending.clear()
             self._busy = False
 
+    def field_inputs(self, *, as_of):
+        """Local cell locators after final reconciliation, within the original budgets.
+
+        The caller still verifies permissions, purpose and independent evidence.
+        Never publish this private return value or treat it as registration.
+        """
+        from .statements import _manifest
+
+        check(not self._busy, "OBSERVATION_IN_PROGRESS")
+        self._busy = True
+        try:
+            findings, report = self._checkpoint()
+            check(not self._queue.clock_failed, "INVALID_CLOCK")
+            check(not {"active", "retry", "queued"}.intersection(report["by_request"]),
+                  "FIELD_PENDING")
+
+            def check_time(deadline):
+                now = self._queue._now()
+                check(now < deadline, self._queue._timeout(now))
+
+            return _manifest(findings, self._field_hits, as_of, check_time)
+        finally:
+            self._busy = False
+
     def checkpoint(self):
         """Expire overdue work, return local findings and a separate anonymous report."""
         check(not self._busy, "OBSERVATION_IN_PROGRESS")
+        return self._checkpoint()
+
+    def _checkpoint(self):
         findings = self._reconcile()
         active = {f.leader for f in findings if f.state == "active"}
         self._pending = {s: t for s, t in self._pending.items() if t.group.request.origin in active}

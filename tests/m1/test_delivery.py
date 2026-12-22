@@ -72,6 +72,18 @@ class DeliveryChecks(TestCase):
         with self.assertRaises(ValueError):
             _clock(t, "2000-01-03", "2000-01-04", "2000-01-03T23:58:59-05:00")
 
+    def test_company_pins_before_reconciliation_require_the_full_exact_roster(self):
+        from trading_system.delivery import _company_roster
+        b = Batch("b", "v", "d", "2024-04-01T00:00:00Z")
+        item = Snapshot("r", b"{}")
+        for snapshots, reviews in ((None, {}), ({}, {}), ({"x": item}, {"other": {}}),
+                                   ({"y": item}, {}), ({"x": item, "y": item}, {})):
+            with self.assertRaisesRegex(ValueError, "COMPANY_ROSTER"):
+                _company_roster(b, {"x": "regular"}, snapshots, reviews, {}, ())
+        for name, codes in ((("r",), "SHARED_REFERENCE"), ((), "SNAPSHOT_BINDING")):
+            with self.assertRaisesRegex(ValueError, codes):
+                _company_roster(b, {"x": "regular"}, {"x": item}, {}, {}, name)
+
     def test_missing_and_aliases_never_deliver(self):
         ref = Snapshot("r", b"{}")
         inputs = dict(batch=Batch("a", "b", "c", "d"), review_request_id="q",

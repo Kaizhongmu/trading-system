@@ -14,5 +14,6 @@ macOS 跨进程复核要确认计时端和命令端都是 3.10 或更高版本�
 按 milestones/M1/headlines.md 用 packet.handoff 收尾只交一次。核查岗独立提供阅读许可，不能复用选择方法或旧位置。只走已封本包的收尾入口，禁手填前缀。新屏首扫逐卡及绑定前均查联合最早时限。
 按 milestones/M1/statements.md 核 inspect_fields。在请求分组及收件时都核各行查询、屏、标题和版次，原件读取不得激活备用。没有实际登记不能作证据。
 核准交接时先查队列时钟。异常与 checkpoint 的 clock_failed 均须停止前台，不重读时间、不交工作单。
+按 milestones/M1/fiscal.md 用 field_inputs 只交本机尚有效的唯一位置。确认每件原始回执和实际可用时刻，普通票或多位置不能交字段。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

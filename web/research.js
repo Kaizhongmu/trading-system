@@ -1,4 +1,59 @@
 "use strict";
+// Page 1 receives display aliases and units only. Never dereference a filing.
+const researchPeriods = (() => {
+  const et = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York", year:"numeric",
+    month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit",
+    hourCycle:"h23", timeZoneName:"shortOffset"});
+  const units = new Set(["元","千","万","百万","亿","十亿"]);
+  const kinds = new Map([["fact","事实"],["issuer","公司说法"],["third_party","第三方评价"]]);
+  const alias = ref => typeof ref === "string" && /^资料 [1-9][0-9]*$/.test(ref) ? ref : "资料待核";
+  const currency = code => typeof code === "string" && /^[A-Z]{3}$/.test(code) ? code : "币种待核";
+  const percent = n => Number.isFinite(n) ? n + "%" : "缺失";
+
+  function day(value) {
+    // Fiscal ends and source dates are calendar dates, not UTC midnights.
+    if (typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)) {
+      const ms = Date.parse(value);
+      if (Number.isFinite(ms) && new Date(ms).toISOString().slice(0,10) === value) return value;
+    }
+    return "日期待核";
+  }
+  function stamp(value) {
+    const match = typeof value === "string" &&
+      /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d{1,6})?(Z|\+00:00|-0[45]:00)$/.exec(value);
+    if (!match) return "时间待核";
+    const [, wall, fraction = "", offset] = match;
+    const ms = Date.parse(wall + offset);
+    if (!Number.isFinite(ms) || new Date(wall+"Z").toISOString().slice(0,19) !== wall) return "时间待核";
+    const p = Object.fromEntries(et.formatToParts(ms).map(({type,value}) => [type,value]));
+    const date = [p.year,p.month,p.day].join("-");
+    const time = [p.hour,p.minute,p.second].join(":");
+    if (offset.startsWith("-") && date+"T"+time !== wall) return "时间待核";
+    // Include the offset to distinguish the two occurrences of 01:xx in autumn.
+    return date+" "+time+fraction+" ET ("+p.timeZoneName+")";
+  }
+  function amount(n, unit) {
+    if (!Number.isFinite(n)) return "缺失";
+    return n + (units.has(unit) ? " " + unit : "（单位未核）");
+  }
+  function quarter(q) {
+    const money = field => amount(q[field], q.unit_labels?.[field]);
+    return ["财季截至 " + day(q.period_end) + " · " + currency(q.currency), [
+      alias(q.source_ref) + " · 披露于 " + stamp(q.disclosed_at),
+      ["营收 " + money("revenue"),"增速 " + percent(q.growth_pct),
+        "毛利率 " + percent(q.gross_margin_pct),"经营利润率 " + percent(q.operating_margin_pct)].join(" · "),
+      ["自由现金流 " + money("free_cash_flow"),"负债 " + money("debt"),"现金 " + money("cash"),
+        "股权激励占营收 " + percent(q.sbc_pct)].join(" · ")
+    ]];
+  }
+  function evidence(e) {
+    return [alias(e.source_ref), kinds.get(e.kind) ?? "类别待核", e.field,
+      "来源日期 " + day(e.source_date), "可用时刻 " + stamp(e.available_at)].join(" · ");
+  }
+  return Object.freeze({quarter, evidence, alias, stamp, day, currency, amount, percent});
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = researchPeriods;
+
 globalThis.renderResearch = function renderResearch(view, {node, detail, format}) {
   const $ = s => document.querySelector(s);
   const {keys, preview, defaults} = ResearchRank;
@@ -160,31 +215,33 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
   }
   $("#reset").onclick = () => { controls.forEach((c,i) => c.number.value = original[i]); adjust(); };
   function companyDetail(c,score,row) {
-    const basis = {fact:"事实",issuer:"公司说法",third_party:"第三方评价"};
+    const {quarter, evidence, stamp, day, alias, currency} = researchPeriods;
     const v = c.valuation;
     const a = c.analyst_snapshot;
+    const t = c.transmission;
+    const links = {supply_chain:"供应链",customer:"客户",competitor:"竞品",
+      regulation:"监管",technology_bottleneck:"技术瓶颈"};
     const data = [
+      ["研究截止",stamp(c.research_as_of)],
       ["研究结论",c.conclusion],["产品与壁垒",[val(c.product_route),val(c.barriers)]],
+      ...(t ? [["传导关系",[links[t.link],t.mechanism,...t.evidence_refs.map(alias)]]] : []),
       ["竞品对照",[val(c.incumbent_comparison),val(c.native_comparison)]],
       [changed ? "预览贡献与评分依据" : "贡献与评分依据",keys.map((k,i) =>
         names[i] + "　" + val(score.scores[k]) + " / 5　贡献 " + val(row.contributions[k]) +
         "　" + score.rationales[k])],
       ["权重覆盖",row.covered + "%　" + row.missing.map(k => names[keys.indexOf(k)]).join("、")],
-      ["季度数据", c.quarters.map(q => [q.period_end,q.currency,"营收 " + val(q.revenue),
-        "增速 % " + val(q.growth_pct),"毛利率 % " + val(q.gross_margin_pct),
-        "经营利润率 % " + val(q.operating_margin_pct),"自由现金流 " + val(q.free_cash_flow),
-        "负债 " + val(q.debt),"现金 " + val(q.cash),"股权激励 % " + val(q.sbc_pct)].join(" · "))],
+      ...(c.quarters.length ? c.quarters.map(quarter) : [["季度数据","暂无已核季度资料"]]),
       ["估值 · " + v.as_of,["PS " + val(v.ps) + "　PE " + val(v.pe) + "　PEG " + val(v.peg) +
         "　Rule of 40 (%) " + val(v.rule40_pct),val(v.peer_comparison)]],
-      ["分析师",a ? [a.as_of,val(a.mean_target) + " " + val(a.currency),a.rating_distribution_ref] : null],
-      ["指引与实际偏差历史",c.guidance_history_ref],
+      ["分析师",a ? [day(a.as_of),val(a.mean_target) + " " + currency(a.currency),alias(a.rating_distribution_ref)] : null],
+      ["指引与实际偏差历史",alias(c.guidance_history_ref)],
       ["机构持仓变动",["13F 是季末快照，申报期限为季末后 45 天。实际披露日见下方，持仓可能已变。",
-        ...c.institutional_holdings.map(h => h.quarter_end + " · 披露于 " + format(h.disclosed_at) + " · " + h.change_ref)]],
-      ["高管交易",c.insider_transaction_refs.map(i => ({"10b5-1":"计划内","outside":"计划外","unknown":"未核"}[i.plan]) + " · " + i.source_ref)],
-      ["看多依据",c.bull_case_refs],["看空依据",c.bear_case_refs],
+        ...c.institutional_holdings.map(h => day(h.quarter_end) + " · 披露于 " + stamp(h.disclosed_at) + " · " + alias(h.change_ref))]],
+      ["高管交易",c.insider_transaction_refs.map(i => ({"10b5-1":"计划内","outside":"计划外","unknown":"未核"}[i.plan]) + " · " + alias(i.source_ref))],
+      ["看多依据",c.bull_case_refs.map(alias)],["看空依据",c.bear_case_refs.map(alias)],
       ["风险与验证",c.risks.map(r => [r.risk,r.check_metric,r.threshold,"未来 "+r.horizon_quarters+" 季度",r.invalidation].join(" · "))],
       ["失效条件",c.failure_conditions],
-      ["资料出处",c.evidence.map(e => [basis[e.kind],e.field,e.source_date,e.source_ref].join(" · "))]
+      ["资料出处",c.evidence.map(evidence)]
     ];
     if (c.missing_fields.length) data.push(["资料缺口",c.missing_fields]);
     detail(c.company_name,data);
