@@ -106,7 +106,7 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
 
   let result, changed = false;
   const weightSource = view.scores[0]?.weights;
-  const original = keys.map(k => weightSource ? Number((weightSource[k]*100).toPrecision(15)) : defaults[k]);
+  const original = keys.map(k => weightSource ? ResearchRank.percent(weightSource[k]) : defaults[k]);
   const controls = keys.map((key,i) => {
     const row = node("div",null,"weight-row"), label = node("label",names[i]);
     row.style.setProperty("--tone",palette[i]);
@@ -142,7 +142,7 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
     const modified = keys.some((k,i) => weights[k] !== original[i]);
     let error = false;
     try {
-      result = preview(view.scores, weights);
+      result = modified ? preview(view.scores, weights) : ResearchRank.effective(view.scores);
       changed = modified;
     } catch { error = true; }
     $(".weights").classList.toggle("invalid", error);
@@ -173,7 +173,9 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
       ["估值 · " + v.as_of,["PS " + val(v.ps) + "　PE " + val(v.pe) + "　PEG " + val(v.peg) +
         "　Rule of 40 (%) " + val(v.rule40_pct),val(v.peer_comparison)]],
       ["分析师",a ? [a.as_of,val(a.mean_target) + " " + val(a.currency),a.rating_distribution_ref] : null],
-      ["机构持仓变动",c.institutional_holdings.map(h => h.quarter_end + " · " + h.change_ref)],
+      ["指引与实际偏差历史",c.guidance_history_ref],
+      ["机构持仓变动",["13F 是季末快照，申报期限为季末后 45 天。实际披露日见下方，持仓可能已变。",
+        ...c.institutional_holdings.map(h => h.quarter_end + " · 披露于 " + format(h.disclosed_at) + " · " + h.change_ref)]],
       ["高管交易",c.insider_transaction_refs.map(i => ({"10b5-1":"计划内","outside":"计划外","unknown":"未核"}[i.plan]) + " · " + i.source_ref)],
       ["看多依据",c.bull_case_refs],["看空依据",c.bear_case_refs],
       ["风险与验证",c.risks.map(r => [r.risk,r.check_metric,r.threshold,"未来 "+r.horizon_quarters+" 季度",r.invalidation].join(" · "))],
@@ -195,7 +197,7 @@ globalThis.renderResearch = function renderResearch(view, {node, detail, format}
     const rows = table.createTBody();
     let data = result?.[group] || [];
     if (!changed && group === "ranked") data = [...data].sort((a,b) =>
-      scores.get(a.instrument_id).rank - scores.get(b.instrument_id).rank);
+      a.rank - b.rank || (a.instrument_id < b.instrument_id ? -1 : a.instrument_id > b.instrument_id ? 1 : 0));
     for (const row of data) {
       const c = company.get(row.instrument_id), score = scores.get(row.instrument_id);
       if (!c || !hits("#company-search", c.company_name,c.symbol)) continue;

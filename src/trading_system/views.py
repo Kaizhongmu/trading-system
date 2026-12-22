@@ -171,6 +171,42 @@ def _article(rows, ref, cutoff, evidence):
     return article
 
 
+def _article_key(row, source):
+    key = "{}@{}".format(row["article_id"], row["revision"])
+    check(not any(c in key for c in "/\\\0") and source["versions"]["data"] == key
+          and source["payload_ref"] == "records/" + key + ".json", "VIEW_ARTICLE_REF")
+    return key
+
+
+def _trend_evidence(trend, article, original):
+    """Check the original Skill2 receipt, not the subsequent display packet."""
+    cutoff = instant(trend["analysis_as_of"])
+    published = instant(article["published_at"]).astimezone(ET).date().isoformat()
+    check(trend["window_start"] <= published <= trend["window_end"]
+          <= cutoff.astimezone(ET).date().isoformat(), "VIEW_TREND_WINDOW")
+    check(original["producer"] == "skill1" and original["consumer"] == "skill2"
+          and not original["run_id"].startswith("Q02-") and original["message_type"] == "news.article"
+          and original["snapshot_hash"] == article["_raw_hash"]
+          and _article_key(article, original) == article["ref"]
+          and not original["is_shadow"] and not original["is_backfill"]
+          and original["status"] in ("READY", "PARTIAL"), "SKILL2_BINDING")
+    check(instant(article["available_at"]) <= _clock(original, cutoff, cutoff)
+          <= cutoff, "SKILL2_CLOCK")
+
+
+def _event_binding(index, obs, item):
+    """The reviewed mapping is external. Never serve the event itself to Page 2."""
+    events = index.get(obs["instrument_id"])
+    check(isinstance(events, dict), "VIEW_EVENT_REF")
+    event = events.get(item["event_revision_ref"])
+    check(isinstance(event, dict) and event.get("membership") == obs["membership"]
+          and event.get("list_version") == obs["list_version"]
+          and type(event.get("direction")) in (int, float)
+          and event["direction"] == item["direction"]
+          and type(event.get("article_refs")) is list
+          and item["article_ref"] in event["article_refs"], "VIEW_EVENT_REF")
+
+
 def _join(groups, manifest, published):
     articles = {r["ref"]: r for r in groups["articles"].values()}
     companies, scores = groups["companies"], groups["scores"]
@@ -181,7 +217,10 @@ def _join(groups, manifest, published):
         _scores(scores, companies, manifest["effective_session"], published)
     for trend in groups["trends"].values():
         for ref in trend["article_refs"]:
-            _article(articles, ref, instant(trend["analysis_as_of"]), True)
+            article = _article(articles, ref, instant(trend["analysis_as_of"]), True)
+            original = manifest["skill2_envelopes"][ref]
+            validate("communicate.envelope", original)
+            _trend_evidence(trend, article, original)
     for key, obs in groups["observations"].items():
         check(key in companies and key in scores and obs["membership"] == companies[key]["membership"]
               and obs["category_id"] == companies[key]["primary_category_id"]
@@ -202,8 +241,7 @@ def _join(groups, manifest, published):
             article = _article(articles, ref, cutoff, ref in required or item["direction"] is not None)
             check(article["credibility"] == item["credibility"], "VIEW_CREDIBILITY")
             if item["direction"] is not None:
-                check(item["event_revision_ref"] in manifest["reviewed_events"].get(key, ()),
-                      "VIEW_EVENT_REF")
+                _event_binding(manifest["reviewed_events"], obs, item)
 
 
 def _quality(report):
@@ -225,7 +263,9 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
     It checks producer roles, permissions, source text and notices for display,
     complete evidence and signatures, and list/score approval and calendar.
     manifest supplies notices by ref, list_approval_ref, score_approval_ref,
-    effective_session and reviewed_events by instrument when applicable.
+    effective_session and reviewed_events by instrument and event revision.
+    Each reviewed event pins list_version, membership, direction and article_refs.
+    Trend evidence needs original audited skill2_envelopes by article_id@revision.
     """
     def pair(packet):
         return [digest(packet.envelope), digest(packet.raw)]
@@ -269,13 +309,17 @@ def project(view, *, page, as_of, packets, manifest, verified_digest):
         key = row.get("instrument_id")
         if kind == "articles":
             key = row["article_id"]
+            ref = _article_key(row, source)
+            row["_raw_hash"] = source["snapshot_hash"]
             seen_at = instant(row["first_seen_at"])
             check(seen_at <= instant(row["available_at"]) <= limit and
                   (row["published_at"] is None or instant(row["published_at"]) <= seen_at),
                   "VIEW_ARTICLE_CLOCK")
         elif kind == "trends":
             key = row["trend_id"]
-            check(instant(row["analysis_as_of"]) <= limit, "VIEW_ANALYSIS_CLOCK")
+            check(instant(row["analysis_as_of"]) <= limit
+                  and set(row["article_refs"]) == set(source["input_snapshot_refs"]),
+                  "VIEW_ANALYSIS_CLOCK")
         elif kind == "companies":
             key = key or ("benchmark", row["company_id"])
             research = instant(row["research_as_of"])

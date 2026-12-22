@@ -28,6 +28,17 @@ test("decimal totals use exact arithmetic, no implicit normalization or blanks",
   assert.throws(() => preview([], {...defaults, extra: 0}), /WEIGHT_KEYS/);
 });
 
+test("reset uses verified values without rounding through a second ranking", () => {
+  const p = [0.0512345678901234, 0.1987654321098766, 0.25, 0.2, 0.2, 0.1];
+  assert.throws(() => preview([], fields(...p.map(x => Number((x*100).toPrecision(15))))));
+  assert.deepEqual(p.map(api.percent), [5.12345678901234,19.87654321098766,25,20,20,10]);
+  const marker = {rank: 1, total: 1, covered_weight: 1, contributions: {}};
+  const [original] = api.effective([marker]).ranked;
+  assert.equal(original.rank, marker.rank);
+  assert.equal(original.total, marker.total);
+  assert.equal(original.contributions, marker.contributions);
+});
+
 test("adjusting the weights changes only preview order and contributions", () => {
   const a = entry("a", fields(5, 1, 1, 1, 1, 1));
   const b = entry("b", fields(1, 5, 1, 1, 1, 1));

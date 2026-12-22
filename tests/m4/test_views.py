@@ -6,11 +6,42 @@ import unittest
 from trading_system.core import instant
 from trading_system.views import (
     _ARTICLE, _MODES, _ROUTES, _article, _clock, _link, _rank_order,
-    _visible, _weights, project, unavailable,
+    _article_key, _event_binding, _trend_evidence, _visible, _weights, project, unavailable,
 )
 
 
 class ViewBoundaries(unittest.TestCase):
+    def test_skill2_needs_registered_version_and_original_clock(self):
+        t = "2000-01-01T12:00:00Z"
+        a = dict(article_id="k", revision=1, ref="k@1", _raw_hash="x", published_at=t, available_at=t)
+        env = dict.fromkeys(("as_of", "ingested_at", "generated_at", "available_at", "effective_from"), t)
+        env.update(producer="skill1", run_id="r", consumer="skill2", message_type="news.article", snapshot_hash="x",
+                   versions={"data":"k@1"}, payload_ref="records/k@1.json",
+                   is_shadow=False, is_backfill=False, status="READY", valid_until=None)
+        window = dict(analysis_as_of=t, window_start="2000-01-01", window_end="2000-01-01")
+        self.assertEqual(_article_key(a, env), "k@1")
+        _trend_evidence(window, a, env)
+        for change in ({"payload_ref": "records/k@2.json"}, {"consumer": "qa"},
+                       {"producer": "qa"}, {"run_id": "Q02-archive"},
+                       {"effective_from": "2000-01-01T12:00:00.000001Z"}):
+            with self.assertRaises(ValueError):
+                _trend_evidence(window, a, dict(env, **change))
+        with self.assertRaisesRegex(ValueError, "VIEW_TREND_WINDOW"):
+            _trend_evidence(window, dict(a, published_at="2000-01-01T01:00:00Z"), env)
+
+    def test_same_instrument_does_not_authorize_another_source(self):
+        identity = dict(list_version="s", membership="regular")
+        scope = dict(identity, instrument_id="i")
+        item = dict(direction=0, event_revision_ref="e", article_ref="a")
+        mapping = {"i": {"e": dict(identity, direction=0, article_refs=["a"])}}
+        _event_binding(mapping, scope, item)
+        for edge in ({"article_ref": "b"}, {"event_revision_ref": "f"}, {"direction": 1}):
+            with self.assertRaisesRegex(ValueError, "VIEW_EVENT_REF"):
+                _event_binding(mapping, scope, dict(item, **edge))
+        for edge in ({"list_version": "t"}, {"membership": "start"}, {"instrument_id": "j"}):
+            with self.assertRaisesRegex(ValueError, "VIEW_EVENT_REF"):
+                _event_binding(mapping, dict(scope, **edge), item)
+
     def test_empty_is_not_a_claim_of_no_news(self):
         for page in ("page_1", "page_2"):
             state = unavailable(page)

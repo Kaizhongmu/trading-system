@@ -96,7 +96,25 @@
     return {ranked, provisional, start};
   }
 
-  const api = Object.freeze({keys, defaults, preview});
+  function percent(value) {
+    const [mantissa, exponent = 0] = String(value).split("e");
+    return Number(mantissa + "e" + (Number(exponent) + 2));
+  }
+
+  // Display already validated effective snapshots without a preview round-trip.
+  function effective(scores) {
+    const groups = {ranked: [], provisional: [], start: []};
+    for (const s of scores) {
+      const group = s.membership === "start" ? "start" : s.provisional ? "provisional" : "ranked";
+      const bounds = s.provisional_interval;
+      groups[group].push({instrument_id:s.instrument_id, rank:s.rank, total:s.total,
+        covered:percent(s.covered_weight), contributions:s.contributions, missing:s.missing_fields,
+        interval:bounds ? [bounds.lower, bounds.upper] : null});
+    }
+    return groups;
+  }
+
+  const api = Object.freeze({keys, defaults, preview, percent, effective});
   globalThis.ResearchRank = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();
