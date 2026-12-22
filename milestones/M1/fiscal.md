@@ -4,6 +4,8 @@
 
 ## 原件与独立核查
 
+如开单前已选[原件分源封存](field-seals.md)，只以整单 finish 给出的 inputs、originals 代替下文第一步的结果。保留相同研究截止、签件和后续核验。
+
 1. 在原工作单调用 [inspect_fields](statements.md)。全部步骤终结且原来源和整批时限都未到时，用 [field_inputs(as_of=原研究截止)](../../src/trading_system/search_batch.py) 读本机结果。inputs 按原请求位置给唯一的 record_ref、position、cell。originals 按回执给 [SourceDocument](../../src/trading_system/statements.py) 元数据。无匹配、多重、普通回执和被撤回的结果不交。待执行、坏钟或截止不合就停，不准从初版报告手填。
 2. 独立核查者逐项查授权原件、原字节摘要、实见回执、列名、币种、金额倍率、期间、取值和计算底稿。审批权、真实签名及材料真实性由核查者验证。程序不会以输入的自算摘要证明核准。近四季按研究截止当时可知的发行人财历选取，不能依固定天数推回。缺报不以更早的第五季顶替。
 3. 受控接收方先验原信封和 news.company，再调用 [check_company](../../src/trading_system/fiscal.py)。proof 只含 manifest 与 verified_digest。独立核准摘要按 review_digest 对版本标识、完整公司规范载荷和 manifest 计算。原字节仍以信封及原始快照摘要为准。复核完成时刻与原始可知时刻分开，不能用送审时间倒推当时可知。

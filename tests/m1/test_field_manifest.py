@@ -136,6 +136,65 @@ class FieldManifest(unittest.TestCase):
                 self.assertIsNone(batch.take(ax=False))
                 self.assertEqual(batch.checkpoint()[0][0].state, "awaiting_registration")
 
+    def test_every_second_source_and_close_clock_interrupt_stops_old_lane(self):
+        other = replace(REQUEST, target=replace(TARGET, origin="other", publisher="q"),
+                        document=replace(DOC, publisher="q"))
+
+        def run(point=None, kind=None):
+            samples = None
+            signal = kind() if kind else None
+            now = 200
+
+            def clock():
+                nonlocal samples
+                if samples is None:
+                    return now
+                samples += 1
+                if samples == point:
+                    raise signal
+                return now
+
+            batch = self.batch(REQUEST, other, source_started={"p": 150, "q": 1}, clock=clock)
+            self.inspect(batch)
+            samples = 0
+
+            def finish():
+                self.inspect(batch, other, receipt="second")
+                return batch.field_inputs(as_of=REQUEST.as_of)
+
+            if point is None:
+                self.assertEqual(len(finish()["inputs"]), 2)
+                return samples
+            with self.assertRaises(kind) as error:
+                finish()
+            self.assertIs(signal, error.exception)
+            now = 301
+            with self.assertRaisesRegex(ValueError, "INVALID_CLOCK"):
+                batch.field_inputs(as_of=REQUEST.as_of)
+            self.assertTrue(batch.checkpoint()[1]["clock_failed"])
+            self.assertEqual(samples, point)
+
+        total = run()
+        for point in range(1, total + 1):
+            for kind in (KeyboardInterrupt, SystemExit, GeneratorExit):
+                with self.subTest(point=point, kind=kind):
+                    run(point, kind)
+
+    def test_interrupted_projection_cannot_be_repeated(self):
+        for phase in ("project", "complete"):
+            batch = self.batch()
+            if phase == "project":
+                self.inspect(batch)
+                with patch("trading_system.statements.asdict", side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        batch.field_inputs(as_of=REQUEST.as_of)
+            else:
+                with patch("trading_system.collection.ReadQueue.complete", side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.inspect(batch)
+            with self.assertRaisesRegex(ValueError, "INVALID_CLOCK"):
+                batch.field_inputs(as_of=REQUEST.as_of)
+
     def test_deadline_still_applies_at_the_last_projection_check(self):
         batch = self.batch()
         self.inspect(batch)

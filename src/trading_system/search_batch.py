@@ -345,10 +345,6 @@ class SearchBatch:
                 if q.clock_failed:
                     return held("INVALID_CLOCK")
                 return held(q.fail(ticket, exc.args[0]).reason)
-            except BaseException:
-                if not q.clock_failed:
-                    q.fail(ticket, "UNVERIFIED")
-                raise
             attempt = q.complete(ticket, record_ref=record, target_ref=doc.target_ref,
                                  state_ref=doc.state_ref, version_ref=doc.version_ref)
             if attempt.status != "read":
@@ -358,6 +354,11 @@ class SearchBatch:
             return report
         except _ClockFault:
             return held("INVALID_CLOCK")
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                # Preserve the signal, even while completing or projecting a receipt.
+                q._lose_clock()
+            raise
         finally:
             if q.clock_failed:
                 self._pending.clear()
@@ -384,6 +385,10 @@ class SearchBatch:
                 check(now < deadline, self._queue._timeout(now))
 
             return _manifest(findings, self._field_hits, as_of, check_time)
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                self._queue._lose_clock()
+            raise
         finally:
             self._busy = False
 

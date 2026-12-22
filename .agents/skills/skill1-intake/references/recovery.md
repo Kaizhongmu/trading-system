@@ -76,5 +76,8 @@
 | 多刊同起且要等最早截止，慢刊影响所有结果 | 只有事先获准独立且尚未开始的连续来源按[分刊时限](../../../../milestones/M1/publisher-review.md)用 PublisherReview。每刊首动前调用 begin。finish_source 保留本刊全部耗时及缺口，SOURCE_TIMEOUT 同时失核或收回未核行则全停，已核过的冲突保留 | budget_probe 核每刊与总用时、等待、总截止和原申请数。test_publisher_review 复查超时、坏钟和中断 |
 | 较后来源改口、旧回执或屏号被借用 | 全批共用视图、映射、占号和冲突账，闭账再核全部来源。晚到异版撤回原申请及整理资格。禁止手拼缺失时段或按来源补起点 | test_source_views、test_publisher_review 核较早异刊行、共享申请与本机整理位置 |
 | 审批、绑定失核恰到截止或内层已永久拒绝 | 同查 response_error、foreground_halted 和各状态。保留时间诊断，失核停整批。有效等待与明确空绑定不补发。不得把处理失败等成纯超时 | test_publisher_review 验三种交回、七类答复、原序、版本、早刊已占 origin 和可纠正的外层预检 |
+| 先查完的原表一直等，整单结束已过该源截止 | 开单前按[分源封存](../../../../milestones/M1/field-seals.md)核独立 TablePin 和原起点，FieldReview 逐源 seal_source。全批 finish 才交唯一位置，超时只留本源缺口 | seal_probe 比较两条路径，查封存前后、末格和批截止 |
+| 同件不同表序或重复回执 | 核 full-v1 全表而非命中子集，隔离已核的冲突和重复回执，撤回受影响的早件。禁止手交已封前缀 | test_statement_stream 和 test_field_review 验末尾换序、漏行、重复、改指、跨来源及原用途 |
+| 提取中断恰逢截止 | 立即停止，不在中断后再取时或恢复旧结果，保留原异常。原字段入口也须停单 | test_field_review 从读件至末次迭代分别注入中断、到时和坏钟。test_field_manifest 核旧单从取票至投影逐次中断 |
 
 修复后在原交接追加缺陷、主责、改动、验证命令、失败探针、恢复点和仍未覆盖的情况。恢复前先确定剩余预算、失败范围和获准版本。没有独立回执时不复用进程退出前的成功状态。

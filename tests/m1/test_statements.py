@@ -98,6 +98,46 @@ class Statements(unittest.TestCase):
             self.assertIsNone(batch.checkpoint()[0][0].record_ref)
         self.assertFalse(self.calls)
 
+    def test_old_lane_does_not_timestamp_interrupted_rows_or_release_previous_reads(self):
+        for stage in ("read", "extract", "stream"):
+            with self.subTest(stage=stage):
+                self.setUp()
+                interrupted = False
+                later = []
+
+                def clock():
+                    if interrupted:
+                        later.append(1)
+                        raise RuntimeError
+                    return self.now
+
+                def visit(part):
+                    nonlocal interrupted
+                    if part == stage:
+                        interrupted = True
+                        raise KeyboardInterrupt
+
+                def read(_):
+                    visit("read")
+                    return DOC, "record", RAW
+
+                def extract(_):
+                    visit("extract")
+                    return cells()
+
+                def cells():
+                    yield KEY
+                    visit("stream")
+
+                batch = self.batch(clock=clock)
+                step = batch.take(ax=False)
+                with self.assertRaises(KeyboardInterrupt):
+                    batch.inspect_fields(step, requests=(REQUEST,), approved=[REQUEST],
+                                         read=read, extract=extract)
+                with self.assertRaisesRegex(ValueError, "INVALID_CLOCK"):
+                    batch.field_inputs(as_of=REQUEST.as_of)
+                self.assertFalse(later)
+
     def test_late_failure_or_empty_document_cannot_publish_prefix(self):
         def stream():
             yield KEY

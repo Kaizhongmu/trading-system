@@ -86,6 +86,17 @@ class SkillEntry(unittest.TestCase):
             self.assertIn("PublisherReview", text)
             self.assertIn("finish_source", text)
 
+    def test_sealed_fields_are_linked_to_the_same_local_review(self):
+        for path in (SKILL / "SKILL.md", GUIDE, ROOT / "milestones/M1/field-seals.md"):
+            body = path.read_text(encoding="utf-8")
+            for part in ("FieldReview", "seal_source", "seal_probe"):
+                self.assertIn(part, body)
+        for role in ("news_builder", "company_builder", "event_builder", "project_manager",
+                     "independent_qa", "leakage_audit"):
+            body = (ROOT / ".codex/agents" / (role + ".toml")).read_text(encoding="utf-8")
+            self.assertIn("milestones/M1/field-seals.md", body)
+            self.assertIn("FieldReview", body)
+
     def test_recovery_rows(self):
         data = GUIDE.read_text(encoding="utf-8")
         check_table(data)

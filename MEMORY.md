@@ -1,6 +1,8 @@
 # 接手必读
 
-M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 perf/skill1-source-budgets，接续[草稿 #22](https://github.com/Kaizhongmu/trading-system/pull/22) 的 3a79a4a。先看[分刊时限](milestones/M1/publisher-review.md)。明确独立且尚未开始、原序连续的刊才按刊首动前计时，整批仍共用原起点和争议账。只做离线工程。
+M0 已合并，远端标签 M0 对应 `5593cc8`。M1 至 M6 已通过离线工程复验，真实投递和影子未运行。当前在 feat/skill1-field-seals，基于[草稿 #23](https://github.com/Kaizhongmu/trading-system/pull/23) 的 b980ff4。先看[原件分源封存](milestones/M1/field-seals.md)。各来源只在自己原时限内保留已核的唯一位置，全批收尾再核冲突。只做离线工程。
+
+分刊时限批接续[草稿 #22](https://github.com/Kaizhongmu/trading-system/pull/22) 的 3a79a4a。先看[分刊时限](milestones/M1/publisher-review.md)。明确独立且尚未开始、原序连续的刊才按刊首动前计时，整批仍共用原起点和争议账。只做离线工程。
 
 多刊多词批接续[草稿 #21](https://github.com/Kaizhongmu/trading-system/pull/21) 的 93a7452。多范围一次核准按[逐段交接](milestones/M1/sequence.md)走一条前台队列。收尾前禁交前缀，失核整单隔离。保留各刊原截止和回执记录，后见争议撤回各申请位置。
 

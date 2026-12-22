@@ -49,6 +49,19 @@ class CellKey:
             check(_day(self.period_start) <= end, "CELL_PERIOD")
 
 
+def _observed(action, value, check_time, *, failure=None):
+    """Check even at EOF or ordinary failure, never sample over a process interruption."""
+    try:
+        result = action(value)
+    except Exception as exc:
+        check_time()
+        if failure and not (action is next and isinstance(exc, StopIteration)):
+            raise ValueError(failure) from None
+        raise
+    check_time()
+    return result
+
+
 def _positions(requests, rows, *, check_time, require_rows=False):
     """Scan once, keeping every occurrence for each requested key in original order."""
     check(type(requests) in (tuple, list) and requests and callable(check_time), "CELL_REQUESTS")
@@ -64,20 +77,16 @@ def _positions(requests, rows, *, check_time, require_rows=False):
     check(not isinstance(rows, (str, bytes, bytearray, Mapping, Set)), "CELL_ROWS")
     check_time()
     try:
-        stream = iter(rows)
+        stream = _observed(iter, rows, check_time)
     except TypeError:
         raise ValueError("CELL_ROWS") from None
-    finally:
-        check_time()
     position = 0
     while True:
         check_time()
         try:
-            key = next(stream)
+            key = _observed(next, stream, check_time)
         except StopIteration:
             break
-        finally:
-            check_time()
         check(type(key) is CellKey, "CELL_ROW")
         if key in matches:
             matches[key].append(position)

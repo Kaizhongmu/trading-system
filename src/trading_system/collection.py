@@ -455,6 +455,10 @@ class ReadQueue:
             # accidentally enable a backup. Completed attempts stay intact.
             self._lose_clock()
             raise _ClockFault("INVALID_CLOCK") from None
+        except BaseException:
+            # Never resume a queue across an interrupted time reading.
+            self._lose_clock()
+            raise
         self._last = now
         return now
 

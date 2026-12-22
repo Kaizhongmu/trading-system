@@ -10,6 +10,8 @@
 
 [Regulation S-X 10-01(c)](https://www.ecfr.gov/current/title-17/chapter-II/part-210/section-210.10-01)区分期末余额、单季与年初至今期间。[Form 10-Q 一般说明 A](https://www.sec.gov/files/form10-q.pdf)不要求每财年第四季度另报 10-Q。不能按四份连续表单猜四个季度。[SEC 非 GAAP 问答 102.07](https://www.sec.gov/rules-regulations/staff-guidance/corporation-finance-interpretations/non-gaap-financial-measures)提示自由现金流口径并不统一。保留原口径及合并范围。
 
+多来源的分批收尾可在开单前选择[原件分源封存](field-seals.md)。两条入口均在读件或表流发生进程中断时停单，保留异常，不再取时。
+
 ## 操作顺序
 
 - 记录每源实际起点，用 [SearchBatch.from_sheet](../../src/trading_system/search_batch.py) 建一张工作单。仅对已核原件的独立非前台 read 步使用 inspect_fields 代替 advance。无来源起点或涉及主备关系时返回 FIELD_LANE，原票未动，字段步骤不得激活备用。其余路径按原本获准的用途操作。
