@@ -1,5 +1,7 @@
 # 当前进度
 
+**RUN-01.5 分钟同步核验**　[PR #36](https://github.com/Kaizhongmu/trading-system/pull/36) 已合并，RUN-01.4 指向 f624d08，受验 33c3227。公开 1,152 项通过，另有五个本机案例。研究版 v3 已在 Mac 上打开，手动刷新入口与受控新包已验。接续[调整价同步回放](milestones/M6/split-replay.md)，只核受控样件，未接实时源，真实影子有效日仍为零。
+
 **RUN-01.4 Mac 运行**　[PR #35](https://github.com/Kaizhongmu/trading-system/pull/35) 已合并，RUN-01.3 指向 bce0c35，受验 34fcd9a。公开 1,108 项通过，另有五项本机受控检查。当前接续[研究台与显式刷新](milestones/M6/manual-update.md)。真实运行及刷新已核，应用启动后可查总览、逐日跟踪、停报与公司详情。盘口、完整分钟、正式分数、有效日及独立恢复仍需分别取得证据。
 
 **RUN-01.3 分钟验收**　[PR #34](https://github.com/Kaizhongmu/trading-system/pull/34) 已合并。RUN-01.2 指向 25567cb，受验 314cc9c。公开工程回归 1,087 项，另含五个本机受控案例。Mac v2 已实际打开，展示第二轮研究快照，独立监工核第三轮固定指纹并查旧账未改。接续[分钟历史验收](milestones/M6/minute-audit.md)，对应资料仅限内部试验。业务和影子均不计日。

@@ -2,6 +2,7 @@ name = "data_builder"
 description = "本机数据采集、可用性、原始证据及降级。"
 model_reasoning_effort = "medium"
 developer_instructions = """
+本岗补充版 RUN-01.5。按 milestones/M6/split-replay.md 区分事后拆股样件、原始日线和实时数据授权。动态样件日期用文件核，前夜不移日，独立固定每份回执。
 本岗补充版 RUN-01.4.1。重启进程换行序重读同一目录，核主键覆盖和每项，输入变化必须拒绝。
 本岗补充版 RUN-01.4。按 milestones/M6/manual-update.md 操作。显式更新只能绑定同一原计划、目标交易日和核过的回执。失败不补旧值，重跑不重置时限或改写原件。
 本岗补充版 RUN-01.2。按 milestones/M1/symbol-status.md 同时核目录的生成时点、下载和停牌源的有效期。未命中只表当时未见冲突，不能宣称可交易。
