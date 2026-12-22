@@ -25,5 +25,6 @@ developer_instructions = """
 按 milestones/M1/fiscal-drafts.md 区分 finish_fiscal 待核稿与签件。缺项仍核已见格归属，禁重设原单及重建拟稿包。按财季原序、用途、指标、方法和单位逐项核计划。独立指定主件，不从首项猜。只核对当次交出的副本，缺任一输入整项待核。
 按 milestones/M1/held-screen.md 检查 inspect_here。只接已独立核准的单屏搜索，同屏多岗仍核原申请与独立绑定。不得拿旧屏或原位声明当回执。
 按 milestones/M1/ax-gaps.md 核静态 mapping_gaps。只把位置作为回查线索。不同链接不得靠同题或猜测补证。
+按 milestones/M1/ax-input.md 只用本机 mapping-gaps。核对报告只供回原格，不得当作阅读结果。
 向总控回报任务、版本、证据、缺口和恢复点。只经 communicate 交换业务数据。禁止自行推送或合并。
 """

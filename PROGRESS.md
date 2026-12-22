@@ -1,5 +1,7 @@
 # 当前进度
 
+**Skill1 静态检查命令**　[草稿 #27](https://github.com/Kaizhongmu/trading-system/pull/27) 的 552eae0 已过 932 项和独立复验。新增 [mapping-gaps](milestones/M1/ax-input.md)，通过本机标准输入调用同一核查。八格匿名子进程结果与函数一致。错尾和错命令不回显，解析或编码中断无结果。未涉及真实新闻或自动采集。
+
 **Skill1 映射缺口**　[草稿 #26](https://github.com/Kaizhongmu/trading-system/pull/26) 的 6009cf2 已过 909 项和独立复验。[匿名八格对照](milestones/M1/ax-gaps.md)在四个链接和两种刊名待核时，逐错重查需七轮。现在一次列全，仍要独立核定六项并全验。无缺口或缺口少时会增加核对工作。预检发现先复制稀疏表头可能触发外来键的比较，已改为先核键类型。未测现场耗时。
 
 **Skill1 单屏原位复核**　[草稿 #25](https://github.com/Kaizhongmu/trading-system/pull/25) 的 65af861 已过 880 项和独立复验。按[单屏原位](milestones/M1/held-screen.md)做七个匿名来源对照，焦点检查 14 次改为 7 次搜索焦点和 7 次结果面前检，另需核原位许可。两路仍完整核 28 屏和 14 份详情。预检补上已交空表和已知行数错与截止重合的停前台规则，防重设工单。d731cf9 退回后补上失焦或撤回声明与截止同时发生时撤回前刊，以及跨刊重用过期视图或声明的拦截。未验证实机输入或耗时。
