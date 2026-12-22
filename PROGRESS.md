@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.6 真实分段训练。** [PR #44](https://github.com/Kaizhongmu/trading-system/pull/44) 已合并为 ec9da75，标签 LIVE-01.5，受验 6ac12a0。公开回归 1,444 项和本机 5 项通过。收盘前封存的独立研究题仍缺实收，未赋分。本机另在已核历史上完成[原价分段训练](milestones/M2/raw-segments.md)和独立复算，隔夜残差与日内均值均未降低对照误差。此结论只适用于已看过的研究期。保留负结果，未改留出，未放行模型。
+
 **LIVE-01.5 研究留出核对。** [PR #43](https://github.com/Kaizhongmu/trading-system/pull/43) 已合并为 bb07073，受验 7d26eba，标签 LIVE-01.4。公开 1,422 项及本机 5 项通过。监工独立复算并复核实件。现有日线模型已在收益区间开始前单独封存[第一道检验](milestones/M6/closed-holdout.md)。首次收盘实核只收到上一交易日日线，当日价格没有冒充到达，留出结果仍为空。保留原价、缺真实盘中源和未计前瞻日的状态。
 
 **LIVE-01.4 收盘后训练。** [PR #42](https://github.com/Kaizhongmu/trading-system/pull/42) 合并为 32dcc95，受验 a19bce9，标签 LIVE-01.3。公开测试 1,412 项，另有本机 5 项。当前已在本机完成[收盘日线滚动初训](milestones/M2/closed-training.md)与[分钟归档拟合评估](milestones/M6/history-fit.md)，两组均未显示可晋级优势。继续保留零收益对照。已收盘且有延迟的真实日线只进入事后研究。历史结果没有写入实发记录，合格实时分钟和前瞻有效日仍待证。
