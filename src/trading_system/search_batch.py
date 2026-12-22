@@ -33,6 +33,13 @@ class Receipt:
     view: Optional[AXView] = None
 
 
+def _unclocked_sources(targets, approved, misses, starts):
+    # Even a failed first scan spends the original publisher's time. Once
+    # discovery has begun, changing channel cannot create a new budget.
+    return {t.publisher for t in targets if t in approved and t.channel == "apple_news"
+            and (t.screen_ref is not None or t.origin in misses) and t.publisher not in starts}
+
+
 class SearchBatch:
     """Coordinate verified intents, current observations and separate receipts.
 
@@ -74,6 +81,9 @@ class SearchBatch:
         sources = {t.publisher for t in self._targets if t in self._approved}
         check(source_started.keys() <= sources, "SOURCE_START")
         dispatched = {r.publisher for r in ordered}
+        unclocked = _unclocked_sources(self._targets, self._approved,
+                                       set(self._missing) | set(self._ambiguous), source_started)
+        check(not dispatched & unclocked, "AX_DISCOVERY_START")
         starts = {p: s for p, s in source_started.items() if p in dispatched}
         self._queue = ReadQueue(
             ordered, batch_started=batch_started, batch_seconds=batch_seconds,
@@ -98,7 +108,9 @@ class SearchBatch:
         targets, allowed = tuple(targets), frozenset(approved)
         missing, ambiguous = tuple(missing), tuple(ambiguous)
         absent = set(missing) | set(ambiguous)
+        unclocked = _unclocked_sources(targets, allowed, absent, source_started)
         ready = {t.origin for t in targets if t in allowed and t.origin not in absent
+                 and t.publisher not in unclocked
                  and t.target_ref is not None and (t.channel != "apple_news" or
                  (t.screen_ref is not None and t.publisher in source_started))}
         requests = [ReadRequest(origin=t.origin, channel=t.channel, publisher=t.publisher,
@@ -117,7 +129,7 @@ class SearchBatch:
         if ticket is None:
             return None
         stage = ticket.stage
-        if stage == "query" and self._queue.can_recheck(ticket):
+        if stage == "query" and self._queue._select_recheck(ticket):
             stage = "recheck"
         if not self._queue.ready(ticket):
             return None
@@ -154,6 +166,10 @@ class SearchBatch:
             return
         self._busy = True
         try:
+            if step.stage == "recheck":
+                ticket = q._begin_recheck(ticket)
+                if ticket is None:
+                    return
             valid = type(reason) is str and (reason in ("TRANSIENT", "LOADING") or
                                             (reason == "PARTIAL" and step.stage == "open"))
             if valid and callable(observe):

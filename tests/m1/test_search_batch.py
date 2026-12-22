@@ -182,6 +182,92 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([x.state for x in local], ["gap", "awaiting_registration"])
         self.assertEqual((report["fallback_requests"], report["timing"]["retries_executed"]), (1, 1))
 
+    def test_skipping_an_unneeded_front_backup_does_not_cancel_ongoing_recheck(self):
+        backup = task(request("f"), fallback_for="web")
+        targets = [task(self.a), task(self.b), task(request("c")), task(self.web), backup]
+        batch = SearchBatch.from_sheet(targets, approved=targets, **self.opts)
+        other = batch.take(ax=False)
+        batch.advance(self.first(batch), observe=lambda: evidence(self.a, "first"))
+        b = batch.take(ax=True)
+        self.assertEqual(b.stage, "recheck")
+        batch.advance(other, observe=lambda: Receipt("second", "t", "s", "v"))
+        self.assertTrue(batch.ready(b))
+        opened = batch.advance(b, observe=lambda: (results(), [visible("b")]))
+        self.assertIsNotNone(opened)
+        batch.advance(opened, observe=lambda: evidence(self.b, "third"))
+        self.assertEqual(batch.take(ax=True).stage, "recheck")
+        local, report = batch.checkpoint()
+        self.assertEqual(local[-1].reason, "FALLBACK_NOT_NEEDED")
+        self.assertEqual(report["primary_states"], dict(awaiting_registration=3, active=1))
+
+    def test_initial_miss_without_clock_cannot_restart_source_via_another_channel(self):
+        self.now = 310
+        x = replace(self.web, origin="other", publisher="elsewhere")
+        tasks = [task(self.a), task(self.web), task(x)]
+        for key in ("missing", "ambiguous"):
+            opts = self.opts | {key: ["a"], "source_started": {}}
+            with self.assertRaises(ValueError):
+                SearchBatch(tasks, [self.web], approved=tasks, **opts)
+            b = SearchBatch.from_sheet(tasks, approved=tasks, **opts)
+            self.assertEqual(b.take(ax=False).positions, (2,))
+            self.assertIsNone(b.take(ax=False))
+            self.assertEqual([r.state for r in b.checkpoint()[0]], [key, "not_dispatched", "active"])
+            opts["source_started"] = {"p": 0}
+            b = SearchBatch.from_sheet(tasks, approved=tasks, **opts)
+            self.assertEqual(b.take(ax=False).positions, (2,))
+            self.assertEqual(b.checkpoint()[0][1].reason, "SOURCE_TIMEOUT")
+
+    def test_reserved_recheck_expires_in_preparation_without_input_or_card(self):
+        for method in ("ready", "checkpoint", "advance", "fail"):
+            self.now = 10
+            batch = self.batch(self.a, self.b)
+            batch.advance(self.first(batch), observe=lambda: evidence(self.a, "first"))
+            repeat = batch.take(ax=True)
+            self.now = 300
+            calls = []
+            if method == "ready":
+                self.assertFalse(batch.ready(repeat))
+            elif method == "advance":
+                self.assertIsNone(batch.advance(repeat, observe=lambda: calls.append(1)))
+            elif method == "fail":
+                batch.fail(repeat, "LOADING", observe=lambda: calls.append(1))
+            local, report = batch.checkpoint()
+            self.assertEqual((calls, local[-1].reason), ([], "SOURCE_TIMEOUT"))
+            group = report["timing"]["groups"][-1]
+            self.assertEqual((group["route"], group["status"]), ("recheck", "gap"))
+            for stage, seconds in (("query", None), ("preparation", 290), ("card", None)):
+                self.assertEqual(group["stages"][stage]["sum_seconds"], seconds)
+
+    def test_failed_recheck_observation_still_requires_original_window(self):
+        batch = self.batch(self.a, self.b, request("c"))
+        batch.advance(self.first(batch), observe=lambda: evidence(self.a, "first"))
+        repeat = batch.take(ax=True)
+        batch.fail(repeat, "LOADING", observe=lambda: results(window_ref="x"))
+        local, report = batch.checkpoint()
+        self.assertEqual([r.reason for r in local], [None, "AX_MISMATCH", "AX_HALTED"])
+        self.assertEqual(report["timing"]["retries_requested"], 0)
+
+    def test_failed_recheck_is_not_input_and_retry_uses_normal_query(self):
+        batch = self.batch(self.a, self.b)
+        batch.advance(self.first(batch), observe=lambda: evidence(self.a, "first"))
+        repeat = batch.take(ax=True)
+        self.assertEqual(repeat.stage, "recheck")
+        self.now = 12
+
+        def observe():
+            self.now = 17
+            return results()
+
+        batch.fail(repeat, "LOADING", observe=observe)
+        rows, report = batch.checkpoint()
+        self.assertEqual(rows[1].state, "retry")
+        group = report["timing"]["groups"][-1]
+        self.assertEqual((group["route"], group["status"]), ("recheck", "retry"))
+        for stage, seconds in (("query", None), ("preparation", 2), ("card", 5), ("total", 7)):
+            self.assertEqual(group["stages"][stage]["sum_seconds"], seconds)
+        retry = batch.take(ax=True)
+        self.assertEqual((retry.stage, retry.attempt), ("query", 2))
+
     def test_sheet_keeps_unresolved_and_unapproved_rows_without_dispatching_a_backup(self):
         pending = replace(task(self.b), screen_ref=None)
         tasks = [task(self.a), pending, task(self.web, fallback_for="a"), task(request("c"))]

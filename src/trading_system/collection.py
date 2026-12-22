@@ -210,6 +210,7 @@ class ReadQueue:
         self._ax_busy = False
         self._ax_halted = False
         self._last_search = None
+        self._planned_recheck = None
         # Finish a publisher before switching the foreground to another one.
         publishers = {}
         self._requests = tuple(requests)
@@ -275,7 +276,9 @@ class ReadQueue:
 
     def _record_ax_timing(self, entry: Attempt):
         ticket, end = entry.ticket, entry.ended
-        route = "recheck" if ticket.reused_query else ("query" if ticket.group.request.query else "direct")
+        recheck = ticket.reused_query or ticket is self._planned_recheck
+        self._planned_recheck = None
+        route = "recheck" if recheck else ("query" if ticket.group.request.query else "direct")
         card, detail = self._card_since, self._detail_since
         initial = (card if card is not None else end) - ticket.started
         self._ax_timings.append(AXTiming(
@@ -339,8 +342,8 @@ class ReadQueue:
                 self._lanes[ax].append((group, 1, self._source_tab if ax else None))
 
     def _skip(self, group, now, reason):
-        if group.request.ax:
-            self._last_search = None
+        # No foreground attempt occurred. An unused backup on another
+        # channel must not invalidate the selected tab of a live recheck.
         deadline = self._deadlines.get(group.request.publisher, self._end)
         ticket = Ticket(group, 0, now, deadline, "skipped")
         entry = Attempt(ticket, now, "gap", reason, None)
@@ -493,6 +496,13 @@ class ReadQueue:
         return (ticket.stage == "query" and now < ticket.deadline and not self._ax_halted
                 and self._last_search is not None and self._context(ticket) == self._last_search)
 
+    def _select_recheck(self, ticket):
+        """The operator reserved preparation time, but has not observed cards."""
+        if not self.can_recheck(ticket):
+            return False
+        self._planned_recheck = ticket
+        return True
+
     def _visible_cards(self, ticket, view, cards):
         """Never touch a lazy AX card source after losing its verified surface."""
         check(view.window_ref == self._window and not isinstance(cards, (str, bytes, dict)),
@@ -511,17 +521,10 @@ class ReadQueue:
             check(self._current(active) < active.deadline, "AX_DEADLINE")
             yield item
 
-    def recheck(self, ticket: Ticket, *, observe) -> Optional[Ticket]:
-        """Skip retyping only after successful adjacent work and a fresh card.
-
-        The foreground owner must observe a unique live match after this ticket
-        was issued. Do not pass a cached view. The callback performs no action.
-        Replacing the ticket before observation closes the old search path.
-        """
+    def _begin_recheck(self, ticket: Ticket) -> Optional[Ticket]:
         now = self._current(ticket)
         check(ticket.stage == "query" and self._last_search is not None
-              and not self._ax_halted and self._context(ticket) == self._last_search
-              and callable(observe), "NO_CURRENT_SEARCH")
+              and not self._ax_halted and self._context(ticket) == self._last_search, "NO_CURRENT_SEARCH")
         self._last_search = None
         if now >= ticket.deadline:
             self._finish(ticket, now)
@@ -529,6 +532,19 @@ class ReadQueue:
         card = replace(ticket, stage="card", reused_query=True)
         self._active[ticket.group.request.origin] = card
         self._card_since = now
+        return card
+
+    def recheck(self, ticket: Ticket, *, observe) -> Optional[Ticket]:
+        """Skip retyping only after successful adjacent work and a fresh card.
+
+        The foreground owner must observe a unique live match after this ticket
+        was issued. Do not pass a cached view. The callback performs no action.
+        Replacing the ticket before observation closes the old search path.
+        """
+        check(callable(observe), "NO_CURRENT_SEARCH")
+        card = self._begin_recheck(ticket)
+        if card is None:
+            return None
         try:
             view = observe()
         except Exception:
