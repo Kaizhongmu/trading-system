@@ -3,7 +3,7 @@ from fractions import Fraction
 from math import fsum, isclose, isfinite, sqrt
 from statistics import fmean
 
-from . import depth_pair, midquote_fit, replay_candidate, replay_session, run_policy
+from . import replay_prefix, depth_pair, midquote_fit, replay_candidate, replay_session, run_policy
 from . import scheduled_risk, training, intraday_tuning as engine
 from .core import canonical, check, decode, digest, instant
 from .shadow_exchange import private_dir, private_read, timestamp
@@ -186,7 +186,7 @@ def summary(rows, test=True):
                 differences=diff,reports=reports,family=family,trained=sum(r["trained"] for r in active))
 
 
-def context(protocol, pin, records, calendar):
+def context(protocol, pin, calendar):
     """Pull only pointers to the registered prefix. No forecast or realized value after the cut."""
     p = replay_candidate.read_locked(protocol,pin)
     dates = p["dates"]
@@ -196,13 +196,7 @@ def context(protocol, pin, records, calendar):
           dates==sorted(set(dates)) and (dates[0],dates[-1])==(contract["first"],contract["last"])
           and dates[249][:4]=="2025" and dates[250][:4]=="2026" and instant(p["registered_at"])<=instant(timestamp())
           and p["settings"]=={k:params[k] for k in ("S22","T09","T14")},"DAILY_PREFIX")
-    c = decode(private_read(calendar/"summary.json",p["calendar"]))
-    grid = decode(private_read(calendar/"schedule.json",c["calendar"]))["sessions"][:len(dates)]
-    check(digest(canonical(grid))==p["time"] and dates==[x["session"]["session_date"] for x in grid],
-          "DAILY_CLOCK")
-    parent = decode(private_read(records/"summary.json",p["source"]))
-    index = {x["day"]:x["pin"] for x in parent["days"][:len(dates)]}
-    check(list(index)==dates and digest(canonical(index))==p["scope"],"DAILY_SCOPE")
+    index,grid = replay_prefix.read(calendar,p)
     return p,index,grid
 
 
@@ -259,7 +253,7 @@ def run(*,protocol,pin,records,control,raw,calendar,output,verify=False):
     for d in (records,control,raw,calendar):
         private_dir(d)
         check(output!=d and d not in output.parents and output not in d.parents,"DAILY_DESTINATION")
-    p,idx,grid = context(protocol,pin,records,calendar)
+    p,idx,grid = context(protocol,pin,calendar)
     dates = p["dates"]
     settings = p["settings"]
     save,finish = replay_session._pinned(output,verify)

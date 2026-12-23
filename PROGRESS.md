@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.19 复验补正。** 独立检查发现日频与挂量研究旧入口读过含后续区间成绩的索引。两条入口已改用独立的前缀与逐日指针，保留旧证据。见 [S68](docs/defects.md)。
+
 **LIVE-01.19 · HIST-17。** [PR #57](https://github.com/Kaizhongmu/trading-system/pull/57) 已合并为 6741500，标签 LIVE-01.18。在[个股日频](milestones/M6/daily-tuning.md)原开发范围逐日重估、核同尺度对照并恢复状态，另存匿名月报。组合平均分与点误差相对原版有改善，方向命中未改变。研究路径不能替代原生区间、独立测试或真实影子。
 
 **LIVE-01.18 · HIST-16。** [PR #56](https://github.com/Kaizhongmu/trading-system/pull/56) 已合并为 44aaf13，标签 LIVE-01.17。沿用已封方法执行[更早时期回放](milestones/M6/transfer.md)。独立保存原件、事前约束、逐日拟合、发行与收盘凭证、校准状态和逐月报告。预热空月和缺口单列。真实影子计数不变。
