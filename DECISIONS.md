@@ -1,5 +1,9 @@
 # 项目决策台账
 
+## LIVE-01.36　拆开均值和波动尺度的影响
+
+原[分时风险](milestones/M6/phase-risk.md)的两项分差采用不同对照。用[同格归因](milestones/M6/score-attribution.md)分别复原两者，核对方向相合、方向相反与幅度代价。保留原时段与波动等级，避免读完成绩再分组。每个可核交易日权重相同，另报较稀疏的原步长。各组之和必须还原各自的日级分差。S94 仍为研究缺口，禁止以事后分组修改模型。前瞻计日、行情时效与正式参数不变。
+
 ## LIVE-01.35　六分钟预测尺度是否应依时段和风险等级变化
 
 1. [Andersen、Thyrsgaard 与 Todorov](https://www.kellogg.northwestern.edu/faculty/todorov/htm/papers/tod.pdf)研究日内波动形态随总体水平变化的可能性。这里仅用来提出问题。项目按[参数表](config/parameters/README.md)固定三时段、三级风险。原 U 形与上一版条件尺度不动，再用已成熟的预测残差按组收缩。时段和风险都只由已知时刻的信息决定。
