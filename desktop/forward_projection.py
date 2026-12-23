@@ -1,10 +1,12 @@
 """Project sealed LIVE-01 pre-open evidence only. No writer, scheduler or credit path."""
 from datetime import date
+from math import isfinite
 from pathlib import Path
 import re
 import stat
 
 from trading_system import forward_session, history_panel, live_book, live_streak, news_routes
+from trading_system import daily_benchmark as benchmark, daily_capture as capture, market_feed
 from trading_system.news_receipts import assess_run
 from trading_system.core import ET, canonical, decode, digest, instant
 from trading_system.shadow_exchange import private_dir, private_read, timestamp
@@ -12,7 +14,8 @@ from trading_system.slots import slot_schedule
 from trading_system.trading_clock import calendar_rows
 
 
-_ALLOWED = {"daily_plan", "registration", "minute_gap", "safety", "source_run", "news_run",
+_DAILY = {"daily_plan", "daily_anchor", "daily_gap", "daily_outcome"}
+_ALLOWED = _DAILY | {"registration", "minute_gap", "safety", "source_run", "news_run",
             "checkpoint", "backup_audit", "defect", "call_start", "call_finish",
             "call_gap", "meter_note", "close_receipt"}
 
@@ -27,11 +30,194 @@ def _count(n):
     return n
 
 
+def _sha(value):
+    _require(type(value) is str and re.fullmatch("[0-9a-f]{64}", value))
+    return value
+
+
+def _same(a, b):
+    _require(canonical(a) == canonical(b))
+
+
+def _number(value):
+    _require(type(value) in (int, float) and isfinite(value))
+    return value
+
+
+def _source(src, symbol, batch):
+    """Check the logged receipt metadata only. Raw bytes remain outside this view."""
+    _require(set(src) == {"symbol", "receipt_id", "sha256", "receipt_digest", "available_at",
+                          "last_session", "first_session", "count"} and src["symbol"] == symbol
+             and re.fullmatch(re.escape(symbol) + "-[0-9]+-[0-9a-f]{64}", src["receipt_id"])
+             and 1 <= _count(src["count"]) <= 100)
+    _sha(src["sha256"])
+    _sha(src["receipt_digest"])
+    sessions = calendar_rows(benchmark._day(src["first_session"]), benchmark._day(src["last_session"]),
+                             available_at=batch["calendar_available_at"])
+    days = [r["session_date"] for r in sessions if r["open_at"]]
+    _require(len(days) == src["count"] and days[0] == src["first_session"]
+             and days[-1] == src["last_session"]
+             and max(instant(sessions[-1]["close_at"]), market_feed.daily_gate(days[-1]))
+             <= instant(src["available_at"]) <= instant(batch["as_of"]))
+    return days
+
+
+def _freeze_result(batch, code, result):
+    target = benchmark._day(batch["target"])
+    session, = calendar_rows(target, target, available_at=batch["calendar_available_at"],
+                             exchange=batch["exchange"][code])
+    previous = session["previous_session"]
+    src, market = result["source"], result["market"]
+    days = _source(src, code, batch)
+    _require(days[-1] <= previous and (market is None) == (batch["market_issue"] is not None))
+    if market is not None:
+        _require(_source(market, batch["market"], batch)[-1] <= previous)
+    ready = previous in days
+    issues = ["RAW_UNADJUSTED", "HALT_STATUS_UNKNOWN", "VENUE_UNKNOWN"]
+    if ready:
+        _require(_number(result["previous_close"]) > 0)
+        _sha(result["previous_bar_digest"])
+    else:
+        issues.append("MISSING_PREVIOUS_CLOSE")
+    # capture_daily never supplies sigma or a market forecast.
+    controls = benchmark._controls(dict(previous_session=previous), src, {}, market, None, set(), batch["as_of"])
+    _same(result, dict(version=benchmark._VERSION, symbol=code, target=batch["target"], as_of=batch["as_of"],
+                       previous_session=previous, previous_close=result["previous_close"] if ready else None,
+                       previous_bar_digest=result["previous_bar_digest"] if ready else None, session=session,
+                       source=src, market=market, horizons=dict(open=controls, close=controls), issues=issues,
+                       eligible=False, price_basis="raw", currency="USD", mode="diagnostic"))
+    return None if ready else "MISSING_PREVIOUS_CLOSE"
+
+
+def _outcome_result(batch, code, result, prior):
+    frozen = prior["result"]
+    src = result["source"]
+    days = _source(src, code, batch)
+    previous = frozen["previous_session"]
+    issues = list(frozen["issues"])
+    if batch["target"] not in days:
+        issues.append("MISSING_TARGET_BAR")
+    if previous not in days:
+        issues.append("MISSING_OUTCOME_ANCHOR")
+    mature = previous in days and batch["target"] in days
+    price = result["previous_close"] if previous in days else None
+    if previous in days:
+        _require(_number(price) > 0)
+        if frozen["previous_close"] is not None:
+            _same(price, frozen["previous_close"])
+    horizons = {}
+    for key, controls in frozen["horizons"].items():
+        actual = _number(result["horizons"][key]["actual_bps"]) if mature else None
+        values = dict(actual_bps=actual)
+        for name, control in controls.items():
+            residual = actual if mature and name == "zero_return" else None
+            values[name] = dict(control, residual_bps=residual, log_score=None,
+                                absolute_error_bps=abs(residual) if residual is not None else None,
+                                squared_error_bps2=residual**2 if residual is not None else None)
+        horizons[key] = values
+    _same(result, dict(version=benchmark._VERSION, symbol=code, target=batch["target"], as_of=batch["as_of"],
+                       frozen_sha256=capture._pin(frozen), source=src, previous_session=previous,
+                       previous_close=price, issues=issues, horizons=horizons, mature=mature,
+                       eligible=False, price_basis="raw", currency="USD", mode="diagnostic"))
+    return prior["reason"] if mature else issues[-1]
+
+
+def _entries(batch, receipts, frozen=None):
+    _require(set(batch["entries"]) == set(batch["codes"])
+             and instant(batch["as_of"]) <= instant(batch["finished_at"]))
+    proxy = []
+    for code in batch["codes"]:
+        entry = batch["entries"][code]
+        result, reason = entry["result"], entry["reason"]
+        if result is None:
+            _require(re.fullmatch("[A-Z_0-9]{1,60}", reason))
+        elif frozen is None:
+            reason = _freeze_result(batch, code, result)
+            proxy.append(result["market"])
+        else:
+            reason = _outcome_result(batch, code, result, frozen["entries"][code])
+        if result is not None:
+            for src in (result["source"], result.get("market")):
+                if src is not None:
+                    _same(receipts.setdefault(src["receipt_id"], src), src)
+        _same(entry, capture._entry(batch, code, reason, result))
+    _require(not proxy or all(p == proxy[0] for p in proxy))
+
+
+def _freeze(row, existing, scopes, receipts):
+    data = row["data"]
+    _require(set(data) == {"scope", "frozen", "frozen_sha256", "changed_keys", "plan_pin", "screening", "day_credit"})
+    batch, scope, screen = data["frozen"], _sha(data["scope"]), data["screening"]
+    _sha(data["plan_pin"])
+    plan = capture._plan(batch["codes"], batch["exchange"], batch["target"], batch["market"],
+                         batch["calendar_available_at"], batch["as_of"])
+    issue = batch["market_issue"]
+    # list_version is external. The visible members of a scope must still agree.
+    visible = (scope, canonical([batch[k] for k in ("codes", "exchange", "market", "version")]))
+    _require(batch["codes"] == sorted(batch["codes"]) and data["frozen_sha256"] == capture._pin(batch)
+             and scopes.setdefault(batch["target"], visible) == visible
+             and (issue == "NO_PROXY_SELECTED" if batch["market"] is None else
+                  issue is None or re.fullmatch("[A-Z_0-9]{1,60}", issue)))
+    _same(batch, dict(plan, entries=batch["entries"], market_issue=issue, finished_at=batch["finished_at"]))
+    _require(set(screen) == {"directory", "issues", "source_sealed_at", "status"}
+             and _sha(screen["directory"]) and screen["status"] in ("screened", "unknown")
+             and type(screen["issues"]) is list and all(type(x) is str and x for x in screen["issues"])
+             and instant(screen["source_sealed_at"]) <= instant(batch["as_of"]))
+    _entries(batch, receipts)
+    changed = []
+    for code in batch["codes"]:
+        item = batch["entries"][code]
+        key = item["day_key"]
+        old = existing.get(key)
+        if old is None or (item["status"] == "ok" and old["status"] != "ok"):
+            changed.append(key)
+            existing[key] = item
+        elif item["status"] == old["status"] == "ok":
+            for field in ("previous_bar_digest", "previous_close"):
+                _same(old["result"][field], item["result"][field])
+    anchored = any(e["status"] == "ok" for e in batch["entries"].values())
+    _require(changed and changed == data["changed_keys"] and anchored == (row["kind"] == "daily_anchor"))
+    return capture._pin([scope, changed])
+
+
+def _settle(row, sources, settled, receipts):
+    data = row["data"]
+    _require(set(data) == {"freeze_ref", "outcome", "mature_keys", "day_credit"})
+    prior = sources[data["freeze_ref"]]
+    frozen, batch = prior["data"]["frozen"], data["outcome"]
+    pin = prior["data"]["frozen_sha256"]
+    _require(instant(prior["recorded_at"]) < instant(frozen["open_at"]) <= instant(batch["as_of"]))
+    _same(batch, dict(frozen, phase="reconcile", as_of=batch["as_of"], finished_at=batch["finished_at"],
+                      entries=batch["entries"], frozen_sha256=pin))
+    _entries(batch, receipts, frozen)
+    changed = [batch["entries"][code] for code in frozen["codes"]
+               if frozen["entries"][code]["day_key"] in prior["data"]["changed_keys"]]
+    mature = {e["day_key"] for e in changed if e["status"] == "ok" and e["result"]["mature"]}
+    new = sorted(mature - settled)
+    _require((new or not mature) and data["mature_keys"] == new and bool(new) == (row["kind"] == "daily_outcome"))
+    settled.update(new)
+    return capture._pin([pin, new, [e["reason"] for e in changed]])
+
+
 def _latest(rows):
-    last = {}
+    # Log containment only. No source authentication, new seal, release or day credit.
+    last, existing, scopes = {}, {}, {}
+    sources, settled, receipts = {}, set(), {}
     for row in rows:
         kind, data = row["kind"], row["data"]
         _require(kind in _ALLOWED and _count(data.get("day_credit", 0)) == 0)
+        if kind in _DAILY:
+            try:
+                if kind in ("daily_plan", "daily_anchor"):
+                    identity = _freeze(row, existing, scopes, receipts)
+                    sources[capture._pin(row)] = row
+                else:
+                    identity = _settle(row, sources, settled, receipts)
+                _require(row["key"] == capture._pin([kind, identity]))
+                forward_session.verify_observation_window(row)
+            except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError) as exc:
+                raise ValueError("CONTROL_LOG") from exc
+            continue
         if kind == "checkpoint":
             _require(data["status"] == "NO_PREDICTION")
         elif kind == "backup_audit":

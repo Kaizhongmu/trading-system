@@ -1,5 +1,9 @@
 # 当前进度
 
+## LIVE-01.31　收件时钟、前台核账与日频日志
+
+[PR #69](https://github.com/Kaizhongmu/trading-system/pull/69) 已合并至 0ea95a5，标签 LIVE-01.30。研究台的均值对照已交付。当前处理[前台核账与收件](milestones/M6/foreground-audit.md)。已在短市边界附近和日频冻结到结果的日志中复现旧逻辑的两项问题。已用隔离副本核对实际旧账、逐格压力负载另计。此前真实停报、缺口和预测均未重写。
+
 ## LIVE-01.30　逐日校准与同风险对照
 
 [PR #68](https://github.com/Kaizhongmu/trading-system/pull/68) 已合并至 14b366f，标签 LIVE-01.29。研究台保留原十二条轨道。[新轨道](milestones/M6/center-calibration.md)以已核的价格档案对照原预测、同尺度零、两个分项、校准和加时段方案。已按日输出预测、变化、缺口与校准账，修复报告使用较旧前缀的问题。档案的均值主项没有晋级，报告复验不增加训练次数或真实前瞻日。

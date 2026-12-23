@@ -21,9 +21,9 @@ class SealedRefresh(unittest.TestCase):
                          output="runs", review=["review", "a" * 64])
         self.pin = store_new(self.plan, canonical(self.base))
         self.version = settings()["calendar_version"]
-        self.start = "2026-12-24T15:00:00-05:00"
-        self.finish = "2026-12-24T15:00:30-05:00"
-        self.now = "2026-12-24T15:00:31-05:00"
+        self.start = "2026-12-24T12:59:00-05:00"
+        self.finish = "2026-12-24T12:59:30-05:00"
+        self.now = "2026-12-24T12:59:31-05:00"
         self.day = "2026-12-23"
         self.report = dict(
             mode="refresh", plan=dict(self.base, directory=["vault", "new"]),
@@ -81,8 +81,34 @@ class SealedRefresh(unittest.TestCase):
                            ("started_at", self.now), ("target_session", "2026-12-24")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.bind(dict(plan, refresh=dict(plan["refresh"], **{key: stamp})))
+        for stamp in ("13:00:00", "15:00:31", "16:00:00"):
+            with self.subTest(at=stamp), self.assertRaisesRegex(ValueError, "SESSION_CHANGED"):
+                self.bind(plan, "2026-12-24T"+stamp+"-05:00")
+
+    def test_existing_half_day_afternoon_input_cannot_label_yesterday_as_today(self):
+        self.start = "2026-12-24T15:00:00-05:00"
+        self.finish = "2026-12-24T15:00:30-05:00"
+        self.now = "2026-12-24T15:00:31-05:00"
+        self.report.update(started_at=self.start, finished_at=self.finish)
+        self.report["directory"]["sealed_at"] = self.finish
+        _, old = self.record()
         with self.assertRaisesRegex(ValueError, "SESSION_CHANGED"):
-            self.bind(plan, "2026-12-24T16:00:00-05:00")
+            self.bind(old)
+        self.report["target_session"] = "2026-12-24"
+        _, stale = self.record()
+        with self.assertRaisesRegex(ValueError, "REFRESH_PENDING"):
+            self.bind(stale)
+        self.report["daily"]["XX"].update(latest_session="2026-12-24",available_at=self.start)
+        _, premature = self.record()
+        with self.assertRaisesRegex(ValueError, "REFRESH_PENDING"):
+            self.bind(premature)
+        self.report["daily"]["XX"].update(status="unknown",attempted=False,
+                  error="DAILY_WINDOW_PENDING",cache_issue="TARGET_MISSING",latest_session=self.day)
+        _, pending = self.record()
+        self.assertEqual(self.bind(pending)["target_session"], "2026-12-24")
+        pending["refresh"]["daily"]["XX"]["attempted"] = True
+        with self.assertRaisesRegex(ValueError, "REFRESH_PENDING"):
+            self.bind(pending)
 
     def test_no_new_plan_or_source_scope(self):
         _, plan = self.record()

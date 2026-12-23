@@ -1,6 +1,7 @@
 """One real Mac shadow sweep. No input time override, service, orders or backdating."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 import sqlite3
@@ -302,6 +303,69 @@ def _review(bus, data, scores, observations, models, quality, messages, errors, 
     return dict(run_id=bus.run_id, as_of=publish, mode="shadow", version=data["params"]["version"],
                 effective_sessions=report["shadow_days"], required_sessions=data["params"]["shadow_minimum"],
                 source="Market History", notices=notices, companies=companies)
+
+
+@contextmanager
+def foreground_slots(path: Path, pin: str):
+    """One explicit foreground session. No timer, backfill, feed refresh or new clock.
+
+    Each call consumes one current closed slot. Call reconcile_slots with the usual
+    book evidence as needed. Exit the context before an independent audit or close.
+    """
+    import os
+    from threading import current_thread
+    from .shadow_journal import audit_window
+
+    started = timestamp()
+    inputs = load_plan(path, pin, started)
+    day = instant(started).astimezone(ET).date()
+    session, = calendar_rows(day, day, available_at=started)
+    minutes = inputs["params"]["slot_minutes"]
+    grid = slot_schedule(session, slot_minutes=minutes, as_of=started)
+    check(grid and instant(started) < instant(grid[-1])+timedelta(minutes=minutes),
+          "WINDOW_SESSION")
+    code = code_version()
+    owner = os.getpid(), current_thread()
+    previous = None
+    ready = True
+
+    def observe_once():
+        nonlocal previous
+        stamp = timestamp()
+        check(instant(started) <= instant(stamp) and code_version() == code, "WINDOW_CHANGED")
+        _, current = _live_grid(session, minutes, stamp)
+        check(current is not None and (previous is None or instant(previous) < instant(current)),
+              "WINDOW_SLOT")
+        # sweep reloads the pinned plan and all input validity at the actual observation.
+        folder, receipt = sweep(path, pin)
+        counts = receipt["journal"]
+        check(receipt["versions"]["data"] == pin and receipt["versions"]["code"] == code
+              and code_version() == code and folder.parent == inputs["output"]
+              and instant(stamp) <= instant(receipt["started"]) <= instant(receipt["sealed"])
+              < instant(current)+timedelta(minutes=minutes)
+              and receipt["session"] == session["session_date"]
+              and counts.get("expected_count") == len(inputs["groups"])*(grid.index(current)+1)
+              and not counts["unexpected"] and counts["effective_sessions"] == 0, "WINDOW_SWEEP")
+        previous = current
+        return folder, receipt
+
+    def observe():
+        nonlocal ready
+        check(ready and owner == (os.getpid(), current_thread()), "WINDOW_CLOSED")
+        ready = False
+        try:
+            result = observe_once()
+        except BaseException:
+            invalidate()
+            raise
+        ready = True
+        return result
+
+    with audit_window(inputs["output"] / "journal", pin, code, active=lambda: not ready) as invalidate:
+        try:
+            yield observe
+        finally:
+            ready = False
 
 
 def sweep(path: Path, pin: str):

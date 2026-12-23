@@ -72,11 +72,12 @@ class DisplayScope(TestCase):
                        failures={}, started="2026-12-24T15:00:00-05:00")
         run = dict(version=params["version"], effective_sessions=0,
                    required_sessions=params["shadow_minimum"], source="Market History",
-                   notices=run_notices("2026-12-23", {}))
+                   notices=run_notices("2026-12-24", {}))
         report = dict(shadow_days=0)
-        self.assertEqual(_scope(run, receipt, report), "2026-12-23")
+        self.assertEqual(_scope(run, receipt, report), "2026-12-24")
         for change in [dict(required_sessions=20), dict(source="control"), dict(version="other"),
                        dict(effective_sessions=True), dict(notices=[]),
+                       dict(notices=run_notices("2026-12-23", {})),
                        dict(notices=run_notices("2026-12-22", {})),
                        dict(notices=run_notices(None, {}))]:
             with self.assertRaises(ValueError):

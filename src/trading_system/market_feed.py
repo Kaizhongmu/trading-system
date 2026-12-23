@@ -62,6 +62,11 @@ def _read(fd, name):
         return f.read(LIMIT + 1)
 
 
+def daily_gate(day):
+    """Earliest admissible raw daily receipt, distinct from exchange close."""
+    return datetime.fromisoformat(day + "T16:00:00").replace(tzinfo=ET)
+
+
 def _parse(data, symbol, observed):
     bars = []
     for line in data.splitlines():
@@ -72,7 +77,7 @@ def _parse(data, symbol, observed):
         stamp = instant(row["timestamp"])
         local = stamp.astimezone(ET)
         day = local.date().isoformat()
-        if (local.time() != time() or local.weekday() >= 5 or local.replace(hour=16) > observed
+        if (local.time() != time() or local.weekday() >= 5 or daily_gate(day) > observed
                 or (bars and day <= bars[-1]["date"])):
             raise ValueError
         bar = {k: row[k] for k in ("open", "high", "low", "close", "volume")}
