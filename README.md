@@ -1,5 +1,7 @@
 # trading-system
 
+[存储与恢复](docs/governance/storage.md)说明如何区分代码交付、受控研究制品和本机运行集。公开仓不提供真实数据包。
+
 [幅度校准](milestones/M6/amplitude.md)在原回放时钟上逐日收缩均值，固定原波动尺度。同一包可查看已有十五项研究和幅度、误差、零倍率日、区间覆盖与同格基准。
 
 [六分钟误差分解](milestones/M6/score-attribution.md)逐日对比预测中心与波动尺度各自对概率评分的影响，保留原始时间和缺报位置。
