@@ -1,5 +1,7 @@
 # trading-system
 
+[历史新闻的观察边界](milestones/M6/observations.md)把原稿、转载、第三方看到和真实收件分开，按原研究日历核对后续标签可得性。
+
 [本机研究台的历史回放](milestones/M6/historical-desk.md)可对照早期年度、训练版本、分时误差、实际区间覆盖和预告时点。仅支持已核本机离线包。
 
 [早期市场逐日回放与同步时钟核验](milestones/M6/early-market.md)提供跨年预热、逐月风险核算和独立的时间戳覆盖检查。压力回放不含实际操作，也不更新封存测试。
