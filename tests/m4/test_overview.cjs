@@ -122,6 +122,7 @@ function mountReport(data) {
   let removed = false;
   document.querySelector = key => {
     assert.equal(key,"template#replay-data");
+    if (removed) return null;
     return {content:{textContent:typeof data === "string" ? data : JSON.stringify(data)},remove(){removed = true;}};
   };
   root.replaceChildren(layout);
@@ -403,3 +404,87 @@ assert.equal(find("risk").length,1);
 active = false;
 move(412);
 assert.equal(get("risk")["data-day"],dayAt(413));
+
+// Anonymous arithmetic rows. The upstream projector checks the official calendar and receipt chain.
+active = true;
+const emptyTick = day => ({day,meeting:false,issued:0,n:0,gain:null,advance_n:0,advance_gain:null,
+  boundary_n:0,boundary_gain:null});
+const fullTick = day => ({day,meeting:true,issued:3,n:3,gain:0.1,advance_n:2,advance_gain:0.2,
+  boundary_n:1,boundary_gain:-0.1});
+const schedule = risk.map((r,i) => i === 413 ? fullTick(r.day) : emptyTick(r.day));
+const weekdays = (year,n) => Array.from({length:366},(_,i) => new Date(Date.UTC(year,0,i+1)))
+  .filter(d => d.getUTCFullYear() === year && ![0,6].includes(d.getUTCDay()))
+  .filter(d => d.getUTCMonth() || d.getUTCDate() > 1)
+  .map(d => d.toISOString().slice(0,10)).slice(-n);
+const dates = [...weekdays(2023,250),...weekdays(2024,252)];
+const early = dates.map((day,i) => {
+  const scored = [249,250,500,501].includes(i);
+  const x = {...risk[0],day};
+  if (scored) Object.assign(x,{...risk[413],day,issued:5,gain_zero:i===249 ? 9 : i===250 ? -0.2 : 0.1,
+    gain_same:i===249 ? 8 : i===250 ? -0.4 : 0.5});
+  if (i === 500) Object.assign(x,{n:1,issued:2,band_n:0,abs80:0,abs90:0,norm80:0,norm90:0});
+  const source_gap = i===500 ? "TIME_DISCONTINUITY" : scored ? null : "NO_ARCHIVE";
+  return {day,role:i<250 ? "warmup" : "stress",model:i>=249 ? "e".repeat(12) : null,
+    model_through:i>=249 ? dates[247] : null,refit:i===249,train_days:i>=249 ? 70 : 0,source_gap,
+    paired:x.n,hits:i===500 ? 0 : x.n,votes:x.n,abs_sum:i===500 ? 12 : x.n,zero_abs_sum:2*x.n,
+    log_score:scored ? (i===249 ? -18 : -3) : null,risk:x,schedule:i===501 ? fullTick(day) : emptyTick(day)};
+});
+const historical = {...riskPacket,schedule,early,early_at:"2025-01-10T18:00:00-05:00"};
+const openEarly = () => get("tracks").children[4].onclick();
+mountFilings(historical);
+assert.equal(document.querySelector("template#replay-data"),null);
+assert.deepEqual(trackNames(),["日线","分钟","市场中间价","挂量校准","早期市场"]);
+get("tracks").children[3].onclick();
+assert.equal(get("schedule")["data-day"],dayAt(413));
+assert.match(get("schedule").textContent,/严格提前.*整点.*预定日.*\+0.100000.*\+0.200000.*-0.100000/);
+assert.doesNotMatch(get("schedule").textContent,/年内/);
+move(412);
+assert.match(get("schedule").textContent,/同钟普通日.*—/);
+openEarly();
+assert.equal(get("time").title,historical.early_at);
+assert.equal(get("cursor").max,"501");
+assert.match(get("phase").textContent,/压力复算/);
+assert.match(get("scorecard").textContent,/2024 年.*3 个已核.*年内累计已核 11 格.*90.9%.*2.0000.*-3.00000.*对零 0.000000.*同尺度对零\+0.200000/);
+assert.match(get("schedule").textContent,/年内 · 预定日共 1 日.*不足 10 个/);
+assert.match(find("risk-bands").at(-1).textContent,/年内共同已核 8 格.*50.0%.*75.0%.*0.0%.*100.0%/);
+assert.match(get("coverage").textContent,/年内拟合次数 \/ 模型版本数0 \/ 1/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity|18\.00000/);
+find("tracks")[1].children[1].onclick();
+assert.match(get("plot").textContent,/0\.5000/);
+move(500);
+assert.match(get("coverage").textContent,/行情时钟中断.*2 \/ 1 \/ 1/);
+assert.doesNotMatch(get("view").textContent,/2024-12-31|\+0\.200000/);
+move(250);
+assert.match(get("scorecard").textContent,/年内累计已核 5 格.*对零 -0.200000.*-0.400000/);
+move(249);
+assert.equal(get("phase").textContent,"预热反馈");
+assert.match(get("scorecard").textContent,/2023 年.*年内累计已核 5 格.*-18.00000.*\+9.000000/);
+assert.doesNotMatch(get("view").textContent,/2024 年|压力复算|\+0\.500000/);
+move(0);
+assert.match(get("coverage").textContent,/无档案/);
+assert.doesNotMatch(get("view").textContent,/eeeeeeeeeeee|NaN|Infinity|18\.00000/);
+active = false;
+move(501);
+assert.equal(get("date").textContent,dates[0]);
+active = true;
+const lastEarly = early.at(-1);
+for (const patch of [{early:early.slice(1)},{early_at:"2025-01-10T18:00:00-04:00"},
+  ...[{day:dates[500]},{role:"warmup"},{model_through:dates[500]},{train_days:253},{source_gap:"UNKNOWN"},
+    {source_gap:"SHORT_SESSION_EXCLUDED"},{paired:6},{votes:6},{abs_sum:-1},{zero_abs_sum:null},{log_score:null},
+    {hits:undefined},{symbol:"PRIVATE"},{risk:{...lastEarly.risk,abs90:5}},{schedule:{...lastEarly.schedule,gain:0}}]
+    .map(p => ({early:[...early.slice(0,-1),{...lastEarly,...p}]}))]) {
+  mountFilings({...historical,...patch});
+  assert.equal(trackNames().length,4);
+  assert.equal(find("filings").length,1);
+  openDepth();
+  assert.equal(find("schedule").length,1);
+}
+for (const bad of [schedule.slice(1),...[{day:dayAt(412)},{meeting:false},{issued:7},{n:0},{advance_n:3},
+  {advance_gain:null},{boundary_gain:undefined},{private:true}].map(p => [...schedule.slice(0,-1),{...schedule.at(-1),...p}])]) {
+  mountFilings({...historical,schedule:bad});
+  get("tracks").children[3].onclick();
+  assert.equal(find("schedule").length,0);
+  assert.equal(find("risk").length,1);
+  openEarly();
+  assert.equal(find("schedule").length,1);
+}

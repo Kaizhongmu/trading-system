@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.15。** [PR #53](https://github.com/Kaizhongmu/trading-system/pull/53) 已合并为 38c1013，标签 LIVE-01.14。[早期市场与预告时点](milestones/M6/historical-desk.md)已接入现有本机 Dashboard，父投影逐字节还原。四种屏宽下点击原轨道、新轨道和日期边界均已核验。未重训、未替换独立检验、未新增实钟计日。
+
 **LIVE-01.14 · HIST-12 / 13。** [PR #52](https://github.com/Kaizhongmu/trading-system/pull/52) 已合并为 4d7fa89，标签 LIVE-01.13。已完成[较早两年的逐日市场压力研究及独立时间戳核验](milestones/M6/early-market.md)。压力研究沿用既有候选、原有隔离和逐月回执。缺历史公司新闻、合格先验和同期个股价格，研究结果不承担独立检验，未获得正式放行，未新增真实影子日。
 
 **LIVE-01.13 · HIST-11。** [PR #51](https://github.com/Kaizhongmu/trading-system/pull/51) 已合并为 556a444，标签 LIVE-01.12。已做[预定时点对照](milestones/M6/scheduled-risk.md)、独立校准、恢复、逐月图及临界时刻核查。当前版本声明仅作历史旁注。预定日证据有限，未晋级，未新增真实影子日。
