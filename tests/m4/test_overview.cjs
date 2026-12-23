@@ -1212,3 +1212,69 @@ policyMode(1);
 find("tracks")[1].children[1].onclick();
 move(0);
 assert.equal(get("view").textContent,expiredPhase);
+
+// HIST-28 arithmetic only. Day 164 first qualifies for delayed training, 225 first scores.
+active = true;
+function ampGrid(p,b,silent) {
+  const n = p[0], log = silent ? p[2] : p[1]+.125;
+  return [n,log,(silent ? 2 : 1.5)*n,silent ? 0 : b.hits,silent ? 0 : b.votes,
+    p[4],p[5],0,0,0,p[1],p[2],p[4],p[5]];
+}
+const ampRows = phaseRows.map((p,i) => {
+  const n = Math.min(252,Math.max(0,i-165)), live = n>=60, silent = i===first26;
+  return {day:p.day,n,weight:live ? silent ? 0 : .2 : null,version:live ? (silent ? "a":"b").repeat(12) : null,
+    alarm:{old:i===first26,zero:false},all:live ? ampGrid(p.all,bandList[i].all,silent) : null,
+    six:live ? ampGrid(p.six,bandList[i].six,silent) : null};
+});
+const ampPacket = {...phasePacket,amplitude:ampRows,amplitude_at:"2026-12-23T05:00:01.123459-05:00"};
+const ampTab = d => goStudy(d,15);
+ampTab(ampPacket);
+assert.equal(trackNames().length,16);
+assert.equal(trackNames().at(-1),"幅度校准");
+assert.equal(get("time").title,ampPacket.amplitude_at);
+assert.equal(get("tuning")["data-amplitude"],"all");
+assert.match(get("tune-day").textContent,/主方案减同尺度零\+0\.875000.*减原预测 \+0\.125000.*1\.500.*49\.7% \(177\)/);
+assert.match(get("tune-year").textContent,/164 日 \/ 29028 格.*1\.503.*\(28851\)/);
+assert.match(get("view").textContent,/不晋级，不计真实影子日/);
+move(first26);
+const ampPrefix = get("view").textContent;
+assert.match(get("tuning").textContent,/零倍率，方向弃权.*1 日 \/ 177 格.*主方案-3\.0000002\.000—/);
+assert.match(get("coverage").textContent,/年内零倍率1 日.*对原报警触发 \/ 年内 1 次/);
+policyMode(1);
+assert.equal(get("tuning")["data-amplitude"],"six");
+assert.match(get("tune-year").textContent,/1 日 \/ 59 格/);
+assert.match(get("coverage").textContent,/对原报警触发/);
+find("tracks")[1].children[1].onclick();
+assert.match(get("plot").textContent,/0\.0000/);
+get("band-picker").value="2025";
+get("band-picker").onchange();
+assert.equal(get("date").textContent,"2025-12-31");
+move(224);
+assert.match(get("tuning").textContent,/未满 60.*尚无已核配对/);
+assert.match(get("coverage").textContent,/成熟日59/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity|undefined/);
+move(225);
+assert.match(get("coverage").textContent,/成熟日60/);
+function editAmp(i,fn) {
+  const a = ampRows.slice();
+  a[i] = JSON.parse(JSON.stringify(a[i]));
+  fn(a[i]);
+  return a;
+}
+ampTab({...ampPacket,amplitude:editAmp(lastBandIndex,r=>r.all[1]=1)});
+move(first26);
+assert.equal(get("view").textContent,ampPrefix);
+for (const bad of [{amplitude_at:phasePacket.phase_at,amplitude:ampRows},{amplitude:ampRows.slice(1)},
+    {amplitude:editAmp(224,r=>r.alarm.zero=true)},{amplitude:editAmp(first26,r=>r.all[4]=1)},
+    ...[r=>r.n--,r=>r.weight=-1,r=>r.weight=1,r=>r.six=null,r=>r.all[10]++,r=>r.six[11]++,
+        r=>r.all[3]--,r=>r.all[8]=1,r=>r.six[2]=500,r=>r.extra=1].map(fn=>({amplitude:editAmp(lastBandIndex,fn)}))]) {
+  mountFilings({...phaseSlim,phase:phaseRows,amplitude_at:ampPacket.amplitude_at,...bad});
+  assert.equal(trackNames().at(-1),"分时风险");
+}
+ampTab(ampPacket);
+active=false;
+const expiredAmp = get("view").textContent;
+policyMode(1);
+find("tracks")[1].children[1].onclick();
+move(0);
+assert.equal(get("view").textContent,expiredAmp);

@@ -1,5 +1,9 @@
 # 当前进度
 
+## LIVE-01.37　六分钟预测幅度
+
+[PR #75](https://github.com/Kaizhongmu/trading-system/pull/75) 已合并至 ed7481d，标签 LIVE-01.36 已核。沿用已阅的分时风险开发段做[幅度回放](milestones/M6/amplitude.md)，按完整日保存两项用于估计的统计量。已查训练与重载类型差异、夏令时夹具和近期零倍率。原参数、独立留出、真实观察及订单禁令保持不变。
+
 ## LIVE-01.36　定位六分钟评分差异
 
 [PR #74](https://github.com/Kaizhongmu/trading-system/pull/74) 已合并至 22d28dd，标签 LIVE-01.35 已核。本机研究台保留原时钟。盘前新闻双路补录与每日原件分开封存。实钟运行按真实格末记录停报，目录失效时保留未知状态。
