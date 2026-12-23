@@ -47,6 +47,36 @@ async function exercise(browser, raw, width, file) {
         assert.equal(await cursor.inputValue(),await cursor.getAttribute("max"));
         await fits();
         await shot(["daily-replay","minute-replay","midpoint-replay","depth-replay"][i]);
+        if (process.argv.includes("--require-filings")) {
+          const card = page.locator(".ov-filings");
+          assert.equal(await card.count(),i ? 0 : 1);
+          if (!i) {
+            const states = await cursor.evaluate(slider => {
+              const result = {cycles:0,other:0,matched:null};
+              for (let n=Number(slider.max);n>=0;n--) {
+                slider.value=String(n);
+                slider.dispatchEvent(new Event("input"));
+                const item=document.querySelector(".ov-filings");
+                if (!item) break;
+                if (item.dataset.day!==document.querySelector(".ov-date").textContent ||
+                    !item.querySelector(".ov-filing-stats")) throw Error("Date mismatch");
+                if (item.querySelector(".ov-filing-cycle time[datetime]")) {
+                  result.cycles++;
+                  if (result.matched===null && /[1-9]\d* 项/u.test(item.querySelector(".ov-filing-cycle").textContent))
+                    result.matched=n;
+                } else result.other++;
+              }
+              return result;
+            });
+            assert(states.cycles && states.other && states.matched !== null);
+            assert.equal(await card.count(),0);
+            await cursor.fill(String(states.matched));
+            assert.equal(await card.count(),1);
+            await card.scrollIntoViewIfNeeded();
+            await fits();
+            await shot("filing-replay");
+          }
+        }
         await page.locator(".ov-step").first().click();
         assert.equal(await cursor.inputValue(),"0");
         assert.equal(await page.locator(".ov-strip").count(),0);

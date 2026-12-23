@@ -258,6 +258,47 @@
     });
   }
 
+  function validFilings(h) {
+    const rows = h.filings;
+    if (!h.depth || !Array.isArray(rows) || !rows.length || rows.length > h.daily.length) return false;
+    const offset = h.daily.length-rows.length;
+    const keys = ["day","checks","with_evidence","new_facts","total_facts","cycle_at","components"];
+    return rows.every((r,i) => {
+      if (!r || Object.keys(r).length !== keys.length || !keys.every(k => Object.hasOwn(r,k)) ||
+          r.day !== h.daily[offset+i].day || ![r.checks,r.with_evidence,r.new_facts,r.total_facts].every(count) ||
+          !r.checks || r.with_evidence > r.checks ||
+          r.total_facts-(i ? rows[i-1].total_facts : 0) !== r.new_facts) return false;
+      if (r.cycle_at === null) return r.components === null;
+      // Only the publisher of this projection has the matching company roster.
+      return count(r.components) && typeof r.cycle_at === "string" && /-0[45]:00$/u.test(r.cycle_at) &&
+        midpointClock(r.cycle_at) && r.cycle_at.slice(0,10) < r.day;
+    });
+  }
+
+  function filingCard(r) {
+    const card = node("section","filings"), head = node("div","stage-note");
+    card.setAttribute("aria-label","发行人档案回放 · 独立研究");
+    card.setAttribute("data-day",r.day);
+    head.append(node("h3","","发行人档案回放 · 独立研究"),node("span","","目标日 "+r.day));
+    const stats = node("div","filing-stats");
+    for (const [label,value] of [["当日整理检查",r.checks+" 次"],["可交叉核对时点",r.with_evidence+" 个"],
+      ["当日首次匹配事项",r.new_facts+" 项"],["累计唯一事项",r.total_facts+" 项"]]) {
+      const item = node("div","measure");
+      item.append(node("small","",label),node("strong","",value));
+      stats.append(item);
+    }
+    const cycle = node("div","filing-cycle");
+    if (r.cycle_at === null) {
+      cycle.append(node("span","","未到三周更新周期，今天不重算 Rule of 40。"));
+    } else {
+      const at = node("time","","三周更新日 "+r.cycle_at.slice(0,10)+" ET");
+      at.dateTime = at.title = r.cycle_at;
+      cycle.append(at,node("b","","当期可核的 Rule of 40 分项 · "+r.components+" 项"));
+    }
+    card.append(head,node("p","quality","第三方归档时间近似，未进模型与真实影子"),stats,cycle);
+    return card;
+  }
+
   function readReplay() {
     const template = document.querySelector?.("template#replay-data");
     if (!template) return null;
@@ -275,6 +316,9 @@
         try {
           if (!validDepth(h)) delete h.depth;
         } catch { delete h.depth; }
+        try {
+          if (!validFilings(h)) delete h.filings;
+        } catch { delete h.filings; }
         return h;
       }
     } catch { /* A malformed optional supplement must not break the company pages. */ }
@@ -530,6 +574,10 @@
         versions.append(box);
       }
       body.append(panels,versions);
+      if (series === history.daily && history.filings) {
+        const entry = history.filings[cursor-(series.length-history.filings.length)];
+        if (entry) body.append(filingCard(entry));
+      }
     }
     render();
   }

@@ -279,3 +279,58 @@ select(4);
 assert.deepEqual(trackNames(),["日线","分钟","挂量校准"]);
 find("toggle")[2].onclick();
 assert.match(get("coverage").textContent,/已校准格/);
+
+// A date-aligned filing note is supplemental. No new model, shared denominator or score.
+const filings = [
+  {day:"2001-01-03",checks:2,with_evidence:0,new_facts:0,total_facts:0,
+    cycle_at:"2001-01-02T23:59:00-05:00",components:0},
+  {day:"2001-01-04",checks:4,with_evidence:3,new_facts:5,total_facts:5,
+    cycle_at:null,components:null},
+  {day:"2001-01-05",checks:3,with_evidence:1,new_facts:0,total_facts:5,
+    cycle_at:"2001-01-04T23:59:00.123456-05:00",components:2}
+];
+const mountFilings = data => { mountReport(data); select(4); };
+const invalidEntry = patch => [...filings.slice(0,-1),{...filings.at(-1),...patch}];
+for (const bad of [null,[],{},[null],filings.slice(0,2),[filings[0],filings[2]],
+  [{...filings[0],total_facts:1},...filings.slice(1)],
+  ...[{checks:0},{checks:true},{checks:0.5},{with_evidence:4},{with_evidence:-1},
+     {new_facts:-1},{total_facts:6},{day:undefined},{day:"2001-01-04"},{extra:1},
+     {components:null},{components:-1},{components:0.25},{cycle_at:null},{cycle_at:undefined},
+     {cycle_at:"2001-01-04T15:23:00Z"},{cycle_at:"2001-01-04T12:00:00-04:00"},
+     {cycle_at:"2001-01-05T00:00:00-05:00"},{cycle_at:"2001-01-04T15:23-05:00"},
+     {cycle_at:"2000-02-30T23:59:00-05:00"}].map(invalidEntry)]) {
+  mountFilings({...fourth,filings:bad});
+  assert.deepEqual(trackNames(),["日线","分钟","市场中间价","挂量校准"]);
+  assert.equal(find("filings").length,0);
+  assert.match(totals(),/50.0%2 \/ 4/);
+}
+mountFilings({...third,filings});
+assert.equal(find("filings").length,0);
+mountFilings({...fourth,depth:null,filings});
+assert.equal(find("filings").length,0);
+mountFilings({...fourth,filings});
+assert.deepEqual(trackNames(),["日线","分钟","市场中间价","挂量校准"]);
+assert.equal(get("filings")["data-day"],get("date").textContent);
+assert.match(get("filings").textContent,/发行人档案回放 · 独立研究.*第三方归档时间近似，未进模型与真实影子/);
+assert.match(get("filing-stats").textContent,/3 次.*1 个.*0 项.*5 项/);
+assert.match(get("filing-cycle").textContent,/三周更新日 2001-01-04 ET.*当期可核的 Rule of 40 分项 · 2 项/);
+assert.match(totals(),/50.0%2 \/ 4/);
+move(2);
+assert.match(get("filing-cycle").textContent,/未到三周更新周期/);
+assert.doesNotMatch(get("filing-cycle").textContent,/0 项|0 分|2001-01-04|2 项/);
+move(1);
+assert.match(get("filing-stats").textContent,/2 次.*0 个.*0 项.*0 项/);
+assert.match(get("filing-cycle").textContent,/2001-01-02 ET.*0 项/);
+assert.doesNotMatch(get("filings").textContent,/2001-01-04|5 项/);
+move(0);
+assert.equal(find("filings").length,0);
+move(3);
+for (const i of [1,2,3]) {
+  find("toggle")[i].onclick();
+  assert.equal(find("filings").length,0);
+}
+find("toggle")[0].onclick();
+assert.equal(find("filings").length,1);
+active = false;
+move(0);
+assert.equal(get("filings")["data-day"],"2001-01-05");

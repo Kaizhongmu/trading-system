@@ -22,14 +22,20 @@ def _total(values, lengths):
     return sum(map(Fraction, values))
 
 
-def _row(company, entry, version, session, batch):
-    for key in ("candidate_sha256", "ledger_sha256"):
-        check(re.fullmatch("[0-9a-f]{64}", entry[key]), "RESEARCH_SOURCE")
+def rule40(entry):
+    """Compute only the sixth component. No membership, weights or total implied."""
     revenue = _total(entry["revenue"], (4,))
     income = _total(entry["operating_income"], (4,))
     prior = _total(entry["prior_revenue"], (1, 4))
     check(revenue > 0 and prior > 0, "RESEARCH_REVENUE")
     pct = 100 * (revenue / prior - 1 + income / revenue)
+    return pct, 1 + bisect_left((0, 20, 40, 60), pct)
+
+
+def _row(company, entry, version, session, batch):
+    for key in ("candidate_sha256", "ledger_sha256"):
+        check(re.fullmatch("[0-9a-f]{64}", entry[key]), "RESEARCH_SOURCE")
+    pct, band = rule40(entry)
     items = company["scores"]
     check(type(items) is list and len(items) == len(_WEIGHTS), "RESEARCH_FIELDS")
     scores = {}
@@ -41,7 +47,7 @@ def _row(company, entry, version, session, batch):
         check(type(item["reason"]) is str and item["reason"].strip(), "RESEARCH_REASON")
         scores[key] = value
         rationales[key] = item["reason"]
-    check(scores["rule40"] == 1 + bisect_left((0, 20, 40, 60), pct), "RESEARCH_T01")
+    check(scores["rule40"] == band, "RESEARCH_T01")
     points = {k: w * scores[k] for k, w in _WEIGHTS.items() if k not in _NA}
     missing = sum(_WEIGHTS[k] for k in _NA)
     subtotal = sum(points.values())
