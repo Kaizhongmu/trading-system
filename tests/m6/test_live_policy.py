@@ -10,6 +10,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimePolicy(unittest.TestCase):
+    def test_phase_notes_follow_the_common_rule(self):
+        found = set()
+        for path in (ROOT / ".codex" / "agents").glob("*.toml"):
+            text = path.read_text(encoding="utf8").split('developer_instructions = """\n')[1].split('"""')[0]
+            if "LIVE-01.35 · " in text:
+                self.assertEqual(text.count("LIVE-01.35 · "),1,path.stem)
+                self.assertLess(text.index("只收尾并通知 Mu。"),text.index("LIVE-01.35 · "),path.stem)
+                found.add(path.stem)
+        self.assertEqual(found,{"professional_supervisor","learning_agent","training_agent","leakage_audit","part2_builder","page_builder"})
+
     def test_validation_addendum_is_local_to_the_responsible_roles(self):
         found = set()
         for path in (ROOT / ".codex" / "agents").glob("*.toml"):

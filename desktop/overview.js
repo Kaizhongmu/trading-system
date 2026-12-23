@@ -756,6 +756,48 @@
   }
 
 
+  // [n, primary log, zero log, zero MAE, primary Gaussian hits & widths,
+  //  old widths, ACI n, hits & widths]. All widths are per eligible interval.
+  function validPhase(h) {
+    const micros = s => Date.parse(s.replace(/\.\d+/u,""))*1000+Number(s.slice(20,26));
+    if (!h.stock || !Array.isArray(h.phase) || h.phase.length !== h.bands.length ||
+        !midpointClock(h.phase_at) || !/\.\d{6}-0[45]:00$/u.test(h.phase_at) ||
+        micros(h.phase_at) <= micros(h.stock_at)) return false;
+    const finite = x => Number.isFinite(x) && Number.isFinite(x*1e6);
+    function grid(v,b,active) {
+      if (!active || !b.n) return v === null;
+      if (!Array.isArray(v) || v.length !== 15 || v[0] !== b.n || !v.slice(1,10).every(finite) ||
+          v[3] < 0 || ![v[4],v[5],v[10],v[11],v[12]].every(count)) return false;
+      const [n,,,,h,j,w,x,y,z,m,a,c,d,e] = v;
+      return h <= j && j <= n && w > 0 && x >= w && y > 0 && z >= y &&
+        [w/y,x/z].every(t => t >= .8-1e-10 && t <= 1.25+1e-10) &&
+        a <= c && c <= m && m <= n &&
+        (m ? finite(d) && finite(e) && d >= 0 && e >= d : d === null && e === null);
+    }
+    const full = [], usable = [];
+    return h.phase.every((r,i) => {
+      const b = h.bands[i], end = Math.max(0,i-1);
+      const ref = full.slice(Math.max(0,end-20),end).filter(Boolean).length >= 10;
+      const n = usable.slice(Math.max(0,end-120),end).filter(Boolean).length;
+      const active = ref && n >= 60;
+      full.push(b.reason === null && b.issued === 177);
+      usable.push(ref && full[i]);
+      if (!exact(r,["day","n","version","update","all","six"]) || r.day !== b.day || r.n !== n ||
+          !version(r.version) || !!r.version !== active || typeof r.update !== "boolean" ||
+          (r.update && (!active || !h.phase[i-1]?.version || h.phase[i-1].version === r.version)) ||
+          !grid(r.all,b.all,active) || !grid(r.six,b.six,active)) return false;
+      const a = r.all, s = r.six;
+      if (!s) return true;
+      if (!a || s[0] > a[0] || s[10] > a[10] || a[10]-s[10] > a[0]-s[0]) return false;
+      if (a[0] === s[0]) return a.every((v,k) => v === s[k]);
+      return [4,5,11,12].every(k => s[k] <= a[k] && a[k]-s[k] <= (k < 10 ? a[0]-s[0] : a[10]-s[10])) &&
+        [3,6,7,8,9,13,14].every(k => {
+          const d = k < 13 ? 0 : 10, x = s[k]*s[d], y = a[k]*a[d];
+          return x <= y || near(x,y);
+        });
+    });
+  }
+
   function readReplay() {
     const template = document.querySelector?.("template#replay-data");
     if (!template) return null;
@@ -806,6 +848,9 @@
         try {
           if (!validStock(h)) delete h.stock;
         } catch { delete h.stock; }
+        try {
+          if (!validPhase(h)) delete h.phase;
+        } catch { delete h.phase; }
         try {
           if (!validFilings(h)) delete h.filings;
         } catch { delete h.filings; }
@@ -1663,6 +1708,92 @@
   }
 
 
+  function phasePanel(title,data,daily) {
+    const panel = node("div",daily ? "tune-day" : "tune-year"), head = node("div","tune-head");
+    const rows = data.filter(r => r.g), sum = f => totalOf(rows,f);
+    const n = sum(r => r.g[0]), m = sum(r => r.g[10]), votes = sum(r => r.old.votes);
+    const gain = meanOf(rows,r => r.g[1]-r.old.log/r.g[0]);
+    const delta = x => x && Math.abs(x)<5e-7 ? (x>0 ? "+" : "")+x.toExponential(2) : signed(x,6);
+    const result = node("strong","",delta(gain));
+    if (gain) result.setAttribute("data-sign",gain > 0 ? "up" : "down");
+    head.append(node("b","",title),node("span","","主方案减原风险"),result);
+    panel.append(head,node("p","risk-scope",n ? "已核 "+rows.length+" 日 / "+n+" 格 · 主方案减同尺度零 "+
+      delta(meanOf(rows,r => r.g[1]-r.g[2])) : "尚无已核配对"));
+    const table = node("table","tune-table");
+    table.setAttribute("aria-label",title+"分时风险与对照");
+    function line(label,values,header=false) {
+      const tr = node("tr");
+      tr.append(node("th","",label),...values.map(x => node(header ? "th" : "td","",x)));
+      table.append(tr);
+    }
+    line("方案",["对数分","MAE","方向命中"],true);
+    const direction = votes ? ratio(sum(r => r.old.hits),votes)+" ("+votes+")" : "—";
+    const mae = num(n ? sum(r => r.old.absolute)/n : null,3);
+    line("原风险",[num(meanOf(rows,r => r.old.log/r.g[0]),5),mae,direction]);
+    line("同尺度零",[num(meanOf(rows,r => r.g[2]),5),num(n ? sum(r => r.g[3]*r.g[0])/n : null,3),"—"]);
+    line("主方案",[num(meanOf(rows,r => r.g[1]),5),mae,direction]);
+    line("区间",["主方案","原风险","主 ACI"],true);
+    line("有效格",[n,n,m]);
+    for (const j of [0,1]) {
+      const q = j ? "90" : "80";
+      line(q+"% 覆盖",[ratio(sum(r => r.g[4+j]),n),ratio(sum(r => r.old["g"+q]),n),ratio(sum(r => r.g[11+j]),m)]);
+      line(q+"% 全宽",[6,8,13].map(k => {
+        const d = k === 13 ? 10 : 0, size = d ? m : n;
+        return num(size ? sum(r => r.g[k+j]*r.g[d])/size : null,3);
+      }));
+    }
+    panel.append(table);
+    return panel;
+  }
+
+  function phaseView(body,prefix,bands,mode,metric,choose,jump) {
+    const last = prefix.length-1, r = prefix[last], b = bands[last], year = r.day.slice(0,4);
+    const start = prefix.findIndex(x => x.day.startsWith(year));
+    const scope = prefix.slice(start), data = scope.map((x,i) => ({day:x.day,g:x[mode],old:bands[start+i][mode]}));
+    const card = node("section","tuning"), head = node("div","stage-note"), modes = node("div","policy-modes");
+    card.setAttribute("data-phase",mode);
+    card.setAttribute("data-day",r.day);
+    const toggle = (group,key,title,selected,callback) => {
+      const button = action("toggle",title,callback);
+      button.setAttribute("aria-pressed",String(key === selected));
+      group.append(button);
+    };
+    for (const [k,title] of [["all","两分钟步长"],["six","六分钟非重叠"]])
+      toggle(modes,k,title,mode,() => choose(k,metric));
+    head.append(node("h3","","分时风险 · 时段与风险等级"),yearPicker(year,jump),modes);
+    const grid = node("div","tune-grid");
+    grid.append(phasePanel("当日",data.slice(-1),true),phasePanel(year+" 年内累计",data,false));
+    const status = !r.version ? (r.n < 60 ? "成熟日不足 60" : "同钟参考不足")+"，不借用原预测补分。" :
+      !b.issued ? "未取得原预测。" : b.reason ? "只核有效格，非完整日不用于学习。" : "当日行情完整。";
+    card.append(head,node("p","risk-scope",status+" 只调波动率，预测均值和方向不变。"+
+      (mode === "six" ? "从 10:02 固定取每第三格，缺格不顺延。" : "每两分钟估计随后六分钟收益，窗口重叠。")),grid,
+      node("p","explain","对数分按已核日等权（nat），正差有利于主方案。MAE 和区间全宽按格平均（bp）。"+
+        "方向括号内为实际与预测均非零的格数。前两列为高斯区间，主方案 ACI 仅按已核区间计算。无分母显示破折号。"));
+    const panels = node("div","panels"), graph = node("section","graph"), info = node("section","coverage");
+    const heading = node("div","graph-head"), options = node("div","tracks");
+    for (const [k,title] of [["base","减原风险"],["zero","减同尺度零"]])
+      toggle(options,k,title,metric,() => choose(mode,k));
+    heading.append(node("h3","",year+" 年逐日分差"),options);
+    graph.append(heading,trend(data.map(({day,g,old}) => ({day,gain:g ? g[1]-(metric === "base" ? old.log/g[0] : g[2]) : null})),"gain"),
+      node("p","explain","减原风险衡量波动率调整。减同尺度零衡量在新波动率下保留均值的作用。"));
+    const changes = scope.filter((x,i) => x.version && prefix[start+i-1]?.version &&
+      x.version !== prefix[start+i-1].version).length;
+    const issued = r.version ? mode === "six" ? Math.ceil(b.issued/3) : b.issued : 0;
+    info.append(node("h3","","滚动训练与缺口"));
+    for (const [label,value] of [["原轨行情",bandGaps[b.reason] ?? "完整"],
+      ["发出 / 缺标签",issued+" / "+(issued-(r[mode]?.[0] ?? 0))+" 格"],["反馈截至",b.cutoff ?? "—"],
+      ["近 120 日内成熟日",r.n],["联合版本",r.version ?? "未启用"],
+      ["年内启用",scope.filter(x => x.version).length+" 日"],["年内联合版本变化",changes+" 次"],
+      ["年内倍率表变化",scope.filter(x => x.update).length+" 次"]]) {
+      const line = node("div","pair");
+      line.append(node("span","",label),node("b","",value));
+      info.append(line);
+    }
+    info.append(node("p","explain","联合版本包含倍率表和近 20 日同钟参考。版本变化不一定改变倍率表。"));
+    panels.append(graph,info);
+    body.append(card,panels);
+  }
+
   function replay(view,history,active,when) {
     let track = 0, cursor = history.daily.length-1, metric = "gain";
     const switches = node("div","tracks"), title = node("div","replay-title");
@@ -1722,6 +1853,11 @@
       labels.push("个股波动");
       tracks.push(history.stock);
     }
+    let phaseMode = "all", phaseMetric = "base";
+    if (history.phase) {
+      labels.push("分时风险");
+      tracks.push(history.phase);
+    }
     const trackButtons = labels.map((label,i) => action("toggle",label,() => {
       if (!active() || track === i) return;
       track = i;
@@ -1763,11 +1899,11 @@
     function render() {
       const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
       const early = rows() === history.early, policy = tracks[track] === history.policy;
-      const center = rows() === history.center, stock = rows() === history.stock;
+      const center = rows() === history.center, stock = rows() === history.stock, isPhase = rows() === history.phase;
       const study = rows() === history.pool ? "pool" : rows() === history.transfer ? "transfer" : rows() === history.issuer ? "issuer" : "";
       const paired = rows() === history.bands ? "bands" :
         rows() === history.flow ? "flow" : rows() === history.late ? "late" : "";
-      const stageName = key => policy ? policyNames[key] : (stock || center || paired) ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
+      const stageName = key => policy ? policyNames[key] : (isPhase || stock || center || paired) ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
         early ? (key === "warmup" ? "预热反馈" : "压力复算") : midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
@@ -1776,7 +1912,7 @@
       const warm = prefix.filter(r => r.phase === "warmup").length;
       const updated = prefix.filter(r => r.updated).length;
       trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === track)));
-      const time = stock || center || policy ? timestamp("重载核对 ",stock ? history.stock_at : center ? history.center_at : history.policy_at) : paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
+      const time = isPhase || stock || center || policy ? timestamp("重载核对 ",isPhase ? history.phase_at : stock ? history.stock_at : center ? history.center_at : history.policy_at) : paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
       when.title = when.dateTime = time.dateTime;
       when.textContent = time.textContent;
       disclaimer.textContent = midpoint ?
@@ -1791,7 +1927,7 @@
         intro.textContent = "研究用市场中间报价 · 每两分钟估计随后六分钟收益";
         disclaimer.textContent = "缺少可核的同期新闻和真实收件时钟，Agent 1、2、3 不作方向判断，h、g 未更新。市场自身不作 β 对照，中间报价不能代替成交。无独立验证或晋级，不计真实影子日。";
       }
-      const current = stock ? "异期开发" : center ? (day.version ? "开发回放" : "预热积累") : policy ? day.status : paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
+      const current = isPhase ? (day.version ? "开发复算" : "分时预热") : stock ? "异期开发" : center ? (day.version ? "开发回放" : "预热积累") : policy ? day.status : paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
         early ? day.role : day.phase;
       slider.max = String(series.length-1);
       slider.value = String(cursor);
@@ -1820,6 +1956,19 @@
         if (!active() || rows() !== series || !/^20(?:1[7-9]|2[0-6])$/u.test(selected)) return;
         const end = series.findIndex(r => r.day.slice(0,4) > selected);
         move(end < 0 ? series.length-1 : end-1);
+      }
+      if (isPhase) {
+        counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日 · 本年已核 "+
+          prefix.filter(r => r.day.startsWith(day.day.slice(0,4)) && r[phaseMode]).length+" 日";
+        intro.textContent = "市场中间价 · 分时风险校准 · 仅比较同格预测";
+        disclaimer.textContent = "已阅开发历史，2026 年至 8 月为其中子集，非独立验证。统计按年重算，训练跨年延续。缺真实收件和成交验证，无净收益证据。不晋级，不计真实影子日。";
+        phaseView(body,prefix,history.bands,phaseMode,phaseMetric,(mode,metric) => {
+          if (!active() || rows() !== series || (phaseMode === mode && phaseMetric === metric)) return;
+          phaseMode = mode;
+          phaseMetric = metric;
+          render();
+        },jumpYear);
+        return;
       }
       if (stock) {
         counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日 · 已核 "+prefix.filter(r => r[stockMode]).length+" 日";
