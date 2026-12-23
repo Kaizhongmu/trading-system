@@ -798,6 +798,44 @@
     });
   }
 
+  // Count, daily log, absolute error sum, hits/votes, Gaussian and ACI counts,
+  // then exact comparison logs and zero coverage. The parent supplies the original direction.
+  function validAmplitude(h) {
+    const micros = s => Date.parse(s.replace(/\.\d+/u,""))*1000+Number(s.slice(20,26));
+    if (!h.phase || !Array.isArray(h.amplitude) || h.amplitude.length !== h.phase.length ||
+        !midpointClock(h.amplitude_at) || !/\.\d{6}-0[45]:00$/u.test(h.amplitude_at) ||
+        micros(h.amplitude_at) <= micros(h.phase_at)) return false;
+    function grid(g,p,b,w) {
+      if (w === null || !p) return g === null;
+      if (!Array.isArray(g) || g.length !== 14 || !g.every(x => Number.isFinite(x*1e6) && Number.isFinite(x)) ||
+          ![0,3,4,5,6,7,8,9,12,13].every(k => count(g[k]))) return false;
+      const [n,log,abs,hits,votes,h,j,m,a,c,old,zero,u,v] = g;
+      if (n !== p[0] || abs < 0 || hits > votes || votes > n || h > j || j > n || a > c || c > m || m > n ||
+          u > v || v > n || !near(old,p[1]) || !near(zero,p[2])) return false;
+      return w === 0 ? votes === 0 && log === zero && near(abs,p[3]*n) && h === u && j === v :
+        hits === b.hits && votes === b.votes;
+    }
+    const full = [];
+    let n = 0;
+    return h.amplitude.every((r,i) => {
+      const p = h.phase[i], b = h.bands[i];
+      if (full[i-2]) n++;
+      if (full[i-254]) n--;
+      full.push(!!p.version && b.reason === null && b.issued === 177);
+      if (!exact(r,["day","n","weight","version","alarm","all","six"]) || r.day !== p.day ||
+          r.n !== n || !version(r.version) || !!r.version !== (n >= 60) ||
+          (r.version ? !Number.isFinite(r.weight) || r.weight < 0 || r.weight > n/(n+60) : r.weight !== null) ||
+          !exact(r.alarm,["old","zero"]) || !Object.values(r.alarm).every(x => typeof x === "boolean" && (!x || r.all)) ||
+          !grid(r.all,p.all,b.all,r.weight) || !grid(r.six,p.six,b.six,r.weight)) return false;
+      const a = r.all, s = r.six;
+      if (!s) return true;
+      if (!a || s[0] > a[0] || s[2] > a[2] || s[7] > a[7] || a[7]-s[7] > a[0]-s[0]) return false;
+      if (s[0] === a[0]) return a.every((x,k) => x === s[k]);
+      return [3,4,5,6,8,9,12,13].every(k => s[k] <= a[k] && a[k]-s[k] <=
+        (k === 8 || k === 9 ? a[7]-s[7] : a[0]-s[0]));
+    });
+  }
+
   function readReplay() {
     const template = document.querySelector?.("template#replay-data");
     if (!template) return null;
@@ -851,6 +889,9 @@
         try {
           if (!validPhase(h)) delete h.phase;
         } catch { delete h.phase; }
+        try {
+          if (!validAmplitude(h)) delete h.amplitude;
+        } catch { delete h.amplitude; }
         try {
           if (!validFilings(h)) delete h.filings;
         } catch { delete h.filings; }
@@ -1794,6 +1835,86 @@
     body.append(card,panels);
   }
 
+  function amplitudePanel(title,data,daily) {
+    const panel = node("div",daily ? "tune-day" : "tune-year"), head = node("div","tune-head");
+    const rows = data.filter(r => r.g), sum = f => totalOf(rows,f), countAt = i => sum(r => r.g[i]);
+    const n = countAt(0), m = countAt(7), log = i => meanOf(rows,r => r.g[i]);
+    const gain = i => meanOf(rows,r => r.g[1]-r.g[i]);
+    const delta = x => x && Math.abs(x)<5e-7 ? (x>0 ? "+" : "")+x.toExponential(2) : signed(x,6);
+    const change = gain(11), result = node("strong","",delta(change));
+    if (change) result.setAttribute("data-sign",change > 0 ? "up" : "down");
+    head.append(node("b","",title),node("span","","主方案减同尺度零"),result);
+    panel.append(head,node("p","risk-scope",n ? "已核 "+rows.length+" 日 / "+n+" 格 · 主方案减原预测 "+
+      delta(gain(10)) : "尚无已核配对"));
+    const table = node("table","tune-table");
+    table.setAttribute("aria-label",title+"幅度校准与同风险对照");
+    function line(label,values,header=false) {
+      const tr = node("tr");
+      tr.append(node("th","",label),...values.map(v => node(header ? "th" : "td","",v)));
+      table.append(tr);
+    }
+    const direction = (hits,votes) => votes ? ratio(hits,votes)+" ("+votes+")" : "—";
+    const mae = x => num(n ? x/n : null,3);
+    line("方案",["对数分","MAE","方向命中"],true);
+    line("同尺度零",[num(log(11),6),mae(sum(r => r.p[3]*r.g[0])),"—"]);
+    line("原预测",[num(log(10),6),mae(sum(r => r.b.absolute)),direction(sum(r => r.b.hits),sum(r => r.b.votes))]);
+    line("主方案",[num(log(1),6),mae(countAt(2)),direction(countAt(3),countAt(4))]);
+    line("高斯覆盖",["同尺度零","原预测","主方案"],true);
+    for (const j of [0,1]) line(j ? "90%" : "80%",[ratio(countAt(12+j),n),ratio(sum(r => r.p[4+j]),n),ratio(countAt(5+j),n)]);
+    line("主方案 ACI",["有效格","80% 覆盖","90% 覆盖"],true);
+    line("校准区间",[m,ratio(countAt(8),m),ratio(countAt(9),m)]);
+    panel.append(table);
+    return panel;
+  }
+
+  function amplitudeView(body,prefix,history,mode,metric,choose,jump) {
+    const last = prefix.length-1, r = prefix[last], b = history.bands[last], year = r.day.slice(0,4);
+    const start = prefix.findIndex(x => x.day.startsWith(year)), scope = prefix.slice(start);
+    const data = scope.map((x,i) => ({day:x.day,g:x[mode],p:history.phase[start+i][mode],b:history.bands[start+i][mode]}));
+    const card = node("section","tuning"), head = node("div","stage-note"), modes = node("div","policy-modes");
+    card.setAttribute("data-amplitude",mode);
+    card.setAttribute("data-day",r.day);
+    function options(group,pairs,chosen,select) {
+      for (const [k,title] of pairs) {
+        const button = action("toggle",title,() => select(k));
+        button.setAttribute("aria-pressed",String(chosen === k));
+        group.append(button);
+      }
+    }
+    options(modes,[["all","两分钟步长"],["six","六分钟非重叠"]],mode,k => choose(k,metric));
+    head.append(node("h3","","幅度校准 · 同一风险尺度"),yearPicker(year,jump),modes);
+    const grid = node("div","tune-grid");
+    grid.append(amplitudePanel("当日",data.slice(-1),true),amplitudePanel(year+" 年内累计",data,false));
+    const status = !r.version ? "未满 60 个成熟日，不补分。" : !r[mode] ? "当前步长没有可核标签。" :
+      r.weight === 0 ? "零倍率，方向弃权。仍按零预测核分。" : "只缩小原预测幅度，不反转方向。";
+    card.append(head,node("p","risk-scope",status+(mode === "six" ? " 从 10:02 固定取每第三格。" : " 相邻窗口重叠。")),grid,
+      node("p","explain","对数分按已核日等权（nat），正差有利于主方案。MAE 按格计算（bp）。方向括号为实际与预测均非零的格数。"+
+        "弃权会减少分母，命中率变化不能直接说明方向更准。ACI 仅统计已核区间。无分母显示破折号。"));
+    const panels = node("div","panels"), graph = node("section","graph"), info = node("section","coverage");
+    const heading = node("div","graph-head"), picks = node("div","tracks");
+    options(picks,[["zero","减同尺度零"],["old","减原预测"]],metric,k => choose(mode,k));
+    heading.append(node("h3","",year+" 年逐日分差"),picks);
+    graph.append(heading,trend(data.map(({day,g}) => ({day,gain:g ? g[1]-g[metric==="zero" ? 11 : 10] : null})),"gain"),
+      node("p","explain","对零比较检验保留均值的作用，对原预测比较检验缩小幅度的作用。"));
+    const changed = scope.filter((x,i) => x.version && prefix[start+i-1]?.version &&
+      x.version !== prefix[start+i-1].version).length;
+    const issued = r.version && history.phase[last].version ? mode === "six" ? Math.ceil(b.issued/3) : b.issued : 0;
+    info.append(node("h3","","训练进度与全格报警"));
+    const alarms = key => (r.all ? r.alarm[key] ? "触发" : "未触发" : "无配对")+" / 年内 "+scope.filter(x => x.alarm[key]).length+" 次";
+    const factor = r.weight && r.weight < .00005 ? r.weight.toExponential(3) : num(r.weight,4);
+    for (const [k,v] of [["主方案倍率",factor],["参数版本",r.version ?? "未启用"],["反馈截至",b.cutoff ?? "—"],
+      ["近 252 日内成熟日",r.n],["年内启用 / 版本变化",scope.filter(x => x.version).length+" 日 / "+changed+" 次"],
+      ["年内零倍率",scope.filter(x => x.weight === 0).length+" 日"],["原轨行情",bandGaps[b.reason] ?? "完整"],
+      ["发出 / 缺标签",issued+" / "+(issued-(r[mode]?.[0] ?? 0))+" 格"],["对零报警",alarms("zero")],["对原报警",alarms("old")]]) {
+      const line = node("div","pair");
+      line.append(node("span","",k),node("b","",v));
+      info.append(line);
+    }
+    info.append(node("p","explain","报警只用最近 10 个有配对的全格日，切换步长不重算。只作历史诊断。"));
+    panels.append(graph,info);
+    body.append(card,panels);
+  }
+
   function replay(view,history,active,when) {
     let track = 0, cursor = history.daily.length-1, metric = "gain";
     const switches = node("div","tracks"), title = node("div","replay-title");
@@ -1858,6 +1979,11 @@
       labels.push("分时风险");
       tracks.push(history.phase);
     }
+    let ampMode = "all", ampMetric = "zero";
+    if (history.amplitude) {
+      labels.push("幅度校准");
+      tracks.push(history.amplitude);
+    }
     const trackButtons = labels.map((label,i) => action("toggle",label,() => {
       if (!active() || track === i) return;
       track = i;
@@ -1899,11 +2025,12 @@
     function render() {
       const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
       const early = rows() === history.early, policy = tracks[track] === history.policy;
+      const amp = rows() === history.amplitude;
       const center = rows() === history.center, stock = rows() === history.stock, isPhase = rows() === history.phase;
       const study = rows() === history.pool ? "pool" : rows() === history.transfer ? "transfer" : rows() === history.issuer ? "issuer" : "";
       const paired = rows() === history.bands ? "bands" :
         rows() === history.flow ? "flow" : rows() === history.late ? "late" : "";
-      const stageName = key => policy ? policyNames[key] : (isPhase || stock || center || paired) ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
+      const stageName = key => policy ? policyNames[key] : (amp || isPhase || stock || center || paired) ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
         early ? (key === "warmup" ? "预热反馈" : "压力复算") : midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
@@ -1912,7 +2039,7 @@
       const warm = prefix.filter(r => r.phase === "warmup").length;
       const updated = prefix.filter(r => r.updated).length;
       trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === track)));
-      const time = isPhase || stock || center || policy ? timestamp("重载核对 ",isPhase ? history.phase_at : stock ? history.stock_at : center ? history.center_at : history.policy_at) : paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
+      const time = amp ? timestamp("重载核对 ",history.amplitude_at) : isPhase || stock || center || policy ? timestamp("重载核对 ",isPhase ? history.phase_at : stock ? history.stock_at : center ? history.center_at : history.policy_at) : paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
       when.title = when.dateTime = time.dateTime;
       when.textContent = time.textContent;
       disclaimer.textContent = midpoint ?
@@ -1927,7 +2054,7 @@
         intro.textContent = "研究用市场中间报价 · 每两分钟估计随后六分钟收益";
         disclaimer.textContent = "缺少可核的同期新闻和真实收件时钟，Agent 1、2、3 不作方向判断，h、g 未更新。市场自身不作 β 对照，中间报价不能代替成交。无独立验证或晋级，不计真实影子日。";
       }
-      const current = isPhase ? (day.version ? "开发复算" : "分时预热") : stock ? "异期开发" : center ? (day.version ? "开发回放" : "预热积累") : policy ? day.status : paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
+      const current = amp ? (day.version ? "开发复算" : "幅度预热") : isPhase ? (day.version ? "开发复算" : "分时预热") : stock ? "异期开发" : center ? (day.version ? "开发回放" : "预热积累") : policy ? day.status : paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
         early ? day.role : day.phase;
       slider.max = String(series.length-1);
       slider.value = String(cursor);
@@ -1956,6 +2083,19 @@
         if (!active() || rows() !== series || !/^20(?:1[7-9]|2[0-6])$/u.test(selected)) return;
         const end = series.findIndex(r => r.day.slice(0,4) > selected);
         move(end < 0 ? series.length-1 : end-1);
+      }
+      if (amp) {
+        counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日 · 本年已核 "+
+          prefix.filter(r => r.day.startsWith(day.day.slice(0,4)) && r[ampMode]).length+" 日";
+        intro.textContent = "市场中间价 · 六分钟收益 · 分时风险保持不变";
+        disclaimer.textContent = "已阅开发历史，非独立验证。训练按交易日跨年延续，成绩按年重算。缺实时收件和成交验证，无净收益证据。不晋级，不计真实影子日。";
+        amplitudeView(body,prefix,history,ampMode,ampMetric,(mode,metric) => {
+          if (!active() || rows() !== series || (ampMode === mode && ampMetric === metric)) return;
+          ampMode = mode;
+          ampMetric = metric;
+          render();
+        },jumpYear);
+        return;
       }
       if (isPhase) {
         counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日 · 本年已核 "+
