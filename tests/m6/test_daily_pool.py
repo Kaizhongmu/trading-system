@@ -134,3 +134,50 @@ class DailyPool(TestCase):
                     ("protocol","pin","records","control","raw","calendar","output")})
         with self.assertRaisesRegex(ValueError,"POOL_EVIDENCE"):
             w._check_equal({"day_credit":False},{"day_credit":0})
+
+
+class ReaderState(TestCase):
+    def setUp(self):
+        history = [row(i) for i in range(120)]
+        issuers = set("abcd")
+        banks = {"mix":{}}
+        for name in issuers:
+            w.depth_pair._stream(banks,"mix",name)["errors"] = [0.]*120
+        active = p.fit(history)
+        days = [row(i)["day"] for i in range(122)]
+        queue = {d:dict(day=d,gains=row(1)["gains"]) for d in days[-2:]}
+        self.state = dict(parent="1"*64,through=days[-3],as_of=days[-1],requires_verified_history=True,
+                          streams=w.depth_pair.serial(banks),past=history,queue=queue,active=active,**w.LIMITS)
+        self.issuers = issuers
+        self.rows = [dict(day=d,n=4,params=active,side={k:dict(log_sum=0.) for k in p.COMPONENTS},
+                          feedback=digest(canonical(queue.get(d)))) for d in days]
+        w._validate_state(self.state,self.rows,issuers)
+
+    def test_resealed_flags_and_missing_witness(self):
+        for key in w.LIMITS:
+            for bad in (False,1) if key=="day_credit" else (True,0):
+                with self.subTest(key=key,value=bad),self.assertRaises(ValueError):
+                    w._validate_state(dict(self.state,**{key:bad}),self.rows,self.issuers)
+        for change in (dict(parent=""),dict(requires_verified_history=False),
+                       dict(streams={}),dict(streams={"mix":{}}),dict(through="stale")):
+            with self.assertRaises(ValueError):
+                w._validate_state(dict(self.state,**change),self.rows,self.issuers)
+        with self.assertRaises(ValueError):
+            w.replay_terminal.limits(dict(w.LIMITS,holdout_access=0),w.LIMITS)
+
+    def test_resealed_last_feedback_days_and_stream(self):
+        for n in (-2,-1):
+            corrupt = deepcopy(self.state)
+            corrupt["queue"][self.rows[n]["day"]]["gains"]["joint"] = 77
+            with self.assertRaisesRegex(ValueError,"HISTORY_WAITING"):
+                w._validate_state(corrupt,self.rows,self.issuers)
+        for key in ("day","gains","streams"):
+            corrupt = deepcopy(self.state)
+            if key=="day":
+                corrupt["past"][-1]["day"] = self.state["as_of"]
+            if key=="gains":
+                corrupt["past"][-1]["gains"]["joint"] = .1
+            if key=="streams":
+                corrupt["streams"]["mix"]["b"]["errors"].pop()
+            with self.assertRaises(ValueError):
+                w._validate_state(corrupt,self.rows,self.issuers)

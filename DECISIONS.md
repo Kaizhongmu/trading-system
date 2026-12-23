@@ -1,5 +1,9 @@
 # 项目决策台账
 
+## LIVE-01.28 · S76 末态复验
+
+日频报告和完整恢复共守同一安全边界。读者先持独立验证的摘要，报告端另核内部字段。只读校验不为审核额外打开原始历史。详见[缺陷和回归](docs/defects.md)。
+
 ## LIVE-01.28　按可用的过去成绩组合日频预测
 
 此前的条件尺度校准只改标准差。为隔离中心预测的贡献，复用[已封存的日频研究](milestones/M6/daily-tuning.md)开发区间和逐日循环，先封存本次研究方法，四种中心共用同期联合模型标准差。最近成绩的权重选择参考 [Raftery、Kárný 与 Ettler 关于模型平均的研究](https://sites.stat.washington.edu/people/raftery/Research/PDF/Karny2010.pdf)。此处用折扣后的按日分差加权点预测，不声称复刻其完整模型或形成混合分布。保留[简单平均](https://otexts.com/fpp3/combinations.html)与单路漂移。另设同风险零收益主对照，禁止只以原波动率零收益为对手报告胜出。

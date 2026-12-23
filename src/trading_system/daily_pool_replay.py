@@ -3,7 +3,7 @@ from datetime import date
 import re
 
 from . import daily_pool as pool, daily_tuning as daily, depth_pair, late_state
-from . import replay_candidate, replay_session, trading_clock
+from . import replay_candidate, replay_session, replay_terminal, trading_clock
 from .core import canonical, check, decode, digest, instant
 from .shadow_exchange import private_dir, private_read, timestamp
 
@@ -140,6 +140,25 @@ def restore(*,summary_pin,**args):
     return state
 
 
+def _validate_state(state,rows,issuers):
+    _pin(state["parent"])
+    lag = pool.METHOD["lag"]
+    window = pool.METHOD["lookback"]
+    check(len(issuers)==pool.METHOD["issuers"],"POOL_UNIVERSE")
+    replay_terminal.terminal(state,LIMITS,rows,lag,{"mix":issuers},120)
+    actual = state["past"]
+    source = rows[-lag-window:-lag]
+    check([r["day"] for r in actual]==[r["day"] for r in source],"POOL_HISTORY")
+    for record,original in zip(actual,source):
+        n = original["n"]
+        side = original["side"]
+        gains = {k:(side[k]["log_sum"]-side["matched"]["log_sum"])/n
+                 for k in pool.COMPONENTS} if n else None
+        _check_equal(record,dict(day=original["day"],gains=gains,z=record["z"]))
+    _check_equal(state["active"],rows[-1]["params"])
+    _check_equal(pool.fit(actual),state["active"])
+
+
 def read_results(source,summary_pin):
     """Follow pins from a trusted final receipt. No mixed history or protected daily file."""
     names = {p.name for p in private_dir(source).iterdir()}
@@ -152,9 +171,13 @@ def read_results(source,summary_pin):
     _check_equal(link,dict(pin=doc["pin"],plan=link["plan"],**LIMITS))
     check(digest(canonical(link["plan"]))==doc["pin"],"POOL_REGISTRATION")
     _check_equal(link["plan"]["method"],pool.METHOD)
+    replay_terminal.limits(link["plan"],LIMITS)
+    check(link["plan"]["schema"]=="HIST-21","POOL_METHOD")
+    for k in ("plan","summary","receipt","scope","time"):
+        _pin(link["plan"][k])
     dates = _dates()
     check(digest(canonical(dates))==link["plan"]["dates"],"POOL_DATES")
-    prev,rows = doc["origin"],[]
+    prev,rows,issuers = doc["origin"],[],set()
     for month in sorted({d[:7] for d in dates}):
         block = read(month+".month.json",doc["months"][month])
         part = block["rows"]
@@ -171,8 +194,12 @@ def read_results(source,summary_pin):
                   and r["version"]==f["version"]==digest(canonical(r["params"]))
                   and r["trained"] is r["params"]["active"],"POOL_CHAIN")
             _check_equal(f["params"],r["params"])
+            if f["forecasts"]:
+                issuers.update(f["forecasts"])
+                check(len(f["forecasts"])==len(issuers)==pool.METHOD["issuers"],"POOL_UNIVERSE")
             for item in (a,b):
-                _check_equal({k:item[k] for k in LIMITS},LIMITS)
+                replay_terminal.limits(item,LIMITS)
+                _pin(item["parent"])
             prev = r["receipt"]
             rows.append(r)
         _check_equal(block,dict(month=month,rows=part,metrics=pool.aggregate(part),head=prev))
@@ -180,7 +207,6 @@ def read_results(source,summary_pin):
     check(not names and state["head"]==prev and state["pin"]==doc["pin"]
           and state["as_of"]==dates[-1] and state["through"]==dates[-3]
           and sorted(state["queue"])==dates[-2:],"POOL_TAIL")
-    _check_equal(state["active"],rows[-1]["params"])
-    _check_equal(pool.fit(state["past"]),state["active"])
+    _validate_state(state,rows,issuers)
     _check_equal(doc,_result(doc["pin"],doc["origin"],prev,doc["state"],doc["months"],rows))
     return doc,rows
