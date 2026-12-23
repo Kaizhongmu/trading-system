@@ -1,5 +1,7 @@
 # trading-system
 
+[六分钟误差分解](milestones/M6/score-attribution.md)逐日对比预测中心与波动尺度各自对概率评分的影响，保留原始时间和缺报位置。
+
 [分时风险](milestones/M6/phase-risk.md)给已有研究台追加一条可选轨道，按月查看预测区间、实测覆盖、对照误差和逐日参数。历史开发检验不产生交易信号。
 
 [盘中前台核验](milestones/M6/foreground-audit.md)减少同一格内重复检查，同时保留消息时钟和独立核账。[夜间记录](milestones/M6/close-log.md)按同一次登记区分停报和未观察。

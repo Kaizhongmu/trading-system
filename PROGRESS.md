@@ -1,5 +1,11 @@
 # 当前进度
 
+## LIVE-01.36　定位六分钟评分差异
+
+[PR #74](https://github.com/Kaizhongmu/trading-system/pull/74) 已合并至 22d28dd，标签 LIVE-01.35 已核。本机研究台保留原时钟。盘前新闻双路补录与每日原件分开封存。实钟运行按真实格末记录停报，目录失效时保留未知状态。
+
+[逐格归因](milestones/M6/score-attribution.md)在已阅的开发段重新接合已签发的估计和实际结果。核对两种步长、时段贡献与同尺度零对照，不增加训练或前瞻次数。
+
 ## LIVE-01.35　六分钟风险的时段与波动等级
 
 [PR #73](https://github.com/Kaizhongmu/trading-system/pull/73) 已合并到 e2d699d，标签 LIVE-01.34 已核。运行副本已校验内容和权限，实际交易日时延单独观察。前台任何停报不增加有效天数。
