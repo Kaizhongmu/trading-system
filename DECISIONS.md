@@ -1,5 +1,7 @@
 # 项目决策台账
 
+**LIVE-01.14 · HIST-12 / 13。** 在取得早期行情前，团队与独立监工约定[跨年压力复算与时间轴隔离](milestones/M6/early-market.md)。按[原参数](config/parameters/README.md)从空状态启动，预热期不并入主比较。提前与整点分别追踪，缺档保留交易日位置。另案取得短窗样件仅凭公开目录与许可，核时间戳，隔离所有数值。旧的全量读价入口不适用。S62 追溯至 S52，专项增补使用共同段落结尾定位及全岗前置核对。
+
 **LIVE-01.13 · HIST-11。** 建造与监工预先锁定[预定公告风险](milestones/M6/scheduled-risk.md)的主比较，依据与敏感性在[参数表](config/parameters/README.md)。正文和当日结果均不决定时点。整点单列，少于十日仅描述。另复核 [FINRA 月度卖空](https://www.finra.org/finra-data/browse-catalog/short-sale-volume-data/monthly-short-sale-volume-files)未含全市场及 [HF Data Library 用途](https://hfdatalibrary.com/pages/terms)限学术教育，两者不接入本项目预测。
 
 **LIVE-01.12 · HIST-10 / S61。** 团队与监工预先锁定[时段尺度比较](milestones/M6/slot-scale.md)。对旧四项价格预报用 T−2 的已成熟误差做分时收缩，不筛掉缺挂量的价格预报。三项终点检验同格比较，绝对和标准化误差两个独立通道。早收时钟保留全套排除标记。单纯估准风险不能说明方向更准。
