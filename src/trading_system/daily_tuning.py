@@ -153,24 +153,28 @@ def settle(issued,labels,marks):
 
 
 def summary(rows, test=True):
+    return _summary(rows,test,ARMS,TRACKED,DAILY_FAMILY)
+
+
+def _summary(rows,test,arms,tracked,contrasts):
     active = [r for r in rows if r["n"]]
     check([r["day"] for r in rows]==sorted(set(r["day"] for r in rows)),"DAILY_DUPLICATES")
     if not active:
         return None
     n = sum(r["n"] for r in active)
     metrics,bands,reports,diff = {},{},{},{}
-    for side in ARMS:
+    for side in arms:
         def sumk(field):
             return fsum(d["side"][side][field] for d in active)
         hits,votes = int(sumk("hits")),int(sumk("votes"))
         metrics[side] = dict(log_score=fmean(r["side"][side]["log_sum"]/r["n"] for r in active),
                               mae=sumk("abs_sum")/n,rmse=sqrt(sumk("square_sum")/n),
                               hits=hits,votes=votes,accuracy=hits/votes if votes else None)
-    for k in (*TRACKED,"native"):
+    for k in (*tracked,"native"):
         total = sum(r["bands"][k]["n"] for r in active)
         bands[k] = dict(n=total,**{x:fsum(r["bands"][k][x] for r in active)/total if total else None
                                    for x in ("h80","h90","w80","w90")})
-    for key,(a,b) in DAILY_FAMILY.items():
+    for key,(a,b) in contrasts.items():
         series = {r["day"]:[(r["side"][a]["log_sum"]-r["side"][b]["log_sum"])/r["n"]] for r in active}
         dif = [v[0] for v in series.values()]
         mu = fmean(dif)
@@ -181,7 +185,7 @@ def summary(rows, test=True):
                          nw5=mu*len(dev)/sqrt(var) if len(dev)>5 and var>0 else None)
         if test:
             reports[key] = training.day_test(series,aggregation="mean",alternative="greater")
-    family = training.family_tests(list(DAILY_FAMILY),reports) if test else None
+    family = training.family_tests(list(contrasts),reports) if test else None
     return dict(days=len(rows),graded=len(active),n=n,metrics=metrics,bands=bands,
                 differences=diff,reports=reports,family=family,trained=sum(r["trained"] for r in active))
 
@@ -248,6 +252,12 @@ def read_close(day,records,control,raw,anchor,opened):
 
 
 def run(*,protocol,pin,records,control,raw,calendar,output,verify=False):
+    return _walk(protocol=protocol,pin=pin,records=records,control=control,raw=raw,calendar=calendar,
+                 output=output,verify=verify)
+
+
+def _walk(*,protocol,pin,records,control,raw,calendar,output,verify,study=None):
+    check(study is None or verify is True,"DAILY_READ_ONLY")
     output = private_dir(output)
     check(output!=protocol and output not in protocol.parents,"DAILY_DESTINATION")
     for d in (records,control,raw,calendar):
@@ -281,6 +291,8 @@ def run(*,protocol,pin,records,control,raw,calendar,output,verify=False):
         check(not estimates or held["until"]==cap,"DAILY_FUTURE")
         ticket = save(day+".issue.json",dict(original=opened[0],previous=head,forecast=held,
                       orders=False,eligible=False,day_credit=0))
+        if study is not None:
+            study.issue(day,cap,ticket,held)
         actual,marks = read_close(day,records,control,raw,idx[day],opened)
         scored,today = settle(held,actual,marks)
         queue[day] = today
@@ -289,6 +301,8 @@ def run(*,protocol,pin,records,control,raw,calendar,output,verify=False):
                  params=params,version=opened[1]["version"],feedback=digest(canonical(today)),
                  eligible=False,day_credit=0)
         head = save(day+".close.json",r)
+        if study is not None:
+            study.close(day,head,actual,scored)
         full = dict(r,receipt=head)
         panel.append(full)
         part.append(full)

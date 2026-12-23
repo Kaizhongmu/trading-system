@@ -804,3 +804,86 @@ get("band-picker").onchange();
 pairMode(2);
 move(0);
 assert.equal(get("view").textContent,oldBandView);
+
+// HIST-21. Arithmetic display fixtures only. No issuer observations or production forecasts.
+active = true;
+const poolRows = issuers.map((r,i) => {
+  const n = r.n, trained = i>=54, count = Math.min(120,Math.max(0,i-24));
+  const score = (log,mae,votes=n,hits=votes?1:0) =>
+    ({log_sum:n*log,abs_sum:n*mae,square_sum:n*mae**2,votes,hits});
+  const joint = score(r.joint_log,.5), band = {n:r.band_n,h80:r.joint80,h90:r.joint90};
+  const params = {n:count,active:trained,weights:{matched:.25,matched_beta:.25,joint:.25,drift:.25},
+    drift:trained ? (i%2?.05:-.05) : 0};
+  return {day:r.day,n,trained,params,through:r.through,version:(trained?i:count).toString(16).padStart(12,"0"),
+    side:{base:score(r.base_log,1),matched:score(r.match_log,2,0),matched_beta:score(r.beta_match_log,1),
+      zero:score(r.zero_log,2,0),beta:score(r.beta_log,1),joint,drift:score(-1,1),fixed:score(-2,1),
+      mix:trained ? score(i===250 ? -1.7 : -1.4,1,i===250?0:4) : {...joint}},
+    bands:{joint:band,mix:{...band,h80:r.band_n/2}}};
+});
+const poolPacket = {...studyPacket,pool:poolRows,pool_at:"2026-12-23T12:00:00.123456-05:00"};
+const poolFull = {...tuned,...bandsPacket,...poolPacket};
+goStudy(poolFull,10);
+assert.deepEqual(trackNames(),["日线","分钟","市场中间价","挂量校准","早期市场","跨期复验","日频调参",
+  "成交方向","尾盘增量","风险校准","日频组合"]);
+assert.equal(get("time").title,poolPacket.pool_at);
+assert.equal(get("tuning")["data-day"],poolRows.at(-1).day);
+assert.match(get("view").textContent,/原价.*不晋级.*不计真实影子日/);
+assert.match(get("tune-day").textContent,/同尺度零\+0\.200000.*同尺度 β.*原联合.*四路等权.*历史漂移/);
+assert.match(get("tune-year").textContent,/已核 164 日 · 656 项 · ACI 656 项/);
+assert.match(get("pool-weights").textContent,/市场 β25\.00%/);
+move(0);
+assert.match(get("tuning").textContent,/预热.*暂无已核结果/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity|2026-08-27|25\.00%/);
+move(53);
+assert.match(get("view").textContent,/沿用原联合.*29 \/ 120/);
+move(54);
+assert.match(get("view").textContent,/组合生效.*30 \/ 120.*1 日 \/ 0 次/);
+move(250);
+assert.match(get("tune-year").textContent,/2026 年内累计.*-0\.100000.*已核 1 日 · 4 项.*ACI 80%50\.0%100\.0%/);
+assert.match(get("tune-day").textContent,/方向命中—25\.0%.*暂无可判断方向/);
+assert.match(get("coverage").textContent,/1 日 \/ 1 次/);
+const poolPick = i => find("tracks")[1].children[i].onclick();
+poolPick(4);
+assert.match(get("plot").textContent,/暂无可绘制/);
+move(251);
+for (const [i,expected] of ["+0.2000","-0.2000","0.1000","-1.4000","25%","1.00","50%","100%"].entries()) {
+  poolPick(i);
+  assert.ok(get("plot").textContent.includes(expected.replace("+","")));
+}
+function changedPool(f) {
+  const pool = poolRows.slice();
+  pool[413] = JSON.parse(JSON.stringify(pool[413]));
+  f(pool[413]);
+  return {...poolPacket,pool};
+}
+goStudy(poolPacket,4);
+move(251);
+const poolPrefix = get("view").textContent;
+goStudy(changedPool(r => {r.side.mix.log_sum=99;}),4);
+move(251);
+assert.equal(get("view").textContent,poolPrefix);
+move(413);
+assert.match(get("tune-day").textContent,/24\.750000/);
+for (const bad of [{...poolPacket,pool_at:"2026-12-23T12:00:00.123456-04:00"},
+  {...poolPacket,pool_at:"2026-08-27T15:59:59.999999-04:00"},{...poolPacket,pool:poolRows.slice(1)},
+  ...[r=>r.params.n--,r=>r.params.weights.joint=0,r=>r.params.active=false,r=>r.params.drift=.11,
+    r=>r.side.mix.private="NOT_FOR_DISPLAY",r=>r.side.mix.hits=5,r=>r.side.fixed.abs_sum=-1,
+    r=>r.side.zero.votes=1,r=>r.side.matched_beta.log_sum++,r=>r.side.joint.abs_sum++,
+    r=>r.bands.mix.n--,r=>r.bands.joint.h80--,r=>r.bands.mix.h90=0,r=>r.through=r.day,
+    r=>r.version=null,r=>r.n=3].map(changedPool)]) {
+  mountFilings(bad);
+  assert.deepEqual(trackNames(),["日线","分钟","跨期复验","日频调参"]);
+  assert.doesNotMatch(get("view").textContent,/NOT_FOR_DISPLAY/);
+}
+mountFilings({...poolPacket,issuer:null});
+assert.deepEqual(trackNames(),["日线","分钟","跨期复验"]);
+const poolPremature = poolRows.slice();
+poolPremature[53] = {...poolRows[53],trained:true,params:{...poolRows[53].params,active:true}};
+mountFilings({...poolPacket,pool:poolPremature});
+assert.ok(!trackNames().includes("日频组合"));
+goStudy(poolPacket,4);
+active = false;
+const stoppedPool = get("view").textContent;
+poolPick(2);
+move(0);
+assert.equal(get("view").textContent,stoppedPool);

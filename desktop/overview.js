@@ -370,6 +370,49 @@
     });
   }
 
+  const poolInputs = ["matched","matched_beta","joint","drift"];
+  const poolLogs = {matched:"match_log",matched_beta:"beta_match_log",joint:"joint_log",
+    zero:"zero_log",beta:"beta_log",base:"base_log"};
+  function validPool(h) {
+    if (!h.issuer || !Array.isArray(h.pool) || h.pool.length !== h.issuer.length ||
+        !midpointClock(h.pool_at) || !/\.\d{6}-0[45]:00$/u.test(h.pool_at) ||
+        Date.parse(h.pool_at.replace(/\.\d+/u,"")) < Date.parse("2026-08-27T16:00:00-04:00")) return false;
+    const fields = ["log_sum","abs_sum","square_sum","votes","hits"];
+    const equal = (a,b) => fields.every(k => a[k] === b[k]);
+    const finite = v => Number.isFinite(v) && Number.isFinite(v*414);
+    return h.pool.every((r,i) => {
+      const d = h.issuer[i], p = r.params, s = r.side, b = r.bands;
+      if (!exact(r,["day","through","version","trained","n","params","side","bands"]) ||
+          r.day !== d.day || r.n !== d.n || r.through !== d.through || !r.version || !version(r.version) ||
+          (i === 249 && r.day !== "2025-12-31") || (i === 250 && r.day !== "2026-01-02") ||
+          !exact(p,["n","active","drift","weights"]) || p.n !== Math.min(120,Math.max(0,i-24)) ||
+          p.active !== (p.n >= 30) || p.active !== r.trained || !finite(p.drift) || Math.abs(p.drift) > .1 ||
+          !exact(p.weights,poolInputs) || !poolInputs.every(k => finite(p.weights[k]) &&
+            p.weights[k] >= .00025 && p.weights[k] <= 1) ||
+          Math.abs(totalOf(poolInputs,k => p.weights[k])-1)>1e-12 ||
+          (!p.n && (p.drift || poolInputs.some(k => p.weights[k] !== .25))) ||
+          !exact(s,["mix","drift","fixed",...Object.keys(poolLogs)]) || !exact(b,["mix","joint"])) return false;
+      for (const a of Object.values(s)) {
+        if (!exact(a,fields) || !fields.every(k => finite(a[k]) && (r.n || !a[k])) ||
+            !count(a.votes) || !count(a.hits) || a.hits > a.votes || a.votes > r.n ||
+            a.abs_sum < 0 || a.square_sum < 0 || a.abs_sum**2 > r.n*a.square_sum*(1+1e-12) ||
+            a.square_sum > a.abs_sum**2*(1+1e-12)) return false;
+      }
+      for (const a of [b.mix,b.joint]) {
+        if (!exact(a,["n","h80","h90"]) || a.n !== d.band_n || !count(a.h80) || !count(a.h90) ||
+            a.h80 > a.h90 || a.h90 > a.n) return false;
+      }
+      return b.joint.h80 === d.joint80 && b.joint.h90 === d.joint90 &&
+        (!r.n || Object.entries(poolLogs).every(([k,v]) => near(s[k].log_sum/r.n,d[v]))) &&
+        s.base.hits === d.hits && s.base.votes === d.votes && s.joint.hits === d.hits && s.joint.votes === d.votes &&
+        near(s.base.abs_sum,d.abs_sum) && near(s.zero.abs_sum,d.zero_abs) && near(s.joint.abs_sum,d.joint_abs) &&
+        !s.zero.votes && ["matched","matched_beta"].every((k,j) => {
+          const ref = j ? s.beta : s.zero;
+          return fields.slice(1).every(f => s[k][f] === ref[f]);
+        }) && (r.trained || equal(s.mix,s.joint));
+    });
+  }
+
   function validTuning(h) {
     if (!h.early || !midpointClock(h.tuned_at) || !Array.isArray(h.tuning) ||
         h.tuning.length !== h.early.length) return false;
@@ -602,6 +645,9 @@
           try { if (!validStudy(h,key)) delete h[key]; }
           catch { delete h[key]; }
         }
+        try {
+          if (!validPool(h)) delete h.pool;
+        } catch { delete h.pool; }
         for (const key of ["flow","late","bands"]) {
           try { if (!validPaired(h,key)) delete h[key]; }
           catch { delete h[key]; }
@@ -859,6 +905,100 @@
     body.append(score);
     if (tuning) body.append(tuning);
     body.append(panels,versions,scheduleCard(day.schedule,span.map(r => r.schedule)),calibration);
+  }
+
+  function poolPanel(title,rows,daily) {
+    const panel = node("div",daily ? "tune-day" : "tune-year"), head = node("div","tune-head");
+    const scored = rows.filter(r => r.n), n = totalOf(rows,r => r.n), bands = totalOf(rows,r => r.bands.mix.n);
+    const avg = k => meanOf(scored,r => r.side[k].log_sum/r.n);
+    const delta = k => meanOf(scored,r => (r.side.mix.log_sum-r.side[k].log_sum)/r.n);
+    const display = n => n && Math.abs(n)<5e-7 ? (n>0?"+":"")+n.toExponential(2) : signed(n,6);
+    const diff = delta("matched"), change = node("strong","",display(diff));
+    if (diff) change.setAttribute("data-sign",diff > 0 ? "up" : "down");
+    head.append(node("b","",title),node("span","","较同尺度零"),change);
+    panel.append(head,node("p","risk-scope",n ? "已核 "+scored.length+" 日 · "+n+" 项 · ACI "+bands+" 项" :
+      "预热积累中 · 暂无已核结果"));
+    const table = node("table","tune-table");
+    table.setAttribute("aria-label",title+"日频组合对照");
+    function line(label,a,b,header=false) {
+      const row = node("tr"), tag = header ? "th" : "td";
+      row.append(node("th","",label),node(tag,"",a),node(tag,"",b));
+      table.append(row);
+    }
+    line("方案","对数分","组合减对照",true);
+    for (const [key,label] of [["mix","日频组合"],["matched","同尺度零"],["matched_beta","同尺度 β"],
+        ["joint","原联合"],["fixed","四路等权"],["drift","历史漂移"]]) {
+      line(label,num(avg(key),6),key === "mix" ? "—" : display(delta(key)));
+    }
+    line("同日核对","日频组合","原联合",true);
+    function compare(label,f) { line(label,f("mix"),f("joint")); }
+    compare("MAE · bp",k => num(n ? totalOf(rows,r => r.side[k].abs_sum)/n : null,3));
+    compare("方向命中",k => ratio(totalOf(rows,r => r.side[k].hits),totalOf(rows,r => r.side[k].votes)));
+    compare("命中 / 有效",k => {
+      const votes = totalOf(rows,r => r.side[k].votes);
+      return votes ? totalOf(rows,r => r.side[k].hits)+" / "+votes : "—";
+    });
+    for (const q of [80,90]) compare("ACI "+q+"%",k => ratio(totalOf(rows,r => r.bands[k]["h"+q]),bands));
+    panel.append(table);
+    if (n && !totalOf(rows,r => r.side.mix.votes)) panel.append(node("p","explain","组合暂无可判断方向的非零配对。"));
+    return panel;
+  }
+
+  function poolView(body,prefix,metric,choose) {
+    const day = prefix[prefix.length-1], year = day.day.slice(0,4), rows = prefix.filter(r => r.day.startsWith(year));
+    const card = node("section","tuning"), head = node("div","stage-note"), grid = node("div","tune-grid");
+    card.setAttribute("data-pool","true");
+    card.setAttribute("data-day",day.day);
+    head.append(node("h3","","日频组合 · 同风险对照"),node("span","badge",
+      !day.n ? "预热 · 未预测" : day.trained ? "组合生效" : "未满 30 个成熟日 · 沿用原联合"));
+    grid.append(poolPanel("当日",[day],true),poolPanel(year+" 年内累计",rows,false));
+    card.append(head,grid,node("p","explain","六种方案共用原联合波动率。对数分及分差按已核日等权，单位为 nat，正差表示组合分数较高。MAE 按已核项计算，方向排除实际或预测为零的项，ACI 仅按已发区间计算。无分母显示破折号。"));
+    const panels = node("div","panels"), graph = node("section","graph"), info = node("section","coverage");
+    const heading = node("div","graph-head"), toggles = node("div","tracks");
+    heading.append(node("h3","",year+" 年 · 逐日趋势"),toggles);
+    const options = [["matched","对零"],["matched_beta","对 β"],["joint","对联合"],["mix","对数分"],
+      ["hits","方向"],["mae","MAE"],["h80","ACI 80%"],["h90","ACI 90%"]];
+    for (const [key,label] of options) {
+      const button = action("toggle",label,() => choose(key));
+      button.setAttribute("aria-pressed",String(key === metric));
+      toggles.append(button);
+    }
+    const logs = Object.hasOwn(day.side,metric), aci = metric === "h80" || metric === "h90";
+    const points = rows.map(r => {
+      const m = r.side.mix, b = r.bands.mix;
+      return {day:r.day,votes:aci ? b.n : m.votes,hits:aci ? b[metric] : m.hits,
+        gain:r.n && logs ? (m.log_sum-(metric === "mix" ? 0 : r.side[metric].log_sum))/r.n : null,
+        mae:r.n ? m.abs_sum/r.n : null};
+    });
+    const note = logs ? (metric === "mix" ? "组合当日对数分，单位为 nat。" : "组合减同风险对照的日均对数分，单位为 nat。") :
+      aci ? "组合当日区间覆盖率。" : metric === "mae" ? "组合平均绝对误差，单位为 bp，越低越好。" : "组合当日方向命中率。";
+    graph.append(heading,trend(points,logs ? "gain" : metric === "mae" ? "mae" : "hits"),
+      node("p","explain",note+"空白表示没有可核结果。"));
+    const weights = node("div","pool-weights");
+    for (const [k,label] of [["matched","零"],["matched_beta","市场 β"],["joint","原联合"],["drift","历史漂移"]]) {
+      const box = node("div","version");
+      box.append(node("small","",label),node("b","",day.trained ? num(day.params.weights[k]*100,2)+"%" : "—"));
+      weights.append(box);
+    }
+    graph.append(node("h3","","当日生效权重"),weights,
+      node("p","explain","按最近 120 个交易日的分差分配权重，半衰期 60 日。满 30 个成熟日启用，之前沿用原联合。"));
+    info.append(node("h3","","参数与更新"));
+    function pair(label,value) {
+      const line = node("div","pair");
+      line.append(node("span","",label),node("b","",value));
+      info.append(line);
+    }
+    const changed = prefix.filter((r,i) => r.day.startsWith(year) && r.trained && prefix[i-1]?.trained &&
+      prefix[i-1].version !== r.version);
+    pair("参数版本",day.version);
+    pair("反馈截至",day.through ?? "—");
+    pair("窗口内成熟日",day.params.n+" / 120");
+    pair("启用的漂移 · σ 倍数",day.trained ? signed(day.params.drift,5) : "—");
+    pair("年内生效 / 版本变化",rows.filter(r => r.trained).length+" 日 / "+changed.length+" 次");
+    pair("年内最近变化",changed[changed.length-1]?.day ?? "—");
+    info.append(node("p","explain","生效后逐日更新。仅当相邻两个生效日的参数版本不同才计一次变化，跨年延续训练。"));
+    panels.append(graph,info);
+    body.append(card,panels);
   }
 
   function studyView(body,prefix,kind,at,metric,choose) {
@@ -1131,6 +1271,12 @@
       switches.setAttribute("data-calibration","true");
       switches.setAttribute("data-paired","true");
     }
+    let poolMetric = "matched";
+    if (history.pool) {
+      labels.push("日频组合");
+      tracks.push(history.pool);
+      switches.setAttribute("data-pool","true");
+    }
     const trackButtons = labels.map((label,i) => action("toggle",label,() => {
       if (!active() || track === i) return;
       track = i;
@@ -1167,10 +1313,10 @@
     function render() {
       const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
       const early = rows() === history.early;
-      const study = rows() === history.transfer ? "transfer" : rows() === history.issuer ? "issuer" : "";
+      const study = rows() === history.pool ? "pool" : rows() === history.transfer ? "transfer" : rows() === history.issuer ? "issuer" : "";
       const paired = rows() === history.bands ? "bands" :
         rows() === history.flow ? "flow" : rows() === history.late ? "late" : "";
-      const stageName = key => paired ? key : study ? (key === "warmup" ? "预热与开发" : study === "issuer" ? "开发后段" : "跨期复算") :
+      const stageName = key => paired ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
         early ? (key === "warmup" ? "预热反馈" : "压力复算") : midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
@@ -1223,6 +1369,19 @@
           if (!active() || rows() !== series || !/^20(?:1[7-9]|2[0-6])$/u.test(selected)) return;
           const end = series.findIndex(r => r.day.slice(0,4) > selected);
           move(end < 0 ? series.length-1 : end-1);
+        });
+        return;
+      }
+      if (study === "pool") {
+        const year = day.day.slice(0,4);
+        counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日　·　本年已核 "+
+          prefix.filter(r => r.day.startsWith(year) && r.n).length+" 日";
+        intro.textContent = "个股原价 · 四路均值组合 · 仅研究，不晋级，不计真实影子日";
+        disclaimer.textContent = "已阅开发历史，原价未完整复权。缺同期完整事件和实收凭据，h 不估、g 固定为 1。无成交验证，未计费用，不作独立检验或交易信号。";
+        poolView(body,prefix,poolMetric,key => {
+          if (!active() || rows() !== series || key === poolMetric) return;
+          poolMetric = key;
+          render();
         });
         return;
       }
