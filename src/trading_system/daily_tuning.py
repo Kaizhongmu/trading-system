@@ -204,7 +204,7 @@ def context(protocol, pin, calendar):
     return p,index,grid
 
 
-def read_forecast(day,cap,records,control,raw,phase):
+def read_forecast(day,cap,records,control,raw,phase,*,segments=None):
     payload = private_read(records/(day+".open.json"))
     row = decode(payload)
     check(row["day"]==day and row["phase"]==phase and row["formal"] is False and
@@ -230,10 +230,15 @@ def read_forecast(day,cap,records,control,raw,phase):
                   "DAILY_MU_CONTROL")
     else:
         check(price["model"] is None,"DAILY_WARMUP")
+    if segments is not None and estimates:
+        # Price packets already carry the segment fit. Do not reopen a result file here.
+        check(price["through"] == cap and price["model"]["segments"].keys() == estimates.keys(),
+              "DAILY_SEGMENT_CAP")
+        segments.update({s: v["alpha_id_bps"] for s,v in price["model"]["segments"].items()})
     return digest(payload),row,estimates
 
 
-def read_close(day,records,control,raw,anchor,opened):
+def read_close(day,records,control,raw,anchor,opened,*,segments=None):
     fingerprint,original,forecasts = opened
     row = decode(private_read(records/(day+".close.json"),anchor))
     check(row["day"]==day and row["prior"]==fingerprint and row["release"] is False and
@@ -248,6 +253,9 @@ def read_close(day,records,control,raw,anchor,opened):
         check(record["day"]==day and record["control_pin"]==original["control"]
               and record["review_pin"]==row["close"],"DAILY_RECEIPT_CONTROL")
         marks = record["matched"]["scores"]
+    if segments is not None and forecasts:
+        check(daily["segments"].keys() == forecasts.keys(), "DAILY_SEGMENT_MATCH")
+        segments.update({s: v["intraday"] for s,v in daily["segments"].items()})
     return daily["labels"],marks
 
 
@@ -281,7 +289,10 @@ def _walk(*,protocol,pin,records,control,raw,calendar,output,verify,study=None):
             past.append(ready)
             past = past[-120:]
         cap = dates[i-2] if i>=2 else None
-        opened = read_forecast(day,cap,records,control,raw,"warmup" if i<23 else "development")
+        segmented = getattr(study,"intraday_segments",False) is True
+        alpha = {} if segmented else None
+        opened = read_forecast(day,cap,records,control,raw,"warmup" if i<23 else "development",
+                               segments=alpha)
         estimates = opened[2]
         if estimates:
             if codes is None:
@@ -292,8 +303,9 @@ def _walk(*,protocol,pin,records,control,raw,calendar,output,verify,study=None):
         ticket = save(day+".issue.json",dict(original=opened[0],previous=head,forecast=held,
                       orders=False,eligible=False,day_credit=0))
         if study is not None:
-            study.issue(day,cap,ticket,held)
-        actual,marks = read_close(day,records,control,raw,idx[day],opened)
+            study.issue(day,cap,ticket,alpha if segmented else held)
+        intraday = {} if segmented else None
+        actual,marks = read_close(day,records,control,raw,idx[day],opened,segments=intraday)
         scored,today = settle(held,actual,marks)
         queue[day] = today
         params = held["models"].get("60")
@@ -302,7 +314,7 @@ def _walk(*,protocol,pin,records,control,raw,calendar,output,verify,study=None):
                  eligible=False,day_credit=0)
         head = save(day+".close.json",r)
         if study is not None:
-            study.close(day,head,actual,scored)
+            study.close(day,head,intraday if segmented else actual,idx[day] if segmented else scored)
         full = dict(r,receipt=head)
         panel.append(full)
         part.append(full)
