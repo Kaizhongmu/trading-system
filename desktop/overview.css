@@ -196,3 +196,37 @@
  .ov-schedule th:not(:first-child),.ov-schedule td{text-align:center;font-size:12px}
  .ov-graph-head .ov-tracks{flex-wrap:wrap}
 }
+.ov-tuning{min-width:0;background:white;border:1px solid var(--line);border-radius:13px;padding:16px 21px}
+.ov-tuning h3{font-size:15px}
+.ov-tune-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:12px;font-variant-numeric:tabular-nums}
+.ov-tune-head{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;background:#f1f6fc;border-radius:8px;padding:8px 10px;font-size:13px}
+.ov-tune-head b{color:#2657aa;font-size:14px;margin-right:auto}
+.ov-tune-head strong{font-weight:620;font-size:18px}
+.ov-tune-head strong[data-sign=up]{color:#08635e}
+.ov-tune-head strong[data-sign=down]{color:#925212}
+.ov-tune-table{table-layout:fixed;width:100%;border-collapse:collapse;text-align:right;font-size:13px}
+.ov-tune-table th,.ov-tune-table td{padding:6px 4px;border-bottom:1px solid #edf1f7}
+.ov-tune-table th{font-weight:540;color:var(--subtle)}
+.ov-tune-table th:first-child{text-align:left;width:30%}
+.ov-tune-table tr:nth-child(4){background:#f2f8fa;font-weight:600}
+.ov-tune-table tr:nth-child(6) th{padding-top:13px}
+.ov-tuning .ov-time{display:block;margin-top:4px}
+@media(max-width:880px){
+ .ov-tune-grid{grid-template-columns:minmax(0,1fr);gap:18px}
+ .ov-tuning{padding:14px}
+}
+@media(max-width:420px){
+ .ov-tune-table{font-size:12px}
+ .ov-tune-table th,.ov-tune-table td{padding-inline:1px}
+ .ov-tune-head strong{font-size:15px}
+}
+
+.ov-tracks[data-calibration=true],.ov-graph .ov-tracks{flex-wrap:wrap}
+.ov-tracks[data-calibration=true] .ov-toggle{padding-inline:clamp(7px,.72vw,12px)}
+.ov-graph .ov-tracks .ov-toggle{padding-inline:8px}
+@media(max-width:760px){
+ .ov-tracks[data-calibration=true]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .ov-tracks[data-calibration=true] .ov-toggle{padding:7px 3px;font-size:13px}
+ .ov-graph .ov-tracks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .ov-graph .ov-tracks .ov-toggle{font-size:12px;padding:6px 3px}
+}

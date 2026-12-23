@@ -127,11 +127,14 @@ def _check_session(stamp, target_session):
 
 
 def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None,
-                   target_session=None, replay=None, risk=None, historical=None) -> tuple[Path, dict]:
+                   target_session=None, replay=None, risk=None, historical=None, studies=None) -> tuple[Path, dict]:
     """Both paths must already exist. The caller supplies the independent receipt hash."""
     check(risk is None or (replay is None and template is not None and len(risk) == 5), "RISK_INPUTS")
     check(historical is None or (replay is risk is None and template is not None
           and len(historical)==3 and len(historical[0])==len(historical[1])==4), "HISTORICAL_INPUTS")
+    check(studies is None or (replay is risk is historical is None and template is not None
+          and type(studies) is tuple and len(studies)==4
+          and all(type(r) is tuple and len(r)==6 for r in studies[:3])), "STUDY_INPUTS")
     private_dir(source)
     private_dir(destination)
     check(source.parent not in (destination, *destination.parents), "LEDGER_OUTPUT")
@@ -199,6 +202,16 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
             history = historical_overlay(bundle["Contents/Resources/Web/review.html"],base,schedule,earlier)
             check(digest(history)==expected, "HISTORICAL_PROJECTION")
             extra["history"] = history
+        if studies is not None:
+            from . import study_projection
+            parent = decode(private_read(template[0]/"manifest.json", template[1]))
+            base = parent["replay"]
+            check(parent["review"]==pin and parent["receipt_sha256"]==receipt_pin
+                  and parent["run_id"]==source.name, "STUDY_PARENT")
+            bundle = _verify_app(template[0]/APP, parent["review"], parent["files"])
+            history = study_projection.overlay(bundle["Contents/Resources/Web/review.html"],base,*studies[:3])
+            check(digest(history)==studies[3], "STUDY_PROJECTION")
+            extra["history"] = history
         files = build.build(stage, pin.copy(), shell=shell, seconds=seconds, **extra)
         seconds["build"] = perf_counter() - started - seconds["render"]
         data = _verify_app(stage / APP, pin, files)
@@ -228,6 +241,8 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
             manifest["replay"] = dict(base, projection_sha256=expected, schedule_sha256=schedule[1],
                                       schedule_plan_sha256=schedule[3], early_sha256=earlier[1],
                                       early_plan_sha256=earlier[3], risk_projection=base["projection_sha256"])
+        if studies is not None:
+            manifest["replay"] = study_projection.lineage(base,studies)
         store_new(stage / "manifest.json", canonical(manifest))
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
               and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")
