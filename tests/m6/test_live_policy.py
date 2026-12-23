@@ -10,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimePolicy(unittest.TestCase):
+    def test_preopen_responsibilities_follow_shared_prefix_once(self):
+        for role in ("training_agent","learning_agent","page_builder","part1_daily",
+                     "leakage_audit","professional_supervisor"):
+            text = (ROOT / ".codex" / "agents" / (role+".toml")).read_text(encoding="utf8")
+            body = text.split('developer_instructions = """\n')[1].split('"""')[0]
+            self.assertEqual(body.count("LIVE-01.33 · "),1,role)
+            self.assertLess(body.index("只收尾并通知 Mu。"),body.index("LIVE-01.33 · "),role)
+
     def test_each_developer_prompt_contains_current_policy(self):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf8")
         start = text.index("LIVE-01（2026-12-22）")
