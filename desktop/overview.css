@@ -230,3 +230,15 @@
  .ov-graph .ov-tracks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
  .ov-graph .ov-tracks .ov-toggle{font-size:12px;padding:6px 3px}
 }
+
+.ov-paired-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-width:100%;background:#eaf0f8;border-radius:9px;padding:3px}
+.ov-paired-modes .ov-toggle{padding:6px 11px}
+.ov-tuning[data-paired] .ov-explain{margin:8px 0 0}
+.ov-tuning[data-paired] .ov-tune-table tr:nth-child(4){background:transparent;font-weight:400}
+.ov-tuning[data-paired] .ov-tune-table tr:nth-child(2){background:#f2f8fa;font-weight:600}
+.ov-tuning[data-paired] .ov-tune-table tr:nth-child(8){background:#f7f9fc}
+@media(max-width:760px){
+ .ov-paired-modes{width:100%}
+ .ov-paired-modes .ov-toggle{font-size:12px;padding:7px 2px}
+ .ov-tracks[data-paired=true][data-early=true] .ov-toggle:nth-child(5){grid-column:auto}
+}

@@ -127,7 +127,8 @@ def _check_session(stamp, target_session):
 
 
 def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None,
-                   target_session=None, replay=None, risk=None, historical=None, studies=None) -> tuple[Path, dict]:
+                   target_session=None, replay=None, risk=None, historical=None,
+                   studies=None, paired=None) -> tuple[Path, dict]:
     """Both paths must already exist. The caller supplies the independent receipt hash."""
     check(risk is None or (replay is None and template is not None and len(risk) == 5), "RISK_INPUTS")
     check(historical is None or (replay is risk is None and template is not None
@@ -135,6 +136,10 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
     check(studies is None or (replay is risk is historical is None and template is not None
           and type(studies) is tuple and len(studies)==4
           and all(type(r) is tuple and len(r)==6 for r in studies[:3])), "STUDY_INPUTS")
+    check(paired is None or (replay is risk is historical is studies is None and template is not None
+          and type(paired) is tuple and len(paired)==5
+          and all(type(r) is tuple and len(r)==n for r,n in zip(paired,(6,2,6,2)))
+          and type(paired[4]) is str and len(paired[4])==64), "PAIRED_INPUTS")
     private_dir(source)
     private_dir(destination)
     check(source.parent not in (destination, *destination.parents), "LEDGER_OUTPUT")
@@ -212,6 +217,18 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
             history = study_projection.overlay(bundle["Contents/Resources/Web/review.html"],base,*studies[:3])
             check(digest(history)==studies[3], "STUDY_PROJECTION")
             extra["history"] = history
+        if paired is not None:
+            from . import paired_studies
+            parent = decode(private_read(template[0]/"manifest.json", template[1]))
+            base = parent["replay"]
+            check(parent["review"]==pin and parent["receipt_sha256"]==receipt_pin
+                  and parent["run_id"]==source.name and parent["mode"]=="shadow"
+                  and type(parent["effective_sessions"]) is int and parent["effective_sessions"]==0,
+                  "PAIRED_PARENT")
+            bundle = _verify_app(template[0]/APP, parent["review"], parent["files"])
+            history = paired_studies.overlay(bundle["Contents/Resources/Web/review.html"],base,*paired[:4])
+            check(digest(history)==paired[4], "PAIRED_PROJECTION")
+            extra["history"] = history
         files = build.build(stage, pin.copy(), shell=shell, seconds=seconds, **extra)
         seconds["build"] = perf_counter() - started - seconds["render"]
         data = _verify_app(stage / APP, pin, files)
@@ -243,6 +260,8 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
                                       early_plan_sha256=earlier[3], risk_projection=base["projection_sha256"])
         if studies is not None:
             manifest["replay"] = study_projection.lineage(base,studies)
+        if paired is not None:
+            manifest["replay"] = paired_studies.lineage(base,paired)
         store_new(stage / "manifest.json", canonical(manifest))
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
               and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")

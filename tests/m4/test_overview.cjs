@@ -607,3 +607,93 @@ for(const [title,k,list,split,tab] of [["跨期复验","transfer",transfers,253,
     assert.doesNotMatch(get("view").textContent,/DO_NOT_SHARE/);
   }
 }
+
+// Independent arithmetic fixtures for the two optional paired studies. No market observations.
+const flowDays = [...clockDays("2017-01-03","2017-12-29",251),...clockDays("2018-01-02","2018-12-31",251),
+  ...clockDays("2019-01-02","2019-12-31",252)];
+const tailDays = [...s19days,...clockDays("2022-01-03","2022-12-30",251),
+  ...clockDays("2023-01-03","2023-12-29",250),...clockDays("2024-01-02","2024-12-31",252)];
+function sums(n,improve=1,error=1) {
+  const intervals = Math.floor(n/2);
+  return {n,log:n*(-3+improve),control:-3*n,matched:-4*n,zero:-5*n,
+    absolute:n*error,square:n*error*error,votes:n,hits:Math.floor(n/2),
+    g80:Math.floor(n/2),g90:n,intervals,h80:Math.floor(intervals/2),h90:intervals};
+}
+function pairedSamples(days,late) {
+  const limit = late ? 13 : 177;
+  return days.map((day,i) => {
+    const active = i>=125, n = active ? limit : 0;
+    return {day,cutoff:i<2 ? null : days[i-2],regular:true,reason:active ? null : "BASE_WARMUP",
+      base_version:active ? "1".repeat(12) : null,version:active ? "2".repeat(12) : null,
+      train_days:active ? 60 : 0,slope:active ? .01 : null,base_refit:i===125,refit:i===125,change:false,
+      base_issued:active ? 177 : 0,issued:n,missing:0,base:{...sums(active?177:0,0),control:active?-5*177:0},
+      all:sums(n),six:sums(active ? (late?5:59) : 0,.5)};
+  });
+}
+const pairFixture = {...studyPacket,flow:pairedSamples(flowDays,false),late:pairedSamples(tailDays,true),
+  flow_at:"2026-04-15T11:22:33-04:00",late_at:"2026-04-16T01:02:03Z"};
+const pairMode = n => get("paired-modes").children[n].onclick();
+for (const [k,label,tab,startIndex] of [["flow","成交方向",4,502],["late","尾盘增量",5,505]]) {
+  const list = pairFixture[k], late = k === "late";
+  function withChange(i,patch) {
+    const copy = list.slice();
+    copy[i] = {...copy[i],...patch};
+    return {...pairFixture,[k]:copy};
+  }
+  goStudy(pairFixture,tab);
+  assert.deepEqual(trackNames(),["日线","分钟","跨期复验","日频调参","成交方向","尾盘增量"]);
+  assert.equal(get("tuning")["data-day"],list.at(-1).day);
+  assert.equal(get("tuning")["data-paired"],k);
+  assert.match(get("view").textContent,/不作独立盲测.*不计真实影子日/);
+  move(startIndex);
+  assert.equal(get("phase").textContent,"主检验");
+  assert.match(get("tune-year").textContent,/改善 1 \/ 1 个已核日/);
+  assert.match(get("tune-head").textContent,/加入候选 − 去掉候选\+1\.000000/);
+  const text = get("view").textContent;
+  goStudy(withChange(list.length-1,{all:sums(list.at(-1).all.n,99)}),tab);
+  move(startIndex);
+  assert.equal(get("view").textContent,text);
+  pairMode(0);
+  assert.equal(get("tuning")["data-mode"],"base");
+  assert.match(get("tune-head").textContent,/价格组合 − 原价格方案\+2\.000000/);
+  assert.match(get("tune-day").textContent,/同尺度零-4\.000000\+1\.000000原尺度零-5\.000000\+2\.000000/);
+  pairMode(2);
+  assert.equal(get("date").textContent,list[startIndex].day);
+  assert.match(get("tune-head").textContent,/\+0\.500000/);
+  assert.match(get("tune-day").textContent,late ? /已核 5 格/ : /已核 59 格/);
+  assert.doesNotMatch(get("tune-day").textContent,/发出/);
+  move(0);
+  assert.match(get("tune-year").textContent,/暂无已核日/);
+  assert.doesNotMatch(get("view").textContent,/NaN|Infinity|undefined/);
+  assert.match(get("tune-day").textContent,/高斯——ACI——/);
+  const n = list[startIndex].issued;
+  const partial = late ? {base_issued:168,base:sums(165),issued:4,missing:3,six:sums(1,-.5,3),
+    reason:"INTERRUPTED"} : {issued:1,six:sums(0),reason:"FLOW_OR_HISTORY_GAP"};
+  goStudy(withChange(startIndex+1,{...partial,all:sums(1,-.5,3)}),tab);
+  move(startIndex+1);
+  const yearPanel = get("tune-year").textContent;
+  assert.match(yearPanel,/\+0\.250000.*改善 1 \/ 2 个已核日/);
+  assert.ok(yearPanel.includes("MAE "+((n+3)/(n+1)).toFixed(3)));
+  assert.ok(yearPanel.includes("RMSE "+Math.sqrt((n+9)/(n+1)).toFixed(3)));
+  assert.match(get("tune-day").textContent,/ACI——/);
+  goStudy(withChange(startIndex,{slope:0,change:true,refit:true,version:"3".repeat(12),
+    all:sums(n,0),six:sums(late?5:59,0)}),tab);
+  move(startIndex);
+  assert.match(get("view").textContent,/零权重沿用底模点预测.*0 · 点预测不变.*年内候选系数变化1 次/);
+  const final = list.at(-1);
+  for (const data of [{...pairFixture,[k]:list.slice(1)},{...pairFixture,[k+"_at"]:"2025-04-15T08:00:00-05:00"},
+    ...[{private:"DO_NOT_SHARE"},{cutoff:list.at(-2).day},{change:true},{regular:false},{train_days:253},
+        {slope:0},{six:sums(0)},{reason:"BAD"},{all:{...final.all,votes:n+1}},{six:{...final.six,h90:100}},
+        {six:{...sums(0),absolute:3}},{base:{...final.base,log:"11"}}].map(x => withChange(list.length-1,x))]) {
+    mountFilings(data);
+    assert.ok(!trackNames().includes(label));
+    assert.equal(trackNames().length,5);
+    assert.doesNotMatch(get("view").textContent,/DO_NOT_SHARE/);
+  }
+}
+goStudy(pairFixture,5);
+active = false;
+const pairedExpired = get("view").textContent;
+pairMode(0);
+move(0);
+assert.equal(get("view").textContent,pairedExpired);
