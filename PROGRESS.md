@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.10 · HIST-08。** [PR #48](https://github.com/Kaizhongmu/trading-system/pull/48) 已合并为 d4b9b65，标签 LIVE-01.9。现已按原交易日程跑过[发行人档案核对](milestones/M6/filing-replay.md)与三周 T01 分项复算。每个历史时点已移除未来档案重建，研究台日线下方展示隔离计数。档案不填真实影子缺口。分期研判只作复核。个股、板块和市场的同期分钟仍待核，暂不晋级。
+
 **LIVE-01.9　历史市场报价与逐格校准。** [PR #47](https://github.com/Kaizhongmu/trading-system/pull/47) 已合并为 24f2852，标签 LIVE-01.8。本机已完成[隔离的有无配对训练](milestones/M6/depth-replay.md)，按日存档、按月复盘。原保留样本和实收账本未参与更新。目标股同期分钟组合、正式事件与签件仍缺，未晋级。
 
 **LIVE-01.8　按月复盘与报价复核。** [PR #46](https://github.com/Kaizhongmu/trading-system/pull/46) 已合并为 f5884d9，标签 LIVE-01.7。本机完成交易日程、历史新闻适用性和价格回放。按月保存曲线、缺口、版本及基准。档案中出现高价差与半值报价，原版已隔离，按 [S57](docs/defects.md) 重算并核对原日历和冻结范围。研究台增加可选的第三条研究轨道。未获得正式的同期名单、事件、盘前及个股市场板块分钟组合。实际未出个股预测，不计影子日。详见[验收交接](milestones/M6/system-replay.md)。

@@ -161,12 +161,50 @@ def _depth(folder, pin, plan_path, plan_pin):
     return dict(depth=points, depth_at=restored["registered_at"])
 
 
-def project(daily_folder, daily_pin, minute_folder, minute_pin, *, midpoint=None, depth=None):
+def _filings(daily, packet_path, packet_pin, result_path, result_pin, calendar_path, calendar_pin):
+    from datetime import datetime
+
+    from trading_system.core import ET
+    from trading_system.replay_filings import run
+
+    # Recreate all counts from the signed-off private inputs. Never project
+    # names, archive IDs, publication text, scores or per-company facts.
+    snapshot = private_read(result_path, result_pin)
+    sealed = decode(snapshot)
+    n = len(sealed["days"])
+    dates = decode(private_read(calendar_path, calendar_pin))["sessions"][-n:]
+    result = run(private_read(packet_path, packet_pin), packet_pin=packet_pin, days=dates,
+                 calendar_pin=sealed["calendar"], as_of=datetime.now(ET).isoformat())
+    check(canonical(result) == snapshot and [r["day"] for r in result["days"]]
+          == [r["day"] for r in daily[-n:]], "FILING_REPLAY_MISMATCH")
+    total, rows = 0, []
+    for row in result["days"]:
+        clocks = [a["data"]["agent3"] for a in row["actions"] if a["type"] == "intake"]
+        cycles = [a["data"] for a in row["actions"] if a["type"] == "cycle"]
+        check(clocks and len(cycles) <= 1, "FILING_OVERLAY_CLOCK")
+        first = sum(len(x["first_matches"]) for x in clocks)
+        total += first
+        rows.append(dict(day=row["day"], checks=len(clocks),
+                         with_evidence=sum(bool(x["matches"]) for x in clocks),
+                         new_facts=first, total_facts=total,
+                         cycle_at=cycles[0]["at"] if cycles else None,
+                         components=sum(v is not None for v in cycles[0]["t01_only"].values())
+                         if cycles else None))
+    check(total == result["unique_matches"], "FILING_OVERLAY_COUNT")
+    return rows
+
+
+def project(daily_folder, daily_pin, minute_folder, minute_pin, *, midpoint=None, depth=None,
+            filings=None):
     """Use local pinned files only. Exclude prices, IDs, accounts and forecasts."""
     daily, trial = _files(daily_folder, daily_pin), _files(minute_folder, minute_pin)
     extra = {} if midpoint is None else _midpoint(*midpoint)
     if depth is not None:
         extra.update(_depth(*depth))
+    track = _prepare(daily_folder, daily)
+    if filings is not None:
+        check(depth is not None and midpoint is not None, "FILING_OVERLAY_BASE")
+        extra["filings"] = _filings(track, *filings)
     return canonical(dict(schema="HIST-03", run_at=daily["as_of"], eligible=False, day_credit=0,
-                          daily=_prepare(daily_folder, daily), minute=_minutes(minute_folder, trial),
+                          daily=track, minute=_minutes(minute_folder, trial),
                           **extra))

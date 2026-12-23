@@ -141,3 +141,13 @@
  .ov-tracks[data-depth=true]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
  .ov-tracks[data-depth=true] .ov-toggle{padding:7px 3px;font-size:13px}
 }
+.ov-filings{min-width:0;background:white;border:1px solid var(--line);border-radius:13px;padding:16px 21px}
+.ov-filings h3{font-size:15px}
+.ov-filing-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0}
+.ov-filing-stats strong{font-size:18px}
+.ov-filing-cycle{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 14px;padding-top:10px;border-top:1px solid var(--line);color:var(--subtle);font-size:13px}
+.ov-filing-cycle b{color:var(--ink);font-weight:560}
+@media(max-width:720px){
+ .ov-filings{padding:14px}
+ .ov-filing-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

@@ -168,11 +168,13 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
         extra = {}
         if replay is not None:
             from .replay_projection import project
-            check(len(replay) in (5, 6, 7), "REPLAY_INPUT_COUNT")
+            check(len(replay) in (5, 6, 7, 8), "REPLAY_INPUT_COUNT")
             daily, daily_sha, minute, minute_sha, projection_sha = replay[:5]
             midpoint = replay[5] if len(replay) >= 6 else None
-            depth = replay[6] if len(replay) == 7 else None
-            history = project(daily, daily_sha, minute, minute_sha, midpoint=midpoint, depth=depth)
+            depth = replay[6] if len(replay) >= 7 else None
+            filings = replay[7] if len(replay) == 8 else None
+            history = project(daily, daily_sha, minute, minute_sha, midpoint=midpoint,
+                              depth=depth, filings=filings)
             check(digest(history) == projection_sha, "REPLAY_PROJECTION")
             extra["history"] = history
         files = build.build(stage, pin.copy(), shell=shell, seconds=seconds, **extra)
@@ -193,6 +195,10 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
                 manifest["replay"].update(midpoint_sha256=midpoint[1], quality_plan_sha256=midpoint[3])
             if depth is not None:
                 manifest["replay"].update(depth_sha256=depth[1], depth_plan_sha256=depth[3])
+            if filings is not None:
+                manifest["replay"].update(filing_input_sha256=filings[1],
+                                          filing_snapshot_sha256=filings[3],
+                                          filing_calendar_sha256=filings[5])
         store_new(stage / "manifest.json", canonical(manifest))
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
               and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")
