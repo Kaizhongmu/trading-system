@@ -692,6 +692,70 @@
     });
   }
 
+  const stockLabels = {primary:"主方案",base:"原预测",matched_zero:"同尺度零",matched_beta:"同尺度市场 β",
+    fast:"快调整",slow:"慢调整",base_zero:"原尺度零",base_beta:"原尺度市场 β",zero_native:"原零基准"};
+  const stockMeasures = ["log_score","mae","mse","rmse","coverage80","coverage90","width80","width90","score80","score90"];
+
+  function stockGrid(g,limit) {
+    if (g === null) return true;
+    if (!exact(g,["n","active_n","side"]) || !count(g.n) || !g.n || g.n > limit ||
+        !count(g.active_n) || g.active_n > g.n || !exact(g.side,Object.keys(stockLabels))) return false;
+    const s = g.side, fields = [...stockMeasures,"hits","votes","hit_rate"];
+    const same = (a,b,keys) => keys.every(k => near(a[k],b[k]));
+    for (const v of Object.values(s)) {
+      if (!exact(v,fields) || !stockMeasures.every(k => Number.isFinite(v[k]) && Number.isFinite(v[k]*65536)) ||
+          !count(v.votes) || !count(v.hits) || v.votes > g.n || v.hits > v.votes ||
+          (v.votes ? !Number.isFinite(v.hit_rate) || !near(v.hit_rate,v.hits/v.votes) : v.hit_rate !== null) ||
+          v.mae < 0 || v.mse < 0 || v.rmse < 0 || !near(v.rmse,Math.sqrt(v.mse)) ||
+          (v.mae > v.rmse && !near(v.mae,v.rmse)) ||
+          v.coverage80 < 0 || v.coverage80 > v.coverage90 || v.coverage90 > 1 ||
+          v.width80 <= 0 || v.width90 < v.width80 || v.score80 < v.width80 || v.score90 < v.width90) return false;
+      for (const q of [80,90]) {
+        const hits = v["coverage"+q]*g.n;
+        if (!near(hits,Math.round(hits)) || (hits === g.n && !near(v["score"+q],v["width"+q]))) return false;
+      }
+    }
+    const err = ["mae","mse","rmse","hits","votes"], width = ["width80","width90"];
+    for (const key of ["primary","fast","slow"]) {
+      const x = s[key];
+      if (!same(x,s.base,err) || (!g.active_n && !same(x,s.base,stockMeasures)) ||
+          width.some(k => x[k] < s.base[k]*(.5-1e-12) || x[k] > s.base[k]*(2+1e-12))) return false;
+    }
+    return !s.matched_zero.votes && same(s.base_zero,s.matched_zero,err) && same(s.zero_native,s.matched_zero,err) &&
+      same(s.matched_beta,s.base_beta,err) && same(s.primary,s.matched_zero,width) && same(s.primary,s.matched_beta,width) &&
+      same(s.base,s.base_zero,width) && same(s.base,s.base_beta,width) &&
+      (g.active_n || (same(s.matched_zero,s.base_zero,stockMeasures) && same(s.matched_beta,s.base_beta,stockMeasures)));
+  }
+
+  function validStock(h) {
+    if (!h.center || !Array.isArray(h.stock) || h.stock.length !== 39 || h.minute.length !== 127 ||
+        !midpointClock(h.stock_at) || !/\.\d{6}-0[45]:00$/u.test(h.stock_at)) return false;
+    const micros = stamp => Date.parse(stamp.replace(/\.\d+/u,""))*1000+Number(stamp.slice(20,26));
+    if (micros(h.stock_at) <= micros(h.center_at)) return false;
+    return h.stock.every((r,i) => {
+      const m = h.minute[i+61];
+      if (!exact(r,["day","through","version","all","fixed6"]) || m.phase !== "development" ||
+          !m.version || m.day !== r.day || r.through !== h.minute[i+59].day || !r.version || !version(r.version) ||
+          !stockGrid(r.all,Math.min(534,m.scored)) || !stockGrid(r.fixed6,180)) return false;
+      const a = r.all, b = r.fixed6;
+      if (!b) return !a || a.n <= 354;
+      if (!a || b.n > a.n || a.n-b.n > 354 || b.active_n > a.active_n || a.active_n-b.active_n > a.n-b.n) return false;
+      // Additive quantities only. Daily averages are not subset counts.
+      for (const [key,v] of Object.entries(b.side)) {
+        const u = a.side[key];
+        if (v.hits > u.hits || v.votes > u.votes || u.hits-v.hits > u.votes-v.votes ||
+            u.votes-v.votes > a.n-b.n || (a.n === b.n && !near(v.log_score,u.log_score))) return false;
+        for (const k of ["mae","mse","coverage80","coverage90","width80","width90","score80","score90"]) {
+          const x = u[k]*a.n, y = v[k]*b.n;
+          if ((y>x && !near(x,y)) || (a.n===b.n && !near(x,y)) ||
+              (k.startsWith("coverage") && Math.round(x-y)>a.n-b.n)) return false;
+        }
+      }
+      return true;
+    });
+  }
+
+
   function readReplay() {
     const template = document.querySelector?.("template#replay-data");
     if (!template) return null;
@@ -739,6 +803,9 @@
         try {
           if (!validCenter(h)) delete h.center;
         } catch { delete h.center; }
+        try {
+          if (!validStock(h)) delete h.stock;
+        } catch { delete h.stock; }
         try {
           if (!validFilings(h)) delete h.filings;
         } catch { delete h.filings; }
@@ -1512,6 +1579,90 @@
     body.append(card,panels);
   }
 
+  function stockPanel(title,series,mode,daily) {
+    const panel = node("div",daily ? "tune-day" : "tune-year");
+    const rows = series.map(r => r[mode]).filter(Boolean), n = totalOf(rows,r => r.n);
+    const adjusted = totalOf(rows,r => r.active_n);
+    const avg = (arm,k) => meanOf(rows,r => r.side[arm][k]);
+    const delta = arm => meanOf(rows,r => r.side.primary.log_score-r.side[arm].log_score);
+    function diff(v) {
+      return v && Math.abs(v)<5e-7 ? (v>0 ? "+" : "")+v.toExponential(2) : signed(v,6);
+    }
+    const head = node("div","tune-head"), gain = delta("base"), change = node("strong","",diff(gain));
+    if (gain) change.setAttribute("data-sign",gain > 0 ? "up" : "down");
+    head.append(node("b","",title),node("span","","主方案减原预测"),change);
+    panel.append(head,node("p","risk-scope",n ? "已核 "+rows.length+" 日 / "+n+" 格 · 启用 "+adjusted+
+      " 格 · 回退 "+(n-adjusted)+" 格" : "没有可核配对"));
+    const table = node("table","tune-table");
+    table.setAttribute("aria-label",title+"个股波动对照");
+    function line(label,a,b,header=false) {
+      const tr = node("tr"), tag = header ? "th" : "td";
+      tr.append(node("th","",label),node(tag,"",a),node(tag,"",b));
+      table.append(tr);
+    }
+    line("方案","对数分","主减对照",true);
+    for (const [k,name] of Object.entries(stockLabels)) {
+      line(name,num(avg(k,"log_score"),6),k === "primary" ? "—" : diff(delta(k)));
+    }
+    line("高斯区间","主方案","原预测",true);
+    for (const q of [80,90]) {
+      const pair = (label,f) => line(q+"% "+label,f("primary"),f("base"));
+      pair("覆盖",k => n ? ratio(avg(k,"coverage"+q),1) : "—");
+      pair("宽度",k => num(avg(k,"width"+q),3));
+      pair("区间分",k => num(avg(k,"score"+q),3));
+    }
+    line("均值","MAE","方向命中",true);
+    for (const [k,label] of [["primary","主方案与原预测"],["matched_beta","市场 β"],["matched_zero","零预测"]]) {
+      const votes = totalOf(rows,r => r.side[k].votes), hits = totalOf(rows,r => r.side[k].hits);
+      line(label,num(avg(k,"mae"),4),votes ? ratio(hits,votes)+" ("+votes+")" : "—");
+    }
+    panel.append(table);
+    return panel;
+  }
+
+  function stockView(body,prefix,mode,metric,choose) {
+    const day = prefix[prefix.length-1], card = node("section","tuning");
+    card.setAttribute("data-stock",mode);
+    card.setAttribute("data-day",day.day);
+    const head = node("div","stage-note"), modes = node("div","policy-modes");
+    for (const [k,label] of [["all","全格"],["fixed6","六分钟非重叠"]]) {
+      const button = action("toggle",label,() => choose(k,metric));
+      button.setAttribute("aria-pressed",String(mode === k));
+      modes.append(button);
+    }
+    head.append(node("h3","","个股波动 · 六分钟收益"),modes);
+    const grid = node("div","tune-grid");
+    grid.append(stockPanel("当日",[day],mode,true),stockPanel("截至当日累计",prefix,mode,false));
+    card.append(head,node("p","risk-scope",(mode === "all" ? "10:00 至 15:54 ET，每两分钟一格，预测窗口重叠。" :
+      "10:00 ET 起每六分钟取一格，缺格不顺延。")+"只改波动率，均值与方向未变。原零基准使用其自身波动率。"),
+      grid,node("p","explain","对数分及分差按有结果日等权，单位为 nat，正差表示主方案较好。覆盖、宽度、区间分和 MAE 也按日等权。"+
+        "宽度、区间分和 MAE 单位为 bp，区间分越低越好。方向按累计命中数除以有效格数，括号中为排除实际或预测为零后的分母。无分母显示破折号。"));
+    const panels = node("div","panels"), graph = node("section","graph"), info = node("section","coverage");
+    const heading = node("div","graph-head"), picks = node("div","tracks");
+    for (const key of ["base","matched_zero","matched_beta","zero_native"]) {
+      const button = action("toggle",stockLabels[key],() => choose(mode,key));
+      button.setAttribute("aria-pressed",String(metric === key));
+      picks.append(button);
+    }
+    heading.append(node("h3","","逐日分差 · 主方案减"+stockLabels[metric]),picks);
+    graph.append(heading,trend(prefix.map(r => ({day:r.day,gain:r[mode] ?
+      r[mode].side.primary.log_score-r[mode].side[metric].log_score : null})),"gain"),
+      node("p","explain","与原预测比较衡量波动率调整。同尺度零与同尺度市场 β 使用主方案波动率，比较均值。"));
+    const valid = prefix.filter(r => r[mode]);
+    info.append(node("h3","","版本与样本"));
+    for (const [label,value] of [["当日版本",day.version],["训练截至",day.through],
+      ["可核日 / 无配对日",valid.length+" / "+(prefix.length-valid.length)],
+      ["至少一格启用的可核日",valid.filter(r => r[mode].active_n).length]]) {
+      const line = node("div","pair");
+      line.append(node("span","",label),node("b","",value));
+      info.append(line);
+    }
+    info.append(node("p","explain","最近 20 个交易日中，个股完整历史不足 10 日时沿用原波动率。样本不足 60 日检验与 120 日 ACI 要求。"));
+    panels.append(graph,info);
+    body.append(card,panels);
+  }
+
+
   function replay(view,history,active,when) {
     let track = 0, cursor = history.daily.length-1, metric = "gain";
     const switches = node("div","tracks"), title = node("div","replay-title");
@@ -1566,6 +1717,11 @@
       labels.push("均值校准");
       tracks.push(history.center);
     }
+    let stockMode = "all", stockMetric = "base";
+    if (history.stock) {
+      labels.push("个股波动");
+      tracks.push(history.stock);
+    }
     const trackButtons = labels.map((label,i) => action("toggle",label,() => {
       if (!active() || track === i) return;
       track = i;
@@ -1607,11 +1763,11 @@
     function render() {
       const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
       const early = rows() === history.early, policy = tracks[track] === history.policy;
-      const center = rows() === history.center;
+      const center = rows() === history.center, stock = rows() === history.stock;
       const study = rows() === history.pool ? "pool" : rows() === history.transfer ? "transfer" : rows() === history.issuer ? "issuer" : "";
       const paired = rows() === history.bands ? "bands" :
         rows() === history.flow ? "flow" : rows() === history.late ? "late" : "";
-      const stageName = key => policy ? policyNames[key] : (center || paired) ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
+      const stageName = key => policy ? policyNames[key] : (stock || center || paired) ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
         early ? (key === "warmup" ? "预热反馈" : "压力复算") : midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
@@ -1620,7 +1776,7 @@
       const warm = prefix.filter(r => r.phase === "warmup").length;
       const updated = prefix.filter(r => r.updated).length;
       trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === track)));
-      const time = center || policy ? timestamp("重载核对 ",center ? history.center_at : history.policy_at) : paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
+      const time = stock || center || policy ? timestamp("重载核对 ",stock ? history.stock_at : center ? history.center_at : history.policy_at) : paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
       when.title = when.dateTime = time.dateTime;
       when.textContent = time.textContent;
       disclaimer.textContent = midpoint ?
@@ -1635,7 +1791,7 @@
         intro.textContent = "研究用市场中间报价 · 每两分钟估计随后六分钟收益";
         disclaimer.textContent = "缺少可核的同期新闻和真实收件时钟，Agent 1、2、3 不作方向判断，h、g 未更新。市场自身不作 β 对照，中间报价不能代替成交。无独立验证或晋级，不计真实影子日。";
       }
-      const current = center ? (day.version ? "开发回放" : "预热积累") : policy ? day.status : paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
+      const current = stock ? "异期开发" : center ? (day.version ? "开发回放" : "预热积累") : policy ? day.status : paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
         early ? day.role : day.phase;
       slider.max = String(series.length-1);
       slider.value = String(cursor);
@@ -1664,6 +1820,18 @@
         if (!active() || rows() !== series || !/^20(?:1[7-9]|2[0-6])$/u.test(selected)) return;
         const end = series.findIndex(r => r.day.slice(0,4) > selected);
         move(end < 0 ? series.length-1 : end-1);
+      }
+      if (stock) {
+        counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日 · 已核 "+prefix.filter(r => r[stockMode]).length+" 日";
+        intro.textContent = "异期开发样本 · 仅个股配对 · 高斯区间，无 ACI";
+        disclaimer.textContent = "已阅开发期，非独立验证。原价事件时钟缺实时收件证据，无成交或净收益结论。方向未变，不晋级，真实影子计日为 0。";
+        stockView(body,prefix,stockMode,stockMetric,(mode,metric) => {
+          if (!active() || rows() !== series || (stockMode === mode && stockMetric === metric)) return;
+          stockMode = mode;
+          stockMetric = metric;
+          render();
+        });
+        return;
       }
       if (center) {
         counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日 · 本年已核 "+

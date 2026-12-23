@@ -1,5 +1,9 @@
 # 当前进度
 
+## LIVE-01.32　个股六分钟的波动率校准
+
+[PR #70](https://github.com/Kaizhongmu/trading-system/pull/70) 已合并至 e3e38b5，标签 LIVE-01.31。新一轮在[已有个股样件](milestones/M6/market-pairs.md)逐日重估[交易时段波动](milestones/M6/stock-volatility.md)。旧预测、同风险零收益与市场 β 使用同一组已核格。接入本机图表和状态恢复。已修首日交接异常及成员类型混淆。两者复演后均未改写旧预测。区间检查仍有局限，不修改正式模型，不增加影子日。
+
 ## LIVE-01.31　收件时钟、前台核账与日频日志
 
 [PR #69](https://github.com/Kaizhongmu/trading-system/pull/69) 已合并至 0ea95a5，标签 LIVE-01.30。研究台的均值对照已交付。当前处理[前台核账与收件](milestones/M6/foreground-audit.md)。已在短市边界附近和日频冻结到结果的日志中复现旧逻辑的两项问题。已用隔离副本核对实际旧账、逐格压力负载另计。此前真实停报、缺口和预测均未重写。

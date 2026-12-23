@@ -1072,3 +1072,72 @@ get("band-picker").onchange();
 policyMode(1);
 move(0);
 assert.equal(get("view").textContent,priorCenter);
+
+// Arithmetic fixtures only. Unequal sample counts separate equal-day and per-vote aggregation.
+active = true;
+function stockSample(n,gain,hits) {
+  function side(log,width,error=1,votes=n) {
+    return {log_score:log,mae:error,mse:error**2,rmse:error,hits:votes?hits:0,votes,
+      hit_rate:votes?hits/votes:null,coverage80:.5,coverage90:1,width80:width,width90:width*1.25,
+      score80:width+1,score90:width*1.25};
+  }
+  return {n,active_n:n,side:{primary:side(-3+gain,3),fast:side(-3+gain,3),slow:side(-3+gain,3),
+    base:side(-3,2),base_beta:side(-2,2,2),matched_beta:side(-2,3,2),
+    base_zero:side(-2,2,2,0),matched_zero:side(-2,3,2,0),zero_native:side(-2,4,2,0)}};
+}
+const stockDays = clockDays("2002-01-02","2002-08-30",127);
+const stockMinute = stockDays.map((day,i) => i>=61 && i<100 ?
+  {...scored,day,issued:12,scored:12,through:stockDays[i-2]} : {...blank,day});
+const stockRows = stockDays.slice(61,100).map((day,i)=>({day,version:"e".repeat(12),through:stockDays[i+59],
+  all:i===0 ? stockSample(2,1,0) : i===2 ? null : stockSample(6,0,6),
+  fixed6:i===0 || i===2 ? null : stockSample(2,.25,2)}));
+const stockPacket = {...centerPacket,minute:stockMinute,stock:stockRows,stock_at:"2026-12-23T05:00:01.123457-05:00"};
+const stockTab = d => goStudy(d,13);
+stockTab(stockPacket);
+assert.equal(trackNames().at(-1),"个股波动");
+assert.equal(get("time").title,stockPacket.stock_at);
+assert.equal(get("cursor").max,"38");
+assert.equal(get("tuning")["data-stock"],"all");
+assert.match(get("view").textContent,/无 ACI/);
+move(1);
+const stockPrefix = get("view").textContent;
+assert.match(get("tune-year").textContent,/\+0\.500000.*75\.0% \(8\)/);
+assert.match(get("tune-day").textContent,/80% 覆盖50\.0%.*90% 宽度3\.750.*零预测2\.0000—/);
+assert.ok(get("coverage").textContent.includes(stockRows[1].through));
+policyMode(1);
+assert.equal(get("tuning")["data-stock"],"fixed6");
+assert.match(get("tune-year").textContent,/\+0\.250000.*100\.0% \(2\)/);
+find("tracks")[1].children[2].onclick();
+assert.match(get("graph").textContent,/主方案减同尺度市场 β/);
+move(0);
+assert.match(get("tune-year").textContent,/没有可核配对/);
+move(2);
+assert.match(get("tune-day").textContent,/没有可核配对/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity|undefined/);
+function editStock(i,fn) {
+  const stock = stockRows.slice();
+  stock[i] = JSON.parse(JSON.stringify(stock[i]));
+  fn(stock[i]);
+  return stock;
+}
+stockTab({...stockPacket,stock:editStock(38,r=>r.all.side.primary.log_score=100)});
+move(1);
+assert.equal(get("view").textContent,stockPrefix);
+for (const broken of [{stock_at:centerPacket.center_at},{stock:stockRows.slice(1)},
+    ...[r=>r.version=null,r=>r.day=stockRows[0].day,r=>r.through=r.day,r=>r.extra=1,r=>r.all=null,
+        r=>r.all.n=13,r=>r.all.active_n=0,r=>r.all.side.primary.mae=.1,r=>r.all.side.base.hits--,
+        r=>r.all.side.fast.coverage80=.4,r=>r.all.side.matched_beta.width80=2,r=>r.fixed6.active_n=3,
+        r=>r.fixed6.side.zero_native.votes=1,r=>r.fixed6.side.zero_native.score80=80,
+        r=>r.fixed6.side.primary.hit_rate=null,r=>r.fixed6.side.slow.score90=0
+       ].map(f=>({stock:editStock(1,f)}))]) {
+  mountFilings({...report,minute:stockMinute,bands:bandList,bands_at:bandsPacket.bands_at,center:centerRows,
+    center_at:centerPacket.center_at,stock:stockRows,stock_at:stockPacket.stock_at,...broken});
+  assert.deepEqual(trackNames(),["日线","分钟","风险校准","均值校准"]);
+}
+stockTab(stockPacket);
+active = false;
+const priorStock = get("view").textContent;
+policyMode(1);
+find("tracks")[1].children[1].onclick();
+move(0);
+assert.equal(get("view").textContent,priorStock);

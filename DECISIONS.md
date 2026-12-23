@@ -1,5 +1,13 @@
 # 项目决策台账
 
+## LIVE-01.32　固定均值，检验区间
+
+[个股波动](milestones/M6/stock-volatility.md)复用原市场对照的样件、模型、时钟和训练检验。早期回放中各股共用一个预测尺度。按时段分别估风险可检验这一限制是否重要。保留原信号，避免用增大区间或修改方向分母解释均值改善。
+
+1. [Andersen 与 Bollerslev](https://public.econ.duke.edu/~boller/Published_Papers/joef_97.pdf)讨论日内周期。[Engle、Sokalska 与 Chanda](https://pages.stern.nyu.edu/rengle/EngleSokalskaChanda.Aug.2.2005.pdf)将时段和波动成分分开处理。本次沿用 R02，按单股估计五分钟平方收益在各时段的分配。只使用已结束的交易日。六分钟风险的线性时间分配是工程近似，未估计桶内的自相关贡献。
+2. 事先固定按十个先验日向旧尺度收缩，五日、二十日仅作敏感性。对照用同一预测中心单独检查风险，对均值检验固定相同风险。详见[参数](config/parameters/README.md)。不因事后观察到较好的敏感性档位换主方案。
+3. 依[Gneiting 与 Raftery](https://sites.stat.washington.edu/raftery/Research/PDF/Gneiting2007jasa.pdf)分别报告对数分与区间分。每档区间同时报告覆盖和宽度。主要比较是全部两分钟格的主方案对旧风险。重叠结果按交易日配对，再检查六分钟对齐的子集。已读的开发期间只作诊断。未达到 S34、有条件覆盖问题且均值证据不足，保留研究权限与现有正式版本。
+
 ## LIVE-01.31　半日市截止、日频见证与前台日志核对
 
 按[复验反例](docs/defects.md)收紧四处。逐请求重核交易日，原价时钟由读取与投影共用，同一目标跨批核对可见范围。在前台入口仅观察调用内部复用，调用之间完整核对，所属观察失败立即清空。同一前台代码的分摊耗时须与独立对账成本分报。
