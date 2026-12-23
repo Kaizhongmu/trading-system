@@ -1,5 +1,7 @@
 # trading-system
 
+[个股波动](milestones/M6/stock-volatility.md)在现有研究台增加六分钟预测的风险校准对照。可逐日切换全部时格、非重叠时格、零收益及市场基准。仅限本机开发研究。
+
 [前台影子日志核对](milestones/M6/foreground-audit.md)支持同一交易日批次内复用内容未变的消息校验。无定时任务，不回填错过的格。半日市按交易所日历切换。
 
 [六分钟均值校准](milestones/M6/center-calibration.md)可在现有研究台逐日查看同格预测、命中、误差、区间与两种基准分差。只使用封存研究前缀，未改变真实预测或开启交易。

@@ -32,6 +32,23 @@ def result(r, y):
 
 
 class DevelopmentBeta(TestCase):
+    def test_member_identity_never_relies_on_numeric_equality(self):
+        session = times()[61]
+        for value in (True, 1.0):
+            records = frame(session)
+            records[1]["member"] = value
+            with self.assertRaisesRegex(ValueError,"BETA_FRAME"):
+                b._before(session,records,estimates(),2)
+            params = estimates()
+            params[1]["member"] = value
+            with self.assertRaisesRegex(ValueError,"BETA_SCOPE"):
+                b._before(session,frame(session),params,2)
+            rows,_ = b._before(session,frame(session),estimates(),2)
+            results = [result(r,1.) for r in rows]
+            results[1]["member"] = value
+            with self.assertRaisesRegex(ValueError,"BETA_MEMBER"):
+                b._after(rows,results,2)
+
     def test_timestamp_gate_and_price_order(self):
         day = times()[0]["session_date"]
         head = ",".join(["timestamp", *history_sample._COLUMNS, "session"])+"\n"

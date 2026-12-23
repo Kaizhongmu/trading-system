@@ -63,7 +63,8 @@ def _stream(file, days):
 
 
 def _estimate(history, market, member):
-    check(len(history) == 60 and member != market, "BETA_WINDOW")
+    check(len(history) == 60 and type(member) is type(market) is int and member != market
+          and 0 <= member < 4 and 0 <= market < 4, "BETA_WINDOW")
     common = [row for row in history if row[market] is not None and row[member] is not None]
     check(all(len(row[market]) == len(row[member]) == 78 for row in common), "BETA_LENGTH")
     n = len(common)
@@ -82,14 +83,15 @@ def _estimate(history, market, member):
 def _before(session, records, estimates, market):
     """No labels or intraday market path are accepted by this step."""
     grid = slot_schedule(session, slot_minutes=2, as_of=session["available_at"])
-    check(len(records) == 4*len(grid) and set(estimates) == set(range(4))-{market}
-          and all(e["member"] == i for i, e in estimates.items()), "BETA_SCOPE")
+    check(type(market) is int and 0 <= market < 4 and len(records) == 4*len(grid) and set(estimates) == set(range(4))-{market}
+          and all(type(e["member"]) is type(i) is int and e["member"] == i for i, e in estimates.items()),
+          "BETA_SCOPE")
     counts = Counter(scheduled=3*len(grid), gap_slots=0, short_window=0, issued=0, unmatched=0)
     rows = []
     for i, t in enumerate(grid):
         frame = records[4*i:4*i+4]
         for index, record in enumerate(frame):
-            check(record["slot_end"] == t and record["member"] == index and
+            check(record["slot_end"] == t and type(record["member"]) is int and record["member"] == index and
                   record["status"] in ("issued", "gap_slots", "short_window"), "BETA_FRAME")
         reference = frame[market]
         for member, est in estimates.items():
@@ -123,6 +125,9 @@ def _side(y, mu, sigma):
 
 def _after(rows, results, market):
     # Old reviews are already authenticated. No market outcome is used as a filter or regressor.
+    check(type(market) is int and 0 <= market < 4 and
+          all(type(r["member"]) is int and 0 <= r["member"] < 4 for group in (rows,results) for r in group),
+          "BETA_MEMBER")
     targets = [r for r in results if r["member"] != market]
     check(len(targets) == len(rows), "BETA_LABEL_COUNT")
     scored = []
@@ -210,7 +215,7 @@ def _source(factors, minute, entry, day, cutoff, previous):
     return p, f["original_sha256"]
 
 
-def _day(index, history, sessions, market, factors, minute, entries, head, save):
+def _day(index, history, sessions, market, factors, minute, entries, head, save, observer=None):
     session = sessions[index]
     day, cutoff = session["session_date"], sessions[index-2]["session_date"]
     entry = entries[index-61]
@@ -222,6 +227,12 @@ def _day(index, history, sessions, market, factors, minute, entries, head, save)
     ident = dict(day=day, version=p["version"], through=p["through"], start=sessions[index-61]["session_date"],
                  cutoff=cutoff, original=original, previous=head, estimates=list(estimates.values()))
     pin = save(day+".forecast.json", dict(ident, rows=rows, counts=counts))
+    if observer is not None:
+        dates = [r["session_date"] for r in sessions[index-21:index-1]]
+        # No mutable references to the parent tapes and no access to the outcomes.
+        window = tuple((d,tuple(None if x is None else tuple(x) for x in row))
+                       for d,row in zip(dates,history[-20:]))
+        observer.issue(day, market, window, pin)
     # Only now may the target outcomes become visible.
     verified = entry["source_review_sha256"]
     review = decode(private_read(minute/(day+".review.json"), verified))
@@ -233,7 +244,10 @@ def _day(index, history, sessions, market, factors, minute, entries, head, save)
           and counts["labels_missing"] == counts["unmatched_missing"]+counts["paired_missing"], "BETA_TOTAL")
     row = dict(ident, counts=counts, primary=_metrics(scored),
                strict=_metrics([r for r in scored if r["common"] == 60]), forecast=pin, source_review=verified)
-    return dict(row, review=save(day+".review.json", dict(row, results=scored)))
+    review_pin = save(day+".review.json", dict(row, results=scored))
+    if observer is not None:
+        observer.close(day, review_pin)
+    return dict(row, review=review_pin)
 
 
 def _inputs(plan, factors, sessions):
@@ -263,8 +277,9 @@ def _inputs(plan, factors, sessions):
     return manifest["days"]
 
 
-def run(plan_path: Path, pin: str, *, archive, factors, minute, output, verify=False, on_month=None):
+def run(plan_path: Path, pin: str, *, archive, factors, minute, output, verify=False, on_month=None, _observer=None):
     """Requires an independently approved plan, archive and development-only audit anchor."""
+    check(_observer is None or verify is True, "BETA_OBSERVER_REQUIRES_VERIFIED_SOURCE")
     factors, minute = private_dir(factors), private_dir(minute)
     for path in (archive.parent, factors, minute, plan_path.parent):
         check(output != path and output not in path.parents and
@@ -292,7 +307,7 @@ def run(plan_path: Path, pin: str, *, archive, factors, minute, output, verify=F
                 continue
             n = j+2
             check(day == sessions[n-2]["session_date"], "BETA_LAG")
-            row = _day(n, history[-60:], sessions, market, factors, minute, entries, head, save)
+            row = _day(n, history[-60:], sessions, market, factors, minute, entries, head, save, _observer)
             rows.append(row)
             period.append(row)
             head = row["review"]

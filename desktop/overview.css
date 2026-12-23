@@ -301,3 +301,14 @@
  .ov-tuning[data-center] .ov-policy-modes{width:100%}
  .ov-tuning[data-center] .ov-policy-modes button{flex:1}
 }
+
+.ov-tuning[data-stock] .ov-tune-table tr:nth-child(4){background:transparent;font-weight:400}
+.ov-tuning[data-stock] .ov-tune-table tr:nth-child(2){background:#edf7f6;color:#08635e;font-weight:600}
+.ov-tuning[data-stock] .ov-tune-table :is(tr:nth-child(11),tr:nth-child(18)){background:#f1f6fc}
+.ov-tuning[data-stock] .ov-tune-table th:first-child{width:34%}
+.ov-tuning[data-stock] .ov-tune-table :is(th,td):last-child{width:34%}
+@media(max-width:440px){
+ .ov-tuning[data-stock] .ov-tune-table{font-size:12px}
+ .ov-tuning[data-stock] .ov-policy-modes{width:100%}
+ .ov-tuning[data-stock] .ov-policy-modes button{flex:1}
+}
