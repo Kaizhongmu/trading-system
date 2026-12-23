@@ -288,3 +288,16 @@
  .ov-panels[data-policy]{grid-template-columns:minmax(0,1fr)}
  .ov-policy-gates{font-size:13px}
 }
+
+.ov-tuning[data-center] .ov-tune-table tr:nth-child(4){background:transparent;font-weight:400}
+.ov-tuning[data-center] .ov-tune-table:first-of-type tr:nth-child(2){background:#edf7f6;color:#08635e;font-weight:600}
+.ov-tuning[data-center] .ov-tune-table:first-of-type th:first-child{width:20%}
+.ov-tuning[data-center] .ov-tune-table:first-of-type :is(th,td):last-child{width:29%}
+.ov-tuning[data-center] .ov-tune-table tr:nth-child(6) th{padding-top:6px}
+.ov-tuning[data-center] .ov-tune-table+.ov-tune-table{margin-top:12px}
+.ov-tuning[data-center] .ov-tune-table+.ov-tune-table tr:first-child{background:#f1f6fc}
+@media(max-width:440px){
+ .ov-tuning[data-center] .ov-tune-table:first-of-type{font-size:11px}
+ .ov-tuning[data-center] .ov-policy-modes{width:100%}
+ .ov-tuning[data-center] .ov-policy-modes button{flex:1}
+}

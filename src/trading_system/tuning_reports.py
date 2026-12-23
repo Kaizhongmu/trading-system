@@ -20,6 +20,11 @@ def hac(rows, contrast="joint_vs_current", lag=5):
     a,b = PAIRINGS[contrast]
     pairs = {i:(r["side"][a]["log_sum"]-r["side"][b]["log_sum"])/r["n"]
              for i,r in enumerate(rows) if r["n"]}
+    return hac_pairs(pairs,lag)
+
+
+def hac_pairs(pairs,lag=5):
+    """Keys are intact calendar positions, including gaps between scored pairs."""
     n = len(pairs)
     if n<=lag:
         return None

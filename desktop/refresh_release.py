@@ -128,7 +128,7 @@ def _check_session(stamp, target_session):
 
 def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None,
                    target_session=None, replay=None, risk=None, historical=None,
-                   studies=None, paired=None, bands=None, pool=None, policy=None) -> tuple[Path, dict]:
+                   studies=None, paired=None, bands=None, pool=None, policy=None, center=None) -> tuple[Path, dict]:
     """Both paths must already exist. The caller supplies the independent receipt hash."""
     check(risk is None or (replay is None and template is not None and len(risk) == 5), "RISK_INPUTS")
     check(historical is None or (replay is risk is None and template is not None
@@ -150,6 +150,9 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
     check(policy is None or (replay is risk is historical is studies is paired is bands is pool is None
           and template is not None and type(policy) is tuple and len(policy)==2 and type(policy[0]) is tuple
           and len(policy[0])==12 and type(policy[1]) is str and len(policy[1])==64),"POLICY_INPUTS")
+    check(center is None or (replay is risk is historical is studies is paired is bands is pool is policy is None
+          and template is not None and type(center) is tuple and len(center)==2 and type(center[0]) is tuple
+          and len(center[0])==6 and type(center[1]) is str and len(center[1])==64),"CENTER_INPUTS")
     private_dir(source)
     private_dir(destination)
     check(source.parent not in (destination, *destination.parents), "LEDGER_OUTPUT")
@@ -227,10 +230,11 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
             history = study_projection.overlay(bundle["Contents/Resources/Web/review.html"],base,*studies[:3])
             check(digest(history)==studies[3], "STUDY_PROJECTION")
             extra["history"] = history
-        if paired is not None or bands is not None or pool is not None or policy is not None:
-            from . import paired_studies, band_study, pool_study, policy_study
+        if paired is not None or bands is not None or pool is not None or policy is not None or center is not None:
+            from . import paired_studies, band_study, pool_study, policy_study, center_view
             refs,reader = next((arg,impl) for arg,impl in ((paired,paired_studies),(bands,band_study),
-                                                           (pool,pool_study),(policy,policy_study)) if arg is not None)
+                                                           (pool,pool_study),(policy,policy_study),
+                                                           (center,center_view)) if arg is not None)
             parent = decode(private_read(template[0]/"manifest.json", template[1]))
             base = parent["replay"]
             check(parent["review"]==pin and parent["receipt_sha256"]==receipt_pin
@@ -272,7 +276,7 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
                                       early_plan_sha256=earlier[3], risk_projection=base["projection_sha256"])
         if studies is not None:
             manifest["replay"] = study_projection.lineage(base,studies)
-        if paired is not None or bands is not None or pool is not None or policy is not None:
+        if paired is not None or bands is not None or pool is not None or policy is not None or center is not None:
             manifest["replay"] = reader.lineage(base,refs)
         store_new(stage / "manifest.json", canonical(manifest))
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}

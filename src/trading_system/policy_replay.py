@@ -30,11 +30,22 @@ def _context(protocol,pin,parent,calendar,clock_pin,source,documents,output):
                source=risk_reports._pin(doc["source"]),settings={k:settings[k] for k in ("S22","T09","T14")},
                advance_only=False,**LIMITS)
     _same(doc,expected)
+    market,days,short,timeline,order,initial,first_price = bound_index(
+        parent,origin,doc["registered_at"],calendar,clock_pin)
+    calendar_map = policy_calendar.load(source=source,source_pin=doc["source"],documents=documents,
+                    registered_at=doc["registered_at"],market=market)
+    check(sorted(k for k,v in calendar_map.items() if v["status"]=="quarantine")==[w.METHOD["exception"]]
+          and sum(v["status"]=="scheduled" for v in calendar_map.values())==w.METHOD["events"]
+          and set(calendar_map)<=set(days)-short,"POLICY_ANNOUNCEMENTS")
+    return doc,market,timeline,order["days"],calendar_map,initial,first_price
+
+def bound_index(parent,origin,registered_at,calendar,clock_pin):
+    """Read price commitments and acquisition clock only. Never read a subsequent label."""
     witness = _read(parent["review"],origin["review"])
     check(witness["audit"]=="HIST-20_FULL_REPLAY" and witness["passed"] is witness["verified_prices"] is True
           and witness["orders"] is witness["production"] is witness["eligible"] is False
           and late_state.no_credit(witness)
-          and instant(witness["checked"])<=instant(doc["registered_at"])<=instant(timestamp())
+          and instant(witness["checked"])<=instant(registered_at)<=instant(timestamp())
           and all(witness[k]==origin[k] for k in ("summary","head","price","plan")),"POLICY_PARENT")
     plan = replay_candidate.read_locked(parent["protocol"],origin["plan"])
     check(plan["schema"]=="HIST-20" and canonical(plan["method"])==canonical(risk_bands.METHOD)
@@ -59,12 +70,8 @@ def _context(protocol,pin,parent,calendar,clock_pin,source,documents,output):
     check(order["pin"]==origin["plan"] and order["history"]==origin["summary"]
           and order["replay_only"] is True and order["orders"] is False and late_state.no_credit(order)
           and [row[0] for row in order["days"]]==days and order["days"][-1][2]==order["head"],"POLICY_INDEX")
-    calendar_map = policy_calendar.load(source=source,source_pin=doc["source"],documents=documents,
-                    registered_at=doc["registered_at"],market=market)
-    check(sorted(k for k,v in calendar_map.items() if v["status"]=="quarantine")==[w.METHOD["exception"]]
-          and sum(v["status"]=="scheduled" for v in calendar_map.values())==w.METHOD["events"]
-          and set(calendar_map)<=set(days)-short,"POLICY_ANNOUNCEMENTS")
-    return doc,market,timeline,order["days"],calendar_map,initial,first_price
+    return market,days,short,timeline,order,initial,first_price
+
 
 def _open(parent,day,cutoff,prior,price_prior,start_pin):
     price = _read(parent["prices"]/(day+".issue.json"),start_pin)

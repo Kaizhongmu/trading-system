@@ -987,3 +987,88 @@ const finalPolicyView = get("view").textContent;
 policyMode(1);
 move(1);
 assert.equal(get("view").textContent,finalPolicyView);
+
+// HIST-24. Compact test values exercise arithmetic and UI boundaries only.
+active = true;
+function centerGrid(n,improvement,intervals=true) {
+  const hits = Math.floor(n/2), bands = intervals?n:0;
+  function arm(x) {
+    return [(-3.75+x)*n,n*.5,hits,n,n,hits,hits,bands,Math.floor(.8*bands),Math.floor(.9*bands)];
+  }
+  return [n,n*2,[-4*n,n,hits,n],[-3.75*n,n*2,0,0],arm(improvement),arm(improvement+.25)];
+}
+const centerRows = bandList.map((r,i)=>{
+  const n = Math.min(252,Math.max(0,i-93));
+  return {day:r.day,n,version:n>=60?i.toString(16).padStart(12,"0"):null,
+    all:n>=60?centerGrid(177,.5,i>=274):null,six:n>=60?centerGrid(59,.125,i>=274):null};
+});
+const centerPacket = {...policyPacket,center_at:"2026-12-23T05:00:01.123456-05:00",center:centerRows};
+const centerTab = d => goStudy(d,12);
+centerTab(centerPacket);
+assert.equal(trackNames().length,13);
+assert.equal(trackNames().at(-1),"均值校准");
+assert.equal(get("time").title,centerPacket.center_at);
+assert.equal(get("tuning")["data-center"],"all");
+assert.match(get("tune-year").textContent,/164 日 \/ 29028 格.*主方案减原预测 -0\.500000.*时段增量 \+0\.250000/);
+assert.match(get("tune-day").textContent,/主方案减零\+0\.500000.*同尺度零.*原预测.*仅斜率.*仅漂移.*加时段/);
+assert.match(get("tune-day").textContent,/共同非零格177177.*ACI 有效格177177.*80% 覆盖79\.7%.*90% 覆盖89\.8%/);
+assert.match(get("view").textContent,/无净收益证据.*不晋级.*不计真实影子日/);
+move(first26);
+assert.match(get("tune-year").textContent,/1 日 \/ 177 格/);
+assert.match(get("coverage").textContent,/1 日 \/ 1 次/);
+const centerPrefix = get("view").textContent;
+policyMode(1);
+assert.equal(get("tuning")["data-center"],"six");
+assert.equal(get("tuning")["data-day"],bandsDays[first26]);
+assert.match(get("tune-year").textContent,/主方案减零\+0\.125000.*1 日 \/ 59 格/);
+assert.match(get("coverage").textContent,/59 \/ 0 格/);
+find("tracks")[1].children[2].onclick();
+assert.match(get("plot").textContent,/0\.2500/);
+get("band-picker").value="2025";
+get("band-picker").onchange();
+assert.equal(get("date").textContent,"2025-12-31");
+move(152);
+assert.match(get("tuning").textContent,/成熟日不足 60.*尚无已核配对/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity|2026-08-27/);
+move(153);
+assert.match(get("tuning").textContent,/1 日 \/ 59 格.*ACI 有效格00.*80% 覆盖——/);
+function centerChange(i,f) {
+  const center = centerRows.slice();
+  center[i] = JSON.parse(JSON.stringify(center[i]));
+  f(center[i]);
+  return {...centerPacket,center};
+}
+centerTab(centerChange(lastBandIndex,r=>r.all[4][0]=99));
+move(first26);
+assert.equal(get("view").textContent,centerPrefix);
+move(lastBandIndex);
+assert.match(get("tune-day").textContent,/0\.55932/);
+for (const broken of [{...centerPacket,center_at:"2026-12-23T05:00:01.123456-04:00"},
+    {...centerPacket,center:centerRows.slice(1)},centerChange(152,r=>r.all=centerRows[153].all),
+    ...[r=>r.n--,r=>r.version=null,r=>r.all[0]--,r=>r.all[1]=-1,r=>r.all[2].push(1),
+        r=>r.all[4][4]--,r=>r.all[4][5]++,r=>r.all[4][6]++,r=>r.all[4][8]=177,
+        r=>r.all[5][7]--,r=>r.six[1]=500,r=>r.six=null,r=>r.extra="PRIVATE"].map(f=>centerChange(lastBandIndex,f))]) {
+  mountFilings({...report,bands:bandList,bands_at:bandsPacket.bands_at,center:broken.center,center_at:broken.center_at});
+  assert.deepEqual(trackNames(),["日线","分钟","风险校准"]);
+}
+const gapCenter = centerRows.map((r,i)=>i===400 ? {...r,all:null,six:null} :
+  i>=402 && i<654 ? {...r,n:r.n-1} : r);
+const centerParent = bandList.slice();
+centerParent[400] = {...bandList[400],reason:"NO_ARCHIVE",issued:0,base_issued:0,groups:[0,0,0],
+  base:sums(0),all:sums(0),six:sums(0)};
+goStudy({...report,bands:centerParent,bands_at:bandsPacket.bands_at,center:gapCenter,center_at:centerPacket.center_at},3);
+move(400);
+assert.match(get("coverage").textContent,/无档案.*成熟日252/);
+assert.match(get("tune-day").textContent,/尚无已核配对/);
+move(402);
+assert.match(get("coverage").textContent,/成熟日251/);
+move(654);
+assert.match(get("coverage").textContent,/成熟日252/);
+centerTab(centerPacket);
+active = false;
+const priorCenter = get("view").textContent;
+get("band-picker").value="2019";
+get("band-picker").onchange();
+policyMode(1);
+move(0);
+assert.equal(get("view").textContent,priorCenter);
