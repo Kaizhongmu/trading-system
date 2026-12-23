@@ -82,7 +82,7 @@ def _build(*, history, summary_pin, book, seals, prices, anchor, confirmation, a
 
 
 def _window(item,confirmation,now):
-    check(instant(item["at"])<=instant(confirmation["durable_at"])
+    check(instant(item["at"])<=instant(confirmation["write_at"])<=instant(confirmation["durable_at"])
           <=instant(confirmation["witnessed_at"])<=instant(now) and
           instant(confirmation["witnessed_at"])<instant(item["open_at"]),
           "PROBE_LATE")
@@ -94,10 +94,13 @@ def capture(folder, **inputs):
     check(not any(folder.iterdir()),"PROBE_OCCUPIED")
     at = timestamp()
     item = _build(**inputs,at=at)
-    check(instant(at)<=instant(timestamp())<instant(item["open_at"]),"PROBE_LATE")
+    write_at = timestamp()
+    check(instant(at)<=instant(write_at)<instant(item["open_at"]),"PROBE_LATE")
     frozen = store_new(folder/"question.json", canonical(item))
     live_book._sync(folder)
-    receipt = dict(frozen=frozen,durable_at=timestamp())
+    durable = timestamp()
+    check(instant(write_at)<=instant(durable)<instant(item["open_at"]),"PROBE_LATE")
+    receipt = dict(frozen=frozen,write_at=write_at,durable_at=durable)
     seal_pin = store_new(folder/"witness.json",canonical(receipt))
     live_book._sync(folder)
     witness = dict(**receipt,witnessed_at=timestamp(),seal_pin=seal_pin)
@@ -108,9 +111,9 @@ def capture(folder, **inputs):
 def verify(folder, *, witness, **inputs):
     """Witness must come from a separately retained, trusted receipt."""
     receipt = decode(private_read(folder/"witness.json",witness["seal_pin"]))
-    replay._equal(witness,dict(frozen=receipt["frozen"],durable_at=receipt["durable_at"],
+    replay._equal(witness,dict(frozen=receipt["frozen"],write_at=receipt["write_at"],durable_at=receipt["durable_at"],
                               witnessed_at=witness["witnessed_at"],seal_pin=witness["seal_pin"]))
-    replay._equal(receipt,dict(frozen=witness["frozen"],durable_at=witness["durable_at"]))
+    replay._equal(receipt,dict(frozen=witness["frozen"],write_at=witness["write_at"],durable_at=witness["durable_at"]))
     item = decode(private_read(folder/"question.json",witness["frozen"]))
     _window(item,witness,timestamp())
     replay._equal(item,_build(**inputs,at=item["at"]))

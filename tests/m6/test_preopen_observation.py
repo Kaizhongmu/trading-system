@@ -103,6 +103,25 @@ class PreopenObservation(TestCase):
         with self.assertRaises(ValueError):
             probe.verify(self.output,witness=dict(receipt,witnessed_at=OPEN),**self.args)
 
+    def test_prewrite_clock_reversal_retains_unusable_orphan(self):
+        end = "2026-12-23T09:29:59.999999-05:00"
+        with patch.object(probe,"timestamp",side_effect=[BEFORE,end,BEFORE,BEFORE,BEFORE]):
+            with self.assertRaisesRegex(ValueError,"PROBE_LATE"):
+                self.capture()
+        self.assertTrue((self.output/"question.json").is_file())
+        self.assertFalse((self.output/"witness.json").exists())
+        with self.assertRaisesRegex(ValueError,"PROBE_OCCUPIED"):
+            self.capture()
+
+    def test_witness_must_preserve_prewrite_sample(self):
+        witness = self.capture()
+        self.assertEqual(witness["write_at"],BEFORE)
+        with self.assertRaises(ValueError):
+            probe.verify(self.output,witness=dict(witness,write_at=OPEN),**self.args)
+        with self.assertRaisesRegex(ValueError,"PROBE_LATE"):
+            probe._window(dict(at=BEFORE,open_at=OPEN),
+                          dict(witness,write_at="2026-12-23T08:31:00-05:00"),OPEN)
+
     def test_open_boundary_and_aged_fit(self):
         self.now = OPEN
         with self.assertRaises(ValueError):
