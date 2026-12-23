@@ -10,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimePolicy(unittest.TestCase):
+    def test_private_storage_and_recovery_are_required_before_cleanup(self):
+        for path in [ROOT/"AGENTS.md", *(ROOT/".codex"/"agents").glob("*.toml")]:
+            body=path.read_text(encoding="utf8").split("只收尾并通知 Mu。", 1)[0]
+            for phrase in ("不入公开仓", "先本机加密", "本人私有发行件",
+                           "受限原文不上传", "运行目录与账本同刻冻结", "逐件核权",
+                           "远端取回复核后才清理已授权", "历史按需恢复"):
+                self.assertEqual(body.count(phrase), 1, (path.stem,phrase))
+
     def test_phase_notes_follow_the_common_rule(self):
         found = set()
         for path in (ROOT / ".codex" / "agents").glob("*.toml"):

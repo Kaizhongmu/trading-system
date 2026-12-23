@@ -1,5 +1,9 @@
 # 当前进度
 
+## LIVE-01.38　GitHub 存储与本机运行
+
+[PR #76](https://github.com/Kaizhongmu/trading-system/pull/76) 已合并为 14c4ec9，标签 LIVE-01.37 已核。所有建造岗位共用[程序与数据交付规则](docs/governance/storage.md)。运行目录和活动账本按同一时点取证，不能因上传而暂停实钟。各版本的接收、取回复核和已释放空间只记录在受控交付记录中。
+
 ## LIVE-01.37　六分钟预测幅度
 
 [PR #75](https://github.com/Kaizhongmu/trading-system/pull/75) 已合并至 ed7481d，标签 LIVE-01.36 已核。沿用已阅的分时风险开发段做[幅度回放](milestones/M6/amplitude.md)，按完整日保存两项用于估计的统计量。已查训练与重载类型差异、夏令时夹具和近期零倍率。原参数、独立留出、真实观察及订单禁令保持不变。
