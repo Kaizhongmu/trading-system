@@ -31,7 +31,8 @@ def _venues(inputs, now):
     check("directory" in plan and inputs.get("refresh") is not None, "DIRECTORY_REQUIRED")
     folder, batch = plan["directory"]
     snap = inputs["refresh"]["directory"]
-    check(batch == snap["batch_id"] and instant(snap["sealed_at"]) <= instant(now),
+    check(snap.get("status") == "screened" and batch == snap.get("batch_id")
+          and snap.get("sealed_at") and instant(snap["sealed_at"]) <= instant(now),
           "SCREEN_ID")
     groups, funds = inputs["groups"], inputs["funds"]
     expected = {s: s in funds for s in sorted([*groups, *funds])}
@@ -57,8 +58,24 @@ def _venues(inputs, now):
 
 def _screen(inputs):
     fields = inputs["screen"]
-    return dict(directory=inputs["plan"]["directory"][1], status=fields["status"],
-                issues=fields["issues"], source_sealed_at=inputs["refresh"]["directory"]["sealed_at"])
+    original = (inputs.get("refresh") or {}).get("directory")
+    source = inputs["plan"].get("directory")
+    check(original and (source is None or len(source) == 2), "DIRECTORY_REQUIRED")
+    batch = source[1] if source is not None else None
+    if original.get("status") == "unknown":
+        # An attempted screen can fail before capture or while reading a captured batch.
+        # A batch reference is not a certification of its venue or timestamp.
+        check(original.get("attempted") is True and original.get("rows") == []
+              and original.get("batch_id") is original.get("sealed_at") is None
+              and fields.get("status") == "unknown" and fields.get("rows") == []
+              and type(fields["issues"]) is list and fields["issues"]
+              and fields["issues"] == original.get("issues"), "SCREEN_UNRESOLVED")
+        return dict(directory=batch, status="unknown", issues=fields["issues"], source_sealed_at=None)
+    check(original.get("status") == "screened" and batch and batch == original.get("batch_id")
+          and original.get("sealed_at") and fields["status"] in ("screened", "unknown"), "SCREEN_ID")
+    instant(original["sealed_at"])
+    return dict(directory=batch, status=fields["status"], issues=fields["issues"],
+                source_sealed_at=original["sealed_at"])
 
 
 def _window(kind, data):
