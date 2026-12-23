@@ -26,6 +26,15 @@ class RuntimePolicy(unittest.TestCase):
             self.assertEqual(len(body), 2, f.stem)
             self.assertTrue(body[1].startswith(rules + "\n"), f.stem)
 
+    def test_schedule_addendum_is_unique_and_follows_the_shared_rules(self):
+        for role in ("agent3","professional_supervisor","training_agent","learning_agent","leakage_audit"):
+            body = (ROOT / ".codex" / "agents" / (role+".toml")).read_text(encoding="utf8")
+            lines = body.split('developer_instructions = """\n')[1].split('"""')[0].splitlines()
+            positions = [i for i,v in enumerate(lines) if "milestones/M6/scheduled-risk.md" in v]
+            self.assertEqual(len(positions),1,role)
+            self.assertTrue(lines[positions[0]].startswith("LIVE-01.13。"),role)
+            self.assertTrue(any(v.endswith("只收尾并通知 Mu。") for v in lines[:positions[0]]),role)
+
     def test_core_has_no_provider_client_or_model_dispatch(self):
         denied = {"openai", "anthropic", "ollama", "requests", "http", "socket",
                   "subprocess", "urllib", "httpx", "aiohttp", "subscription_log",
@@ -33,7 +42,8 @@ class RuntimePolicy(unittest.TestCase):
         deterministic = ("part1", "baseline", "cohort", "hierarchical", "segment_baseline",
                          "prior", "shadow_prior", "prior_check", "seasonality", "realtime",
                          "factor_delivery", "intraday", "delivery", "kernel", "training",
-                         "estimation", "event_curve", "shadow", "live_streak")
+                         "estimation", "event_curve", "shadow", "live_streak", "scheduled_risk", "schedule_replay",
+                         "schedule_notes")
         for mod in deterministic:
             code = ast.parse((ROOT / "src" / "trading_system" / (mod + ".py")).read_bytes())
             for node in ast.walk(code):
