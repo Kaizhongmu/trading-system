@@ -98,12 +98,9 @@ def add_column(rows, base, x, name, *, binary):
     columns = [[(p[j]-mu)/sd for p in points] for j,(mu,sd) in enumerate(zip(means,scales))]
     center = base["intercept_bps"]
     target = [r[4]-center for r in rows]
-    def cov(a,b):
-        return fsum(u*v for u,v in zip(a,b))/len(rows)
-    gram = [[cov(a,b)+(fit._RIDGE if i == j else 0) for j,b in enumerate(columns)]
-            for i,a in enumerate(columns)]
+    gram, rhs = fit._normal(columns, target)
     model = dict(features=base["features"]+[name], means=means, scales=scales, ridge=fit._RIDGE,
-                 intercept_bps=center, weights_bps=fit._solve(gram,[cov(c,target) for c in columns]))
+                 intercept_bps=center, weights_bps=fit._solve(gram,rhs))
     model["sigma_bps"] = sqrt(fsum((r[4]-fit._predict(model,p))**2 for r,p in zip(rows,points))/len(rows))
     check(model["sigma_bps"] > 0, "IDEA_SIGMA")
     return base, model

@@ -1,12 +1,13 @@
 """Historical only. Calendar and isolation guardrails independent of any private archives."""
 from datetime import datetime, timedelta, timezone
+from math import fsum
 from unittest import TestCase
 from unittest.mock import patch
 
 from trading_system import archive_axis as axis, depth_archive, depth_pair, early_archive as source
 from trading_system import early_replay as run, live_policy, replay_news, run_policy, scheduled_risk
-from trading_system import trading_clock
-from trading_system.core import ET, instant
+from trading_system import history_fit, trading_clock
+from trading_system.core import ET, canonical, instant
 
 
 def plan():
@@ -100,6 +101,46 @@ class Early(TestCase):
                 check(bad)
         with self.assertRaisesRegex(ValueError,"EARLY_MANIFEST"):
             check(lines,{**pins,"extra":"ref"})
+
+    def test_symmetric_fit_preserves_daily_bytes_and_recomputes_each_window(self):
+        # Independent dense reference from before the one-triangle optimization.
+        def dense(columns, target):
+            def cov(a, b):
+                return fsum(u*v for u,v in zip(a,b))/len(target)
+            gram = [[cov(a,b)+(history_fit._RIDGE if i == j else 0)
+                     for j,b in enumerate(columns)] for i,a in enumerate(columns)]
+            return gram, [cov(a,target) for a in columns]
+
+        p, days = plan(), source.dates()
+        day = source.EVENTS[-1]
+        i = days.index(day)
+        window = days[i-253:i-1]
+        batches = {d:[(d,"end",0,((j%3)*1e-7,j%5,j%7,j%11),j%13+.1*j)]
+                   for j,d in enumerate(window) if j != 40}
+        extra = {d:{"end":(j%2)-.4} for j,d in enumerate(window)}
+        flags = {step:True for step in range(384,4609,24)}
+        tape = dict(complete=True,mid=[100.+(n%7)/10 for n in range(4680)],flags=flags)
+
+        def simulate():
+            chosen = depth_pair.training_days(days,batches,i)
+            model = depth_pair.fit_pair(self.rows,i,chosen,batches,extra,None)
+            frozen = run._freeze(self.rows[i],tape,model,p["settings"],p["rule"],[flags]*20,
+                                 depth_pair.new_errors(),[],{k:{} for k in run.scale.BANDS},
+                                 {k:{} for k in scheduled_risk.SIDES},True)
+            _, records, issued, planned = frozen
+            settled = run._settle(day,tape,records,issued,planned,True)
+            self.assertEqual((len(issued),len(planned),len(settled[5])),(177,6,6))
+            return canonical((model,frozen,settled))
+
+        with patch.object(history_fit,"_normal",dense):
+            expected = simulate()
+        self.assertEqual(simulate(),expected)
+        # The same date keys with different admitted features cannot reuse old statistics.
+        extra[window[-1]]["end"] += .1
+        changed = simulate()
+        self.assertNotEqual(changed,expected)
+        with patch.object(history_fit,"_normal",dense):
+            self.assertEqual(changed,simulate())
 
     def test_t_minus_two_and_missing_dates_are_not_padded(self):
         days = source.dates()
