@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.17 · HIST-15。** [PR #55](https://github.com/Kaizhongmu/trading-system/pull/55) 已合并为 53dffec，标签 LIVE-01.16。[短窗参数对照](milestones/M6/intraday-tuning.md)已按原时间顺序复算，逐月、常规与同尺度零对照分列。拟合和夜间统计各自配对计时，既有输出逐件不变。只见风险分数改善，没有足够的方向依据，不改正式版，不计真实日。
+
 **LIVE-01.16 · HIST-14。** [PR #54](https://github.com/Kaizhongmu/trading-system/pull/54) 已合并为 c8a8806，标签 LIVE-01.15。本机研究台已经启动，旧版本保留。按[历史时钟](milestones/M6/observations.md)锁定后验证当晚可见性和后续原价覆盖。未改变训练标签或前瞻有效日。模型提速及预测调参另行对照。
 
 **LIVE-01.15。** [PR #53](https://github.com/Kaizhongmu/trading-system/pull/53) 已合并为 38c1013，标签 LIVE-01.14。[早期市场与预告时点](milestones/M6/historical-desk.md)已接入现有本机 Dashboard，父投影逐字节还原。四种屏宽下点击原轨道、新轨道和日期边界均已核验。未重训、未替换独立检验、未新增实钟计日。

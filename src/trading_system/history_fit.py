@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from math import fsum, isfinite, sqrt
+from operator import mul
 from pathlib import Path
 import sys
 
@@ -41,6 +42,18 @@ def _predict(model, x):
         x, model["means"], model["scales"], model["weights_bps"]))
 
 
+def _normal(columns, target):
+    """One window only. Mirror the normal matrix, never reorder rows or fuse products."""
+    n = len(target)
+    gram = []
+    for i, col in enumerate(columns):
+        row = [previous[i] for previous in gram]
+        for j in range(i, len(columns)):
+            row.append(fsum(map(mul, col, columns[j]))/n + (_RIDGE if i == j else 0))
+        gram.append(row)
+    return gram, [fsum(map(mul, col, target))/n for col in columns]
+
+
 def _fit(rows):
     check(len({r[0] for r in rows}) >= _MIN_DAYS, "INSUFFICIENT_TRAINING_DAYS")
     columns = list(zip(*(r[3] for r in rows)))
@@ -55,15 +68,11 @@ def _fit(rows):
         features.append([(v-mean)/scale for v in c])
     y = [r[4] for r in rows]
     center = _mean(y)
-    def cov(a, b):
-        return fsum(v*w for v, w in zip(a, b)) / len(y)
-    gram = [[cov(a, b) + (_RIDGE if i == j else 0)
-             for j, b in enumerate(features)] for i, a in enumerate(features)]
-    rhs = [cov(a, (v-center for v in y)) for a in features]
+    gram, rhs = _normal(features, [v-center for v in y])
     model = dict(features=list(_NAMES), means=means, scales=scales, ridge=_RIDGE,
                  intercept_bps=center, weights_bps=_solve(gram, rhs))
     model["sigma_bps"] = sqrt(fsum((r[4]-_predict(model, r[3]))**2 for r in rows)/len(rows))
-    model["zero_sigma_bps"] = sqrt(cov(y, y))
+    model["zero_sigma_bps"] = sqrt(fsum(map(mul, y, y))/len(y))
     check(min(model["sigma_bps"], model["zero_sigma_bps"]) > 0, "FIT_SIGMA")
     canonical(model)
     return model

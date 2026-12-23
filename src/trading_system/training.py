@@ -120,6 +120,19 @@ def _daily_number(value):
     return Fraction(str(_number(value)))
 
 
+def _moments(daily):
+    """Exact first and second sums, grouped only inside the current test."""
+    # Decimal observations often share denominators. Add their integer numerators
+    # before doing rational reductions. No retained state across dates or calls.
+    groups = {}
+    for x in daily:
+        p, q = x.numerator, x.denominator
+        total, squares = groups.get(q, (0, 0))
+        groups[q] = total + p, squares + p*p
+    return (sum(Fraction(total, q) for q, (total, _) in groups.items()),
+            sum(Fraction(squares, q*q) for q, (_, squares) in groups.items()))
+
+
 def day_test(clusters, *, aggregation, alternative):
     """Paired test of independent daily aggregates, never count slots as days.
 
@@ -135,19 +148,22 @@ def day_test(clusters, *, aggregation, alternative):
         if not values or None in values:
             missing.append(day)
             continue
+        if len(values) == 1:
+            daily.append(_daily_number(values[0]))
+            continue
         total = sum(_daily_number(v) for v in values)
         daily.append(total / len(values) if aggregation == "mean" else total)
     n = len(daily)
-    summed = sum(daily)
+    summed, squares = _moments(daily)
     mean = _number(float(summed / n)) if n else None
     report = dict(paired_sessions=n, mean=mean, excluded_sessions=tuple(missing),
                   alternative=alternative, aggregation=aggregation)
-    if n < 2 or min(daily) == max(daily):
+    if n < 2 or all(x == daily[0] for x in daily):
         return dict(report, status="UNAVAILABLE", reason="NO_STANDARD_ERROR")
     # S34/S39 use strict boundaries. Keep daily decimal sums exact through
     # t squared, including which side of 2 and 3 survives float conversion.
     square = summed * summed
-    t2 = (n - 1) * square / (n * sum(x * x for x in daily) - square)
+    t2 = (n - 1) * square / (n * squares - square)
     magnitude = _number(sqrt(t2))
     if magnitude in (2, 3) and t2 != magnitude * magnitude:
         magnitude = nextafter(magnitude, inf if t2 > magnitude * magnitude else 0)
