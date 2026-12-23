@@ -172,3 +172,27 @@
  .ov-risk-bands th,.ov-risk-bands td{padding:6px 2px}
  .ov-risk-bands small{display:block;min-width:0;margin:0}
 }
+.ov-phase[data-stage=stress]{background:#e4f3ef;color:#08635e}
+.ov-tracks[data-early=true]{flex-wrap:wrap}
+.ov-tracks[data-early=true] .ov-toggle{padding-inline:clamp(6px,1vw,14px)}
+.ov-schedule{min-width:0;background:white;border:1px solid var(--line);border-radius:13px;padding:16px 21px}
+.ov-schedule h3{font-size:15px}
+.ov-schedule table,.ov-risk-bands+.ov-risk-bands{margin-top:12px}
+.ov-schedule th:first-child{width:32%}
+.ov-schedule th small{display:block;margin:2px 0 0}
+.ov-schedule td{font-variant-numeric:tabular-nums}
+.ov-schedule td small{color:var(--subtle)}
+.ov-replay-body{overflow-wrap:anywhere}
+@media(max-width:700px){
+ .ov-tracks[data-early=true]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .ov-tracks[data-early=true] .ov-toggle{padding:7px 3px;font-size:13px}
+ .ov-tracks[data-early=true] .ov-toggle:nth-child(5){grid-column:1/-1}
+ .ov-schedule{padding:14px}
+}
+@media(max-width:520px){
+ .ov-schedule tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .ov-schedule th:first-child{grid-column:1/-1;width:auto;background:#f1f6fc;padding:5px 8px}
+ .ov-schedule th small{display:inline;margin-left:8px}
+ .ov-schedule th:not(:first-child),.ov-schedule td{text-align:center;font-size:12px}
+ .ov-graph-head .ov-tracks{flex-wrap:wrap}
+}

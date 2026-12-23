@@ -194,7 +194,7 @@ def _filings(daily, packet_path, packet_pin, result_path, result_pin, calendar_p
     return rows
 
 
-def _snapshot(page, expected):
+def _snapshot(page, expected, *, has_risk=False):
     """Recover the exact, already approved anonymous UI data, never a mixed raw archive."""
     from html import unescape
     marker = b'<template id="replay-data">'
@@ -204,7 +204,7 @@ def _snapshot(page, expected):
     check(stop and digest(raw) == expected, "REPLAY_TEMPLATE_HASH")
     value = decode(raw)
     check(canonical(value) == raw and value["schema"] == "HIST-03" and value["eligible"] is False
-          and value["day_credit"] == 0 and "risk" not in value, "RISK_BASE")
+          and value["day_credit"] == 0 and ("risk" in value) is has_risk, "RISK_BASE")
     return value
 
 
@@ -251,6 +251,104 @@ def risk_overlay(page, manifest, folder, pin, protocol, plan_pin):
         rows.extend(report["rows"])
     check(canonical(slot_scale.summary(rows)) == canonical(run["totals"]), "RISK_TOTAL")
     value["risk"] = [_risk_row(r,old) for r,old in zip(rows, value["depth"])]
+    return canonical(value)
+
+
+def _calendar_row(row):
+    """Keep dates and anonymous paired differences only, including zero-denominator days."""
+    from math import isfinite
+    from statistics import fmean
+
+    special = row["meeting"]
+    issued = row["risk_issued"] if "risk_issued" in row else row["issued"]
+    marks = row["grades"]
+    check(type(issued) is int and type(special) is bool and len(marks) <= issued <= 6,
+          "DESK_SCHEDULE_COUNT")
+    def gain(part):
+        return fmean(r["delta"] for r in part) if part else None
+    check(all(type(r["lead"]) is int and r["lead"] in (0,2,4)
+              and type(r["delta"]) in (int,float) and isfinite(r["delta"]) and (special or r["delta"]==0)
+              for r in marks), "DESK_SCHEDULE_VALUE")
+    before = [r for r in marks if r["lead"]]
+    edge = [r for r in marks if not r["lead"]]
+    check(all(sum(g["lead"]==m for g in marks)<=2 for m in (0,2,4)), "DESK_EVENT_SPLIT")
+    return dict(day=row["day"],meeting=special,issued=issued,n=len(marks),gain=gain(marks),
+                advance_n=len(before),advance_gain=gain(before),boundary_n=len(edge),boundary_gain=gain(edge))
+
+
+def _earlier_row(row):
+    from math import isfinite
+    base = dict(day=row["day"],issued=row["routes"].get("PAIRED",0),
+                base_only=row["routes"].get("WITHOUT_ONLY",0),scored=row["paired"],
+                short=row["source_gap"]=="SHORT_SESSION_EXCLUDED")
+    r = _risk_row(row,base)
+    a = row["daily"]
+    p = a["sides"]["model"] if a else {}
+    offered = p.get("votes",0)
+    hits = p.get("hits",0)
+    abs_sum = p.get("abs_sum",0)
+    zero = a["sides"]["zero"]["abs_sum"] if a else 0
+    schedule = _calendar_row(row)
+    check(type(hits) is type(offered) is int and 0<=hits<=offered<=r["n"]
+          and all(type(x) in (int,float) and isfinite(x) and x>=0 for x in (abs_sum,zero))
+          and (a is None or (r["n"]>0 and isfinite(p["log_score"])))
+          and schedule["n"]<=r["n"] and schedule["issued"]<=r["issued"]
+          and schedule["issued"]-schedule["n"]<=row["missing"]
+          and not (row["source_gap"]=="NO_ARCHIVE" and r["issued"])
+          and row["source_gap"] in (None,"NO_ARCHIVE","SHORT_SESSION_EXCLUDED","SOURCE_TRUNCATED")
+          and type(row["train_days"]) is int and 0<=row["train_days"]<=252,
+          "DESK_EARLY_SCOPE")
+    return dict(day=row["day"],role=row["role"],model=row["model"][:12] if row["model"] else None,
+                model_through=row["model_through"],refit=row["refit"],train_days=row["train_days"],
+                source_gap=row["source_gap"],paired=row["paired"],risk=r,schedule=schedule,
+                hits=hits,votes=offered,abs_sum=abs_sum,zero_abs_sum=zero,log_score=p.get("log_score"))
+
+
+def _event_series(value, manifest, schedule):
+    from trading_system import schedule_replay, schedule_reports
+    folder, pin, protocol, plan_pin = schedule
+    plan = schedule_replay._plan(protocol,plan_pin)
+    run, _, rows = schedule_reports._load(private_dir(folder),pin)
+    check(run["protocol"]==plan_pin and run["source"]==plan["source"]==manifest["risk_sha256"]
+          and plan["previous"]==manifest["risk_plan_sha256"] and plan["earlier"]==manifest["depth_sha256"]
+          and len(rows)==len(value["depth"])==len(value["risk"])==414, "DESK_SCHEDULE_PARENT")
+    data = []
+    for s, d, p in zip(rows,value["depth"],value["risk"]):
+        check(p["day"]==d["day"]==s["day"] and (s["model"] or "")[:12]==(d["version"] or "")
+              and (s["scale_version"] or "")[:12]==(p["version"] or "")
+              and s["issued"]<=p["issued"] and len(s["grades"])<=p["n"]
+              and s["issued"]-len(s["grades"])<=p["issued"]-p["n"]
+              and d["short"]==(s["source_gap"]=="SHORT_SESSION_EXCLUDED"), "DESK_SCHEDULE_LINK")
+        data.append(_calendar_row(s))
+    return data
+
+
+def _earlier_series(earlier):
+    from trading_system import early_archive, early_replay, early_reports, replay_candidate
+    root, pin, protocol, plan_pin = earlier
+    private_dir(root)
+    plan = replay_candidate.read_locked(protocol,plan_pin)
+    early_archive._scope(plan)
+    days = [s["session_date"] for s in early_archive.calendar(plan)]
+    report = decode(private_read(root/"summary.json",pin))
+    check(report["protocol"]==plan_pin and report["live_days"]==0 and report["production_changed"] is False,
+          "DESK_EARLY_PROTOCOL")
+    months = early_reports._load(root,pin)
+    rows = [r for k in sorted(months) for r in months[k]["rows"]]
+    check([r["day"] for r in rows]==days and len(rows)==report["nightly_reviews"]
+          and canonical(report["warmup"])==canonical(early_replay._total(rows[:250]))
+          and canonical(report["stress"])==canonical(early_replay._total(rows[250:])), "DESK_EARLY_TIME")
+    return plan["registered_at"], [_earlier_row(r) for r in rows]
+
+
+def historical_overlay(page, manifest, schedule, earlier):
+    """The input template is an externally verified local release with a sealed scale card."""
+    value = _snapshot(page,manifest["projection_sha256"],has_risk=True)
+    check(manifest["schema"]==value["schema"] and manifest["day_credit"]==0
+          and not {"early","early_at","schedule"}.intersection(value), "DESK_DUPLICATE")
+    value["schedule"] = _event_series(value,manifest,schedule)
+    value["early_at"],value["early"] = _earlier_series(earlier)
+    check(value["early"][-1]["day"]<value["schedule"][0]["day"], "DESK_MIXED")
     return canonical(value)
 
 

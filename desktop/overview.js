@@ -258,22 +258,73 @@
     });
   }
 
-  function validRisk(h) {
-    if (!h.depth || !Array.isArray(h.risk) || h.risk.length !== h.depth.length) return false;
+  const exact = (r,keys) => r && Object.keys(r).length === keys.length && keys.every(k => Object.hasOwn(r,k));
+
+  function validScale(r,day,short) {
     const gains = ["gain_old","gain_zero","gain_same"];
     const bands = ["abs80","abs90","norm80","norm90"];
     const keys = ["day","active","version","issued","n","band_n",...gains,...bands];
+    if (!exact(r,keys) || r.day !== day || typeof r.active !== "boolean" || !version(r.version) ||
+        r.active !== (r.version !== null) || (short && (r.active || r.issued)) ||
+        ![r.issued,r.n,r.band_n].every(count) || r.issued > 177 || r.n > r.issued || r.band_n > r.n ||
+        !bands.every(k => count(r[k]) && r[k] <= r.band_n) ||
+        r.abs80 > r.abs90 || r.norm80 > r.norm90) return false;
+    return r.n ? gains.every(k => Number.isFinite(r[k])) && (r.active || r.gain_old === 0) :
+      gains.every(k => r[k] === null);
+  }
+
+  function validRisk(h) {
+    if (!h.depth || !Array.isArray(h.risk) || h.risk.length !== h.depth.length) return false;
     return h.risk.every((r,i) => {
       const d = h.depth[i];
-      if (!r || Object.keys(r).length !== keys.length || !keys.every(k => Object.hasOwn(r,k)) ||
-          r.day !== d.day || typeof r.active !== "boolean" || !version(r.version) ||
-          r.active !== (r.version !== null) || (r.active && d.short) ||
-          ![r.issued,r.n,r.band_n].every(count) || r.issued !== d.issued+d.base_only ||
-          r.n < d.scored || r.n > d.scored+d.base_only || r.band_n > r.n ||
-          !bands.every(k => count(r[k]) && r[k] <= r.band_n) ||
-          r.abs80 > r.abs90 || r.norm80 > r.norm90) return false;
-      return r.n ? gains.every(k => Number.isFinite(r[k])) && (r.active || r.gain_old === 0) :
-        gains.every(k => r[k] === null);
+      return validScale(r,d.day,d.short) && r.issued === d.issued+d.base_only &&
+        r.n >= d.scored && r.n <= d.scored+d.base_only;
+    });
+  }
+
+  function validSchedule(s,r,short) {
+    const keys = ["day","meeting","issued","n","gain","advance_n","advance_gain","boundary_n","boundary_gain"];
+    if (!exact(s,keys) || s.day !== r.day || typeof s.meeting !== "boolean" || (short && s.meeting) ||
+        ![s.issued,s.n,s.advance_n,s.boundary_n].every(count) || s.issued > Math.min(6,r.issued) ||
+        s.n > Math.min(s.issued,r.n) || s.issued-s.n > r.issued-r.n ||
+        s.advance_n > 4 || s.boundary_n > 2 || s.advance_n+s.boundary_n !== s.n) return false;
+    for (const key of ["","advance_","boundary_"]) {
+      const gain = s[key+"gain"];
+      if (s[key+"n"] ? !Number.isFinite(gain) || (!s.meeting && gain !== 0) : gain !== null) return false;
+    }
+    const sum = s.advance_n*(s.advance_gain ?? 0) + s.boundary_n*(s.boundary_gain ?? 0);
+    return !s.n || Math.abs(sum/s.n-s.gain) <= 1e-10*Math.max(1,Math.abs(s.gain));
+  }
+
+  const gaps = {
+    SHORT_SESSION_EXCLUDED:"短市单列",NO_ARCHIVE:"无档案",SOURCE_TRUNCATED:"原档截尾",
+    SHORT_TAPE:"行情不完整",TIME_DISCONTINUITY:"行情时钟中断",HALT_OR_UNKNOWN:"停报或未知",
+    INVALID_MIDPOINT:"报价无效",UNVERIFIED_SPREAD:"价差未核",EXTREME_SPREAD:"价差异常",
+    ABRUPT_MIDPOINT:"报价跳变",DEPTH_TRUNCATED:"挂量截断",UNVERIFIED_DEPTH:"挂量未核"
+  };
+
+  function validEarly(h) {
+    const rows = h.early;
+    if (!midpointClock(h.early_at) || !Array.isArray(rows) || rows.length !== 502) return false;
+    const keys = ["day","role","model","model_through","refit","train_days","source_gap","paired",
+      "risk","schedule","hits","votes","abs_sum","zero_abs_sum","log_score"];
+    const seen = new Set();
+    return rows.every((r,i) => {
+      if (!exact(r,keys) || !isoDay(r.day) || (i && rows[i-1].day >= r.day) ||
+          !r.day.startsWith(i<250 ? "2023-" : "2024-") || [0,6].includes(new Date(r.day).getUTCDay()) ||
+          r.role !== (i<250 ? "warmup" : "stress") || !version(r.model) || typeof r.refit !== "boolean" ||
+          (r.source_gap !== null && !(typeof r.source_gap === "string" && Object.hasOwn(gaps,r.source_gap))) ||
+          ![r.train_days,r.paired,r.hits,r.votes].every(count) || r.train_days > Math.min(252,Math.max(0,i-1)) ||
+          ![r.abs_sum,r.zero_abs_sum].every(v => Number.isFinite(v) && v >= 0)) return false;
+      const short = r.source_gap === "SHORT_SESSION_EXCLUDED", x = r.risk;
+      if (!validScale(x,r.day,short) || !validSchedule(r.schedule,x,short) ||
+          (r.source_gap === "NO_ARCHIVE" && x.issued) || r.paired > x.n || r.hits > r.votes || r.votes > x.n ||
+          (x.n ? !Number.isFinite(r.log_score) : r.log_score !== null || r.abs_sum || r.zero_abs_sum)) return false;
+      if (r.model ? r.train_days < 60 || !seen.has(r.model_through) || r.model_through > rows[i-2].day ||
+          (!r.refit && (rows[i-1].model !== r.model || rows[i-1].model_through !== r.model_through)) :
+          r.train_days >= 60 || r.model_through !== null || r.refit || x.issued || x.active) return false;
+      seen.add(r.day);
+      return true;
     });
   }
 
@@ -384,6 +435,13 @@
           if (!validRisk(h)) delete h.risk;
         } catch { delete h.risk; }
         try {
+          if (!h.risk || !Array.isArray(h.schedule) || h.schedule.length !== h.depth.length ||
+              !h.schedule.every((s,i) => validSchedule(s,h.risk[i],h.depth[i].short))) delete h.schedule;
+        } catch { delete h.schedule; }
+        try {
+          if (!validEarly(h)) delete h.early;
+        } catch { delete h.early; }
+        try {
           if (!validFilings(h)) delete h.filings;
         } catch { delete h.filings; }
         return h;
@@ -469,6 +527,121 @@
     return box;
   }
 
+  const totalOf = (rows,f) => rows.reduce((sum,r) => sum+f(r),0);
+  const meanOf = (rows,f) => rows.length ? totalOf(rows,r => f(r)/rows.length) : null;
+
+  function scheduleCard(s,span) {
+    const card = node("section","schedule"), head = node("div","stage-note");
+    card.setAttribute("aria-label","预告时点对照");
+    card.setAttribute("data-day",s.day);
+    head.append(node("h3","","预告时点对照"),node("span","badge","仅研究 · 不晋级"));
+    card.append(head,node("p","risk-scope","纽约时间 14:00 和 14:30，各取提前 4 分钟、2 分钟和整点。预定日只将波动率放大至 1.5 倍，普通日同钟对照。仅看事前安排，不推断实际发布时间。"));
+    const grid = node("table","risk-bands");
+    const header = node("tr");
+    for (const label of ["对数分差 · nat","合计","严格提前","整点"]) header.append(node("th","",label));
+    grid.append(header);
+    function line(name,rows,daily) {
+      const tr = node("tr"), th = node("th","",name);
+      th.append(node("small","",daily ? "已核 "+s.n+" / 发出 "+s.issued+" 格" : "共 "+rows.length+" 日"));
+      tr.append(th);
+      for (const key of ["","advance_","boundary_"]) {
+        const subset = rows.filter(r => r[key+"n"]);
+        const cell = node("td","",signed(meanOf(subset,r => r[key+"gain"]),6));
+        cell.append(node("small","",daily ? s[key+"n"]+" 格" : subset.length+" 个已核日"));
+        tr.append(cell);
+      }
+      grid.append(tr);
+    }
+    line(s.meeting ? "今日 · 预定日" : "今日 · 同钟普通日",[s],true);
+    if (span) {
+      const meetings = span.filter(r => r.meeting);
+      line("年内 · 预定日",meetings,false);
+      line("年内 · 同钟普通日",span.filter(r => !r.meeting),false);
+    }
+    card.append(grid,node("p","risk-scope","分差为候选减原尺度，正值表示波动率调整改善评分。重叠格不当作独立日期。"+
+      (span ? "年内各列按有结果的交易日等权，预定日不足 10 个已核日，仅作描述。" : "仅列当日，不计真实影子日。")));
+    return card;
+  }
+
+  function earlyStrip(title,rows) {
+    const strip = node("div","strip"), heading = node("div","strip-title");
+    const scored = rows.filter(r => r.risk.n), n = totalOf(rows,r => r.risk.n);
+    const votes = totalOf(rows,r => r.votes), hits = totalOf(rows,r => r.hits);
+    heading.append(node("b","",title),node("small","","已核 "+n+" 格"));
+    strip.append(heading);
+    function item(label,value,note) {
+      const cell = node("div","measure");
+      cell.append(node("small","",label),node("strong","",value),node("small","",note));
+      strip.append(cell);
+    }
+    item("方向命中",ratio(hits,votes),votes ? hits+" / "+votes : "无非零结果");
+    item("MAE · bp",num(n ? totalOf(rows,r => r.abs_sum)/n : null,4),
+      "零基准 "+num(n ? totalOf(rows,r => r.zero_abs_sum)/n : null,4));
+    item("对数分 · nat",num(meanOf(scored,r => r.log_score),5),"对零 "+signed(meanOf(scored,r => r.risk.gain_zero),6));
+    item("同尺度对零",signed(meanOf(scored,r => r.risk.gain_same),6),
+      "只换尺度 "+signed(meanOf(scored,r => r.risk.gain_old),6));
+    return strip;
+  }
+
+  function earlyView(body,span,metric,choose) {
+    const day = span[span.length-1], year = day.day.slice(0,4);
+    const score = node("section","scorecard"), head = node("div","stage-note");
+    score.setAttribute("aria-label","早期市场回放");
+    score.setAttribute("data-day",day.day);
+    head.append(node("b","",year+" 年 · "+span.filter(r => r.risk.n).length+" 个已核交易日"),
+      node("span","badge","仅研究 · 未晋级 · 不计真实影子日"));
+    score.append(head,earlyStrip("当日",[day]),earlyStrip("年内累计",span),
+      node("p","explain","日均对数分和分差按有结果的交易日等权，分差为模型减对照。方向排除实际或预测为零的格，MAE 按全部已核格计算。"),
+      node("p","quality",day.role === "warmup" ? "2023 年从空状态起步，达到条件后逐日拟合、核分并反馈。预热结果单列。" :
+        "2024 年沿用预热期训练状态，统计从本年重新起算。方法选择已参考较晚时期，只作压力复算。"));
+    const panels = node("div","panels"), graph = node("section","graph"), info = node("section","coverage");
+    const heading = node("div","graph-head"), toggles = node("div","tracks");
+    heading.append(node("h3","",year+" 年 · 逐日趋势"),toggles);
+    for (const [key,label] of [["gain_zero","对零"],["gain_same","同尺度对零"],["hits","命中率"],["mae","MAE"]]) {
+      const button = action("toggle",label,() => choose(key));
+      button.setAttribute("aria-pressed",String(metric === key));
+      toggles.append(button);
+    }
+    const points = span.map(r => ({day:r.day,votes:r.votes,hits:r.hits,gain:r.risk[metric],
+      mae:r.risk.n ? r.abs_sum/r.risk.n : null}));
+    graph.append(heading,trend(points,metric.startsWith("gain") ? "gain" : metric),
+      node("p","explain","对零比较整体预测，同尺度对零只看收益均值。柱图留白表示无可核结果。"));
+    info.append(node("h3","","当日行情与年内进度"));
+    function pair(label,value) {
+      const line = node("div","pair");
+      line.append(node("span","",label),node("b","",value));
+      info.append(line);
+    }
+    pair("行情",day.source_gap ? gaps[day.source_gap] : "完整");
+    pair("当日发出 / 缺结果 / 已核配对",day.risk.issued+" / "+(day.risk.issued-day.risk.n)+" / "+day.paired);
+    pair("年内完整 / 短市 / 缺档或中断",[span.filter(r => !r.source_gap).length,
+      span.filter(r => r.source_gap === "SHORT_SESSION_EXCLUDED").length,
+      span.filter(r => r.source_gap && r.source_gap !== "SHORT_SESSION_EXCLUDED").length].join(" / "));
+    pair("年内拟合次数 / 模型版本数",span.filter(r => r.refit).length+" / "+new Set(span.map(r => r.model).filter(Boolean)).size);
+    pair("年内有配对的日数 / 配对格数",span.filter(r => r.paired).length+" / "+totalOf(span,r => r.paired));
+    pair("年内时段尺度启用日数",span.filter(r => r.risk.active).length);
+    panels.append(graph,info);
+    const versions = node("div","versions");
+    for (const [title,value] of [["当日模型",day.model],["训练截至",day.model_through],
+      ["训练可用日数",day.train_days],["当日拟合",day.refit ? "是" : day.model ? "沿用" : "尚未拟合"]]) {
+      const box = node("div","version");
+      box.append(node("small","",title),node("b","",value ?? "—"));
+      versions.append(box);
+    }
+    const calibration = riskCard(day.risk,{version:day.model,short:day.source_gap === "SHORT_SESSION_EXCLUDED"});
+    const bands = node("table","risk-bands"), h = node("tr"), denom = totalOf(span,r => r.risk.band_n);
+    h.append(node("th","","年内共同已核 "+denom+" 格"),node("th","","80% 区间"),node("th","","90% 区间"));
+    bands.append(h);
+    for (const [label,key] of [["绝对误差","abs"],["标准化误差","norm"]]) {
+      const tr = node("tr");
+      tr.append(node("th","",label));
+      for (const q of [80,90]) tr.append(node("td","",ratio(totalOf(span,r => r.risk[key+q]),denom)));
+      bands.append(tr);
+    }
+    calibration.append(bands);
+    body.append(score,panels,versions,scheduleCard(day.schedule,span.map(r => r.schedule)),calibration);
+  }
+
   function replay(view,history,active,when) {
     let track = 0, cursor = history.daily.length-1, metric = "gain";
     const switches = node("div","tracks"), title = node("div","replay-title");
@@ -484,6 +657,12 @@
       labels.push("挂量校准");
       tracks.push(history.depth);
       switches.setAttribute("data-depth","true");
+    }
+    let earlyMetric = "gain_zero";
+    if (history.early) {
+      labels.push("早期市场");
+      tracks.push(history.early);
+      switches.setAttribute("data-early","true");
     }
     const trackButtons = labels.map((label,i) => action("toggle",label,() => {
       if (!active() || track === i) return;
@@ -520,7 +699,8 @@
     }
     function render() {
       const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
-      const stageName = key => midpoint && key === "frozen" ? "冻结复核" : stages[key];
+      const early = rows() === history.early;
+      const stageName = key => early ? (key === "warmup" ? "预热反馈" : "压力复算") : midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
       const stage = past.length ? past[past.length-1].phase : null;
@@ -528,7 +708,7 @@
       const warm = prefix.filter(r => r.phase === "warmup").length;
       const updated = prefix.filter(r => r.updated).length;
       trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === track)));
-      const time = depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
+      const time = early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
       when.title = when.dateTime = time.dateTime;
       when.textContent = time.textContent;
       disclaimer.textContent = midpoint ?
@@ -539,16 +719,31 @@
         disclaimer.textContent = "同一市场 ETF 的隔离研究。二值挂量只用格末五秒的时权比较，不能当作真实订单流。历史观察不计真实影子日。";
         intro.textContent = "每两分钟预测随后六分钟 · 固定四项价格特征，比较加入挂量前后";
       }
+      if (early) {
+        intro.textContent = "研究用市场中间报价 · 每两分钟估计随后六分钟收益";
+        disclaimer.textContent = "缺少可核的同期新闻和真实收件时钟，Agent 1、2、3 不作方向判断，h、g 未更新。市场自身不作 β 对照，中间报价不能代替成交。无独立验证或晋级，不计真实影子日。";
+      }
+      const current = early ? day.role : day.phase;
       slider.max = String(series.length-1);
       slider.value = String(cursor);
-      slider.setAttribute("aria-valuetext",day.day+" "+stageName(day.phase));
+      slider.setAttribute("aria-valuetext",day.day+" "+stageName(current));
       start.disabled = prev.disabled = !cursor;
       next.disabled = end.disabled = cursor === series.length-1;
       date.textContent = day.day;
-      phase.textContent = stageName(day.phase);
-      phase.setAttribute("data-stage",day.phase);
+      phase.textContent = stageName(current);
+      phase.setAttribute("data-stage",current);
       counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 个交易日　·　已热身 "+warm+" 日";
       body.replaceChildren();
+      if (early) {
+        const year = prefix.filter(r => r.role === current);
+        counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 个交易日　·　本年 "+year.length+" 日";
+        earlyView(body,year,earlyMetric,key => {
+          if (!active() || rows() !== series || earlyMetric === key) return;
+          earlyMetric = key;
+          render();
+        });
+        return;
+      }
       const note = {missing:"当天缺数据，保留缺口。",warmup:"积累训练样本，尚不考核预测。",
         embargo:day.updated ? "本日不评分，收盘更新须再隔一个交易日才可用。" : "隔离相邻交易日，防止训练和考核重叠。",frozen:"固定模型，只核分，不再更新。",
         development:"先固定预测，再用收盘结果核分。"}[day.phase];
@@ -642,6 +837,7 @@
       }
       body.append(panels,versions);
       if (depth && history.risk) body.append(riskCard(history.risk[cursor],day));
+      if (depth && history.schedule) body.append(scheduleCard(history.schedule[cursor]));
       if (series === history.daily && history.filings) {
         const entry = history.filings[cursor-(series.length-history.filings.length)];
         if (entry) body.append(filingCard(entry));
