@@ -258,6 +258,70 @@
     });
   }
 
+  function validRisk(h) {
+    if (!h.depth || !Array.isArray(h.risk) || h.risk.length !== h.depth.length) return false;
+    const gains = ["gain_old","gain_zero","gain_same"];
+    const bands = ["abs80","abs90","norm80","norm90"];
+    const keys = ["day","active","version","issued","n","band_n",...gains,...bands];
+    return h.risk.every((r,i) => {
+      const d = h.depth[i];
+      if (!r || Object.keys(r).length !== keys.length || !keys.every(k => Object.hasOwn(r,k)) ||
+          r.day !== d.day || typeof r.active !== "boolean" || !version(r.version) ||
+          r.active !== (r.version !== null) || (r.active && d.short) ||
+          ![r.issued,r.n,r.band_n].every(count) || r.issued !== d.issued+d.base_only ||
+          r.n < d.scored || r.n > d.scored+d.base_only || r.band_n > r.n ||
+          !bands.every(k => count(r[k]) && r[k] <= r.band_n) ||
+          r.abs80 > r.abs90 || r.norm80 > r.norm90) return false;
+      return r.n ? gains.every(k => Number.isFinite(r[k])) && (r.active || r.gain_old === 0) :
+        gains.every(k => r[k] === null);
+    });
+  }
+
+  function riskCard(r,d) {
+    const card = node("section","risk"), head = node("div","stage-note");
+    card.setAttribute("aria-label","六分钟波动率校准");
+    card.setAttribute("data-day",r.day);
+    head.append(node("h3","","六分钟波动率校准"),node("span","badge","仅研究 · 不晋级"));
+    const state = r.active ? "时段拟合版本 "+r.version : d.short ? "短市 · 不启用" :
+      !d.version ? "热身期 · 未拟合" : "缺少完整窗口或回退 · 沿用原尺度";
+    const meta = node("div","risk-meta");
+    meta.append(node("b","",r.day+" · 预测 "+r.issued+" 格 · 已核 "+r.n+" 格"),
+      node("span","risk-version",state));
+    const gains = node("div","risk-gains");
+    function compare(title,key,better,worse) {
+      const value = r[key], item = node("div","measure");
+      const label = value === null ? "暂无可核结果" : value === 0 ? "持平" : value > 0 ? better : worse;
+      const number = value && Math.abs(value) < 0.000001 ?
+        (value > 0 ? "+" : "")+value.toExponential(2) : signed(value,6);
+      item.setAttribute("data-gain",key);
+      item.append(node("small","",title),node("strong","",number),node("small","",label));
+      gains.append(item);
+    }
+    compare("只换波动率 · 对原尺度","gain_old","新尺度较好","原尺度较好");
+    compare("只看均值 · 同尺度对零","gain_same","预测均值较好","零均值较好");
+    compare("整体 · 对原尺度零预测","gain_zero","本日模型较好","原零预测较好");
+    const bands = node("table","risk-bands");
+    bands.setAttribute("aria-label","六分钟 ACI 实际覆盖率");
+    const line = node("tr");
+    line.append(node("th","","ACI 共同已核 "+r.band_n+" 格"),node("th","","80% 区间"),node("th","","90% 区间"));
+    bands.append(line);
+    for (const [name,key] of [["绝对误差","abs"],["标准化误差","norm"]]) {
+      const row = node("tr"), title = node("th","",name);
+      title.scope = "row";
+      row.append(title);
+      for (const level of [80,90]) {
+        const hit = r[key+level], cell = node("td","",ratio(hit,r.band_n));
+        if (r.band_n) cell.append(node("small","",hit+" / "+r.band_n));
+        row.append(cell);
+      }
+      bands.append(row);
+    }
+    card.append(head,meta,node("p","risk-scope",
+      "按四项价格特征模型的全部预测核算，含仅有价格对照的格。下列为当日平均对数分差（nat），单独核算，不计入挂量增量。"),
+      gains,bands);
+    return card;
+  }
+
   function validFilings(h) {
     const rows = h.filings;
     if (!h.depth || !Array.isArray(rows) || !rows.length || rows.length > h.daily.length) return false;
@@ -316,6 +380,9 @@
         try {
           if (!validDepth(h)) delete h.depth;
         } catch { delete h.depth; }
+        try {
+          if (!validRisk(h)) delete h.risk;
+        } catch { delete h.risk; }
         try {
           if (!validFilings(h)) delete h.filings;
         } catch { delete h.filings; }
@@ -574,6 +641,7 @@
         versions.append(box);
       }
       body.append(panels,versions);
+      if (depth && history.risk) body.append(riskCard(history.risk[cursor],day));
       if (series === history.daily && history.filings) {
         const entry = history.filings[cursor-(series.length-history.filings.length)];
         if (entry) body.append(filingCard(entry));

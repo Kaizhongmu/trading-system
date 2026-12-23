@@ -47,6 +47,34 @@ async function exercise(browser, raw, width, file) {
         assert.equal(await cursor.inputValue(),await cursor.getAttribute("max"));
         await fits();
         await shot(["daily-replay","minute-replay","midpoint-replay","depth-replay"][i]);
+        if (process.argv.includes("--require-risk")) {
+          const risk = page.locator(".ov-risk");
+          assert.equal(await risk.count(),i===3 ? 1 : 0);
+          if (i===3) {
+            const seen = await cursor.evaluate(slider => {
+              const result = {count:0, active:null, noScore:0};
+              for (let n=0;n<=Number(slider.max);n++) {
+                slider.value=String(n);
+                slider.dispatchEvent(new Event("input"));
+                const card=document.querySelector(".ov-risk");
+                if (!card || card.dataset.day!==document.querySelector(".ov-date").textContent ||
+                    card.querySelectorAll("[data-gain]").length!==3 ||
+                    card.querySelectorAll(".ov-risk-bands td").length!==4) throw Error("Risk date");
+                const ready = card.querySelector(".ov-risk-bands small");
+                if (ready && /[a-f0-9]{12}/u.test(card.querySelector(".ov-risk-version").textContent))
+                  result.active=n;
+                if (card.querySelector("[data-gain='gain_old']").textContent.includes("暂无")) result.noScore++;
+                result.count++;
+              }
+              return result;
+            });
+            assert(seen.count===414 && seen.active!==null && seen.noScore>0);
+            await cursor.fill(String(seen.active));
+            await risk.scrollIntoViewIfNeeded();
+            await fits();
+            await shot("risk-replay");
+          }
+        }
         if (process.argv.includes("--require-filings")) {
           const card = page.locator(".ov-filings");
           assert.equal(await card.count(),i ? 0 : 1);

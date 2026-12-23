@@ -194,6 +194,66 @@ def _filings(daily, packet_path, packet_pin, result_path, result_pin, calendar_p
     return rows
 
 
+def _snapshot(page, expected):
+    """Recover the exact, already approved anonymous UI data, never a mixed raw archive."""
+    from html import unescape
+    marker = b'<template id="replay-data">'
+    check(page.count(marker) == 1, "REPLAY_TEMPLATE")
+    payload, stop, _ = page.partition(marker)[2].partition(b"</template>")
+    raw = unescape(payload.decode("utf8")).encode("utf8")
+    check(stop and digest(raw) == expected, "REPLAY_TEMPLATE_HASH")
+    value = decode(raw)
+    check(canonical(value) == raw and value["schema"] == "HIST-03" and value["eligible"] is False
+          and value["day_credit"] == 0 and "risk" not in value, "RISK_BASE")
+    return value
+
+
+def _risk_row(row, old):
+    x, version = row["daily"], row["scale_version"]
+    n = x["n"] if x else 0
+    check(row["day"] == old["day"] and row["issued"] == old["issued"]+old["base_only"]
+          and row["issued"] == n+row["missing"] and old["scored"] <= n <= old["scored"]+old["base_only"]
+          and row["active"] == bool(version) and not (old["short"] and (version or n))
+          and row["day_credit"] == 0 and row["eligible"] is False, "RISK_DAY")
+    data = dict(day=row["day"], active=row["active"], issued=row["issued"], n=n,
+                version=version[:12] if version else None, band_n=x["calibrated"] if x else 0)
+    for key, title in (("old","old"), ("zero","zero"), ("matched_zero","same")):
+        data["gain_"+title] = x["delta"][key] if x else None
+    for method, key in (("absolute","abs"), ("scaled_at_issue","norm")):
+        for q in ("80","90"):
+            data[key+q] = x["intervals"][method][q]["hits"] if x else 0
+        check(0 <= data[key+"80"] <= data[key+"90"] <= data["band_n"] <= n, "RISK_HITS")
+    check(not n or row["active"] or data["gain_old"] == 0, "RISK_FALLBACK")
+    return data
+
+
+def risk_overlay(page, manifest, folder, pin, protocol, plan_pin):
+    """Projection only. The caller first restores and independently pins the HIST-10 run."""
+    from trading_system import replay_candidate, scale_replay, slot_scale
+
+    value = _snapshot(page, manifest["projection_sha256"])
+    plan = replay_candidate.read_locked(protocol, plan_pin)
+    check(type(pin) is str and len(pin) == 64, "RISK_PIN")
+    run = decode(private_read(folder/"summary.json", pin))
+    check(plan["schema"] == run["schema"] == "HIST-10" and run["protocol"] == plan_pin
+          and run["source"] == plan["source_review"] == manifest["depth_sha256"]
+          and plan["prior_plan"] == manifest["depth_plan_sha256"]
+          and canonical(plan["policy"]) == canonical(scale_replay.POLICY)
+          and plan["dates"] == [r["day"] for r in value["depth"]]
+          and run["eligible"] is run["orders"] is run["production_changed"] is False
+          and run["day_credit"] == run["live_days"] == 0
+          and set(run["months"]) == {d[:7] for d in plan["dates"]}, "RISK_BINDING")
+    rows = []
+    for m, proof in sorted(run["months"].items()):
+        report = decode(private_read(folder/(m+".month.json"), proof))
+        check(report["month"] == m and [r["day"] for r in report["rows"]]
+              == [d for d in plan["dates"] if d[:7] == m], "RISK_MONTH")
+        rows.extend(report["rows"])
+    check(canonical(slot_scale.summary(rows)) == canonical(run["totals"]), "RISK_TOTAL")
+    value["risk"] = [_risk_row(r,old) for r,old in zip(rows, value["depth"])]
+    return canonical(value)
+
+
 def project(daily_folder, daily_pin, minute_folder, minute_pin, *, midpoint=None, depth=None,
             filings=None):
     """Use local pinned files only. Exclude prices, IDs, accounts and forecasts."""

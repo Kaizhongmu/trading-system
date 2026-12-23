@@ -50,6 +50,13 @@ def _advance(n, dates, sessions, batches, features, previous, selected):
     return fit, chosen, True
 
 
+def short_records(session):
+    """Retained non-forecast records are part of the exchange clock on short days."""
+    check(session["session_type"] == "early_close", "QUEUE_SHORT_DATE")
+    grid = slot_schedule(session, slot_minutes=2, as_of=session["available_at"])
+    return [dict(step=i*24, slot_end=t, status="SHORT_SESSION_EXCLUDED") for i,t in enumerate(grid, 1)]
+
+
 def _predict(session, source, past, rule, fitted, errors, settings):
     expected = slot_schedule(session, slot_minutes=2, as_of=session["available_at"])
     if session["session_type"] == "regular":
@@ -57,8 +64,7 @@ def _predict(session, source, past, rule, fitted, errors, settings):
         records = pair.freeze(grid, source["mid"], source["flags"], past, rule, fitted, errors, settings)
     else:
         check(not source["mid"] and not source["flags"], "QUEUE_EARLY")
-        records = [dict(step=i*24, slot_end=t, status="SHORT_SESSION_EXCLUDED")
-                   for i,t in enumerate(expected, 1)]
+        records = short_records(session)
     check(tuple(r["slot_end"] for r in records) == expected, "QUEUE_CLOCK")
     return records
 

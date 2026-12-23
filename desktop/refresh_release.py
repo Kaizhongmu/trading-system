@@ -127,8 +127,9 @@ def _check_session(stamp, target_session):
 
 
 def create_release(source: Path, receipt_pin: str, destination: Path, *, template=None,
-                   target_session=None, replay=None) -> tuple[Path, dict]:
+                   target_session=None, replay=None, risk=None) -> tuple[Path, dict]:
     """Both paths must already exist. The caller supplies the independent receipt hash."""
+    check(risk is None or (replay is None and template is not None and len(risk) == 5), "RISK_INPUTS")
     private_dir(source)
     private_dir(destination)
     check(source.parent not in (destination, *destination.parents), "LEDGER_OUTPUT")
@@ -177,6 +178,14 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
                               depth=depth, filings=filings)
             check(digest(history) == projection_sha, "REPLAY_PROJECTION")
             extra["history"] = history
+        if risk is not None:
+            from .replay_projection import risk_overlay
+            parent = decode(private_read(template[0]/"manifest.json", template[1]))
+            base = parent["replay"]
+            bundle = _verify_app(template[0]/APP, parent["review"], parent["files"])
+            history = risk_overlay(bundle["Contents/Resources/Web/review.html"], base, *risk[:4])
+            check(digest(history) == risk[4], "RISK_PROJECTION")
+            extra["history"] = history
         files = build.build(stage, pin.copy(), shell=shell, seconds=seconds, **extra)
         seconds["build"] = perf_counter() - started - seconds["render"]
         data = _verify_app(stage / APP, pin, files)
@@ -199,6 +208,9 @@ def create_release(source: Path, receipt_pin: str, destination: Path, *, templat
                 manifest["replay"].update(filing_input_sha256=filings[1],
                                           filing_snapshot_sha256=filings[3],
                                           filing_calendar_sha256=filings[5])
+        if risk is not None:
+            manifest["replay"] = dict(base, projection_sha256=risk[4], risk_sha256=risk[1],
+                                      risk_plan_sha256=risk[3], parent_projection=base["projection_sha256"])
         store_new(stage / "manifest.json", canonical(manifest))
         check({p.name for p in stage.iterdir()} == {APP, "manifest.json", "review.json"}
               and private_read(stage / "review.json", pin["sha256"]) == raw, "RELEASE_CONTENT")
