@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.23。** [PR #61](https://github.com/Kaizhongmu/trading-system/pull/61) 已合并。S71 按[本机双路回执](milestones/M1/sample-receipts.md)复算检索和打开两类分母，并保留补核与原时刻的差别。已完成实收原件的隔离复算、异常回归和受控索引比对。没有变更准入、计日或模型。
+
 **LIVE-01.22 · S70。** [PR #60](https://github.com/Kaizhongmu/trading-system/pull/60) 已合并。收盘后原件复核发现，目录时钟无效时缺口记录也被阻断。已修复[时段对账](milestones/M6/forward-session.md)。失效原件和旧成功件均以当次真实时点核验。仅在独立复验通过后追加实账，不补写旧时点。
 
 **LIVE-01.21 · HIST-18。** [PR #59](https://github.com/Kaizhongmu/trading-system/pull/59) 已合并为 3ad5190，标签 LIVE-01.20。按[统一时钟](milestones/M6/late-session.md)接好两个既有研究段的中间年份，运行原模型及单独的尾盘候选。按五年逐月复核，比较加入及去掉因子，保留缺口、旧模型和独立测试。回放不增加实盘天数。
