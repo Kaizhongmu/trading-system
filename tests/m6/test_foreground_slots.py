@@ -3,6 +3,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+
+from test_shadow_journal import message
 
 from trading_system import desk, shadow_journal
 from trading_system.core import digest
@@ -72,6 +75,33 @@ class Foreground(TestCase):
         with self.assertRaisesRegex(ValueError,"WINDOW_SESSION"), self.window():
             self.fail()
         self.assertEqual(self.sweep.call_count,1)
+
+    def test_caught_window_error_rejects_same_context_reads(self):
+        book = shadow_journal.Journal(self.root/"journal")
+        book.record(*message())
+        def read_twice(path,pin):
+            self.assertEqual(book.verify(),book.verify())
+            return self.result(path,pin)
+        self.sweep.side_effect = read_twice
+        with self.window() as sample:
+            before = book.verify()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with self.assertRaisesRegex(ValueError,"WINDOW_CLOSED"):
+                    pool.submit(sample).result()
+            self.assertEqual(book.verify(),before)
+            with patch.object(shadow_journal,"_inspect",wraps=shadow_journal._inspect) as inspect:
+                sample()
+                self.assertEqual(inspect.call_count,1)
+                self.assertEqual(book.verify(),before)
+                self.assertEqual(inspect.call_count,2)
+            self.at("12:56:00")
+            with self.assertRaisesRegex(ValueError,"WINDOW_SLOT"):
+                sample()
+            with self.assertRaisesRegex(ValueError,"JOURNAL_WINDOW_FAILED"):
+                book.verify()
+        with patch.object(shadow_journal,"_inspect",wraps=shadow_journal._inspect) as inspect:
+            self.assertEqual(book.verify(),before)
+            self.assertEqual(inspect.call_count,1)
 
     def test_wrong_grid_even_with_same_day(self):
         self.index = 2

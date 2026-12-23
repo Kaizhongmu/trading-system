@@ -8,6 +8,8 @@
 
 ## 性能与回归
 
+前台调用之间的外部核账仍做全量复验。所属线程观察出错时本批立即失效，即使捕获后也禁止继续。不同线程不能发起本窗口观察。下列裸日志压力对照故意只测同批反复扫描的上限收益，单列真实观察的入口耗时。
+
 - 用 tests/m6/journal_probe.py 分别传 --session regular 或 short，各运行 --mode baseline 和 --mode window。可另以 --max-slots 做短前缀诊断。脚本使用临时目录与测试消息。逐格比较五次核账结果的累计摘要、末端摘要和退出窗口后的独立全量复核。分别统计新写与旧行检查次数、总耗时、每格中位数、95 分位、最大值和超限次数。不同机器的耗时不互为承诺。
 - 对本机既有日志另做权限受控的隔离副本。原件摘要和所有运行回执先验。相同预期格下交错执行默认、启用、启用、默认，按组各六次读及核对。首读与后续分开计算。复验后核对副本与原件逐字节一致。该副本不充当灾备。
 - 检查 test_journal_window、test_foreground_slots、test_receipt_session、test_desk_refresh 和 test_controls_projection。复核历史高水位、外锚、日期、覆盖、回滚和目录替换。超出容量的部分始终完整校验。见[参数](../../config/parameters/README.md)和[缺陷](../../docs/defects.md)。

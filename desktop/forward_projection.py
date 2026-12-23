@@ -6,7 +6,7 @@ import re
 import stat
 
 from trading_system import forward_session, history_panel, live_book, live_streak, news_routes
-from trading_system import daily_benchmark as benchmark, daily_capture as capture
+from trading_system import daily_benchmark as benchmark, daily_capture as capture, market_feed
 from trading_system.news_receipts import assess_run
 from trading_system.core import ET, canonical, decode, digest, instant
 from trading_system.shadow_exchange import private_dir, private_read, timestamp
@@ -56,7 +56,8 @@ def _source(src, symbol, batch):
                              available_at=batch["calendar_available_at"])
     days = [r["session_date"] for r in sessions if r["open_at"]]
     _require(len(days) == src["count"] and days[0] == src["first_session"]
-             and days[-1] == src["last_session"] and instant(sessions[-1]["close_at"])
+             and days[-1] == src["last_session"]
+             and max(instant(sessions[-1]["close_at"]), market_feed.daily_gate(days[-1]))
              <= instant(src["available_at"]) <= instant(batch["as_of"]))
     return days
 
@@ -151,8 +152,10 @@ def _freeze(row, existing, scopes, receipts):
     plan = capture._plan(batch["codes"], batch["exchange"], batch["target"], batch["market"],
                          batch["calendar_available_at"], batch["as_of"])
     issue = batch["market_issue"]
+    # list_version is external. The visible members of a scope must still agree.
+    visible = (scope, canonical([batch[k] for k in ("codes", "exchange", "market", "version")]))
     _require(batch["codes"] == sorted(batch["codes"]) and data["frozen_sha256"] == capture._pin(batch)
-             and scopes.setdefault(batch["target"], scope) == scope
+             and scopes.setdefault(batch["target"], visible) == visible
              and (issue == "NO_PROXY_SELECTED" if batch["market"] is None else
                   issue is None or re.fullmatch("[A-Z_0-9]{1,60}", issue)))
     _same(batch, dict(plan, entries=batch["entries"], market_issue=issue, finished_at=batch["finished_at"]))

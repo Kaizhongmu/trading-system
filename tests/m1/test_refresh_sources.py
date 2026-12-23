@@ -132,6 +132,18 @@ class Refresh(unittest.TestCase):
         self.fetch.assert_not_called()
         self.assertEqual(result["daily"]["XX"]["error"], "INVALID_ARCHIVE")
 
+    def test_stop_before_request_if_the_close_intervenes(self):
+        self.latest.return_value = dict(status="error",error="NO_RECEIPT",bars=[])
+        for close in ("2026-12-24T13:00:00-05:00", "2026-12-23T16:00:00-05:00"):
+            before = close[:11] + ("12" if "T13:" in close else "15") + ":59:59.999999-05:00"
+            for sent in (0, 1):
+                self.fetch.reset_mock()
+                self.clock.side_effect = [before] * (1+sent) + [close] * 8
+                with self.assertRaisesRegex(ValueError, "SESSION_CHANGED"):
+                    refresh.refresh_once(*self.args, directory="vault")
+                self.assertEqual(self.fetch.call_count, sent)
+        self.capture.assert_not_called()
+
     def test_clock_boundary(self):
         self.clock.side_effect = [self.clock.return_value, "2026-12-24T13:00:00-05:00"]
         self.assertIn("SESSION_CHANGED", refresh.check_once(*self.args)["issues"])

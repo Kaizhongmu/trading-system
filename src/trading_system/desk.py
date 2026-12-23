@@ -329,10 +329,8 @@ def foreground_slots(path: Path, pin: str):
     previous = None
     ready = True
 
-    def observe():
-        nonlocal ready, previous
-        check(ready and owner == (os.getpid(), current_thread()), "WINDOW_CLOSED")
-        ready = False
+    def observe_once():
+        nonlocal previous
         stamp = timestamp()
         check(instant(started) <= instant(stamp) and code_version() == code, "WINDOW_CHANGED")
         _, current = _live_grid(session, minutes, stamp)
@@ -349,10 +347,21 @@ def foreground_slots(path: Path, pin: str):
               and counts.get("expected_count") == len(inputs["groups"])*(grid.index(current)+1)
               and not counts["unexpected"] and counts["effective_sessions"] == 0, "WINDOW_SWEEP")
         previous = current
-        ready = True
         return folder, receipt
 
-    with audit_window(inputs["output"] / "journal", pin, code):
+    def observe():
+        nonlocal ready
+        check(ready and owner == (os.getpid(), current_thread()), "WINDOW_CLOSED")
+        ready = False
+        try:
+            result = observe_once()
+        except BaseException:
+            invalidate()
+            raise
+        ready = True
+        return result
+
+    with audit_window(inputs["output"] / "journal", pin, code, active=lambda: not ready) as invalidate:
         try:
             yield observe
         finally:

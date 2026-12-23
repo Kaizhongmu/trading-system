@@ -40,7 +40,7 @@ def _issue(receipt, days):
 def _pending(target, stamp):
     """The calendar can advance before the existing raw-feed admission gate."""
     local = instant(stamp).astimezone(ET)
-    return target == local.date().isoformat() and local.hour < 16
+    return target == local.date().isoformat() and local < market_feed.daily_gate(target)
 
 
 def _daily(data, days, stamp, online):
@@ -54,7 +54,11 @@ def _daily(data, days, stamp, online):
         if pending and initial in (None, "NO_RECEIPT", "TARGET_MISSING", "DAILY_GAP"):
             error = "DAILY_WINDOW_PENDING"
         elif online and initial in ("NO_RECEIPT", "TARGET_MISSING", "DAILY_GAP"):
-            check(instant(_now()) < instant(data["review"]["valid_until"]), "STALE_RESEARCH")
+            checked = _now()
+            check(instant(checked) < instant(data["review"]["valid_until"]), "STALE_RESEARCH")
+            check(instant(stamp) <= instant(checked), "REFRESH_CLOCK")
+            check(_sessions(checked, data["params"]["calendar_version"])[-1] == days[-1],
+                  "SESSION_CHANGED")
             if stop:
                 error = stop
             else:

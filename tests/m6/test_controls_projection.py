@@ -84,6 +84,31 @@ class ControlsProjection(unittest.TestCase):
             with self.assertRaises(ValueError):
                 view._latest(bad)
 
+    def test_raw_daily_floor_after_early_close(self):
+        rows = self.series()
+        def observed(when):
+            altered = deepcopy(rows)
+            record = altered[-1]["data"]["outcome"]["entries"]["X"]["result"]
+            record["source"]["available_at"] = "2026-12-24T" + when + "-05:00"
+            return view._latest(altered)
+        for when in ("13:01:00", "15:59:59.999999"):
+            with self.assertRaisesRegex(ValueError, "PROJECTION"):
+                observed(when)
+        self.assertEqual(observed("16:00:00"), view._latest(rows))
+
+    def test_rehash_cannot_change_visible_scope_across_anchors(self):
+        rows = self.series()[:-2]
+        batch = rows[-1]["data"]["frozen"]
+        result = batch["entries"]["X"]["result"]
+        self.assertEqual(batch["exchange"]["X"], "NYSE")
+        batch["exchange"]["X"] = "NASDAQ"
+        day = view.benchmark._day(batch["target"])
+        result["session"], = view.calendar_rows(day, day, exchange="NASDAQ",
+                                                available_at=batch["calendar_available_at"])
+        rows[-1]["data"]["frozen_sha256"] = dc._pin(batch)
+        with self.assertRaisesRegex(ValueError, "PROJECTION"):
+            view._latest(rows)
+
     def test_rehashed_invalid_batches(self):
         rows = self.series()
         for path,value in ((["eligible"],0),(["day_credit"],False),(["finished_at"],fixtures.OPEN),

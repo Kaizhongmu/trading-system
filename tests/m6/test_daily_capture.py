@@ -10,7 +10,7 @@ from trading_system.market_feed import HOST
 
 
 NOW = "2026-12-23T21:01:00Z"
-LATER = "2026-12-24T18:01:00Z"
+LATER = "2026-12-24T21:01:00Z"
 OPEN = "2026-12-24T14:30:00Z"
 ARGS = dict(codes=["X", "Y"], exchange={"X": "NYSE", "Y": "NASDAQ"},
             target="2026-12-24", market="SPY", calendar_available_at="2026-12-22T18:00:00Z")

@@ -2,6 +2,8 @@
 
 ## LIVE-01.31　半日市截止、日频见证与前台日志核对
 
+按[复验反例](docs/defects.md)收紧四处。逐请求重核交易日，原价时钟由读取与投影共用，同一目标跨批核对可见范围。在前台入口仅观察调用内部复用，调用之间完整核对，所属观察失败立即清空。同一前台代码的分摊耗时须与独立对账成本分报。
+
 复核早收日的两种时钟。保留 LIVE-01.2 和 S07 的原价入口 16:00 ET 下限。交易日期在官方收盘时切换，至接纳下限前只标待到，无日线请求。16 点不代表一定到货，所有正式使用仍须检查当时可取得的原件。
 
 1. 交易日结束由原交易所日历中的 close_at 决定。对照 [NYSE](https://www.nyse.com/trade/hours-calendars) 的早收及 [Nasdaq](https://www.nasdaq.com/market-activity/stock-market-holiday-schedule) 的节假日。不能因为供应方[通常次日才发布](https://getmarkethistory.com/docs/guides/historical-stock-market-data/)就延迟切换交易日或提前给当日数据打可用标记。

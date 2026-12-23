@@ -90,8 +90,9 @@ _local = threading.local()
 
 
 class _Window:
-    def __init__(self, root, pins):
+    def __init__(self, root, pins, active):
         self.root, self.pins, self.pid = root, pins, os.getpid()
+        self.active = active
         self.files = {}
         self.rows = []
         self.size = self.seq = 0
@@ -122,6 +123,9 @@ class _Window:
             check(prior == (self.head,), "JOURNAL_WINDOW_ROLLBACK")
 
     def inspect(self, seq, body, envelope, payload):
+        if self.active is not None and not self.active():
+            # Idle calls still check the chain, file identities and high-water mark.
+            return _inspect(envelope, payload)
         if seq <= len(self.rows):
             raw, slot = self.rows[seq-1]
             check(raw == body, "JOURNAL_WINDOW_REWRITE")
@@ -144,7 +148,7 @@ def _current():
 
 
 @contextmanager
-def audit_window(journal_root, plan_pin, code_pin):
+def audit_window(journal_root, plan_pin, code_pin, *, active=None):
     """One synchronous foreground batch. Caller verifies the plan/code pins and deadline.
 
     Use only on the observing thread. A restart or another thread takes the cold
@@ -156,11 +160,12 @@ def audit_window(journal_root, plan_pin, code_pin):
     pins = (plan_pin, code_pin)
     check(all(type(pin) is str and re.fullmatch("[a-f0-9]{64}", pin) for pin in pins),
           "JOURNAL_WINDOW_PIN")
-    window = _Window(root, pins)
+    window = _Window(root, pins, active)
     window.bind()
     _local.window = window
     try:
-        yield
+        # The caller can poison this exact window on a non-journal failure.
+        yield window.clear
     finally:
         window.clear()
         _local.window = None
