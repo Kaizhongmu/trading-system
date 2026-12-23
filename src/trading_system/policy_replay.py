@@ -193,6 +193,60 @@ def _validate_terminal(state,rows):
     _same(state["active"],w.fit(state["history"]))
 
 
+class _Recovered:
+    """S78. Reconstruct the internal calibration path from the two daily records already read."""
+    def __init__(self):
+        self.history,self.queue = [],{}
+        self.streams = {k:{} for k in w.TRACK}
+        self.settings = run_policy.overlay()
+
+    def append(self,forecast,row):
+        from statistics import fmean
+        cap = row["cap"]
+        due = self.queue.pop(cap) if cap is not None else None
+        if due:
+            for step,labels in due["feedback"].items():
+                for name,label in labels.items():
+                    stream = depth_pair._stream(self.streams,name,step)
+                    replay_session._feedback(stream,label["hits"],label,self.settings)
+            if due["energy"] is not None:
+                self.history.append(dict(day=cap,energy=due["energy"]))
+                del self.history[:-w.METHOD["max_events"]]
+        check(row["matured"] is bool(due and due["energy"] is not None)
+              and type(row["complete"]) is bool,"POLICY_MATURITY")
+        _same(forecast["model"],w.fit(self.history))
+        labels = {g["step"]:g for g in row["grades"]}
+        update,energy = {},[]
+        for p in forecast["points"]:
+            k = p["step"]
+            g = labels.get(k)
+            for name in w.TRACK:
+                mu,sigma = p["sides"][name]
+                band = scheduled_risk._interval(self.streams,name,k,mu,sigma,self.settings)
+                _same(p["bands"][name],band)
+                if g is None:
+                    continue
+                actual = g["y"]
+                recalculated = scheduled_risk._metrics(actual,mu,sigma,band)
+                _same(g["sides"][name],recalculated)
+                if row["complete"]:
+                    error = (actual-mu)/sigma
+                    update.setdefault(str(k),{})[name] = dict(error_bps=error,hits=recalculated["hits"])
+                    if name=="control":
+                        energy.append(min(w.METHOD["clip"],error**2))
+        scheduled = row["status"]=="scheduled"
+        check(not update or len(energy)==len(update)==3,"POLICY_FEEDBACK_SIZE")
+        feedback = dict(day=row["day"],scheduled=scheduled,feedback=update,
+                        energy=fmean(energy) if scheduled and energy else None)
+        check(digest(canonical(feedback))==row["feedback"],"POLICY_FEEDBACK_COMMITMENT")
+        self.queue[row["day"]] = feedback
+
+    def match(self,state):
+        _same(state["streams"],depth_pair.serial(self.streams))
+        _same(state["history"],self.history)
+        _same(state["queue"],self.queue)
+
+
 def read_results(source,summary_pin):
     """Only for reporting after restore. Bind to caller's sealed run, not a mutable filename."""
     root = private_dir(source)
@@ -207,6 +261,7 @@ def read_results(source,summary_pin):
     _same(first,dict(pin=report["pin"],clock_pin=risk_reports._pin(first["clock_pin"]),**LIMITS))
     days,short = risk_reports._calendar()
     rows = []
+    recovered = _Recovered()
     for m in sorted({d[:7] for d in days}):
         packet = read(m+".month.json",report["months"][m])
         part = packet["rows"]
@@ -234,6 +289,7 @@ def read_results(source,summary_pin):
             check(len(steps)==row["issued"] and steps==sorted(set(steps))
                   and steps==sorted([p["step"] for p in row["grades"]]+row["missing"]),
                   "POLICY_OBSERVED")
+            recovered.append(f,row)
             head = row["receipt"]
             rows.append(row)
         _same(packet,dict(month=m,rows=part,results=w.summary(part),head=head))
@@ -242,6 +298,7 @@ def read_results(source,summary_pin):
           and tail["as_of"]==days[-1] and tail["cap"]==days[-3] and tail["pin"]==report["pin"]
           and tail["active"]["version"]==rows[-1]["version"],"POLICY_TAIL")
     _validate_terminal(tail,rows)
+    recovered.match(tail)
     _same({k:tail[k] for k in LIMITS},LIMITS)
     _same(report,_result(report["origin"],report["pin"],head,report["months"],report["state"],rows))
     return report,rows

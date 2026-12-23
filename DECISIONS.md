@@ -1,5 +1,9 @@
 # 项目决策台账
 
+## LIVE-01.29 · S78 报告的校准数值
+
+声明窗口逐日账已有预测和已实现结果。读取器用本账按成熟日期独立复算，避免重新打开底层行情。复算必须核九组误差、等级反馈、截断计数与两日等待队列。登记、已有预测和实际验证边界不改。见[故障复现](docs/defects.md)。
+
 ## LIVE-01.29　预定声明窗口的尺度与事件条件区间
 
 保留[原尺度研究](milestones/M6/risk-bands.md)的均值和价格账。按美联储逐年预告，事前决定是否进入预定窗口。依据[声明时间安排](https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm)与[年度日程示例](https://www.federalreserve.gov/newsevents/pressreleases/monetary20240809a.htm)，不据后来的报道反推原定时点。[临时调整](https://www.federalreserve.gov/mediacenter/files/FOMCpresconf20200315.pdf#page=5)存在争议的原定日单独隔离。日程按公告分钟结束计可知，仅是档案代理。另列提前发出与整点发出的比较。

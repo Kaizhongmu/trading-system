@@ -105,6 +105,46 @@ class WindowRisk(TestCase):
         with self.assertRaisesRegex(ValueError,"WINDOW_QUEUE"):
             m.release(0,[],{"future":None},[],self.streams,self.settings)
 
+    def test_recover_all_nine_streams_before_reporting(self):
+        from trading_system import policy_replay as replay
+        reader = replay._Recovered()
+        first = self.forecast(n=0)
+        marks,record = self.settle(first)
+        day = first["day"]
+        row = dict(day=day,status="scheduled",cap=None,complete=True,matured=False,
+                   feedback=digest(canonical(record)),**marks)
+        reader.append(first,row)
+        self.assertFalse(reader.history)
+        def append(index,cap):
+            d = day+str(index)
+            data = dict(day=d,status="ordinary",model=m.fit(
+                [dict(day=day,energy=record["energy"])] if cap else []),points=[])
+            empty = dict(day=d,scheduled=False,feedback={},energy=None)
+            reader.append(data,dict(day=d,status="ordinary",grades=[],complete=False,cap=cap,
+                          matured=bool(cap),feedback=digest(canonical(empty))))
+            return empty
+        gap = append(1,None)
+        self.assertFalse(reader.history)
+        last = append(2,day)
+        state = dict(history=[dict(day=day,energy=record["energy"])],queue={gap["day"]:gap,last["day"]:last},
+                     streams=m.depth_pair.serial(reader.streams))
+        reader.match(state)
+        for arm in m.TRACK:
+            self.assertEqual(len(state["streams"][arm]),3)
+            for step in state["streams"][arm]:
+                for field in ("errors","rates","clipped"):
+                    copy = deepcopy(state)
+                    dest = copy["streams"][arm][step][field]
+                    if field=="errors":
+                        dest[0] += 1.
+                    else:
+                        dest["90"] = "1/11" if field=="rates" else 2
+                    with self.assertRaisesRegex(ValueError,"POLICY_EVIDENCE"):
+                        reader.match(copy)
+        row["feedback"] = "0"*64
+        with self.assertRaisesRegex(ValueError,"POLICY_FEEDBACK_COMMITMENT"):
+            replay._Recovered().append(first,row)
+
     def test_daily_unit_for_tests_and_nonoverlap(self):
         f = self.forecast()
         grades = self.settle(f)[0]["grades"]
