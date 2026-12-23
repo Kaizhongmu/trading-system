@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from . import depth_pair, early_archive, late_factor, replay_candidate, replay_session, slots
+from . import depth_pair, early_archive, late_archive, late_factor, replay_candidate, replay_session, slots
 from .core import canonical, check, decode, digest, instant
 from .shadow_exchange import private_read, timestamp
 
@@ -11,8 +11,8 @@ from .shadow_exchange import private_read, timestamp
 class Prices:
     """Write compact price forecasts and results to a separate history. Never read a later result."""
 
-    def __init__(self,root,pin):
-        self.save,self.verify = replay_session._pinned(root,False)
+    def __init__(self,root,pin,*,verify=False):
+        self.save,self.verify = replay_session._pinned(root,verify)
         self.order = []
         self.cursor = None
         self.head = self.save("origin.json",dict(pin=pin,mode="history",eligible=False,day_credit=0))
@@ -79,16 +79,25 @@ def _decode(bank):
 
 
 def validated(state,report,plan):
-    days = early_archive.dates()
+    return _validated(state,report,plan,early_archive.dates(),late_factor,"HIST-18")
+
+
+def no_credit(item):
+    return type(item.get("day_credit")) is int and item["day_credit"]==0
+
+
+def _validated(state,report,plan,days,study,schema):
     check(state["pin"]==report["pin"] and state["as_of"]==days[-1] and state["through"]==days[-3]
-          and state["head"]==report["head"] and report["schema"]=="HIST-18"
+          and state["head"]==report["head"] and report["schema"]==schema
           and report["production_changed"] is report["eligible"] is report["orders"] is report["independent"] is False
           and state["eligible"] is state["orders"] is state["production"] is False
-          and state["day_credit"]==report["day_credit"]==0 and state["requires_verified_history"] is True
-          and canonical(plan["method"])==canonical(late_factor.METHOD),"LATE_SCOPE")
+          and all(no_credit(obj) for obj in (state,report,state["base"]))
+          and state["requires_verified_history"] is state["base"]["requires_verified_history"] is True
+          and state["base"]["orders"] is False
+          and canonical(plan["method"])==canonical(study.METHOD),"LATE_SCOPE")
     history = state["history"]
     model = state["base"]["models"]
-    check([r["day"] for r in history]==days[-254:-2] and late_factor.fit(history)==state["fitted"]
+    check([r["day"] for r in history]==days[-254:-2] and canonical(study.fit(history))==canonical(state["fitted"])
           and state["fitted"]["active"] is True and model["version"]==digest(canonical(model["models"]))
           and model["through"]<=state["through"] and state["base"]["eligible"] is False,
           "LATE_VERSION")
@@ -100,14 +109,20 @@ def validated(state,report,plan):
 def load(source,*,protocol,plan_pin,summary_pin,review,review_pin):
     """No price refit, market access or network. Caller independently holds the completed replay pin."""
     plan = replay_candidate.read_locked(protocol,plan_pin)
+    check(plan["schema"]=="HIST-18" and plan["has_read_2022_prices"] is False
+          and late_archive.policy_matches(plan,late_factor.METHOD),"LATE_LOAD_SCOPE")
     witness = decode(private_read(review,review_pin))
     report = decode(private_read(source/"summary.json",summary_pin))
     check(witness["audit"]=="HIST-18_FULL_REPLAY" and witness["passed"] is True
-          and witness["eligible"] is False and witness["day_credit"]==0
+          and witness["eligible"] is witness["orders"] is False and no_credit(witness)
           and witness["plan"]==report["pin"]==plan_pin and witness["summary"]==summary_pin
           and witness["state"]==report["state"] and witness["head"]==report["head"]
           and instant(plan["registered_at"])<=instant(witness["checked"])<=instant(timestamp()),"LATE_AUDIT")
     state = validated(decode(private_read(source/"state.json",report["state"])),report,plan)
+    return _unpack(state)
+
+
+def _unpack(state):
     state["base"]["calibration"] = _decode(state["base"]["calibration"])
     state["base"]["flags"] = [{int(k):v for k,v in flags.items()} for flags in state["base"]["flags"]]
     for name in ("calibration","joint","risk_calibration"):

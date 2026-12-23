@@ -50,21 +50,27 @@ def combine(first,bridge,last):
     return rows
 
 
+def policy_matches(plan,method):
+    """Ordinary dict equality accepts 0 as False, including inside nested policy blocks."""
+    config = run_policy.overlay()
+    expected = dict(method=method,basis=intraday_tuning.TUNE_POLICY,base=depth_archive.POLICY,
+                    rule=live_policy.live_settings()["R02"],orders=False,production=False,
+                    independent=False,eligible=False,day_credit=0,approved_articles=0,
+                    settings={k:config[k] for k in ("S22","T09","T14")})
+    return canonical({k:plan.get(k) for k in expected})==canonical(expected)
+
+
 def validate(plan,method,prior,later):
-    check(plan["schema"]=="HIST-18" and canonical(plan["method"])==canonical(method)
-          and plan["basis"]==intraday_tuning.TUNE_POLICY and plan["base"]==depth_archive.POLICY
-          and plan["rule"]==live_policy.live_settings()["R02"]
+    check(plan["schema"]=="HIST-18" and policy_matches(plan,method)
           and plan["dates"]==digest(canonical(transfer_study.dates()+dates()+early_archive.dates()))
           and [plan[k] for k in ("prior_days","extra","continuation")]==[505,251,502]
-          and plan["approved_articles"]==plan["day_credit"]==0
-          and all(plan[k] is False for k in ("eligible","production","orders","independent","has_read_2022_prices"))
+          and plan["has_read_2022_prices"] is False
           and re.fullmatch("[a-f0-9]{40}",plan["source_sha"]),"LATE_REGISTRATION")
-    settings = run_policy.overlay()
-    check(plan["settings"]=={k:settings[k] for k in ("S22","T09","T14")}
-          and plan["sources"]==early_archive.SOURCE,"LATE_SOURCE")
+    check(plan["sources"]==early_archive.SOURCE,"LATE_SOURCE")
     for old in (prior,later):
         check(instant(old["registered_at"])<=instant(plan["registered_at"]) and
-              all(old[k]==plan[k] for k in ("docs","rule","settings","commit","sources","predecessor_raw")),
+              all(canonical(old[k])==canonical(plan[k])
+                  for k in ("docs","rule","settings","commit","sources","predecessor_raw")),
               "LATE_PREDECESSOR")
 
 

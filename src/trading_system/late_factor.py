@@ -62,27 +62,33 @@ def feature(session,previous,opening):
 
 def fit(history):
     """One observation per training day. Missing sessions still consume the rolling window."""
-    check(len(history)<=METHOD["lookback"] and [x["day"] for x in history]==
+    return _fit(history, moment, idea(), METHOD)
+
+
+def moment(pair):
+    x,y = pair
+    check(finite(x) and finite(y),"LATE_NUMERIC")
+    return x*x, x*y
+
+
+def _fit(history, transform, key, method):
+    check(len(history)<=method["lookback"] and [x["day"] for x in history]==
           sorted(set(x["day"] for x in history)),"LATE_ORDER")
     sample = [x for x in history if x["pair"] is not None]
     n = len(sample)
-    xx,xy = [],[]
-    for row in sample:
-        x,y = row["pair"]
-        check(finite(x) and finite(y),"LATE_NUMERIC")
-        xx.append(x*x)
-        xy.append(x*y)
+    sums = [transform(r["pair"]) for r in sample]
+    xx,xy = zip(*sums) if sums else ([],[])
     den,num = fsum(xx),fsum(xy)
     check(isfinite(den) and isfinite(num),"LATE_FIT")
-    active = n>=METHOD["minimum"] and den>0
-    slope = min(METHOD["slope_limit"],max(0.,n/(n+METHOD["prior_days"])*num/den)) if active else None
-    result = dict(n=n,xx=den,xy=num,slope=slope,active=active,rule=idea(),
+    active = n>=method["minimum"] and den>0
+    slope = min(method["slope_limit"],max(0.,n/(n+method["prior_days"])*num/den)) if active else None
+    result = dict(n=n,xx=den,xy=num,slope=slope,active=active,rule=key,
                   training_start=sample[0]["day"] if n else None,through=sample[-1]["day"] if n else None,
                   evidence=digest(canonical(sample)))
     return dict(result,version=digest(canonical(result)) if active else None)
 
 
-def advance(i,market,history,pending,streams,settings):
+def advance(i,market,history,pending,streams,settings,*,slots=SLOTS):
     if i<2:
         check(not history and len(pending)==i,"LATE_WARMUP")
         return 0
@@ -95,7 +101,7 @@ def advance(i,market,history,pending,streams,settings):
     check(item["day"]==d and (item["pair"] is None or s["session_type"]=="regular"),"LATE_TRAIN")
     history.append(dict(day=d,pair=item["pair"]))
     labels = item["labels"]
-    check(not labels or (item["pair"] is not None and sorted(map(int,labels))==list(SLOTS)),
+    check(not labels or (item["pair"] is not None and sorted(map(int,labels))==list(slots)),
           "LATE_FEEDBACK")
     for key,pair in labels.items():
         check(set(pair)==set(BANDS),"LATE_BANDS")
@@ -118,19 +124,24 @@ def freeze(session,points,model,x,streams,settings):
             continue
         check(len(result)<len(SLOTS) and k==SLOTS[len(result)] and r["route"] in ("PAIRED","WITHOUT_ONLY"),
               "LATE_GRID")
-        start = instant(session["open_at"])+timedelta(seconds=5*k)
-        end = start+timedelta(seconds=5*HORIZON)
-        check(end<=instant(session["close_at"]),"LATE_HORIZON")
-        mu,sigma = r["sides"]["joint"]
-        zero = r["sides"]["zero"]
-        check(finite(mu) and finite(sigma) and sigma>0 and finite(mu+slope*x)
-              and r["sides"]["matched"]==[0.,sigma] and zero[0]==0.
-              and finite(zero[1]) and zero[1]>0,"LATE_DISTRIBUTION")
-        dist = {"with":[mu+slope*x,sigma],"without":[mu,sigma],"matched":[0.,sigma],"zero":list(zero)}
-        bands = {a:scheduled_risk._interval(streams,a,k,*dist[a],settings) for a in BANDS}
-        check(bool(bands["with"])==bool(bands["without"]),"LATE_COMMON_BAND")
-        result.append(dict(step=k,start=start.isoformat(),end=end.isoformat(),sides=dist,bands=bands))
+        result.append(_forecast(session,r,slope*x,streams,settings))
     return result
+
+
+def _forecast(session,r,shift,streams,settings):
+    k = r["step"]
+    start = instant(session["open_at"])+timedelta(seconds=5*k)
+    end = start+timedelta(seconds=5*HORIZON)
+    check(end<=instant(session["close_at"]),"LATE_HORIZON")
+    mu,sigma = r["sides"]["joint"]
+    zero = r["sides"]["zero"]
+    check(finite(mu) and finite(sigma) and sigma>0 and finite(mu+shift)
+          and r["sides"]["matched"]==[0.,sigma] and zero[0]==0.
+          and finite(zero[1]) and zero[1]>0,"LATE_DISTRIBUTION")
+    dist = {"with":[mu+shift,sigma],"without":[mu,sigma],"matched":[0.,sigma],"zero":list(zero)}
+    bands = {a:scheduled_risk._interval(streams,a,k,*dist[a],settings) for a in BANDS}
+    check(bool(bands["with"])==bool(bands["without"]),"LATE_COMMON_BAND")
+    return dict(step=k,start=start.isoformat(),end=end.isoformat(),sides=dist,bands=bands)
 
 
 def settle(day,issued,points,x,labels):
@@ -141,15 +152,8 @@ def settle(day,issued,points,x,labels):
     tail = [r for r in points if r["step"]>=START]
     check(keys==list(SLOTS[:len(keys)]) and (not issued or keys==[r["step"] for r in tail])
           and (not clean or not tail or len(tail)==len(SLOTS)),"LATE_PAIR")
-    pairs = {}
-    for k in ("scores","base"):
-        for step,values in labels[k].items():
-            check(step not in pairs,"LATE_DUPLICATE")
-            pairs[step] = values
-    missing = set(labels["missing"])
-    check(len(missing)==len(labels["missing"]) and not (missing & set(map(int,pairs)))
-          and not (clean and missing),"LATE_MISSING")
-    actual,updates,errors = {},{},[]
+    pairs,missing = _labels(labels)
+    actual,errors = {},[]
     for r in tail:
         k = r["step"]
         if k in missing:
@@ -164,6 +168,24 @@ def settle(day,issued,points,x,labels):
         pair = [x,fsum(errors)/len(SLOTS)]
     else:
         pair = None
+    return _grade(day,issued,actual,missing,pair)
+
+
+def _labels(labels):
+    clean = labels["clean"]
+    pairs = {}
+    for k in ("scores","base"):
+        for step,values in labels[k].items():
+            check(step not in pairs,"LATE_DUPLICATE")
+            pairs[step] = values
+    missing = set(labels["missing"])
+    check(len(missing)==len(labels["missing"]) and not (missing & set(map(int,pairs)))
+          and not (clean and missing),"LATE_MISSING")
+    return pairs,missing
+
+
+def _grade(day,issued,actual,missing,pair):
+    updates = {}
     graded,absent = [],[]
     for issue in issued:
         k = issue["step"]
@@ -236,10 +258,14 @@ def summary(rows,grid="all"):
 
 
 def tests(rows):
+    return _tests(rows,METHOD["sequence"],GRIDS,"2022_all_without",30)
+
+
+def _tests(rows,sequence,grids,primary,size):
     reports = {}
-    for year in METHOD["sequence"]:
+    for year in sequence:
         part = [r for r in rows if r["day"][:4]==str(year)]
-        for grid in GRIDS:
+        for grid in grids:
             for name in CONTRASTS:
                 deltas = {}
                 for r in part:
@@ -250,9 +276,9 @@ def tests(rows):
                 key = f"{year}_{grid}_{name}"
                 reports[key] = training.day_test(deltas,aggregation="mean",alternative="greater")
     family = training.family_tests(list(reports),reports)
-    check(family["registered"]==30,"LATE_FAMILY")
+    check(family["registered"]==size and primary in reports,"LATE_FAMILY")
     for key,report in reports.items():
         q = family["q_adjusted"].get(key)
         report.update(q=q,screen=q is not None and
                       training.factor_screen(report["paired_sessions"],report["t"],q))
-    return dict(primary="2022_all_without",reports=reports,family=family,promotion=False,day_credit=0)
+    return dict(primary=primary,reports=reports,family=family,promotion=False,day_credit=0)

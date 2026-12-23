@@ -19,7 +19,9 @@ def flat():
                   independent=False,orders=False,head="h",day_credit=0)
     state = dict(pin="p",head="h",day_credit=0,eligible=False,production=False,orders=False,
                  as_of=days[-1],through=days[-3],requires_verified_history=True,
-                 history=history,fitted=factor.fit(history),base=dict(eligible=False,models=model,pending=z),
+                 history=history,fitted=factor.fit(history),
+                 base=dict(eligible=False,orders=False,requires_verified_history=True,
+                           day_credit=0,models=model,pending=z),
                  queue=z,risk_queue=z,joint_queue=z)
     return state,report,dict(method=factor.METHOD)
 
@@ -28,6 +30,14 @@ class State(TestCase):
     def test_retain_queues_and_eligibility(self):
         s,r,p = flat()
         self.assertEqual(late_state.validated(s,r,p),s)
+        for v in (False,0.,1,None,"0"):
+            self.assertFalse(late_state.no_credit(dict(day_credit=v)))
+            with self.assertRaisesRegex(ValueError,"LATE_SCOPE"):
+                late_state.validated(s,dict(r,day_credit=v),p)
+        for bad in (dict(orders=0),dict(orders=True),dict(day_credit=False),dict(day_credit=1),
+                    dict(eligible=0),dict(requires_verified_history=1),dict(requires_verified_history=False)):
+            with self.assertRaises(ValueError):
+                late_state.validated(dict(s,base=dict(s["base"],**bad)),r,p)
         for key,value in (("orders",True),("requires_verified_history",False),("day_credit",1),
                           ("through",s["as_of"]),("queue",{}),("head","none"),("fitted",None)):
             with self.assertRaises(ValueError):
