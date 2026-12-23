@@ -11,8 +11,8 @@ from .shadow_exchange import private_read, timestamp
 class Prices:
     """Write compact price forecasts and results to a separate history. Never read a later result."""
 
-    def __init__(self,root,pin):
-        self.save,self.verify = replay_session._pinned(root,False)
+    def __init__(self,root,pin,*,verify=False):
+        self.save,self.verify = replay_session._pinned(root,verify)
         self.order = []
         self.cursor = None
         self.head = self.save("origin.json",dict(pin=pin,mode="history",eligible=False,day_credit=0))
@@ -79,16 +79,19 @@ def _decode(bank):
 
 
 def validated(state,report,plan):
-    days = early_archive.dates()
+    return _validated(state,report,plan,early_archive.dates(),late_factor,"HIST-18")
+
+
+def _validated(state,report,plan,days,study,schema):
     check(state["pin"]==report["pin"] and state["as_of"]==days[-1] and state["through"]==days[-3]
-          and state["head"]==report["head"] and report["schema"]=="HIST-18"
+          and state["head"]==report["head"] and report["schema"]==schema
           and report["production_changed"] is report["eligible"] is report["orders"] is report["independent"] is False
           and state["eligible"] is state["orders"] is state["production"] is False
           and state["day_credit"]==report["day_credit"]==0 and state["requires_verified_history"] is True
-          and canonical(plan["method"])==canonical(late_factor.METHOD),"LATE_SCOPE")
+          and canonical(plan["method"])==canonical(study.METHOD),"LATE_SCOPE")
     history = state["history"]
     model = state["base"]["models"]
-    check([r["day"] for r in history]==days[-254:-2] and late_factor.fit(history)==state["fitted"]
+    check([r["day"] for r in history]==days[-254:-2] and study.fit(history)==state["fitted"]
           and state["fitted"]["active"] is True and model["version"]==digest(canonical(model["models"]))
           and model["through"]<=state["through"] and state["base"]["eligible"] is False,
           "LATE_VERSION")
@@ -108,6 +111,10 @@ def load(source,*,protocol,plan_pin,summary_pin,review,review_pin):
           and witness["state"]==report["state"] and witness["head"]==report["head"]
           and instant(plan["registered_at"])<=instant(witness["checked"])<=instant(timestamp()),"LATE_AUDIT")
     state = validated(decode(private_read(source/"state.json",report["state"])),report,plan)
+    return _unpack(state)
+
+
+def _unpack(state):
     state["base"]["calibration"] = _decode(state["base"]["calibration"])
     state["base"]["flags"] = [{int(k):v for k,v in flags.items()} for flags in state["base"]["flags"]]
     for name in ("calibration","joint","risk_calibration"):

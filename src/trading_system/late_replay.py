@@ -10,21 +10,21 @@ from .core import canonical, check, decode, digest, instant
 from .shadow_exchange import private_dir, private_read
 
 
-def _roll(n,market,queue,fit_rows,bands,settings):
-    rows = factor.advance(n,market,fit_rows,queue,bands,settings)
-    model = factor.fit(fit_rows)
+def _roll(n,market,queue,fit_rows,bands,settings,study=factor):
+    rows = study.advance(n,market,fit_rows,queue,bands,settings)
+    model = study.fit(fit_rows)
     if n>=2:
         check(fit_rows[-1]["day"]==market[n-2]["session_date"] and
-              len(fit_rows)==min(n-1,factor.METHOD["lookback"]),"LATE_MATURITY")
+              len(fit_rows)==min(n-1,study.METHOD["lookback"]),"LATE_MATURITY")
     return rows,model
 
 
-def _aggregate(rows):
+def _aggregate(rows,slots=factor.SLOTS):
     return dict(sessions=len(rows),base_refits=sum(r["base_refit"] for r in rows),
                 base_issued=sum(r["base_issued"] for r in rows),base_n=sum(r["base_n"] for r in rows),
                 cycles=sum(r["cycles"] for r in rows),checkpoints=sum(r["checkpoints"] for r in rows),
                 nightly=len(rows),alerts=sum(r["alert"] for r in rows),
-                opportunities=sum(13 for r in rows if r["regular"]),
+                opportunities=sum(len(slots) for r in rows if r["regular"]),
                 issued=sum(r["issued"] for r in rows),missing=sum(r["missing"] for r in rows),
                 refits=sum(r["refit"] for r in rows),parameter_changes=sum(r["change"] for r in rows),
                 zero_slope_days=sum(r["slope"]==0 for r in rows),
@@ -58,7 +58,7 @@ def _close_input(day,tape,regular):
     return dict(day=day,mid=tape["mid"][-1],end=4680,regular=True,complete=True)
 
 
-def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
+def _outputs(output,price_logs,sources):
     output = private_dir(output)
     targets = [output]
     if price_logs is not None:
@@ -66,26 +66,41 @@ def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
         check(price_logs!=output and output not in price_logs.parents and price_logs not in output.parents,
               "LATE_LOG_PATH")
         targets.append(price_logs)
-    for p in (inputs["bridge"],inputs["protocol"],inputs["index"],
-              *(a[k] for a in (inputs["first"],inputs["last"]) for k in
-                ("earlier","index","protocol","original","original_index"))):
+    for p in sources:
         check(all(t!=p and t not in p.parents and p not in t.parents for t in targets),"LATE_ISOLATION")
+    return output
+
+
+def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
+    sources = (inputs["bridge"],inputs["protocol"],inputs["index"],
+              *(a[k] for a in (inputs["first"],inputs["last"]) for k in
+                ("earlier","index","protocol","original","original_index")))
+    output = _outputs(output,price_logs,sources)
     plan,market,read = late_archive.prepare(method=factor.METHOD,**inputs)
+    indices = [inputs[k]["index_pin"] for k in ("first","last")]+[inputs["index_pin"]]
+    return _walk(output,verify,on_month,price_logs,plan,market,read,inputs["pin"],indices,factor)
+
+
+def _walk(output,verify,on_month,price_logs,plan,market,read,pin,indices,study,flow=None):
+    """One replay engine. Only an input reader validated by the corresponding locked plan enters."""
     days = [s["session_date"] for s in market]
     timeline = list(early_archive._timeline(market,days))
     settings,rule = plan["settings"],plan["rule"]
     news = replay_news.Index((),(),())
     prev_clock = market[0]["previous_session"]+"T16:00:00-05:00"
     save,finish = replay_session._pinned(output,verify)
-    head = origin = save("origin.json",dict(pin=inputs["pin"],clock=digest(canonical(timeline)),
-        inputs=[inputs[k]["index_pin"] for k in ("first","last")]+[inputs["index_pin"]],
-        learning=factor.idea(),empty=True,day_credit=0))
-    archive = late_state.Prices(price_logs,inputs['pin']) if price_logs is not None else None
+    head = origin = save("origin.json",dict(pin=pin,clock=digest(canonical(timeline)),
+        inputs=indices,
+        learning=study.idea(),empty=True,day_credit=0))
+    # The original study also supports a *new*, separate export while replaying.
+    # A paired flow audit must instead find both of its existing sealed ledgers.
+    archive = (late_state.Prices(price_logs,pin,verify=verify and flow is not None)
+               if price_logs is not None else None)
     flags,past = deque(maxlen=rule["sessions"]),deque(maxlen=20)
     training,extra,delay,wait = {},{},{},{}
     errors,streams = pair.new_errors(),{s:{} for s in scale.BANDS}
-    slope_history = deque(maxlen=factor.METHOD["lookback"])
-    queue,aci,studies = {},{s:{} for s in factor.BANDS},{}
+    slope_history = deque(maxlen=study.METHOD["lookback"])
+    queue,aci,studies = {},{s:{} for s in study.BANDS},{}
     tune_streams,tune_queue = {s:{} for s in tune.BANDS},{}
     fitted,selected,last,prior,base_pin = None,(),None,None,None
     rows,part,months = [],[],{}
@@ -101,7 +116,7 @@ def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
             pair.settle(errors,delay.pop(days[i-2]),settings)
         scale_replay._roll(market,i,wait,past,streams,settings)
         tune.advance(i,market,tune_queue,tune_streams,settings)
-        applied,model = _roll(i,market,queue,slope_history,aci,settings)
+        applied,model = _roll(i,market,queue,slope_history,aci,settings,study)
         matured_pair = bool(slope_history and slope_history[-1]["pair"] is not None)
         fitted,selected,changed = depth_replay._advance(i,days,market,training,extra,fitted,selected)
         if changed:
@@ -115,10 +130,10 @@ def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
         tape = read(i)
         mid = tape["mid"]
         opening = dict(day=d,end=360,mid=mid[359]) if len(mid)>=360 else None
-        x = factor.feature(s,prior,opening)
+        x = flow.features(s,tape) if flow else study.feature(s,prior,opening)
         scale_fit,raw,original = transfer._price(s,tape,fitted,settings,rule,flags,errors,past,streams)
         points = tune.freeze(s,original,[r for r in raw if "predictions" in r],tune_streams,settings)
-        held = factor.freeze(s,points,model,x,aci,settings)
+        held = study.freeze(s,points,model,x,aci,settings)
         base_issue = digest(canonical([scale_fit,raw,original,points]))
         issue = save(d+".issue.json",dict(previous=head,intake=intake,day=d,cutoff=cutoff,model=model,
             version=version,base=base_pin,base_issue=base_issue,from_close=prior,morning=opening,x=x,
@@ -132,7 +147,9 @@ def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
         graded,updates = tune.settle(points,labels)
         tune.audit_base(dict(issued=len(original),missing=len(missing),daily=scale.daily(marks),
                              eligible=False,day_credit=0),graded)
-        values,absent,new = factor.settle(d,held,points,x,labels)
+        values,absent,new = study.settle(d,held,points,x,labels)
+        if flow:
+            flow.finish(s,tape)
         check(len(held)==len(values)+len(absent) and
               (tape["complete"] or not (new["pair"] or new["labels"] or updates or original_updates["feedback"] or batch)),
               "LATE_PARTIAL")
@@ -144,13 +161,13 @@ def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
         wait[d],queue[d],tune_queue[d] = original_updates,new,updates
         if regular:
             flags.append(tape["flags"])
-        grids = {k:factor.total([v for v in values if v["step"] in starts]) for k,starts in factor.GRIDS.items()}
+        grids = {k:factor.total([v for v in values if v["step"] in starts]) for k,starts in study.GRIDS.items()}
         if values:
             studies[d] = factor.compare(grids["all"])
-        review = replay_candidate.nightly(studies,factor.NAME,factor.idea(),head)
-        reason = _reason(s,tape,prior,fitted,model)
+        review = replay_candidate.nightly(studies,study.NAME,study.idea(),head)
+        reason = study.reason(s,tape,x,fitted,model) if flow else _reason(s,tape,prior,fitted,model)
         prior = _close_input(d,tape,regular)
-        check(reason is not None or len(held)==len(values)==len(factor.SLOTS),"LATE_FULL")
+        check(reason is not None or len(held)==len(values)==len(study.SLOTS),"LATE_FULL")
         proof = save(d+".outcome.json",dict(day=d,issue=issue,quote_sha=tape["source_pin"],
             next_close=prior,actual=values,missing=absent,feedback=new,review=review,
             training=digest(canonical(batch)),baseline=digest(canonical([labels,graded,original_updates,updates]))))
@@ -162,6 +179,8 @@ def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
             applied=applied,matured_pair=matured_pair,train_days=model["n"],pending=len(new["labels"]),
             cycles=len(timeline[i]["agent12"]),checkpoints=len(timeline[i]["checkpoints"]),
             alert=review["diagnostic"]["shadow_alert"],eligible=False,day_credit=0,**grids)
+        if flow:
+            close.update(flow=tape.get("diagnostics",{}),centered=len(x))
         head = save(d+".close.json",close)
         if archive:
             archive.close(d,head,labels,graded)
@@ -171,22 +190,23 @@ def run(*,output,verify=False,on_month=None,price_logs=None,**inputs):
         rows.append(row)
         if i+1==len(days) or days[i+1][:7]!=d[:7]:
             m = d[:7]
-            data = _aggregate(part)
+            data = _aggregate(part,study.SLOTS)
             months[m] = save(m+".month.json",dict(month=m,rows=part,summary=data,head=head))
             if on_month:
                 on_month(m,decode(canonical(data)))
             part = []
     check(sorted(queue)==sorted(delay)==sorted(wait)==sorted(tune_queue)==days[-2:]
           and sum(r["pending"]-r["applied"] for r in rows)==sum(len(v["labels"]) for v in queue.values())
-          and len(months)==60 and fitted and model["active"],"LATE_FINAL")
-    state = save("state.json",dict(pin=inputs["pin"],head=head,as_of=days[-1],through=days[-3],
+          and len(months)==12*len(study.METHOD["sequence"]) and fitted and model["active"],"LATE_FINAL")
+    supplement = dict(flow_history=list(flow.rows)) if flow else {}
+    state = save("state.json",dict(pin=pin,head=head,as_of=days[-1],through=days[-3],
         fitted=model,base=depth_replay._state(fitted,errors,flags,delay),history=list(slope_history),
         calibration=pair.serial(aci),queue=queue,prior=prior,risk=list(past),risk_queue=wait,
         risk_calibration=pair.serial(streams),joint=pair.serial(tune_streams),joint_queue=tune_queue,
-        requires_verified_history=True,eligible=False,production=False,orders=False,day_credit=0))
-    years = {str(y):_aggregate([r for r in rows if r["day"][:4]==str(y)]) for y in factor.METHOD["sequence"]}
-    result = dict(schema="HIST-18",pin=inputs["pin"],origin=origin,head=head,state=state,months=months,
-        years=years,all=_aggregate(rows),tests=factor.tests(rows),nightly=review,labels=system_replay.cold_status([]),
+        requires_verified_history=True,eligible=False,production=False,orders=False,day_credit=0,**supplement))
+    years = {str(y):_aggregate([r for r in rows if r["day"][:4]==str(y)],study.SLOTS) for y in study.METHOD["sequence"]}
+    result = dict(schema=plan["schema"],pin=pin,origin=origin,head=head,state=state,months=months,
+        years=years,all=_aggregate(rows,study.SLOTS),tests=study.tests(rows),nightly=review,labels=system_replay.cold_status([]),
         independent=False,eligible=False,production_changed=False,day_credit=0,orders=False)
     save("summary.json",result)
     finish()

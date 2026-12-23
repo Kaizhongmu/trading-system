@@ -133,7 +133,7 @@ def prepare(*, protocol, pin, original, original_index, earlier, index, index_pi
     return _readers(plan,rows,original,original_index,earlier,index,index_pin,SHORT,495)
 
 
-def _readers(plan,rows,original,original_index,earlier,index,index_pin,short,expected):
+def _readers(plan,rows,original,original_index,earlier,index,index_pin,short,expected,*,decoder=None):
     url = SOURCE+"/resolve/"+plan["commit"]+"/"
     prior = decode(private_read(original_index, plan["predecessor_raw"]))
     pins = decode(private_read(index, index_pin))
@@ -160,6 +160,6 @@ def _readers(plan,rows,original,original_index,earlier,index,index_pin,short,exp
         rec = decode(private_read(earlier/(name+".json"), pins[name+".json"]))
         check(instant(plan["registered_at"]) <= instant(rec["started_at"])
               and len(data) == int(record["bytes"]), "EARLY_LOCK")
-        return depth_archive._decode(data, record, session)
+        return (decoder or depth_archive._decode)(data, record, session)
 
     return plan, rows, read

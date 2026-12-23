@@ -27,11 +27,15 @@ def pct(value):
 
 
 def _load(source,pin):
+    calendar = transfer_study.dates()+late_archive.dates()+early_archive.dates()
+    return _verified(source,pin,calendar,late_factor,"HIST-18",GAPS)
+
+
+def _verified(source,pin,calendar,study,schema,gaps):
     root = private_dir(source)
     run = decode(private_read(root/"summary.json",pin))
-    check(run["schema"]=="HIST-18" and run["day_credit"]==0 and run["production_changed"] is
+    check(run["schema"]==schema and run["day_credit"]==0 and run["production_changed"] is
           run["orders"] is run["eligible"] is run["independent"] is False,"LATE_REPORT_SCOPE")
-    calendar = transfer_study.dates()+late_archive.dates()+early_archive.dates()
     dates = sorted(set(d[:7] for d in calendar))
     check(sorted(run["months"])==dates,"LATE_REPORT_CALENDAR")
     packs,series = {},[]
@@ -45,19 +49,19 @@ def _load(source,pin):
             check(r["receipt"]==digest(canonical({k:v for k,v in r.items() if k!="receipt"}))
                   and r["eligible"] is False and r["day_credit"]==0
                   and r["cutoff"]==(calendar[i-2] if i>=2 else None)
-                  and r["reason"] in (None,*GAPS) and 0<=r["six"]["n"]<=5
-                  and r["six"]["n"]<=r["all"]["n"]==r["issued"]-r["missing"]<=13
-                  and 0<=r["missing"]<=r["issued"]<=13
-                  and (r["slope"] is None or 0<=r["slope"]<=late_factor.METHOD["slope_limit"]),
+                  and r["reason"] in (None,*gaps) and 0<=r["six"]["n"]<=len(study.GRIDS["six"])
+                  and r["six"]["n"]<=r["all"]["n"]==r["issued"]-r["missing"]<=len(study.SLOTS)
+                  and 0<=r["missing"]<=r["issued"]<=len(study.SLOTS)
+                  and (r["slope"] is None or 0<=r["slope"]<=study.METHOD["slope_limit"]),
                   "LATE_MONTH_ROW")
             series.append(r)
-        check(canonical(late_replay._aggregate(rows))==canonical(obj["summary"]),"LATE_MONTH_SCORE")
+        check(canonical(late_replay._aggregate(rows,study.SLOTS))==canonical(obj["summary"]),"LATE_MONTH_SCORE")
         packs[m] = obj
-    years = {str(y):late_replay._aggregate([r for r in series if r["day"][:4]==str(y)])
-             for y in late_factor.METHOD["sequence"]}
+    years = {str(y):late_replay._aggregate([r for r in series if r["day"][:4]==str(y)],study.SLOTS)
+             for y in study.METHOD["sequence"]}
     check(run["head"]==series[-1]["receipt"] and canonical(years)==canonical(run["years"])
-          and canonical(late_replay._aggregate(series))==canonical(run["all"]) and
-          canonical(late_factor.tests(series))==canonical(run["tests"]),"LATE_REPORT_TOTAL")
+          and canonical(late_replay._aggregate(series,study.SLOTS))==canonical(run["all"]) and
+          canonical(study.tests(series))==canonical(run["tests"]),"LATE_REPORT_TOTAL")
     return run,packs
 
 
@@ -94,12 +98,12 @@ def charts(rows):
             '</div></section>')
 
 
-def _details(rows):
+def _details(rows,gaps=GAPS):
     data = []
     for r in rows:
         s = late_factor.summary([r])
         v = s["sides"]["with"]
-        data.append([escape(r["day"]),escape(GAPS.get(r["reason"],"正常")),escape(r["cutoff"] or "—"),
+        data.append([escape(r["day"]),escape(gaps.get(r["reason"],"正常")),escape(r["cutoff"] or "—"),
                      r["train_days"],escape((r["version"] or "—")[:12]),ui.fmt(r["slope"],5),r["issued"],
                      s["scored"],r["missing"],ui.fmt(v["log"],6),delta(s["contrasts"]["without"]),
                      delta(s["contrasts"]["matched"]),ui.fmt(v["mae"]),pct(v["aci80"]),pct(v["aci90"]),
