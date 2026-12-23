@@ -1,5 +1,7 @@
 # trading-system
 
+[LIVE-01.18 跨期回放](milestones/M6/transfer.md)在另一段已锁交易日历从空状态运行现有训练流程。按相同格的收益、波动和覆盖分列评估，只供历史研究。
+
 [盘中风险、均值和训练速度](milestones/M6/intraday-tuning.md)分别衡量已闭格更新、收益收缩和拟合加速。价格原版、收益均值和区间覆盖各有独立对照。
 
 [历史新闻的观察边界](milestones/M6/observations.md)把原稿、转载、第三方看到和真实收件分开，按原研究日历核对后续标签可得性。

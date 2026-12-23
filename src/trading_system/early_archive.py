@@ -73,6 +73,11 @@ def timeline(rows):
     """Same checkpoints and three-week cycle as replay_clock, within this isolated calendar."""
     days = [s["session_date"] for s in rows]
     check(days == dates(), "EARLY_ORDER")
+    yield from _timeline(rows,days)
+
+
+def _timeline(rows,days):
+    """Called only after either period's full exchange calendar has been verified."""
     due = date.fromisoformat(days[0])-timedelta(days=1)
     for n, row in enumerate(rows):
         d = date.fromisoformat(days[n])
@@ -103,14 +108,14 @@ def _scope(plan):
           "EARLY_CALIBRATION")
 
 
-def _manifest(plan, rows, blob, pins):
+def _manifest(plan, rows, blob, pins, *, short=SHORT, expected=495):
     allowed = {s["session_date"] for s in rows}
     listing = [r for r in csv.DictReader(blob.decode().splitlines()) if r["date"] in allowed]
     files = {r["date"]:r for r in listing}
-    required = sorted(files.keys()-set(SHORT))
+    required = sorted(files.keys()-set(short))
     names = {d+".parquet" for d in required}
     check(len(files) == len(listing) and sorted(allowed-files.keys()) == plan["manifest_gaps"]
-          and len(required) == 495 and required == plan["download_only"]
+          and len(required) == expected and required == plan["download_only"]
           and set(pins) == names | {v+".json" for v in names}, "EARLY_MANIFEST")
     for d in required:
         r = files[d]
@@ -125,6 +130,10 @@ def prepare(*, protocol, pin, original, original_index, earlier, index, index_pi
     plan = replay_candidate.read_locked(protocol, pin)
     _scope(plan)
     rows = calendar(plan)
+    return _readers(plan,rows,original,original_index,earlier,index,index_pin,SHORT,495)
+
+
+def _readers(plan,rows,original,original_index,earlier,index,index_pin,short,expected):
     url = SOURCE+"/resolve/"+plan["commit"]+"/"
     prior = decode(private_read(original_index, plan["predecessor_raw"]))
     pins = decode(private_read(index, index_pin))
@@ -136,13 +145,14 @@ def prepare(*, protocol, pin, original, original_index, earlier, index, index_pi
 
     card = doc("reviewed.md", "README.md")
     check(all(v in card for v in (b"license: mit", b"New York time", b"depth0")), "EARLY_SOURCE")
-    files = _manifest(plan, rows, doc("reviewed.csv", "manifest.csv"), pins)
+    files = _manifest(plan, rows, doc("reviewed.csv", "manifest.csv"), pins,
+                      short=short, expected=expected)
     by_day = {r["session_date"]:r for r in rows}
 
     def read(day):
         session = by_day[day]
         if session["session_type"] != "regular" or day not in files:
-            reason = "SHORT_SESSION_EXCLUDED" if day in SHORT else "NO_ARCHIVE"
+            reason = "SHORT_SESSION_EXCLUDED" if day in short else "NO_ARCHIVE"
             return dict(mid=[], flags={}, reason=reason, complete=False, source_pin=None)
         record, name = files[day], day+".parquet"
         data = midquote_archive._read(earlier, name, pins[name], url=url+record["path"],
