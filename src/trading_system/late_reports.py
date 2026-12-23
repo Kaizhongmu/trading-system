@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from html import escape
 
-from . import early_archive, late_archive, late_factor, late_replay
+from . import early_archive, late_archive, late_factor, late_replay, late_state
 from . import replay_reports as ui, transfer_study
 from .core import canonical, check, decode, digest
 from .shadow_exchange import private_dir, private_read
@@ -34,7 +34,7 @@ def _load(source,pin):
 def _verified(source,pin,calendar,study,schema,gaps):
     root = private_dir(source)
     run = decode(private_read(root/"summary.json",pin))
-    check(run["schema"]==schema and run["day_credit"]==0 and run["production_changed"] is
+    check(run["schema"]==schema and late_state.no_credit(run) and run["production_changed"] is
           run["orders"] is run["eligible"] is run["independent"] is False,"LATE_REPORT_SCOPE")
     dates = sorted(set(d[:7] for d in calendar))
     check(sorted(run["months"])==dates,"LATE_REPORT_CALENDAR")
@@ -47,7 +47,7 @@ def _verified(source,pin,calendar,study,schema,gaps):
         for r in rows:
             i = len(series)
             check(r["receipt"]==digest(canonical({k:v for k,v in r.items() if k!="receipt"}))
-                  and r["eligible"] is False and r["day_credit"]==0
+                  and r["eligible"] is False and late_state.no_credit(r)
                   and r["cutoff"]==(calendar[i-2] if i>=2 else None)
                   and r["reason"] in (None,*gaps) and 0<=r["six"]["n"]<=len(study.GRIDS["six"])
                   and r["six"]["n"]<=r["all"]["n"]==r["issued"]-r["missing"]<=len(study.SLOTS)

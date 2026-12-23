@@ -65,6 +65,19 @@ class FlowCalendar(TestCase):
             with self.subTest(k=k),self.assertRaisesRegex(ValueError,"FLOW_"):
                 arc.validate(dict(p,**{k:v}),f.METHOD)
 
+    def test_nested_safety_types(self):
+        p = plan()
+        for group,field,bad in (
+                ("basis","orders",0),("basis","production",0),("basis","official",0),
+                ("basis","day_credit",False),("method","orders",0),("method","production",0),
+                ("method","day_credit",False),("rule","harmonics",True),("base","ridge",False)):
+            with self.subTest(group=group,field=field),self.assertRaisesRegex(ValueError,"FLOW_PLAN"):
+                arc.validate(dict(p,**{group:dict(p[group],**{field:bad})}),f.METHOD)
+        altered = deepcopy(p)
+        altered["settings"]["T09"]["iv_off_width"] = True
+        with self.assertRaisesRegex(ValueError,"FLOW_PLAN"):
+            arc.validate(altered,f.METHOD)
+
     def test_exact_history_and_holes(self):
         p = plan()
         grid = arc.calendar(p)
@@ -113,15 +126,18 @@ class FlowCalendar(TestCase):
         h = [dict(day=d,flags={"384":True}) for d in p["download_only"][-21:]]
         state = dict(pin="p",head="h",as_of=days[-1],through=days[-3],requires_verified_history=True,
                      history=sample,flow_history=h,fitted=f.fit(sample),queue=stubs,risk_queue=stubs,
-                     joint_queue=stubs,base=dict(models=model,pending=stubs,eligible=False),
+                     joint_queue=stubs,base=dict(models=model,pending=stubs,eligible=False,
+                                                 orders=False,day_credit=0,requires_verified_history=True),
                      eligible=False,production=False,orders=False,day_credit=0)
         r = dict(pin="p",schema="HIST-19",head="h",day_credit=0,eligible=False,orders=False,
                  independent=False,production_changed=False)
         self.assertEqual(flow_replay.validated(state,r,p),state)
         for change in (dict(flow_history=h[1:]),dict(through=days[-2]),dict(history=sample[1:]),
-                       dict(queue={}),dict(production=True)):
+                       dict(queue={}),dict(production=True),dict(day_credit=False)):
             with self.assertRaises(ValueError):
                 flow_replay.validated(dict(state,**change),r,p)
+        with self.assertRaises(ValueError):
+            flow_replay.validated(state,dict(r,day_credit=False),p)
 
 
 class FlowForecast(TestCase):

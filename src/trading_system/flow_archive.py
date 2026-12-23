@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import date, timedelta
 import re
 
-from . import depth_archive, early_archive, flow_signal, intraday_tuning, live_policy
-from . import replay_candidate, replay_clock, run_policy, sessions
+from . import depth_archive, early_archive, flow_signal, late_archive
+from . import replay_candidate, replay_clock, sessions
 from .core import ET, canonical, check, decode, digest, instant
 from .shadow_exchange import private_dir, private_read, timestamp
 
@@ -51,14 +51,9 @@ def calendar(plan):
 
 
 def validate(plan, method):
-    config = run_policy.overlay()
-    check(plan["schema"]=="HIST-19" and canonical(plan["method"])==canonical(method)
-          and plan["rule"]==live_policy.live_settings()["R02"]
-          and plan["settings"]=={k:config[k] for k in ("S22","T09","T14")}
-          and plan["base"]==depth_archive.POLICY and plan["basis"]==intraday_tuning.TUNE_POLICY
+    check(plan["schema"]=="HIST-19" and late_archive.policy_matches(plan,method)
           and plan["sources"]==early_archive.SOURCE
-          and all(type(plan[k]) is int and plan[k]==0 for k in ("approved_articles","day_credit"))
-          and all(plan[k] is False for k in ("production","eligible","independent","has_read_prices","orders"))
+          and plan["has_read_prices"] is False
           and re.fullmatch("[a-f0-9]{40}",plan["source_sha"])
           and re.fullmatch("[a-f0-9]{40}",plan["commit"]), "FLOW_PLAN")
     return calendar(plan)

@@ -44,7 +44,8 @@ def load(source,*,protocol,plan_pin,summary_pin,review,review_pin):
     witness = decode(private_read(review,review_pin))
     report = decode(private_read(source/"summary.json",summary_pin))
     check(witness["audit"]=="HIST-19_FULL_REPLAY" and witness["passed"] is True
-          and witness["eligible"] is False and witness["day_credit"]==0
+          and witness["eligible"] is witness["orders"] is False and late_state.no_credit(witness)
+          and witness["verified_prices"] is True
           and witness["plan"]==report["pin"]==plan_pin and witness["summary"]==summary_pin
           and witness["state"]==report["state"] and witness["head"]==report["head"]
           and instant(plan["registered_at"])<=instant(witness["checked"])<=instant(timestamp()),"FLOW_AUDIT")
