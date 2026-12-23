@@ -1,5 +1,13 @@
 # 项目决策台账
 
+## LIVE-01.31　半日市截止、日频见证与前台日志核对
+
+复核早收日的两种时钟。保留 LIVE-01.2 和 S07 的原价入口 16:00 ET 下限。交易日期在官方收盘时切换，至接纳下限前只标待到，无日线请求。16 点不代表一定到货，所有正式使用仍须检查当时可取得的原件。
+
+1. 交易日结束由原交易所日历中的 close_at 决定。对照 [NYSE](https://www.nyse.com/trade/hours-calendars) 的早收及 [Nasdaq](https://www.nasdaq.com/market-activity/stock-market-holiday-schedule) 的节假日。不能因为供应方[通常次日才发布](https://getmarkethistory.com/docs/guides/historical-stock-market-data/)就延迟切换交易日或提前给当日数据打可用标记。
+2. 前瞻日志可同时含开盘前控制组和已观察结果。按原冻结、范围、目标日和终态逐件核对；名单版本、原价原件和独立见证由收件路径验证。界面继续只投影已支持的字段。未知类型、非零计日及关联异常拒绝。
+3. 观察进程单批启用旧消息校验复用。各行仍验字节、消息索引、顺序、链和锚，SQLite 完整性检查照常执行。选择进程内上限和同日作用域，避免持久缓存带来的跨版本结果污染。见[工程取值](config/parameters/README.md)与[验收](milestones/M6/foreground-audit.md)。
+
 ## LIVE-01.30　固定风险后的六分钟收益校准
 
 问题是原预测的幅度和方向在相同风险下有无额外信息。参考 [Mincer 与 Zarnowitz 的预测检验](https://www.nber.org/books-and-chapters/economic-forecasts-and-expectations-analysis-forecasting-behavior-and-performance/evaluation-economic-forecasts)采用截距和斜率诊断。[Campbell 与 Thompson](https://academic.oup.com/rfs/article-abstract/21/4/1509/1567518)讨论样本外收益预测中的约束。将斜率向零收缩并拒绝翻转方向是本项目的研究取值，不能据此事先认定短周期会改善。[Heston、Korajczyk 与 Sadka](https://onlinelibrary.wiley.com/doi/full/10.1111/j.1540-6261.2010.01573.x)研究个股横截面的日内规律。同一时段的历史偏移仅作为对照，不能将个股横截面结论移给单一市场序列。

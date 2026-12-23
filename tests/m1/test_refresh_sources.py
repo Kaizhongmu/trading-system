@@ -25,7 +25,7 @@ class Refresh(unittest.TestCase):
                          review=dict(valid_until="2026-12-27T09:00:00-05:00"),
                          params=refresh.desk_inputs.settings(), groups={"XX": "test"}, funds=["ZZ"],
                          screen=dict(status="unknown", issues=["NO_DIRECTORY_CHECK"], rows=[]))
-        self.clock = self.mock(refresh, "_now", "2026-12-24T15:59:59-05:00")
+        self.clock = self.mock(refresh, "_now", "2026-12-24T12:59:59-05:00")
         self.real_load = refresh.desk_inputs.load_plan
         self.load = self.mock(refresh.desk_inputs, "load_plan", self.data)
         self.latest = self.mock(refresh.market_feed, "load_latest", bars("2026-12-23"))
@@ -40,13 +40,29 @@ class Refresh(unittest.TestCase):
         return p.start()
 
     def test_half_day_and_holidays(self):
-        for stamp, session in [("2026-12-24T20:59:59Z", "2026-12-23"),
+        for stamp, session in [("2026-12-24T17:59:59Z", "2026-12-23"),
+                               ("2026-12-24T18:00:00Z", "2026-12-24"),
+                               ("2026-12-24T20:59:59Z", "2026-12-24"),
                                ("2026-12-24T21:00:00Z", "2026-12-24"),
                                ("2026-12-26T17:00:00Z", "2026-12-24"),
                                ("2026-07-06T19:59:59Z", "2026-07-02")]:
             self.clock.return_value = stamp
             self.assertEqual(refresh.check_once(*self.args)["target_session"], session)
         self.capture.assert_not_called()
+        self.fetch.assert_not_called()
+
+    def test_half_day_source_pending_is_distinct_from_session_and_network(self):
+        for stamp in ("2026-12-24T18:00:00Z", "2026-12-24T20:59:59.999999Z"):
+            self.clock.return_value = stamp
+            result = refresh.refresh_once(*self.args, directory="vault")
+            self.assertEqual(result["target_session"], "2026-12-24")
+            self.assertIn("DAILY_INCOMPLETE", result["issues"])
+            row = result["daily"]["XX"]
+            self.assertEqual((row["cache_issue"],row["error"],row["attempted"]),
+                             ("TARGET_MISSING","DAILY_WINDOW_PENDING",False))
+        self.latest.return_value = dict(status="error",error="INVALID_ARCHIVE",bars=[])
+        result = refresh.check_once(*self.args)
+        self.assertEqual(result["daily"]["ZZ"]["error"],"INVALID_ARCHIVE")
         self.fetch.assert_not_called()
 
     def test_existing_and_legacy(self):
@@ -117,7 +133,7 @@ class Refresh(unittest.TestCase):
         self.assertEqual(result["daily"]["XX"]["error"], "INVALID_ARCHIVE")
 
     def test_clock_boundary(self):
-        self.clock.side_effect = [self.clock.return_value, "2026-12-24T16:00:00-05:00"]
+        self.clock.side_effect = [self.clock.return_value, "2026-12-24T13:00:00-05:00"]
         self.assertIn("SESSION_CHANGED", refresh.check_once(*self.args)["issues"])
         self.clock.side_effect = [self.clock.return_value, self.data["review"]["valid_until"]]
         with self.assertRaisesRegex(ValueError, "STALE_RESEARCH"):

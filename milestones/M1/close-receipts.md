@@ -14,7 +14,7 @@ path 为手动刷新生成的子计划绝对路径，pin 为独立保存的该�
 
 默认读取真实本机时钟。只在外部已封存历史整批结果的复验中，另传原报告中的 observed_at 复算并比对原件。调用方负责保存及验证外部封存摘要，不能从待核材料自签。未来时钟一律拒绝。历史复验不改变当时可用性或计天结果。
 
-- close_at 是目标交易日实际收盘，session_type 区分正常与早收，earliest_fetch_at 沿用旧日线入口的美东 16 点门槛。早收后至 16 点之间不能以此前交易日代替目标日。非交易日仅可核对最近已收盘的交易日。
+- close_at 是目标交易日实际收盘，session_type 区分正常与早收，earliest_fetch_at 沿用原价日线入口的美东 16 点门槛。早收后至 16 点之间选择早收当日作目标，返回 DAILY_WINDOW_PENDING，不发日线请求，不接受旧日替代或伪造的新回执。损坏的存档保留原错误。非交易日仅可核对最近已收盘的交易日。
 - 需要 earliest_fetch_at ≤ started_at ≤ finished_at ≤ observed_at < next_open_at。实时复核跨过下次开盘时也拒绝。按 started_at 和 finished_at 两个截点分别重读当时最新回执，后续刷新不补入旧报告。
 - plan_pin 和 origin_pin 分别绑定子计划及原计划。directory 列原批次目录检查的 status、resolved 与规范字节摘要 sha256。仅在完成检查且没有问题项时 resolved 为真，不能据此证明当前停复牌状态。published_at 始终为空。observed_at 为核查截止，回执内同名字段为本机实见时刻，stored_at 为原字节保存时刻，available_at 为本机校验后可用时刻。
 

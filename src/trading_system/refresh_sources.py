@@ -21,7 +21,7 @@ def _sessions(stamp, version):
                          available_at=stamp)
     check(rows[-1]["calendar_version"] == version, "CALENDAR_VERSION")
     days = [r["session_date"] for r in rows if r["open_at"]
-            and (r is not rows[-1] or local.hour >= 16)]
+            and (r is not rows[-1] or local >= instant(r["close_at"]))]
     check(days, "CALENDAR_RANGE")
     return days
 
@@ -37,14 +37,23 @@ def _issue(receipt, days):
     return None
 
 
+def _pending(target, stamp):
+    """The calendar can advance before the existing raw-feed admission gate."""
+    local = instant(stamp).astimezone(ET)
+    return target == local.date().isoformat() and local.hour < 16
+
+
 def _daily(data, days, stamp, online):
     rows = {}
     stop = None
+    pending = _pending(days[-1], stamp)
     for symbol in sorted([*data["groups"], *data["funds"]]):
         receipt = market_feed.load_latest(symbol, "1d", data["prices"], as_of=stamp)
         initial = error = _issue(receipt, days)
         attempted = False
-        if online and initial in ("NO_RECEIPT", "TARGET_MISSING", "DAILY_GAP"):
+        if pending and initial in (None, "NO_RECEIPT", "TARGET_MISSING", "DAILY_GAP"):
+            error = "DAILY_WINDOW_PENDING"
+        elif online and initial in ("NO_RECEIPT", "TARGET_MISSING", "DAILY_GAP"):
             check(instant(_now()) < instant(data["review"]["valid_until"]), "STALE_RESEARCH")
             if stop:
                 error = stop
@@ -156,6 +165,11 @@ def bind_refresh(root, plan, symbols, version, now):
           "REFRESH_DIRECTORY")
     check(set(report["daily"]) == set(symbols), "REFRESH_SET")
     for row in report["daily"].values():
+        if _pending(wanted, started):
+            check(row["status"] == "unknown" and row.get("attempted") is False
+                  and row["error"] == ("DAILY_WINDOW_PENDING" if row.get("cache_issue") in
+                  (None, "NO_RECEIPT", "TARGET_MISSING", "DAILY_GAP") else row["cache_issue"]),
+                  "REFRESH_PENDING")
         check(row["source"] == market_feed.HOST and
               ((row["status"] == "unknown" and type(row["error"]) is str and row["error"])
                or (row["status"] == "ok" and row["error"] is None and row["receipt_id"]
