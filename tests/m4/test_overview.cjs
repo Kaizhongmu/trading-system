@@ -334,3 +334,72 @@ assert.equal(find("filings").length,1);
 active = false;
 move(0);
 assert.equal(get("filings")["data-day"],"2001-01-05");
+
+// Risk is a daily supplement to the existing fourth track. The denominator includes base-only slots.
+active = true;
+const riskDepth = depth.map((r,i) => {
+  if (i === 409) return {...r,short:true};
+  if (i === 410 || i === 411) return {...depth[412],day:r.day,through:dayAt(i-2),issued:i-410,scored:0,
+    hits:0,votes:0,mae:null,rmse:null,zero_mae:null,zero_rmse:null,gain:null,depth_gain:null};
+  return i === 413 ? {...r,base_only:3} : r;
+});
+const risk = riskDepth.map((d,i) => {
+  const active = i >= 410 && i !== 412;
+  const r = {day:d.day,version:active ? "9".repeat(12) : null,active,issued:d.issued+d.base_only,
+    n:d.scored,band_n:0,gain_old:null,gain_zero:null,gain_same:null,abs80:0,abs90:0,norm80:0,norm90:0};
+  if (i === 412) return {...r,gain_old:0,gain_zero:-0.1,gain_same:-0.1};
+  if (i === 413) return {...r,n:5,band_n:4,gain_old:0.003,gain_zero:-0.005,gain_same:-1e-8,
+    abs80:2,abs90:3,norm80:0,norm90:4};
+  return r;
+});
+const riskPacket = {...fourth,filings,depth:riskDepth,risk};
+const badRisk = (patch,index=413) => risk.map((r,i) => index === i ? {...r,...patch} : r);
+const openDepth = () => get("tracks").children.at(-1).onclick();
+for (const bad of [undefined,null,{},[],risk.slice(1),[...risk.slice(0,-1),null],
+  badRisk({gain_old:1},412),badRisk({version:"a".repeat(12)},412),badRisk({gain_same:0},411),
+  badRisk({abs80:1,abs90:1},411),badRisk({active:true,version:"9".repeat(12)},409),
+  ...[{version:null},{version:"INVALID"},{day:dayAt(412)},{active:1},{issued:5},{n:1},{n:6},
+      {band_n:6},{gain_old:null},{gain_same:undefined},{gain_zero:"0"},{abs80:4},{norm90:5},
+      {norm80:2,norm90:1},{abs80:-1},{abs90:2.5},{extra:0}].map(x => badRisk(x))]) {
+  mountFilings({...riskPacket,risk:bad});
+  assert.deepEqual(trackNames(),["日线","分钟","市场中间价","挂量校准"]);
+  assert.equal(find("filings").length,1);
+  openDepth();
+  assert.equal(find("risk").length,0);
+  assert.match(get("coverage").textContent,/累计加入挂量的对数分差-0.100000/);
+}
+mountFilings(riskPacket);
+assert.equal(find("filings").length,1);
+assert.equal(find("risk").length,0);
+openDepth();
+assert.equal(get("risk")["data-day"],get("date").textContent);
+assert.equal(get("time").title,fourth.depth_at);
+assert.match(get("risk").textContent,/六分钟波动率校准.*仅研究.*不晋级.*预测 6 格.*已核 5 格/);
+assert.match(get("risk-version").textContent,/9{12}/);
+assert.match(get("risk-gains").textContent,/\+0.003000新尺度较好.*-1.00e-8零均值较好.*-0.005000原零预测较好/);
+assert.match(get("risk-bands").textContent,/共同已核 4 格.*50.0%2 \/ 4.*75.0%3 \/ 4.*0.0%0 \/ 4.*100.0%4 \/ 4/);
+assert.match(get("coverage").textContent,/累计 80% \/ 90% 覆盖率0.0% · 100.0%/);
+move(412);
+assert.match(get("risk-version").textContent,/回退/);
+assert.match(get("risk-gains").textContent,/0.000000持平/);
+assert.doesNotMatch(get("risk").textContent,/9{12}|NaN|Infinity|0 \/ 0/);
+assert.match(get("risk-bands").textContent,/绝对误差——标准化误差——/);
+move(411);
+assert.match(get("risk-meta").textContent,/预测 1 格.*已核 0 格/);
+assert.equal((get("risk-gains").textContent.match(/暂无可核结果/g) || []).length,3);
+move(410);
+assert.match(get("risk-meta").textContent,/预测 0 格.*已核 0 格.*拟合版本/);
+move(409);
+assert.match(get("risk-version").textContent,/短市/);
+move(0);
+assert.match(get("risk-version").textContent,/热身/);
+for (const i of [0,1,2]) {
+  get("tracks").children[i].onclick();
+  assert.equal(find("risk").length,0);
+}
+mountFilings({...riskPacket,midpoint:null});
+openDepth();
+assert.equal(find("risk").length,1);
+active = false;
+move(412);
+assert.equal(get("risk")["data-day"],dayAt(413));

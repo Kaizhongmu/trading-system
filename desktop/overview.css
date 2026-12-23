@@ -151,3 +151,24 @@
  .ov-filings{padding:14px}
  .ov-filing-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+.ov-risk{min-width:0;background:white;border:1px solid var(--line);border-radius:13px;padding:16px 21px}
+.ov-risk h3{font-size:15px}
+.ov-risk-meta{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 14px;margin-top:12px;font-size:13px}
+.ov-risk-version,.ov-risk-scope{color:var(--subtle);font-size:13px}
+.ov-risk-scope{margin-top:6px;line-height:1.65}
+.ov-risk-gains{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:12px 0;background:#f1f6fc;border-radius:9px;padding:12px 15px}
+.ov-risk-gains strong{font-size:18px}
+.ov-risk-bands{width:100%;border-collapse:collapse;table-layout:fixed;text-align:right;font-size:13px}
+.ov-risk-bands th,.ov-risk-bands td{padding:6px 10px;border-bottom:1px solid #edf1f7}
+.ov-risk-bands th{color:var(--subtle);font-weight:540}
+.ov-risk-bands th:first-child{text-align:left;width:38%}
+.ov-risk-bands small{display:inline-block;min-width:6em;margin-left:8px;font-size:12px}
+@media(max-width:720px){
+ .ov-risk{padding:14px}
+ .ov-risk-gains{grid-template-columns:minmax(0,1fr);gap:9px;padding:10px}
+ .ov-risk-gains .ov-measure{grid-template-columns:1fr auto;align-items:center}
+ .ov-risk-gains strong{grid-area:1/2/3/3;font-size:15px}
+ .ov-risk-gains small{font-size:12px}
+ .ov-risk-bands th,.ov-risk-bands td{padding:6px 2px}
+ .ov-risk-bands small{display:block;min-width:0;margin:0}
+}
