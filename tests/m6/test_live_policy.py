@@ -35,6 +35,21 @@ class RuntimePolicy(unittest.TestCase):
             self.assertTrue(lines[positions[0]].startswith("LIVE-01.13。"),role)
             self.assertTrue(any(v.endswith("只收尾并通知 Mu。") for v in lines[:positions[0]]),role)
 
+    def test_scope_notes_do_not_displace_the_common_policy(self):
+        expected = {"data_builder","learning_agent","training_agent","leakage_audit","professional_supervisor"}
+        seen = set()
+        for f in (ROOT / ".codex" / "agents").glob("*.toml"):
+            body = f.read_text(encoding="utf8").split('developer_instructions = """\n')[1].split('"""')[0]
+            common, boundary, addendum = body.partition("只收尾并通知 Mu。")
+            self.assertTrue(boundary,f.stem)
+            self.assertNotIn("milestones/M6/early-market.md",common)
+            if f.stem in expected:
+                notes = [line for line in addendum.splitlines() if "milestones/M6/early-market.md" in line]
+                self.assertEqual(len(notes),1,f.stem)
+                self.assertTrue(notes[0].startswith("LIVE-01.14。"),f.stem)
+                seen.add(f.stem)
+        self.assertEqual(seen,expected)
+
     def test_core_has_no_provider_client_or_model_dispatch(self):
         denied = {"openai", "anthropic", "ollama", "requests", "http", "socket",
                   "subprocess", "urllib", "httpx", "aiohttp", "subscription_log",
@@ -43,7 +58,7 @@ class RuntimePolicy(unittest.TestCase):
                          "prior", "shadow_prior", "prior_check", "seasonality", "realtime",
                          "factor_delivery", "intraday", "delivery", "kernel", "training",
                          "estimation", "event_curve", "shadow", "live_streak", "scheduled_risk", "schedule_replay",
-                         "schedule_notes")
+                         "schedule_notes", "early_replay", "early_archive", "archive_axis")
         for mod in deterministic:
             code = ast.parse((ROOT / "src" / "trading_system" / (mod + ".py")).read_bytes())
             for node in ast.walk(code):
