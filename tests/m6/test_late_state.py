@@ -34,8 +34,8 @@ class State(TestCase):
             self.assertFalse(late_state.no_credit(dict(day_credit=v)))
             with self.assertRaisesRegex(ValueError,"LATE_SCOPE"):
                 late_state.validated(s,dict(r,day_credit=v),p)
-        for bad in (dict(orders=0),dict(orders=True),dict(day_credit=False),
-                    dict(eligible=0),dict(requires_verified_history=1)):
+        for bad in (dict(orders=0),dict(orders=True),dict(day_credit=False),dict(day_credit=1),
+                    dict(eligible=0),dict(requires_verified_history=1),dict(requires_verified_history=False)):
             with self.assertRaises(ValueError):
                 late_state.validated(dict(s,base=dict(s["base"],**bad)),r,p)
         for key,value in (("orders",True),("requires_verified_history",False),("day_credit",1),

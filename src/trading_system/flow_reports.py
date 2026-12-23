@@ -46,6 +46,16 @@ def month(m,pack,nav=""):
                    view.stats(s)+view._details(rows,GAPS),LIMIT,nav)
 
 
+def family_note(family):
+    n,k = family["registered"],family["test_count"]
+    check(family["adjustment"]=="BY" and type(n) is type(k) is int
+          and n==18 and 0<=k<=n and k==len(family["q_adjusted"])
+          and len(family["unavailable"])==n-k
+          and not (family["q_adjusted"].keys() & family["unavailable"].keys()),"FLOW_FAMILY")
+    return (f'按交易日聚类，三年、两种间隔、三种对照共登记 {n} 项。'
+            f'其中 {k} 项可检验并进入 BY 校正，{n-k} 项不可检验，校正值留空。')
+
+
 def pages(run,packs):
     order = sorted(packs)
     result = {m+".html":month(m,packs[m],ui.links(order,i)) for i,m in enumerate(order)}
@@ -57,7 +67,7 @@ def pages(run,packs):
              '<section><h2>事前锁定的比较</h2><p>2017 年预热并开始滚动，2018 年为开发段，'
              '2019 年以加入成交方向减去未加信号的模型为主检验。两组使用相同风险尺度。'
              '另列同尺度零与原尺度零。日均对数分按有配对的交易日等权，误差与覆盖率按格数。'
-             '按日聚类，同时校正三年、两种间隔、三种对照共 18 个比较。'
+             +family_note(run["tests"]["family"])+
              '当日点预测不会读取收盘标签。历史资料是事后重建，不能替代实收前瞻。</p></section>']
     for y,a in sorted(run["years"].items()):
         tests = []

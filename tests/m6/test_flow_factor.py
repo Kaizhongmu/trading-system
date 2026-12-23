@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from trading_system import depth_archive, flow_archive as arc, flow_factor as f
-from trading_system import flow_replay, intraday_tuning, late_factor, late_replay, live_policy
+from trading_system import flow_replay, flow_reports, intraday_tuning, late_factor, late_replay, live_policy
 from trading_system import run_policy, seasonality, late_state
 from trading_system.core import ET, canonical, digest, instant
 
@@ -213,3 +213,11 @@ class FlowForecast(TestCase):
         self.assertEqual(stats["family"]["registered"],18)
         self.assertEqual(stats["primary"],"2019_all_without")
         self.assertFalse(stats["promotion"])
+        self.assertIn("0 项可检验",flow_reports.family_note(stats["family"]))
+        sample = deepcopy(stats["family"])
+        name = next(iter(sample["unavailable"]))
+        del sample["unavailable"][name]
+        sample.update(test_count=1,q_adjusted={name:1.})
+        self.assertIn("1 项可检验",flow_reports.family_note(sample))
+        with self.assertRaisesRegex(ValueError,"FLOW_FAMILY"):
+            flow_reports.family_note(dict(sample,test_count=18))
