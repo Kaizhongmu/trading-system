@@ -1,5 +1,7 @@
 # trading-system
 
+**在已配置的 Mac 上使用**　双击 [启动研究台](desktop/start-research.command) 打开 [本机研究台](http://127.0.0.1:8765/)。浏览器里可看候选、每日核对、历史训练和实钟停报原因。运行包、有效期与重启说明见[使用指南](milestones/M4/browser.md)。
+
 [存储与恢复](docs/governance/storage.md)说明如何区分代码交付、受控研究制品和本机运行集。公开仓不提供真实数据包。
 
 [幅度校准](milestones/M6/amplitude.md)在原回放时钟上逐日收缩均值，固定原波动尺度。同一包可查看已有十五项研究和幅度、误差、零倍率日、区间覆盖与同格基准。
