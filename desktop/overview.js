@@ -611,6 +611,46 @@
     });
   }
 
+  const policyNames = {scheduled:"预定日",ordinary:"同钟普通日",quarantine:"隔离日"};
+  function validPolicy(h) {
+    const rows = h.policy;
+    if (!h.bands || !Array.isArray(rows) || rows.length !== h.bands.length ||
+        !midpointClock(h.policy_at) || !/\.\d{6}-0[45]:00$/u.test(h.policy_at) ||
+        Date.parse(h.policy_at.replace(/\.\d+/u,"")) < Date.parse(h.bands_at.replace(/\.\d+/u,""))) return false;
+    const keys = ["day","status","issued","scored","complete","n","history","active","scale",
+      "control","fixed","adaptive","interval"];
+    const finite = v => Number.isFinite(v) && Number.isFinite(v*10000);
+    function side(a,n) {
+      return exact(a,["h80","h90","w80","w90","s80","s90"]) &&
+        count(a.h80) && count(a.h90) && a.h80 <= a.h90 && a.h90 <= n &&
+        [a.w80,a.w90,a.s80,a.s90].every(finite) && a.w80 >= 0 && a.w80 <= a.w90 &&
+        [80,90].every(q => a["s"+q] >= a["w"+q] && (a["h"+q] !== n || near(a["s"+q],a["w"+q])));
+    }
+    // The parent grid begins at 10:02. Slot 118 ends at 13:56 ET.
+    const overlap = n => Math.min(3,Math.max(0,n-117));
+    let history = 0, scheduled = 0;
+    for (const [i,r] of rows.entries()) {
+      const parent = h.bands[i], old = rows[i-2];
+      if (old?.status === "scheduled" && old.complete) history++;
+      if (!exact(r,keys) || r.day !== parent.day || typeof r.status !== "string" ||
+          !Object.hasOwn(policyNames,r.status) || (r.status === "quarantine") !== (r.day === "2020-03-18") ||
+          (!parent.regular && r.status !== "ordinary") || r.complete !== (parent.reason === null) ||
+          r.issued !== overlap(parent.issued) || r.scored !== overlap(parent.all.n) ||
+          r.history !== history || r.n !== Math.min(60,history) || r.active !== (r.n >= 15) ||
+          !finite(r.scale) || r.scale < 1 || r.scale > 3 || (!r.active && r.scale !== 1.5) ||
+          ![r.control,r.fixed,r.adaptive].every(v => r.scored ? finite(v) : v === null)) return false;
+      if (r.status === "scheduled") {
+        scheduled++;
+        if (!r.active && r.fixed !== r.adaptive) return false;
+      } else if (r.fixed !== r.control || r.adaptive !== r.control) return false;
+      const x = r.interval;
+      if ((x !== null) !== (r.status === "scheduled" && history >= 40 && r.scored > 0)) return false;
+      if (x !== null && (!exact(x,["n","baseline","candidate"]) ||
+          x.n !== r.scored || !side(x.baseline,x.n) || !side(x.candidate,x.n))) return false;
+    }
+    return scheduled === 76;
+  }
+
   function readReplay() {
     const template = document.querySelector?.("template#replay-data");
     if (!template) return null;
@@ -652,6 +692,9 @@
           try { if (!validPaired(h,key)) delete h[key]; }
           catch { delete h[key]; }
         }
+        try {
+          if (!validPolicy(h)) delete h.policy;
+        } catch { delete h.policy; }
         try {
           if (!validFilings(h)) delete h.filings;
         } catch { delete h.filings; }
@@ -1234,6 +1277,95 @@
     body.append(card,panels);
   }
 
+  function policyPanel(title,rows,daily) {
+    const panel = node("div",daily ? "tune-day" : "tune-year");
+    const graded = rows.filter(r => r.scored && r.status !== "quarantine");
+    const paired = graded.filter(r => r.interval), n = totalOf(paired,r => r.interval.n);
+    const head = node("div","tune-head");
+    const score = meanOf(graded,r => r.fixed-r.control);
+    const value = node("strong","",signed(score,5));
+    if (score) value.setAttribute("data-sign",score > 0 ? "up" : "down");
+    head.append(node("b","",title),node("span","","固定减原风险"),value);
+    panel.append(head,node("p","risk-scope","对数分 "+graded.length+" 日 / "+totalOf(graded,r => r.scored)+
+      " 格 · 区间配对 "+paired.length+" 日 / "+n+" 格"));
+    const table = node("table","tune-table");
+    table.setAttribute("aria-label",title+"政策窗口");
+    function line(label,a,b,header=false) {
+      const tr = node("tr"), tag = header ? "th" : "td";
+      tr.append(node("th","",label),node(tag,"",a),node(tag,"",b));
+      table.append(tr);
+    }
+    const ordinary = daily && rows[0].status === "ordinary";
+    line("方案","对数分","减原风险",true);
+    for (const [key,label] of [["control","原风险"],["fixed","固定 1.5×"],["adaptive","学习方案"]]) {
+      line(ordinary && key !== "control" ? (key === "fixed" ? "固定未用" : "学习未用") : label,
+        num(meanOf(graded,r => r[key]),5),
+        key === "control" ? "基准" : signed(meanOf(graded,r => r[key]-r.control),5));
+    }
+    line("区间配对","普通 ACI","条件 ACI",true);
+    function compare(label,f) { line(label,f("baseline"),f("candidate")); }
+    for (const q of [90,80]) {
+      compare(q+"% 覆盖",k => ratio(totalOf(paired,r => r.interval[k]["h"+q]),n));
+      compare(q+"% 宽度",k => num(n ? totalOf(paired,r => r.interval.n*r.interval[k]["w"+q])/n : null,3));
+      compare(q+"% 区间分",k => num(meanOf(paired,r => r.interval[k]["s"+q]),3));
+    }
+    const gain = meanOf(paired,r => r.interval.baseline.s90-r.interval.candidate.s90);
+    panel.append(table,node("p","risk-scope","90% 区间分 · 普通减条件 "+signed(gain,4)+" bp"));
+    return panel;
+  }
+
+  function policyView(body,prefix,source,only,choose) {
+    const day = prefix[prefix.length-1], events = prefix.filter(r => r.status === "scheduled");
+    const graded = events.filter(r => r.scored), enabled = graded.filter(r => r.active);
+    const paired = graded.filter(r => r.interval), scheduled = day.status === "scheduled";
+    const card = node("section","tuning"), head = node("div","stage-note"), modes = node("div","policy-modes");
+    card.setAttribute("data-policy","true");
+    card.setAttribute("data-day",day.day);
+    head.append(node("h3","","14:00 预定声明 · 六分钟窗口"),modes);
+    for (const [key,label] of [[true,"仅预定日"],[false,"全部交易日"]]) {
+      const button = action("toggle",label,() => choose(key));
+      button.setAttribute("aria-pressed",String(key === only));
+      modes.append(button);
+    }
+    const status = day.status === "quarantine" ? "日程证据冲突 · 已隔离，不纳入对照" :
+      !day.issued ? "未预测 · "+(bandGaps[source.reason] ?? "缺少窗口") :
+      !day.scored ? "已发出，缺少结果" : !scheduled ? "同钟普通日 · 两方案均沿用原风险" :
+      day.complete ? "完整可学习 · 最早隔一交易日纳入" : "仅核可用格 · 不纳入学习";
+    const multiplier = !scheduled || !day.issued ? "未应用" :
+      day.active ? num(day.scale,4)+"×" : "回退 1.5×";
+    const interval = !scheduled ? "不适用" : day.history < 40 ? "还需 "+(40-day.history)+" 次" :
+      day.interval ? "已配对 "+day.interval.n+" 格" : "暂无配对";
+    const summary = node("div","policy-facts");
+    for (const [label,detail] of [["发出 / 可评分",day.issued+" / "+day.scored+" 格"],
+        ["签发前成熟预定日",day.history+" 次"],["学习方案倍率",multiplier],["条件区间",interval]]) {
+      const item = node("div","version");
+      item.append(node("small","",label),node("b","",detail));
+      summary.append(item);
+    }
+    const gate = (n,label) => label+" "+n+" / 60 日"+(n < 60 ? "，还差 "+(60-n)+" 日" : "，仅满足日数");
+    const progress = node("p","policy-gates",gate(enabled.length,"学习已启用且可核")+"　·　"+
+      gate(paired.length,"条件区间可配对"));
+    const grid = node("div","tune-grid");
+    const learned = meanOf(enabled,r => r.adaptive-r.fixed);
+    grid.append(policyPanel("当日",[day],true),policyPanel("预定日累计",events,false));
+    card.append(head,node("p","risk-scope",status),summary,progress,
+      node("p","explain","截至当日核分后，预定 "+events.length+" 日，完整可学习 "+
+        events.filter(r => r.complete).length+" 日。前 15 次完整反馈到齐前回退，"+
+        (graded.length-enabled.length)+" 个回退配对日只进入全期对照。学习启用后减固定的日均分差为 "+
+        signed(learned,5)+" nat。满 40 次后按预定日单独校准条件区间。"),
+      grid,node("p","explain","对数分按日等权，单位为 nat。普通 ACI 用学习方案波动率，条件 ACI 用原风险波动率。"+
+        "覆盖和宽度按同格配对统计。区间分为宽度加越界距离的 20 倍（90%）或 10 倍（80%），按日等权，宽度与区间分单位为 bp。两项分差为正均表示改善。无分母显示破折号。"));
+    const plots = node("div","panels");
+    plots.setAttribute("data-policy","true");
+    for (const [name,extract] of [["固定减原风险 · 对数分差（nat）",r => r.scored ? r.fixed-r.control : null],
+      ["普通减条件 · 90% 区间分差（bp）",r => r.interval ? r.interval.baseline.s90-r.interval.candidate.s90 : null]]) {
+      const graph = node("section","graph");
+      graph.append(node("h3","",name),trend(events.map(r => ({day:r.day,gain:extract(r)})),"gain"));
+      plots.append(graph);
+    }
+    body.append(card,plots);
+  }
+
   function replay(view,history,active,when) {
     let track = 0, cursor = history.daily.length-1, metric = "gain";
     const switches = node("div","tracks"), title = node("div","replay-title");
@@ -1277,10 +1409,21 @@
       tracks.push(history.pool);
       switches.setAttribute("data-pool","true");
     }
+    let onlyEvents = true;
+    const events = history.policy?.filter(r => r.status === "scheduled");
+    if (history.policy) {
+      labels.push("政策窗口");
+      tracks.push(history.policy);
+    }
     const trackButtons = labels.map((label,i) => action("toggle",label,() => {
       if (!active() || track === i) return;
       track = i;
+      onlyEvents = true;
       cursor = rows().length-1;
+      if (rows() === events) {
+        const last = events.filter(r => r.interval).pop() || events.filter(r => r.scored).pop();
+        if (last) cursor = events.indexOf(last);
+      }
       render();
     }));
     switches.append(...trackButtons);
@@ -1304,7 +1447,7 @@
     timeline.append(title,progress,rail);
     const disclaimer = node("p","status");
     view.append(timeline,body,disclaimer);
-    function rows() { return tracks[track]; }
+    function rows() { return onlyEvents && tracks[track] === history.policy ? events : tracks[track]; }
     function move(i) {
       if (!active() || !Number.isInteger(i) || i < 0 || i >= rows().length) return;
       cursor = i;
@@ -1312,11 +1455,11 @@
     }
     function render() {
       const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
-      const early = rows() === history.early;
+      const early = rows() === history.early, policy = tracks[track] === history.policy;
       const study = rows() === history.pool ? "pool" : rows() === history.transfer ? "transfer" : rows() === history.issuer ? "issuer" : "";
       const paired = rows() === history.bands ? "bands" :
         rows() === history.flow ? "flow" : rows() === history.late ? "late" : "";
-      const stageName = key => paired ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
+      const stageName = key => policy ? policyNames[key] : paired ? key : study ? (key === "warmup" ? "预热与开发" : study === "transfer" ? "跨期复算" : "开发后段") :
         early ? (key === "warmup" ? "预热反馈" : "压力复算") : midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
       const past = prefix.filter(r => r.phase === "development" || r.phase === "frozen");
@@ -1325,7 +1468,7 @@
       const warm = prefix.filter(r => r.phase === "warmup").length;
       const updated = prefix.filter(r => r.updated).length;
       trackButtons.forEach((b,i) => b.setAttribute("aria-pressed",String(i === track)));
-      const time = paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
+      const time = policy ? timestamp("重载核对 ",history.policy_at) : paired ? timestamp("重载核对 ",history[paired+"_at"]) : study ? timestamp("重载核对 ",history[study+"_at"]) : early ? timestamp("早期方案登记于 ",history.early_at) : depth ? timestamp("挂量方案封存于 ",history.depth_at) : midpoint ? timestamp("中间价方案封存于 ",history.midpoint_at) : timestamp("回放资料截止 ",history.run_at);
       when.title = when.dateTime = time.dateTime;
       when.textContent = time.textContent;
       disclaimer.textContent = midpoint ?
@@ -1340,7 +1483,7 @@
         intro.textContent = "研究用市场中间报价 · 每两分钟估计随后六分钟收益";
         disclaimer.textContent = "缺少可核的同期新闻和真实收件时钟，Agent 1、2、3 不作方向判断，h、g 未更新。市场自身不作 β 对照，中间报价不能代替成交。无独立验证或晋级，不计真实影子日。";
       }
-      const current = paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
+      const current = policy ? day.status : paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
         early ? day.role : day.phase;
       slider.max = String(series.length-1);
       slider.value = String(cursor);
@@ -1352,6 +1495,19 @@
       phase.setAttribute("data-stage",current);
       counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 个交易日　·　已热身 "+warm+" 日";
       body.replaceChildren();
+      if (policy) {
+        counts.textContent = (onlyEvents ? "预定日 " : "交易日 ")+(cursor+1)+" / "+series.length;
+        intro.textContent = "13:56、13:58、14:00 ET · 只用事前日程，不确认实际发布时间，不含 14:30 记者会";
+        disclaimer.textContent = "已阅市场中间报价历史，缺同期实收凭据与成交。无个股、独立 β 或真实 OFI，不调整 h、g。仅研究，不作独立盲测或前瞻验证，不晋级，不计真实影子日。";
+        policyView(body,prefix,history.bands[history.policy.indexOf(day)],onlyEvents,mode => {
+          if (!active() || rows() !== series || mode === onlyEvents) return;
+          onlyEvents = mode;
+          const dates = rows();
+          const next = dates.findIndex(r => r.day > day.day);
+          move(next < 0 ? dates.length-1 : Math.max(0,next-1));
+        });
+        return;
+      }
       if (paired) {
         const year = day.day.slice(0,4);
         const scope = prefix.filter(r => r.day.startsWith(year));

@@ -274,3 +274,17 @@
  .ov-pool-weights{grid-template-columns:repeat(2,minmax(0,1fr))}
  .ov-tracks[data-pool=true] .ov-toggle:last-child:nth-child(odd){grid-column:1/-1}
 }
+
+.ov-policy-modes{display:flex;flex-wrap:wrap;background:#eaf0f8;padding:3px;border-radius:9px}
+.ov-policy-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:10px 0}
+.ov-policy-facts small{font-size:12px;color:var(--subtle)}
+.ov-policy-gates{margin:0;padding:10px 12px;border-radius:8px;background:#eef6fa;color:#20516c;font-size:14px;font-weight:550}
+.ov-tuning[data-policy] .ov-tune-table tr:nth-child(4){font-weight:400;background:transparent}
+.ov-tuning[data-policy] .ov-tune-table tr:nth-child(3){background:#eef7f6;font-weight:600}
+.ov-tuning[data-policy] .ov-tune-table tr:nth-child(5){background:#f1f6fc}
+.ov-panels[data-policy]{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:760px){
+ .ov-policy-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .ov-panels[data-policy]{grid-template-columns:minmax(0,1fr)}
+ .ov-policy-gates{font-size:13px}
+}

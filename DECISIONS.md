@@ -1,5 +1,11 @@
 # 项目决策台账
 
+## LIVE-01.29　预定声明窗口的尺度与事件条件区间
+
+保留[原尺度研究](milestones/M6/risk-bands.md)的均值和价格账。按美联储逐年预告，事前决定是否进入预定窗口。依据[声明时间安排](https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm)与[年度日程示例](https://www.federalreserve.gov/newsevents/pressreleases/monetary20240809a.htm)，不据后来的报道反推原定时点。[临时调整](https://www.federalreserve.gov/mediacenter/files/FOMCpresconf20200315.pdf#page=5)存在争议的原定日单独隔离。日程按公告分钟结束计可知，仅是档案代理。另列提前发出与整点发出的比较。
+
+先核固定及滞后估计的尺度。发现特定时段覆盖偏低后，另行锁定条件校准规则，原汇总不变。依据 [Gibbs 与 Candès 的 ACI](https://arxiv.org/abs/2106.00170)与[条件覆盖研究](https://arxiv.org/abs/2305.12616)，全局覆盖不能证明特定窗口达标。保留原校准作同格对照，不对依赖样本承诺条件覆盖。按[适当评分规则](https://sites.stat.washington.edu/raftery/Research/PDF/Gneiting2007jasa.pdf#page=13)和[区间分公式](https://otexts.com/fpppy/05-toolbox.html)同时惩罚过宽和遗漏。参数为本研究的工程取值。见[研究交接](milestones/M6/policy-intervals.md)、[参数](config/parameters/README.md)和[缺陷](docs/defects.md)。
+
 ## LIVE-01.28 · S76 末态复验
 
 日频报告和完整恢复共守同一安全边界。读者先持独立验证的摘要，报告端另核内部字段。只读校验不为审核额外打开原始历史。详见[缺陷和回归](docs/defects.md)。

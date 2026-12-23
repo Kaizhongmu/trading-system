@@ -887,3 +887,103 @@ const stoppedPool = get("view").textContent;
 poolPick(2);
 move(0);
 assert.equal(get("view").textContent,stoppedPool);
+
+// HIST-22/23. Arithmetic projection only, including deliberately artificial event spacing.
+active = true;
+const eventIndexes = new Set([2,...Array.from({length:75},(_,i)=>100+30*i)]);
+const policyRows = [];
+for (const [i,r] of bandList.entries()) {
+  const status = r.day==="2020-03-18" ? "quarantine" : eventIndexes.has(i) ? "scheduled" : "ordinary";
+  const history = policyRows.slice(0,-1).filter(v=>v.status==="scheduled" && v.complete).length;
+  const enabled = history>=15, event = status==="scheduled", complete = r.reason===null;
+  const n = complete ? 3 : 0, control = n?-4:null, fixed = n&&event?-3.5:control;
+  policyRows.push({day:r.day,status,complete,history,n:Math.min(60,history),active:enabled,
+    issued:n,scored:n,control,fixed,adaptive:event&&enabled?-3:fixed,scale:enabled?2:1.5,
+    interval:history>=40 && event ? {n,baseline:{h80:1,h90:2,w80:3,w90:4,s80:5,s90:7},
+      candidate:{h80:2,h90:3,w80:4,w90:5,s80:5,s90:5}} : null});
+}
+const policyPacket = {...poolFull,policy:policyRows,policy_at:"2026-12-23T01:02:03.123456-05:00"};
+const policyTab = d => goStudy(d,11);
+const policyMode = i => get("policy-modes").children[i].onclick();
+policyTab(policyPacket);
+assert.equal(trackNames().length,12);
+assert.equal(trackNames().at(-1),"政策窗口");
+assert.equal(get("time").title,policyPacket.policy_at);
+assert.equal(get("cursor").max,"75");
+assert.equal(get("tuning")["data-day"],policyRows[2320].day);
+assert.match(get("policy-gates").textContent,/60 \/ 60 日.*仅满足日数.*35 \/ 60 日.*还差 25 日/);
+assert.match(get("tune-day").textContent,/固定减原风险\+0.50000.*90% 覆盖66.7%100.0%.*90% 宽度4.0005.000.*普通减条件 \+2.0000/);
+assert.match(get("tune-year").textContent,/75 日 \/ 225 格.*35 日 \/ 105 格/);
+move(0);
+assert.match(get("tuning").textContent,/未预测.*未应用.*还需 40 次/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity|2026-08-27/);
+move(15);
+assert.match(get("policy-facts").textContent,/14 次.*回退 1.5×/);
+assert.match(get("policy-gates").textContent,/学习已启用且可核 0 \/ 60 日/);
+move(16);
+assert.match(get("policy-facts").textContent,/15 次.*2.0000×/);
+move(40);
+assert.match(get("policy-facts").textContent,/还需 1 次/);
+move(41);
+assert.match(get("policy-facts").textContent,/40 次.*已配对 3 格/);
+assert.match(get("policy-gates").textContent,/条件区间可配对 1 \/ 60 日/);
+const policyPrefix = get("view").textContent;
+policyMode(1);
+assert.equal(get("cursor").max,"2425");
+assert.equal(get("date").textContent,policyRows[1300].day);
+move(1301);
+assert.match(get("tuning").textContent,/同钟普通日.*40 次/);
+move(1302);
+assert.match(get("policy-facts").textContent,/41 次/);
+move(bandsDays.indexOf("2020-03-18"));
+assert.match(get("tuning").textContent,/已隔离/);
+assert.match(get("tune-day").textContent,/对数分 0 日/);
+function changePolicy(i,f) {
+  const policy = policyRows.slice();
+  policy[i] = JSON.parse(JSON.stringify(policy[i]));
+  f(policy[i]);
+  return {...policyPacket,policy};
+}
+policyTab(changePolicy(2320,r => {r.interval.baseline.s90=11;}));
+move(41);
+assert.equal(get("view").textContent,policyPrefix);
+move(75);
+assert.match(get("tune-day").textContent,/普通减条件 \+6.0000/);
+const policyOnly = {daily:report.daily,minute:report.minute,bands:bandList,bands_at:bandsPacket.bands_at};
+for (const bad of [{...policyPacket,policy_at:"2026-12-23T01:02:03.123456-04:00"},
+    {...policyPacket,policy:policyRows.slice(1)},changePolicy(1301,r=>r.history++),
+    changePolicy(100,r=>r.adaptive++),changePolicy(2,r=>r.issued=1),
+    changePolicy(1302,r=>r.interval=policyRows[1300].interval),
+    ...[r=>r.complete=false,r=>r.issued=2,r=>r.scored=2,r=>r.active=false,r=>r.scale=4,
+      r=>r.interval=null,r=>r.interval.n=0,r=>r.interval.candidate.h90=0,
+      r=>r.interval.baseline.s80=-1,r=>r.interval.candidate.s90++,
+      r=>r.interval.private="DO_NOT_SHOW"].map(f=>changePolicy(2320,f))]) {
+  mountFilings({...report,...policyOnly,policy:bad.policy,policy_at:bad.policy_at});
+  assert.deepEqual(trackNames(),["日线","分钟","风险校准"]);
+}
+// Incomplete events never replenish the history, even when some labels can be scored.
+function truncatedPolicy(scored) {
+  const bands = bandList.slice(), policy = policyRows.slice();
+  const i = 2320, m = scored+117;
+  bands[i] = {...bands[i],reason:"SOURCE_TRUNCATED",issued:m+3,base_issued:m+3,
+    groups:[m+3,0,0],missing:3,base:sums(m,0),all:scaleSums(m),six:scaleSums(Math.ceil(m/3))};
+  const side = {h80:0,h90:1,w80:2,w90:3,s80:4,s90:3};
+  policy[i] = {...policy[i],complete:false,scored,interval:scored?{n:scored,baseline:side,candidate:side}:null};
+  if (!scored) policy[i] = {...policy[i],control:null,fixed:null,adaptive:null};
+  for (let j=i+2; j<policy.length; j++) policy[j] = {...policy[j],history:policy[j].history-1};
+  return {...policyPacket,bands,policy};
+}
+policyTab(truncatedPolicy(1));
+assert.match(get("tuning").textContent,/不纳入学习.*3 \/ 1 格/);
+assert.match(get("policy-gates").textContent,/60 \/ 60 日/);
+policyTab(truncatedPolicy(0));
+assert.equal(get("date").textContent,policyRows[2290].day);
+move(75);
+assert.match(get("tuning").textContent,/缺少结果/);
+assert.match(get("policy-gates").textContent,/59 \/ 60 日，还差 1 日/);
+policyTab(policyPacket);
+active = false;
+const finalPolicyView = get("view").textContent;
+policyMode(1);
+move(1);
+assert.equal(get("view").textContent,finalPolicyView);
