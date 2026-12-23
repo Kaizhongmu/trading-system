@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter, deque
 
 from . import depth_archive, depth_pair as pair, midquote_fit, replay_candidate
-from . import replay_controls, replay_session
+from . import replay_controls, replay_session, replay_prefix
 from .core import canonical, check, decode, digest
 from .live_policy import live_settings
 from .shadow_exchange import private_read
@@ -69,10 +69,10 @@ def _predict(session, source, past, rule, fitted, errors, settings):
     return records
 
 
-def run(*, sessions, output, history, on_month=None, verify=False, **inputs):
+def run(*, sessions, output, history, prefix, on_month=None, verify=False, **inputs):
     plan, read = depth_archive.prepare(sessions=sessions, **inputs)
     save, finish = replay_session._pinned(output, verify)
-    previous_clock = decode(private_read(history/"summary.json", plan["news_link"]))
+    previous_clock = replay_prefix.news(prefix,plan,sessions)
     refs = save("bindings.json", dict(protocol=inputs["pin"], earlier=inputs["new_pin"],
                 original=plan["predecessor_raw"], news=plan["news_link"], calendar=plan["calendar"]))
     dates, settings, rule = plan["dates"], plan["settings"], live_settings()["R02"]
