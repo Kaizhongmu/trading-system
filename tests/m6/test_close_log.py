@@ -157,3 +157,129 @@ class Closing(unittest.TestCase):
                                           input_pins={"other": PIN}, reasons=["OTHER"])
         with self.assertRaisesRegex(ValueError, "NIGHT_REPLAY"):
             log.verify_night(**dict(a, anchor=night["anchor"]), night=night)
+
+    def later_close(self, day, *, missing_only=False, pin=PIN):
+        d = f.date.fromisoformat(day)
+        current, = trading_clock.calendar_rows(d,d,available_at=f.CLOCK)
+        nxt = f.date.fromisoformat(current["next_session"])
+        upcoming, = trading_clock.calendar_rows(nxt,nxt,available_at=f.CLOCK)
+        self.clock = day+"T22:30:00Z"
+        self.report.update(plan_pin=pin,target_session=day,close_at=current["close_at"],next_open_at=upcoming["open_at"],
+                           started_at=day+"T21:00:00Z",finished_at=self.clock,observed_at=self.clock)
+        grid = [["X",instant(t).isoformat()] for t in f.slot_schedule(current,slot_minutes=2,as_of=self.clock)]
+        withheld = int(not missing_only)
+        data = dict(f.safety(),as_of=self.clock,plan_pin=pin,day_credit=0)
+        data["journal"].update(session=day,expected_count=len(grid),missing=grid[withheld:],withheld=grid[:withheld])
+        data["counts"].update(expected=len(grid),missing=len(grid)-withheld,withheld=withheld,observed=withheld)
+        self.src.args["anchor"] = self.args["anchor"]
+        self.args.pop("confirmation",None)
+        self.args["pin"] = pin
+        self.src.seal(data)
+        self.args["anchor"] = self.src.args["anchor"]
+        result = self.close()
+        self.clock = day+"T23:59:00-05:00"
+        return result
+
+    def test_first_registered_close_advances_without_reset(self):
+        self.later_close(f.START)
+        night = log.record_night(**self.args)
+        self.args["anchor"] = night["anchor"]
+        result = log.verify_night(**self.args,night=night)
+        self.assertEqual(result["checkpoint"]["target_session"],"2026-02-05")
+        self.assertEqual(result["status"],"NO_PREDICTION")
+        self.assertEqual(result["day_credit"],0)
+        rows = live_book.read(self.args["book"],anchor=night["anchor"])
+        self.assertEqual(result["inputs"]["registration"],log._pin(rows[0]))
+        self.assertEqual(rows[0]["data"],f.draft())
+
+    def test_weekend_points_replay_at_each_original_prefix(self):
+        self.later_close("2026-02-06")
+        friday = log.record_night(**self.args)
+        self.args["anchor"] = friday["anchor"]
+        self.clock = "2026-02-07T23:59:00-05:00"
+        with self.assertRaisesRegex(ValueError,"MISSED_CHECKPOINT"):
+            log.record_night(**self.args)
+        self.clock = "2026-02-08T23:59:00-05:00"
+        sunday = log.record_night(**self.args)
+        self.args["anchor"] = sunday["anchor"]
+        self.clock = "2026-02-09T08:30:00-05:00"
+        with self.assertRaisesRegex(ValueError,"NIGHT_LATE_EVIDENCE"):
+            log.record_night(**self.args)
+        self.note()
+        for night,version in ((friday,"friday"),(sunday,"v1")):
+            item = log.verify_night(**self.args,night=night)
+            self.assertEqual(item["checkpoint"]["version"],version)
+            self.assertEqual(item["checkpoint"]["target_session"],"2026-02-09")
+            self.assertEqual(item["day_credit"],0)
+        self.report["observed_at"] = self.clock
+        with self.assertRaisesRegex(ValueError,"CLOSE_REPLAY"):
+            log.verify_night(**self.args,night=friday)
+
+    def test_early_close_and_holiday_calendar(self):
+        item = self.later_close("2026-11-27")
+        self.assertEqual(item["slots"]["expected"],102)
+        self.assertEqual(item["audit"]["close_at"],"2026-11-27T13:00:00-05:00")
+        original = log.live_streak.summarize
+        with patch.object(log.live_streak,"summarize",wraps=original) as run:
+            night = log.record_night(**self.args)
+        args = run.call_args.kwargs
+        self.assertEqual((args["records"],args["first_day"],args["through"]),({},"2026-02-04","2026-11-27"))
+        self.assertEqual(args["as_of"],item["audit"]["observed_at"])
+        result = log.verify_night(**dict(self.args,anchor=night["anchor"]),night=night)
+        self.assertEqual(result["checkpoint"]["target_session"],"2026-11-30")
+
+    def test_later_close_cannot_hide_earlier_prediction_or_approved_registration(self):
+        close = self.later_close("2026-02-05")
+        base = live_book.read(self.args["book"],anchor=self.args["anchor"])
+        for edit in (lambda d:d.update(valid_credit=True),lambda d:d.update(real_training_version="trained"),
+                     lambda d:d.update(registration_digest="0"*64),lambda d:d.update(released=True),
+                     lambda d:d["report"]["system"].update(total=1),lambda d:d.update(day_credit=1)):
+            rows = deepcopy(base)
+            edit(rows[0]["data"])
+            with self.assertRaises(ValueError):
+                log._context(rows,close,self.args["confirmation"])
+        rows = deepcopy(base)
+        earliest = next(r["data"] for r in rows if r["kind"]=="safety")
+        earliest["counts"]["withheld"] = 0
+        earliest["journal"]["withheld"].clear()
+        with self.assertRaises(ValueError):
+            log._context(rows,close,self.args["confirmation"])
+        self.args["anchor"] = live_book.append(self.args["book"],anchor=self.args["anchor"],kind="checkpoint",
+            identity="other",data=dict(status="PREDICTION",day_credit=0))
+        with self.assertRaises(ValueError):
+            log.record_night(**self.args)
+
+    def test_two_closes_one_draft_no_backfill(self):
+        self.later_close(f.START)
+        first = log.record_night(**self.args)
+        first_args,previous = dict(self.args),deepcopy(self.report)
+        self.args["anchor"] = first["anchor"]
+        self.later_close("2026-02-05",pin="a"*64)
+        second = log.record_night(**self.args)
+        self.args["anchor"] = first_args["anchor"] = second["anchor"]
+        later = log.verify_night(**self.args,night=second)
+        self.report = previous
+        earlier = log.verify_night(**first_args,night=first)
+        self.assertEqual(later["inputs"]["registration"],earlier["inputs"]["registration"])
+        self.assertEqual(later["checkpoint"]["target_session"],"2026-02-06")
+        self.assertEqual(earlier["checkpoint"]["target_session"],"2026-02-05")
+        self.assertNotEqual(later["inputs"]["safety"],earlier["inputs"]["safety"])
+        with self.assertRaisesRegex(ValueError,"NIGHT_SCOPE"):
+            log.record_night(**first_args)
+
+    def test_empty_grid_is_an_explicit_gap_not_an_observed_withholding(self):
+        item = self.later_close(f.START,missing_only=True)
+        self.assertEqual(item["slots"]["missing"],item["slots"]["expected"])
+        self.assertEqual(item["slots"]["withheld"],0)
+        night = log.record_night(**self.args)
+        result = log.verify_night(**dict(self.args,anchor=night["anchor"]),night=night)
+        self.assertIn("NO_OBSERVED_SLOTS",result["reasons"])
+        self.assertEqual(result["status"],"NO_PREDICTION")
+        self.assertEqual(result["day_credit"],0)
+
+    def test_no_replacement_draft_even_if_individually_valid(self):
+        self.src.append("registration",f.draft())
+        self.args["anchor"] = self.src.args["anchor"]
+        self.later_close(f.START)
+        with self.assertRaisesRegex(ValueError,"NIGHT_REGISTRY"):
+            log.record_night(**self.args)

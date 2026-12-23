@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -98,10 +100,57 @@ def _validator(kind: str):
     return Draft202012Validator(schema, format_checker=formats)
 
 
+# Single sweep only. Never retain payloads between calls or cache a caller's dict.
+_ACTIVE = ContextVar("desk_schema_check", default=None)
+_ELIGIBLE = frozenset({"markets.session","markets.bar","communicate.envelope"})
+_ENTRY_LIMIT = 4096
+_BYTE_LIMIT = 8192
+
+
+def _json_tree(x):
+    """JSON canonicalization alone loses tuple/list and integer/text key differences."""
+    t = type(x)
+    if t is dict:
+        return all(type(k) is str and _json_tree(v) for k,v in x.items())
+    if t is list:
+        return all(_json_tree(v) for v in x)
+    return x is None or t is bool or t is int or t is str or t is float
+
+
+@contextmanager
+def _desk_validation():
+    """Reuse successful shape checks only on the invoking foreground thread."""
+    from os import getpid
+    from threading import current_thread
+    check(_ACTIVE.get() is None,"VALIDATION_NESTED")
+    known = {}
+    owner = (getpid(), current_thread())
+    active = True
+    def permitted():
+        return active and owner == (getpid(), current_thread())
+    token = _ACTIVE.set((permitted, known))
+    try:
+        yield
+    finally:
+        active = False
+        known.clear()
+        _ACTIVE.reset(token)
+
+
 def validate(kind: str, payload: dict) -> None:
     check(type(payload) is dict, "OBJECT_REQUIRED")
     # JSON Schema alone can treat NaN as a number. Check direct callers too.
-    canonical(payload)
-    error = next(_validator(kind).iter_errors(payload), None)
+    raw = canonical(payload)
+    validator = _validator(kind)
+    cache = _ACTIVE.get()
+    key = None
+    if (cache is not None and type(kind) is str and kind in _ELIGIBLE and
+            len(raw) <= _BYTE_LIMIT and cache[0]() and _json_tree(payload)):
+        key = (kind, raw)
+        if cache[1].get(key) is validator:
+            return
+    error = next(validator.iter_errors(payload), None)
     # No source text, paths, values or identifiers in error messages.
     check(error is None, "SCHEMA_" + kind)
+    if key is not None and len(cache[1]) < _ENTRY_LIMIT:
+        cache[1][key] = validator

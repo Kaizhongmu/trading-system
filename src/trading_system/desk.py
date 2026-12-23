@@ -314,6 +314,7 @@ def foreground_slots(path: Path, pin: str):
     """
     import os
     from threading import current_thread
+    from .core import _desk_validation
     from .shadow_journal import audit_window
 
     started = timestamp()
@@ -337,7 +338,8 @@ def foreground_slots(path: Path, pin: str):
         check(current is not None and (previous is None or instant(previous) < instant(current)),
               "WINDOW_SLOT")
         # sweep reloads the pinned plan and all input validity at the actual observation.
-        folder, receipt = sweep(path, pin)
+        with _desk_validation():
+            folder, receipt = sweep(path, pin)
         counts = receipt["journal"]
         check(receipt["versions"]["data"] == pin and receipt["versions"]["code"] == code
               and code_version() == code and folder.parent == inputs["output"]

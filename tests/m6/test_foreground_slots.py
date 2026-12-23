@@ -44,6 +44,38 @@ class Foreground(TestCase):
     def window(self):
         return desk.foreground_slots(self.plan,self.pin)
 
+    def test_only_observe_validates_in_the_same_window(self):
+        from trading_system import core
+        seen = []
+        def run(path,pin):
+            bank = core._ACTIVE.get()[1]
+            self.assertEqual(bank,{})
+            seen.append(bank)
+            return self.result(path,pin)
+        self.sweep.side_effect = run
+        with self.window() as sample:
+            self.assertIsNone(core._ACTIVE.get())
+            sample()
+            self.assertIsNone(core._ACTIVE.get())
+            self.at("09:34:00")
+            self.index = 2
+            sample()
+            self.assertIsNone(core._ACTIVE.get())
+        self.assertIsNot(seen[0],seen[1])
+
+    def test_cache_clears_if_observation_fails(self):
+        from trading_system import core
+        def fail(*args):
+            self.assertIsNotNone(core._ACTIVE.get())
+            raise RuntimeError("stop")
+        self.sweep.side_effect = fail
+        with self.window() as sample:
+            with self.assertRaises(RuntimeError):
+                sample()
+            self.assertIsNone(core._ACTIVE.get())
+            with self.assertRaisesRegex(ValueError,"WINDOW_CLOSED"):
+                sample()
+
     def test_skip_is_not_backfilled_and_duplicate_poisoned(self):
         with self.window() as sample:
             sample()
