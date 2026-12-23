@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.20。** [PR #58](https://github.com/Kaizhongmu/trading-system/pull/58) 已合并为 d54af71，标签 LIVE-01.19。[本机调参对照](milestones/M6/study-desk.md)在原研究台并列显示开发期、跨期和日频结果。日频展示必须绑定 S68 修正后的前缀核验。当前交易日的源状态另走前瞻账，历史资料不增加有效日。
+
 **LIVE-01.19 复验补正。** 独立检查发现日频与挂量研究旧入口读过含后续区间成绩的索引。两条入口已改用独立的前缀与逐日指针，保留旧证据。见 [S68](docs/defects.md)。
 
 **LIVE-01.19 · HIST-17。** [PR #57](https://github.com/Kaizhongmu/trading-system/pull/57) 已合并为 6741500，标签 LIVE-01.18。在[个股日频](milestones/M6/daily-tuning.md)原开发范围逐日重估、核同尺度对照并恢复状态，另存匿名月报。组合平均分与点误差相对原版有改善，方向命中未改变。研究路径不能替代原生区间、独立测试或真实影子。

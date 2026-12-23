@@ -488,3 +488,122 @@ for (const bad of [schedule.slice(1),...[{day:dayAt(412)},{meeting:false},{issue
   openEarly();
   assert.equal(find("schedule").length,1);
 }
+
+// Same-day and same-year parameter comparisons. No additional track or live data.
+const tuning = early.map((r,i) => {
+  const x = r.risk, base = r.log_score;
+  return {day:r.day,n:x.n,band_n:x.band_n,base_log:base,base80:x.norm80,base90:x.norm90,
+    scale_log:x.n ? base+0.1 : null,match_log:x.n ? base-0.25 : null,
+    joint_log:x.n ? base+({249:4,250:0.3,500:-0.3,501:0.6})[i] : null,
+    joint_abs:({249:20,250:2,500:3,501:6})[i] ?? 0,
+    joint80:x.band_n ? (i===501 ? 3 : 2) : 0,joint90:x.band_n ? (i===501 ? 4 : 3) : 0};
+});
+const tuned = {...historical,tuning,tuned_at:"2025-01-11T10:01:02.123456-05:00"};
+const withTune = (patch,index=501) => tuning.map((r,i) => i===index ? {...r,...patch} : r);
+function showTune(data) {
+  mountFilings(data);
+  assert.equal(find("tuning").length,0);
+  assert.equal(trackNames().length,5);
+  openEarly();
+}
+showTune(historical);
+assert.equal(find("tuning").length,0);
+showTune(tuned);
+assert.equal(get("tuning")["data-day"],dates[501]);
+assert.match(get("tuning").textContent,/调参前后对照.*方向未变.*未晋级.*10:01:02 ET/);
+assert.match(get("tune-day").textContent,/组合较原方案\+0\.600000.*已核 5 格.*原方案-3\.000000.*仅调波动-2\.900000.*组合-2\.400000.*同尺度零-3\.250000/);
+assert.match(get("tune-year").textContent,/2024 年内累计.*\+0\.200000.*已核 11 格.*ACI 8 格.*改善 2 \/ 3 个已核日/);
+assert.match(get("tune-year").textContent,/MAE · bp2\.00001\.0000.*ACI 80%0\.0%62\.5%.*ACI 90%100\.0%87\.5%/);
+assert.match(get("tune-year").textContent,/组合对仅调波动 \+0\.100000.*对同尺度零 \+0\.450000/);
+move(500);
+assert.match(get("tune-day").textContent,/组合较原方案-0\.300000.*ACI 0 格.*ACI 80%——.*ACI 90%——/);
+const prefixText = get("view").textContent;
+showTune({...tuned,tuning:withTune({joint_log:76,joint_abs:71,joint80:0,joint90:0})});
+move(500);
+assert.equal(get("view").textContent,prefixText);
+move(251);
+assert.match(get("tune-day").textContent,/组合较原方案—.*MAE · bp——/);
+assert.match(get("tune-year").textContent,/\+0\.300000.*已核 5 格.*改善 1 \/ 1 个已核日/);
+move(250);
+assert.doesNotMatch(get("tuning").textContent,/2023 年|76\.000000|4\.000000/);
+move(249);
+assert.match(get("tune-year").textContent,/2023 年内累计.*\+4\.000000.*改善 1 \/ 1/);
+move(0);
+assert.match(get("tune-year").textContent,/暂无已核日/);
+assert.doesNotMatch(get("tuning").textContent,/0 \/ 0|NaN|Infinity|0\.0000/);
+get("tracks").children[3].onclick();
+assert.equal(find("tuning").length,0);
+assert.equal(find("schedule").length,1);
+showTune({...tuned,tuning:withTune({base_log:-3+5e-10,joint_log:-3+1.05e-8})});
+assert.match(get("tune-day").textContent,/组合较原方案\+1\.00e-8/);
+assert.equal(find("tuning").length,1);
+for (const patch of [{tuned_at:null},{tuned_at:"2025-01-11T10:00:00-04:00"},{tuning:null},
+  {tuning:tuning.slice(1)},{tuning:withTune({joint_abs:1},0)},{tuning:withTune({match_log:0},0)},
+  ...[{day:dates[500]},{n:4},{band_n:3},{base_log:-3+2e-9},{base80:1},{base90:3},{joint80:-1},
+    {joint90:5},{joint80:3.5},{joint90:2},{joint_abs:-1},{joint_abs:true},{match_log:null},
+    {joint_log:"1"},{scale_log:undefined},{private_field:"PRIVATE"}].map(p => ({tuning:withTune(p)}))]) {
+  showTune({...tuned,...patch});
+  assert.equal(find("tuning").length,0);
+  assert.equal(get("scorecard")["data-day"],dates[501]);
+  assert.equal(find("schedule").length,1);
+  assert.equal(get("view").textContent.includes("PRIVATE"),false);
+}
+mountFilings({...tuned,early:null});
+assert.equal(trackNames().length,4);
+assert.equal(find("tuning").length,0);
+showTune(tuned);
+active = false;
+move(249);
+assert.equal(get("tuning")["data-day"],dates[501]);
+
+// Calendar boundaries, purely arithmetic fixtures. Never embed issued market data.
+active = true;
+const clockDays = (first,last,n) => {
+  const list = [];
+  for (let d=new Date(first); d<=new Date(last); d.setUTCDate(d.getUTCDate()+1))
+    if (![0,6].includes(d.getUTCDay())) list.push(d.toISOString().slice(0,10));
+  return [list[0],...list.slice(-(n-1))];
+};
+const s19days = [...clockDays("2020-01-02","2020-12-31",253),...clockDays("2021-01-04","2021-12-31",252)];
+const d19days = [...clockDays("2025-01-02","2025-12-31",250),...clockDays("2026-01-02","2026-08-27",164)];
+function studySample(list,i,company) {
+  const active = i>=(company?23:200);
+  const n = active ? 4 : 0, band = i > 200 ? n : 0;
+  const row = {day:list[i],n,through:i>1 ? list[i-2] : null,version:active ? scored.version : null,
+    hits:active?1:0,votes:n,band_n:band,base80:band,base90:band,joint80:band,joint90:band,
+    abs_sum:n,joint_abs:n/2,zero_abs:2*n,base_log:active?-2:null,scale_log:active?-1.9:null,
+    joint_log:active?(i===list.length-1?-1:-1.5):null,match_log:active?-1.6:null,zero_log:active?-2.2:null};
+  return company ? {...row,trained:i>53,slope:!n?null:i>53?.5:1,beta_log:active?-1.7:null,
+    beta_match_log:active?-1.2:null,native_n:band,native80:band,native90:band} : {...row,refit:active,gap:null,issued:n};
+}
+const transfers = s19days.map((d,i)=>studySample(s19days,i,false));
+const issuers = d19days.map((d,i)=>studySample(d19days,i,true));
+const d19base = issuers.map(r=>r.n?{...scored,day:r.day,through:r.through,votes:4,scored:4,issued:4,
+  p80:r.native80,p90:r.native90}:{...blank,day:r.day});
+const studyPacket = {...report,daily:d19base,transfer:transfers,issuer:issuers,
+  transfer_at:"2026-12-22T15:00:00-05:00",issuer_at:"2026-12-22T16:00:00-05:00"};
+const goStudy = (d,j) => {mountFilings(d);get("tracks").children[j].onclick();};
+for(const [title,k,list,split,tab] of [["跨期复验","transfer",transfers,253,2],["日频调参","issuer",issuers,250,3]]) {
+  goStudy(studyPacket,tab);
+  assert.equal(trackNames()[tab],title);
+  assert.equal(get("tuning")["data-day"],list[list.length-1].day);
+  assert.match(get("tune-day").textContent,/组合较原方案\+1\.000000/);
+  move(split);
+  assert.match(get("tune-year").textContent,/改善 1 \/ 1 个已核日/);
+  const prior = get("view").textContent;
+  function change(x) {return {...studyPacket,[k]:[...list.slice(0,-1),{...list.at(-1),...x}]};}
+  goStudy(change({joint_log:120}),tab);
+  move(split);
+  assert.equal(get("view").textContent,prior);
+  move(0);
+  assert.match(get("tuning").textContent,/暂无已核日/);
+  assert.doesNotMatch(get("tuning").textContent,/NaN|Infinity|120\.00000/);
+  for (const x of [{joint80:7},{through:list.at(-2).day},{private_data:"DO_NOT_SHARE"},
+                   {hits:8},{day:list.at(-2).day},{joint_log:"1"},
+                   k==="issuer"?{native90:3}:{gap:"NO_ARCHIVE"}]) {
+    mountFilings(change(x));
+    assert.equal(trackNames().includes(title),false);
+    assert.equal(trackNames().length,3);
+    assert.doesNotMatch(get("view").textContent,/DO_NOT_SHARE/);
+  }
+}
