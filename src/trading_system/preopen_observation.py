@@ -104,7 +104,9 @@ def capture(folder, **inputs):
     seal_pin = store_new(folder/"witness.json",canonical(receipt))
     live_book._sync(folder)
     witness = dict(**receipt,witnessed_at=timestamp(),seal_pin=seal_pin)
-    _window(item,witness,timestamp())
+    final_at = timestamp()
+    _window(item,witness,final_at)
+    check(instant(final_at)<instant(item["open_at"]),"PROBE_LATE")
     return witness
 
 

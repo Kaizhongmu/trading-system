@@ -113,6 +113,20 @@ class PreopenObservation(TestCase):
         with self.assertRaisesRegex(ValueError,"PROBE_OCCUPIED"):
             self.capture()
 
+    def test_new_witness_final_check_cannot_reach_open(self):
+        end = "2026-12-23T09:29:59.999999-05:00"
+        with patch.object(probe,"timestamp",side_effect=[BEFORE,BEFORE,BEFORE,end,OPEN]):
+            with self.assertRaisesRegex(ValueError,"PROBE_LATE"):
+                self.capture()
+        self.assertTrue((self.output/"witness.json").is_file())
+        with self.assertRaisesRegex(ValueError,"PROBE_OCCUPIED"):
+            self.capture()
+
+    def test_already_witnessed_record_stays_readable_after_open(self):
+        witness = self.capture()
+        self.now = AFTER
+        self.assertEqual(probe.verify(self.output,witness=witness,**self.args)["at"],BEFORE)
+
     def test_witness_must_preserve_prewrite_sample(self):
         witness = self.capture()
         self.assertEqual(witness["write_at"],BEFORE)
