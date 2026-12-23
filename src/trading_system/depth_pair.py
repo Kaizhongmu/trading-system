@@ -26,11 +26,11 @@ def fit_pair(sessions, index, selected, batches, extra, previous):
           and len(selected) >= history_fit._MIN_DAYS, "QUEUE_TRAINING")
     rows = [r for d in selected for r in batches[d]]
     check(all(r[0] == d for d in selected for r in batches[d]), "QUEUE_TRAIN_DAY")
-    base = minute_replay._version(rows, sessions, index-2)["model"]
+    base, terms = minute_replay._fit_window(rows, sessions, index-2)
     base["features"] = list(midquote_fit._NAMES)
     values = [extra[d][end] for d, end, _, _, _ in rows]
     check(all(-1 <= x <= 1 for x in values), "QUEUE_FLAG")
-    _, model = replay_candidate.add_column(rows, base, values, NAME, binary=True)
+    _, model = replay_candidate._extend(rows, base, values, NAME, binary=True, terms=terms)
     payload = dict(model=model, without=base, zero=[0., base["zero_sigma_bps"]])
     return dict(models=payload, version=digest(canonical(payload)), fit_rows=len(rows),
                 fit_days=len(selected), selection=digest(canonical(selected)),

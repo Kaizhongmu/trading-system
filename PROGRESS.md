@@ -1,5 +1,7 @@
 # 当前进度
 
+**LIVE-01.24。** [PR #62](https://github.com/Kaizhongmu/trading-system/pull/62) 已合并。历史训练的四列与五列配对拟合共用同窗运算，完整档案按列核对。已复演全部封存月包并核对最终模型与预测链，结果一致。另行记录首次运行、写额外日志的复核与本次只读复算，不混算整体加速率。见[运行交接](milestones/M6/paired-runtime.md)。下一段历史原件已独立收齐并核验，尚未作成绩。
+
 **LIVE-01.23。** [PR #61](https://github.com/Kaizhongmu/trading-system/pull/61) 已合并。S71 按[本机双路回执](milestones/M1/sample-receipts.md)复算检索和打开两类分母，并保留补核与原时刻的差别。已完成实收原件的隔离复算、异常回归和受控索引比对。没有变更准入、计日或模型。
 
 **LIVE-01.22 · S70。** [PR #60](https://github.com/Kaizhongmu/trading-system/pull/60) 已合并。收盘后原件复核发现，目录时钟无效时缺口记录也被阻断。已修复[时段对账](milestones/M6/forward-session.md)。失效原件和旧成功件均以当次真实时点核验。仅在独立复验通过后追加实账，不补写旧时点。
