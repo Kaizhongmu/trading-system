@@ -697,3 +697,110 @@ const pairedExpired = get("view").textContent;
 pairMode(0);
 move(0);
 assert.equal(get("view").textContent,pairedExpired);
+
+// HIST-20 arithmetic only. The mean stays unchanged, the matched zero has a new sigma.
+active = true;
+const bandsDays = [...flowDays,...tailDays,...d19days];
+const first26 = bandsDays.indexOf("2026-01-02");
+assert.equal(first26,2262);
+const scaleSums = n => ({...sums(n,.25),matched:-3.75*n});
+const bandList = bandsDays.map((day,i) => {
+  const trained = i >= 61, used = Math.min(60,Math.max(0,i-62)), enabled = used >= 30;
+  const base = trained ? 177 : 0, n = enabled ? 177 : 0;
+  const change = i === first26;
+  return {day,cutoff:i < 2 ? null : bandsDays[i-2],regular:true,train_days:used,
+    base_version:trained ? "1".repeat(12) : null,version:enabled ? i.toString(16).padStart(12,"0") : null,
+    reason:enabled ? null : trained ? "SCALE_WARMUP" : "BASE_WARMUP",
+    slope:null,multipliers:enabled ? [i<first26?.85:.75,1,1.5] : null,groups:enabled ? [40,100,37] : [0,0,0],
+    base_refit:i===61,refit:enabled,change,base_issued:base,issued:n,missing:0,
+    base:{...sums(base,0),control:-4*base},all:scaleSums(n),six:scaleSums(n/3)};
+});
+const bandsPacket = {...pairFixture,bands:bandList,bands_at:"2026-09-02T14:00:00-04:00"};
+function bandChange(i,change) {
+  const bands = bandList.slice();
+  bands[i] = {...bands[i],...change};
+  return {...bandsPacket,bands};
+}
+goStudy(bandsPacket,6);
+assert.equal(trackNames().at(-1),"风险校准");
+assert.equal(get("tuning")["data-paired"],"bands");
+assert.equal(get("tuning")["data-day"],"2026-08-27");
+assert.equal(get("tuning")["data-mode"],"all");
+assert.match(get("phase").textContent,/已阅开发期至 8 月/);
+assert.match(get("view").textContent,/方向、MAE 和 RMSE 不随校准改变/);
+assert.doesNotMatch(get("view").textContent,/权重为零|加入与去掉候选|成交方向 · 同格/);
+move(first26);
+assert.match(get("tune-year").textContent,/对数分提高 1 \/ 1 个已核日/);
+assert.match(get("tune-day").textContent,/分组校准 − 原价格组合\+0\.250000.*同尺度零-3\.750000\+1\.000000/);
+assert.match(get("coverage").textContent,/重估并改变倍率.*年内倍率变化1 次/);
+assert.match(get("band-group").textContent,/× 0\.75000.*当日 40 格 · 年内 40 格/);
+assert.match(get("band-coverage").textContent,/2026-01-02.*80% 区间覆盖 50\.0%.*90% 区间覆盖 100\.0%/);
+assert.doesNotMatch(get("band-coverage").textContent,/2025|2026-08/);
+const bandPrefix = get("view").textContent;
+get("band-picker").value = "2019";
+get("band-picker").onchange();
+assert.equal(get("date").textContent,"2019-12-31");
+assert.equal(get("phase").textContent,"历史诊断");
+assert.match(get("counts").textContent,/本年 252 个交易日/);
+get("band-picker").value = "2026";
+get("band-picker").onchange();
+assert.equal(get("date").textContent,"2026-08-27");
+const finalBand = bandList.at(-1);
+goStudy(bandChange(bandList.length-1,{all:{...finalBand.all,log:100}}),6);
+move(first26);
+assert.equal(get("view").textContent,bandPrefix);
+move(first26+1);
+assert.match(get("coverage").textContent,/已重估.*年内底模 \/ 校准重估0 次 \/ 2 次.*年内倍率变化1 次/);
+pairMode(2);
+assert.equal(get("tuning")["data-mode"],"six");
+assert.match(get("tune-year").textContent,/已核 118 格/);
+assert.match(get("band-strip").textContent,/年内 80 格/);
+pairMode(0);
+assert.equal(find("band-strip").length,0);
+assert.match(get("tune-day").textContent,/价格组合 − 原价格方案\+1\.000000/);
+pairMode(1);
+move(91);
+assert.match(get("coverage").textContent,/分组预热.*29 日 · 至少 30 日/);
+assert.match(get("band-strip").textContent,/未启用/);
+assert.match(get("band-coverage").textContent,/尚无可核区间/);
+assert.match(get("tune-year").textContent,/暂无已核日/);
+move(92);
+assert.match(get("coverage").textContent,/30 日 · 至少 30 日/);
+assert.equal(get("phase").textContent,"历史诊断");
+const lastBandIndex = bandList.length-1;
+const interruptedBand = {base_issued:8,issued:8,missing:3,groups:[3,4,1],base:sums(5,0),
+  all:scaleSums(5),six:scaleSums(2),reason:"TIME_DISCONTINUITY"};
+goStudy(bandChange(lastBandIndex,interruptedBand),6);
+assert.match(get("coverage").textContent,/行情时钟中断.*3 \/ 3 格/);
+assert.match(get("tune-day").textContent,/发出 8 格 · 已核 5 格/);
+goStudy(bandChange(lastBandIndex,{regular:false,reason:"SHORT_SESSION_EXCLUDED",base_issued:0,
+  issued:0,base:sums(0),all:sums(0),six:sums(0),groups:[0,0,0]}),6);
+assert.match(get("coverage").textContent,/短市单列/);
+assert.match(get("tune-day").textContent,/高斯——ACI——/);
+for (const patch of [{multipliers:[.74,1,1]},{multipliers:[1,1]},{multipliers:[.8,1,1.5],change:false},
+  {change:true},{groups:[20,20,20]},{groups:[1,175.5,.5]},{reason:"FLOW_OR_HISTORY_GAP"},
+  {train_days:61},{train_days:29},{version:null},{slope:0},{private:"PRIVATE"},
+  {all:{...finalBand.all,hits:12}},{all:{...finalBand.all,absolute:1}},
+  {all:{...finalBand.all,control:-1}},{all:{...finalBand.all,zero:-1}}]) {
+  mountFilings(bandChange(lastBandIndex,patch));
+  assert.deepEqual(trackNames(),["日线","分钟","跨期复验","日频调参","成交方向","尾盘增量"]);
+}
+for (const bad of [{bands_at:"2026-08-27T15:59:00-04:00"},{bands:bandList.slice(0,-1)}]) {
+  mountFilings({...bandsPacket,...bad});
+  assert.equal(trackNames().includes("风险校准"),false);
+}
+for (const key of ["late","flow"]) {
+  const old = pairFixture[key].slice();
+  old[0] = {...old[0],reason:"TIME_DISCONTINUITY"};
+  mountFilings({...bandsPacket,[key]:old});
+  assert.equal(trackNames().includes(key==="late"?"尾盘增量":"成交方向"),false);
+  assert.equal(trackNames().at(-1),"风险校准");
+}
+goStudy(bandsPacket,6);
+active = false;
+const oldBandView = get("view").textContent;
+get("band-picker").value = "2018";
+get("band-picker").onchange();
+pairMode(2);
+move(0);
+assert.equal(get("view").textContent,oldBandView);

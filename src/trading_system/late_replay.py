@@ -92,9 +92,11 @@ def _walk(output,verify,on_month,price_logs,plan,market,read,pin,indices,study,f
     head = origin = save("origin.json",dict(pin=pin,clock=digest(canonical(timeline)),
         inputs=indices,
         learning=study.idea(),empty=True,day_credit=0))
+    risk_only = plan["schema"]=="HIST-20"
+    change_key = "multipliers" if risk_only else "slope"
     # The original study also supports a *new*, separate export while replaying.
-    # A paired flow audit must instead find both of its existing sealed ledgers.
-    archive = (late_state.Prices(price_logs,pin,verify=verify and flow is not None)
+    # A paired calibration or flow audit must instead find both of its existing sealed ledgers.
+    archive = (late_state.Prices(price_logs,pin,verify=verify and (flow is not None or risk_only))
                if price_logs is not None else None)
     flags,past = deque(maxlen=rule["sessions"]),deque(maxlen=20)
     training,extra,delay,wait = {},{},{},{}
@@ -130,7 +132,12 @@ def _walk(output,verify,on_month,price_logs,plan,market,read,pin,indices,study,f
         tape = read(i)
         mid = tape["mid"]
         opening = dict(day=d,end=360,mid=mid[359]) if len(mid)>=360 else None
-        x = flow.features(s,tape) if flow else study.feature(s,prior,opening)
+        if flow:
+            x = flow.features(s,tape)
+        elif risk_only:
+            x = None
+        else:
+            x = study.feature(s,prior,opening)
         scale_fit,raw,original = transfer._price(s,tape,fitted,settings,rule,flags,errors,past,streams)
         points = tune.freeze(s,original,[r for r in raw if "predictions" in r],tune_streams,settings)
         held = study.freeze(s,points,model,x,aci,settings)
@@ -147,7 +154,8 @@ def _walk(output,verify,on_month,price_logs,plan,market,read,pin,indices,study,f
         graded,updates = tune.settle(points,labels)
         tune.audit_base(dict(issued=len(original),missing=len(missing),daily=scale.daily(marks),
                              eligible=False,day_credit=0),graded)
-        values,absent,new = study.settle(d,held,points,x,labels)
+        extra_review = {"model":model} if risk_only else {}
+        values,absent,new = study.settle(d,held,points,x,labels,**extra_review)
         if flow:
             flow.finish(s,tape)
         check(len(held)==len(values)+len(absent) and
@@ -165,22 +173,33 @@ def _walk(output,verify,on_month,price_logs,plan,market,read,pin,indices,study,f
         if values:
             studies[d] = factor.compare(grids["all"])
         review = replay_candidate.nightly(studies,study.NAME,study.idea(),head)
-        reason = study.reason(s,tape,x,fitted,model) if flow else _reason(s,tape,prior,fitted,model)
+        if risk_only:
+            reason = study.reason(s,tape,fitted,model)
+        elif flow:
+            reason = study.reason(s,tape,x,fitted,model)
+        else:
+            reason = _reason(s,tape,prior,fitted,model)
         prior = _close_input(d,tape,regular)
         check(reason is not None or len(held)==len(values)==len(study.SLOTS),"LATE_FULL")
         proof = save(d+".outcome.json",dict(day=d,issue=issue,quote_sha=tape["source_pin"],
             next_close=prior,actual=values,missing=absent,feedback=new,review=review,
             training=digest(canonical(batch)),baseline=digest(canonical([labels,graded,original_updates,updates]))))
         refit = model["active"] and (not last or model["version"]!=last["version"])
-        change = bool(refit and last and last["active"] and model["slope"]!=last["slope"])
+        change = bool(refit and last and last["active"] and model[change_key]!=last[change_key])
         close = dict(day=d,issue=issue,outcome=proof,regular=regular,cutoff=cutoff,version=model["version"],
-            slope=model["slope"],refit=refit,change=change,base_refit=changed,base_issued=len(original),
+            slope=model.get("slope"),refit=refit,change=change,base_refit=changed,base_issued=len(original),
             base_n=graded["n"],issued=len(held),missing=len(absent),market_gap=tape["reason"],reason=reason,
             applied=applied,matured_pair=matured_pair,train_days=model["n"],pending=len(new["labels"]),
             cycles=len(timeline[i]["agent12"]),checkpoints=len(timeline[i]["checkpoints"]),
             alert=review["diagnostic"]["shadow_alert"],eligible=False,day_credit=0,**grids)
         if flow:
             close.update(flow=tape.get("diagnostics",{}),centered=len(x))
+        if risk_only:
+            check(grids["all"]["sides"]["with"]["absolute"]==grids["all"]["sides"]["without"]["absolute"]
+                  and grids["all"]["sides"]["with"]["hits"]==grids["all"]["sides"]["without"]["hits"],
+                  "BAND_FIXED_CENTER")
+            close.update(multipliers=model["multipliers"],exposure=model["exposure"],
+                         groups=[sum(r["group"]==j for r in held) for j in range(3)])
         head = save(d+".close.json",close)
         if archive:
             archive.close(d,head,labels,graded)
@@ -197,7 +216,7 @@ def _walk(output,verify,on_month,price_logs,plan,market,read,pin,indices,study,f
             part = []
     check(sorted(queue)==sorted(delay)==sorted(wait)==sorted(tune_queue)==days[-2:]
           and sum(r["pending"]-r["applied"] for r in rows)==sum(len(v["labels"]) for v in queue.values())
-          and len(months)==12*len(study.METHOD["sequence"]) and fitted and model["active"],"LATE_FINAL")
+          and sorted(months)==sorted(set(d[:7] for d in days)) and fitted and model["active"],"LATE_FINAL")
     supplement = dict(flow_history=list(flow.rows)) if flow else {}
     state = save("state.json",dict(pin=pin,head=head,as_of=days[-1],through=days[-3],
         fitted=model,base=depth_replay._state(fitted,errors,flags,delay),history=list(slope_history),

@@ -128,7 +128,7 @@ def freeze(session,points,model,x,streams,settings):
     return result
 
 
-def _forecast(session,r,shift,streams,settings):
+def _forecast(session,r,shift,streams,settings,*,multiplier=1.):
     k = r["step"]
     start = instant(session["open_at"])+timedelta(seconds=5*k)
     end = start+timedelta(seconds=5*HORIZON)
@@ -138,7 +138,9 @@ def _forecast(session,r,shift,streams,settings):
     check(finite(mu) and finite(sigma) and sigma>0 and finite(mu+shift)
           and r["sides"]["matched"]==[0.,sigma] and zero[0]==0.
           and finite(zero[1]) and zero[1]>0,"LATE_DISTRIBUTION")
-    dist = {"with":[mu+shift,sigma],"without":[mu,sigma],"matched":[0.,sigma],"zero":list(zero)}
+    width = sigma*multiplier
+    check(finite(width) and width>0,"BAND_SIGMA")
+    dist = {"with":[mu+shift,width],"without":[mu,sigma],"matched":[0.,width],"zero":list(zero)}
     bands = {a:scheduled_risk._interval(streams,a,k,*dist[a],settings) for a in BANDS}
     check(bool(bands["with"])==bool(bands["without"]),"LATE_COMMON_BAND")
     return dict(step=k,start=start.isoformat(),end=end.isoformat(),sides=dist,bands=bands)

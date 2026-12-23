@@ -491,15 +491,42 @@
       s.h80 <= s.h90 && s.h90 <= s.intervals && s.intervals <= s.n;
   }
 
+  const bandGaps = {...gaps,BASE_WARMUP:"底模预热",SCALE_WARMUP:"分组预热",INTERRUPTED:"时序中断"};
+
+  function validBands(r,previous) {
+    const active = r.train_days >= 30, scales = r.multipliers;
+    if (r.slope !== null || r.train_days > 60 || !!r.version !== active ||
+        !Array.isArray(r.groups) || r.groups.length !== 3 || !r.groups.every(count) ||
+        r.groups.reduce((a,b) => a+b,0) !== r.issued ||
+        (r.reason === "NO_ARCHIVE" && r.base_issued) ||
+        (r.reason === "BASE_WARMUP" && (r.base_version || r.base_issued)) ||
+        (r.reason === "SCALE_WARMUP" && (active || !r.base_version)) ||
+        (r.reason === null && (!active || r.base.n !== 177))) return false;
+    if (!active) return scales === null && !r.refit && !r.change && !r.issued;
+    if (!Array.isArray(scales) || scales.length !== 3 ||
+        !scales.every(v => Number.isFinite(v) && v >= .75 && v <= 1.5) ||
+        r.issued !== r.base_issued || r.all.n !== r.base.n) return false;
+    const changed = !!previous?.version && scales.some((v,i) => v !== previous.multipliers[i]);
+    if (r.change !== changed || (!r.refit && (changed || r.version !== previous?.version))) return false;
+    // Same mean and labels, different risk. ACI and the matched zero are recomputed.
+    return r.all.votes === r.base.votes && r.all.hits === r.base.hits &&
+      ["absolute","square"].every(k => near(r.all[k],r.base[k]));
+  }
+
+  const near = (a,b) => Math.abs(a-b) <= 1e-10*Math.max(1,Math.abs(a),Math.abs(b));
+
   function validPaired(h,key) {
     const rows = h[key], checked = h[key+"_at"], late = key === "late";
-    const years = late ? [253,252,251,250,252] : [251,251,252];
-    const first = late ? "2020-01-02" : "2017-01-03", last = late ? "2024-12-31" : "2019-12-31";
+    const bands = key === "bands", reasons = bands ? bandGaps : pairedGaps;
+    const years = bands ? [251,251,252,253,252,251,250,252,250,164] :
+      late ? [253,252,251,250,252] : [251,251,252];
+    const first = late ? "2020-01-02" : "2017-01-03", last = bands ? "2026-08-27" : late ? "2024-12-31" : "2019-12-31";
     const keys = ["day","cutoff","regular","reason","base_version","version","train_days","slope",
       "base_refit","refit","change","base_issued","issued","missing","base","all","six"];
-    if (!Array.isArray(rows) || rows.length !== (late ? 1258 : 754) ||
+    if (bands) keys.push("multipliers","groups");
+    if (!Array.isArray(rows) || rows.length !== years.reduce((a,b) => a+b,0) ||
         rows[0].day !== first || rows[rows.length-1].day !== last ||
-        !midpointClock(checked) || Date.parse(checked) < Date.parse(last+"T16:00:00-05:00")) return false;
+        !midpointClock(checked) || Date.parse(checked.replace(/\.\d+/u,"")) < Date.parse(last+(bands ? "T16:00:00-04:00" : "T16:00:00-05:00"))) return false;
     const firstYear = late ? 2020 : 2017;
     let year = firstYear, end = years[0];
     return rows.every((r,i) => {
@@ -511,14 +538,15 @@
           (i && r.day <= rows[i-1].day) || [0,6].includes(new Date(r.day).getUTCDay()) ||
           r.cutoff !== (i < 2 ? null : rows[i-2].day) || !version(r.version) || !version(r.base_version) ||
           ![r.regular,r.base_refit,r.refit,r.change].every(v => typeof v === "boolean") ||
-          (r.reason !== null && !(typeof r.reason === "string" && Object.hasOwn(pairedGaps,r.reason))) ||
+          (r.reason !== null && !(typeof r.reason === "string" && Object.hasOwn(reasons,r.reason))) ||
           r.regular === (r.reason === "SHORT_SESSION_EXCLUDED") ||
           ![r.train_days,r.base_issued,r.issued,r.missing].every(count) ||
           r.train_days > Math.min(252,Math.max(0,i-1)) ||
           (r.base_version ? i < 61 : r.base_refit || r.base_issued) ||
-          (r.version ? r.train_days < 60 || !Number.isFinite(r.slope) || r.slope < 0 || r.slope > .2 :
-            r.slope !== null || r.refit || r.issued) ||
-          (r.change && (!r.refit || !rows[i-1]?.version || r.slope === rows[i-1].slope))) return false;
+          (bands ? !validBands(r,rows[i-1]) :
+            (r.version ? r.train_days < 60 || !Number.isFinite(r.slope) || r.slope < 0 || r.slope > .2 :
+              r.slope !== null || r.refit || r.issued) ||
+            (r.change && (!r.refit || !rows[i-1]?.version || r.slope === rows[i-1].slope)))) return false;
       const {base,all,six} = r;
       if (![base,all,six].every(validSums) || r.base_issued > (r.regular ? 177 : 0) ||
           base.n > r.base_issued || r.base_issued-base.n > 3 ||
@@ -534,9 +562,8 @@
       if (all.n > available || six.n > fixed || all.n-six.n > available-fixed ||
           (late && r.issued && (r.issued !== r.base_issued-164 || all.n !== available))) return false;
       // The price book uses incremental sums, the candidate archive uses compensated sums.
-      const near = (a,b) => Math.abs(a-b) <= 1e-10*Math.max(1,Math.abs(a),Math.abs(b));
       if (all.n === base.n && (!near(all.control,base.log) || !near(all.zero,base.zero) ||
-          !near(all.matched,base.matched))) return false;
+          (!bands && !near(all.matched,base.matched)))) return false;
       return r.slope !== 0 || (all.log === all.control && six.log === six.control);
     });
   }
@@ -575,7 +602,7 @@
           try { if (!validStudy(h,key)) delete h[key]; }
           catch { delete h[key]; }
         }
-        for (const key of ["flow","late"]) {
+        for (const key of ["flow","late","bands"]) {
           try { if (!validPaired(h,key)) delete h[key]; }
           catch { delete h[key]; }
         }
@@ -881,15 +908,16 @@
     body.append(panels,tuningCard(rows,rows,at,kind));
   }
 
-  function pairedPhase(day) {
+  function pairedPhase(day,key) {
     const year = day.slice(0,4);
+    if (key === "bands") return year === "2026" ? "主检验 · 已阅开发期至 8 月" : "历史诊断";
     if (year === "2017") return "预热与滚动";
     if (year === "2018") return "开发";
     if (year === "2019" || year === "2022") return "主检验";
     return year < "2022" ? "已阅复算" : "历史延伸";
   }
 
-  function pairedPanel(title,rows,mode,daily) {
+  function pairedPanel(title,rows,mode,daily,bands) {
     const data = rows.map(r => r[mode]), valid = data.filter(x => x.n);
     const total = k => totalOf(data,x => x[k]);
     const n = total("n"), votes = total("votes"), intervals = total("intervals");
@@ -900,11 +928,12 @@
     const panel = node("div",daily ? "tune-day" : "tune-year");
     const top = node("div","tune-head"), value = node("strong","",change(gain));
     if (gain) value.setAttribute("data-sign",gain > 0 ? "up" : "down");
-    const [test,control] = mode === "base" ? ["价格组合","原价格方案"] : ["加入候选","去掉候选"];
+    const [test,control] = mode === "base" ? ["价格组合","原价格方案"] :
+      bands ? ["分组校准","原价格组合"] : ["加入候选","去掉候选"];
     top.append(node("b","",title),node("span","",test+" − "+control),value);
     const counts = ["已核 "+n+" 格","ACI "+intervals+" 格"];
     if (mode !== "six") counts.unshift("发出 "+totalOf(rows,r => mode === "base" ? r.base_issued : r.issued)+" 格");
-    if (!daily) counts.push(valid.length ? "改善 "+better+" / "+valid.length+" 个已核日" : "暂无已核日");
+    if (!daily) counts.push(valid.length ? (bands ? "对数分提高 " : "改善 ")+better+" / "+valid.length+" 个已核日" : "暂无已核日");
     panel.append(top,node("p","risk-scope",counts.join(" · ")));
     const table = node("table","tune-table");
     table.setAttribute("aria-label",title+" · "+test+"的对照");
@@ -927,9 +956,68 @@
     return panel;
   }
 
-  function pairedView(body,rows,key,mode,choose) {
+  function scaleGroups(rows) {
+    const day = rows[rows.length-1], strip = node("div","band-strip");
+    const labels = ["低组 · 低于 0.80","中组 · 0.80 至 1.25","高组 · 高于 1.25"];
+    labels.forEach((label,i) => {
+      const item = node("div","band-group"), scale = day.multipliers?.[i];
+      item.append(node("span","",label),node("b","",scale == null ? "未启用" : "× "+num(scale,5)),
+        node("small","","当日 "+day.groups[i]+" 格 · 年内 "+totalOf(rows,r => r.groups[i])+" 格"));
+      strip.append(item);
+    });
+    return strip;
+  }
+
+  function bandCoverage(rows,mode) {
+    const block = node("div","band-coverage"), first = rows[0].day, last = rows[rows.length-1].day;
+    block.append(node("h3","","年内逐日 ACI 覆盖 · "+(mode === "base" ? "价格组合" : "分组校准")));
+    if (!rows.some(r => r[mode].intervals)) {
+      block.append(node("p","explain","截至当日，年内尚无可核区间。"));
+      return block;
+    }
+    const legend = node("div","band-legend");
+    const svg = (tag,attrs) => {
+      const el = document.createElementNS("http://www.w3.org/2000/svg",tag);
+      for (const [k,v] of Object.entries(attrs)) el.setAttribute(k,String(v));
+      return el;
+    };
+    const chart = svg("svg",{role:"img",viewBox:"0 0 560 128",
+      "aria-label":first+" 至 "+last+" 的 80% 和 90% 区间实际覆盖率"});
+    const y = v => 118-v*109;
+    for (const level of [0, .5, 1]) {
+      const text = svg("text",{x:40,y:y(level)+4,"text-anchor":"end"});
+      text.textContent = level*100+"%";
+      chart.append(text,svg("path",{d:"M46 "+y(level)+"H554",stroke:"#dce6f0"}));
+    }
+    for (const q of [80,90]) {
+      const color = q === 80 ? "#2462ae" : "#a15a21";
+      legend.append(node("span","","● "+q+"% 区间"));
+      chart.append(svg("path",{d:"M46 "+y(q/100)+"H554",stroke:color,"stroke-dasharray":"4 4",opacity:.6}));
+      let path = "", connect = false;
+      rows.forEach((r,i) => {
+        const a = r[mode];
+        if (!a.intervals) { connect = false; return; }
+        const x = 46+508*i/Math.max(1,rows.length-1), top = y(a["h"+q]/a.intervals);
+        path += (connect ? "L" : "M")+x+","+top;
+        connect = true;
+        const dot = svg("circle",{cx:x,cy:top,r:rows.length>100 ? 1.6 : 2.6,fill:color});
+        const title = svg("title",{});
+        title.textContent = r.day+" · "+q+"% 区间覆盖 "+ratio(a["h"+q],a.intervals)+" · "+a.intervals+" 格";
+        dot.append(title);
+        chart.append(dot);
+      });
+      chart.append(svg("path",{d:path,stroke:color,fill:"none","stroke-width":1.5,"pointer-events":"none"}));
+    }
+    const axis = node("div","axis-dates");
+    axis.append(node("span","",first));
+    if (last !== first) axis.append(node("span","",last));
+    block.append(legend,chart,axis,node("p","explain","虚线为目标覆盖率。没有可核区间的日期留空。"));
+    return block;
+  }
+
+  function pairedView(body,rows,key,mode,choose,jumpYear) {
     const day = rows[rows.length-1], year = day.day.slice(0,4), late = key === "late";
-    const base = mode === "base", spacing = mode === "six" ? 6 : 2;
+    const bands = key === "bands", base = mode === "base", spacing = mode === "six" ? 6 : 2;
     const card = node("section","tuning"), head = node("div","stage-note"), pick = node("div","paired-modes");
     card.setAttribute("data-paired",key);
     card.setAttribute("data-day",day.day);
@@ -939,38 +1027,69 @@
       button.setAttribute("aria-pressed",String(id === mode));
       pick.append(button);
     }
-    head.append(node("h3","",base ? "全日价格模型" : late ? "尾盘 · 同格比较" : "成交方向 · 同格比较"),pick);
+    head.append(node("h3","",base ? "全日价格模型" : bands ? "风险校准 · 同格比较" :
+      late ? "尾盘 · 同格比较" : "成交方向 · 同格比较"));
+    if (bands) {
+      const label = node("label","band-year","跳至年内末日 "), select = node("select","band-picker");
+      select.setAttribute("aria-label","跳至所选年份的最后一个回放日");
+      for (let y=2017;y<=2026;y++) {
+        const option = node("option","",y === 2026 ? "2026 · 至 8 月" : String(y));
+        option.value = String(y);
+        select.append(option);
+      }
+      select.value = year;
+      select.onchange = () => jumpYear(select.value);
+      label.append(select);
+      head.append(label);
+    }
+    head.append(pick);
     const span = !base && late ? "15:30–15:54 ET" : mode === "six" ? "10:02–15:50 ET" : "10:02–15:54 ET";
     const note = base ? "只比较全日价格方案，不含候选因子。" :
-      "加入与去掉候选使用相同波动率。"+(mode === "six" ? "固定起点、互不重叠，仅作敏感性核对。" : "相邻预测窗口重叠。");
+      (bands ? "相对原价格组合只改变波动率 σ，同尺度零使用校准后的 σ。" : "加入与去掉候选使用相同波动率。")+
+      (mode === "six" ? "固定起点、互不重叠，仅作敏感性核对。" : "相邻预测窗口重叠。");
     const grid = node("div","tune-grid");
-    grid.append(pairedPanel("当日",[day],mode,true),pairedPanel(year+" 年内累计",rows,mode,false));
-    card.append(head,node("p","explain",span+" · 每 "+spacing+" 分钟估计随后 6 分钟收益。"+note),
-      grid,node("p","explain","对数分与分差按已核日等权，单位为 nat。正差表示改善。误差和高斯覆盖按已核格，方向排除任一为零，ACI 只计有区间的已核格。无分母显示破折号。"));
+    grid.append(pairedPanel("当日",[day],mode,true,bands),pairedPanel(year+" 年内累计",rows,mode,false,bands));
+    card.append(head,node("p","explain",span+" · 每 "+spacing+" 分钟估计随后 6 分钟收益。"+note));
+    if (bands && !base) card.append(scaleGroups(rows),node("p","explain",
+      "按原价格组合与基础波动率之比分组。倍率应用于原组合波动率，1 表示保持原值。组内格数按两分钟步长的全部发出记录统计。"));
+    card.append(grid,node("p","explain","对数分与分差按已核日等权，单位为 nat。"+
+      (bands ? "正差表示对数分更高。" : "正差表示改善。")+
+      "误差和高斯覆盖按已核格，方向排除任一为零，ACI 只计有区间的已核格。无分母显示破折号。"));
     const panels = node("div","panels"), graph = node("section","graph"), info = node("section","coverage");
     const points = rows.map(r => ({day:r.day,gain:r[mode].n ? (r[mode].log-r[mode].control)/r[mode].n : null}));
-    graph.append(node("h3","",year+" 年逐日分差 · "+(base ? "价格组合减原价格方案" : "加入候选与去掉候选之差")),
-      trend(points,"gain"),node("p","explain","零线上方表示改善，下方表示下降。空白日没有可核结果。"));
+    const contrast = base ? "价格组合减原价格方案" : bands ? "分组校准减原价格组合" : "加入候选与去掉候选之差";
+    graph.append(node("h3","",year+" 年逐日分差 · "+contrast),trend(points,"gain"),node("p","explain",bands && !base ?
+      "分差反映风险尺度的变化。均值相同，方向、MAE 和 RMSE 不随校准改变。与同尺度零的分差单独衡量均值贡献。" :
+      "零线上方表示改善，下方表示下降。空白日没有可核结果。"));
     info.append(node("h3","","训练与缺口 · "+day.day));
     function pair(label,text) {
       const line = node("div","pair");
       line.append(node("span","",label),node("b","",text));
       info.append(line);
     }
-    pair("候选状态",day.reason ? pairedGaps[day.reason] : "无登记缺口");
+    pair(bands ? "校准状态" : "候选状态",day.reason ? (bands ? bandGaps : pairedGaps)[day.reason] : "无登记缺口");
     pair("底模 / 候选缺结果",(day.base_issued-day.base.n)+" / "+day.missing+" 格");
     pair("训练数据截止上限",day.cutoff ?? "—");
-    pair("候选完整配对",day.train_days+" 日 · 至少 60 日");
+    if (bands) pair("回看 60 日内完整配对",day.train_days+" 日 · 至少 30 日");
+    else pair("候选完整配对",day.train_days+" 日 · 至少 60 日");
     pair("底模版本",day.base_version ?? "尚未拟合");
-    pair("候选版本",day.version ?? "尚未拟合");
-    pair("候选权重",day.slope === null ? "未启用" : day.slope === 0 ? "0 · 点预测不变" :
+    pair(bands ? "校准版本" : "候选版本",day.version ?? "尚未拟合");
+    if (!bands) pair("候选权重",day.slope === null ? "未启用" : day.slope === 0 ? "0 · 点预测不变" :
       day.slope < .0000005 ? day.slope.toExponential(2) : num(day.slope,6));
     const times = k => rows.filter(r => r[k]).length+" 次";
-    pair("当日候选更新",day.change ? "重估并改变系数" : day.refit ? "已重估" : "未重估");
-    pair("年内底模 / 候选重估",times("base_refit")+" / "+times("refit"));
-    pair("年内候选系数变化",times("change"));
-    const zero = rows.filter(r => r.slope === 0).length;
-    graph.append(node("p","explain","年内 "+zero+" 日候选权重为零。零权重沿用底模点预测，命中或覆盖不能归功于候选。重估不一定改变系数。"));
+    if (bands) {
+      pair("当日校准更新",day.change ? "重估并改变倍率" : day.refit ? "已重估" : "未重估");
+      pair("年内底模 / 校准重估",times("base_refit")+" / "+times("refit"));
+      pair("年内倍率变化",times("change"));
+      info.append(node("p","explain","仅用前两个交易日及更早的完整反馈。跨年延续训练，重估后倍率可能不变。"));
+      graph.append(bandCoverage(rows,mode));
+    } else {
+      pair("当日候选更新",day.change ? "重估并改变系数" : day.refit ? "已重估" : "未重估");
+      pair("年内底模 / 候选重估",times("base_refit")+" / "+times("refit"));
+      pair("年内候选系数变化",times("change"));
+      const zero = rows.filter(r => r.slope === 0).length;
+      graph.append(node("p","explain","年内 "+zero+" 日候选权重为零。零权重沿用底模点预测，命中或覆盖不能归功于候选。重估不一定改变系数。"));
+    }
     panels.append(graph,info);
     body.append(card,panels);
   }
@@ -1004,8 +1123,8 @@
       tracks.push(history[name]);
       switches.setAttribute("data-calibration","true");
     }
-    const pairedMode = {flow:"all",late:"all"};
-    for (const [key,label] of [["flow","成交方向"],["late","尾盘增量"]]) {
+    const pairedMode = {flow:"all",late:"all",bands:"all"};
+    for (const [key,label] of [["flow","成交方向"],["late","尾盘增量"],["bands","风险校准"]]) {
       if (!history[key]) continue;
       labels.push(label);
       tracks.push(history[key]);
@@ -1049,7 +1168,8 @@
       const minute = track === 1, midpoint = rows() === history.midpoint, depth = rows() === history.depth;
       const early = rows() === history.early;
       const study = rows() === history.transfer ? "transfer" : rows() === history.issuer ? "issuer" : "";
-      const paired = rows() === history.flow ? "flow" : rows() === history.late ? "late" : "";
+      const paired = rows() === history.bands ? "bands" :
+        rows() === history.flow ? "flow" : rows() === history.late ? "late" : "";
       const stageName = key => paired ? key : study ? (key === "warmup" ? "预热与开发" : study === "issuer" ? "开发后段" : "跨期复算") :
         early ? (key === "warmup" ? "预热反馈" : "压力复算") : midpoint && key === "frozen" ? "冻结复核" : stages[key];
       const series = rows(), prefix = series.slice(0,cursor+1), day = series[cursor];
@@ -1074,7 +1194,7 @@
         intro.textContent = "研究用市场中间报价 · 每两分钟估计随后六分钟收益";
         disclaimer.textContent = "缺少可核的同期新闻和真实收件时钟，Agent 1、2、3 不作方向判断，h、g 未更新。市场自身不作 β 对照，中间报价不能代替成交。无独立验证或晋级，不计真实影子日。";
       }
-      const current = paired ? pairedPhase(day.day) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
+      const current = paired ? pairedPhase(day.day,paired) : study ? (day.day.slice(0,4) === series[0].day.slice(0,4) ? "warmup" : "development") :
         early ? day.role : day.phase;
       slider.max = String(series.length-1);
       slider.value = String(cursor);
@@ -1090,7 +1210,8 @@
         const year = day.day.slice(0,4);
         const scope = prefix.filter(r => r.day.startsWith(year));
         counts.textContent = "回放 "+(cursor+1)+" / "+series.length+" 日　·　本年 "+scope.length+" 个交易日";
-        intro.textContent = paired === "late" ? "前收至早盘变化 · 检查尾盘最后半小时的预测增量" :
+        intro.textContent = paired === "bands" ? "市场中间报价 · 分三组调整波动率，收益均值与方向不变" :
+          paired === "late" ? "前收至早盘变化 · 检查尾盘最后半小时的预测增量" :
           "成交方向 · 检查加入方向信息后，六分钟预测有无改善";
         disclaimer.textContent = "历史研究 · 按年重计展示，跨年延续训练。中间报价并非可执行成交，缺同期新闻与实收凭据。"+
           "市场自身无独立 β 对照。已阅样本不作独立盲测，不晋级，不计真实影子日。";
@@ -1098,6 +1219,10 @@
           if (!active() || rows() !== series || pairedMode[paired] === key) return;
           pairedMode[paired] = key;
           render();
+        },selected => {
+          if (!active() || rows() !== series || !/^20(?:1[7-9]|2[0-6])$/u.test(selected)) return;
+          const end = series.findIndex(r => r.day.slice(0,4) > selected);
+          move(end < 0 ? series.length-1 : end-1);
         });
         return;
       }
