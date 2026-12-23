@@ -124,7 +124,7 @@ def _metrics(scores, daily):
                 mean_daily_log_gain_nats=fsum(daily)/len(daily) if daily else None)
 
 
-def _version(rows, sessions, cutoff, previous=None):
+def _fit_window(rows, sessions, cutoff):
     """Use the Training Agent calendar partition before every expanding fit.
 
     All examples in a complete session have matured by its close. Block the
@@ -143,7 +143,11 @@ def _version(rows, sessions, cutoff, previous=None):
     allowed = set(selected["train"])
     check(selected["embargoed"] == (days[-2],) and not selected["purged"]
           and not selected["immature"] and all(r[0] in allowed for r in rows), "MINUTE_SPLIT")
-    model = history_fit._fit(rows)
+    return history_fit._fit_terms(rows)
+
+
+def _version(rows, sessions, cutoff, previous=None):
+    model = _fit_window(rows, sessions, cutoff)[0]
     return dict(model=model, version=digest(canonical(model)), fit_rows=len(rows),
                 through=rows[-1][0], parent=previous["version"] if previous else None)
 

@@ -88,6 +88,10 @@ def _fit(rows, extra):
 
 def add_column(rows, base, x, name, *, binary):
     """Use the original four-feature fit and the same training rows. Never z-score flags."""
+    return _extend(rows, base, x, name, binary=binary, terms=None)
+
+
+def _extend(rows, base, x, name, *, binary, terms):
     check(type(binary) is bool and len(rows) == len(x), "IDEA_COLUMN")
     m = fit._mean(x)
     check(min(x) != max(x), "IDEA_SCALE")
@@ -95,13 +99,16 @@ def add_column(rows, base, x, name, *, binary):
     check(s > 0, "IDEA_SCALE")
     means, scales = base["means"]+[m], base["scales"]+[s]
     points = [r[3]+(v,) for r,v in zip(rows,x)]
-    columns = [[(p[j]-mu)/sd for p in points] for j,(mu,sd) in enumerate(zip(means,scales))]
     center = base["intercept_bps"]
-    target = [r[4]-center for r in rows]
-    gram, rhs = fit._normal(columns, target)
+    if terms is None:
+        columns = [[(p[j]-mu)/sd for p in points] for j,(mu,sd) in enumerate(zip(means,scales))]
+        gram, rhs = fit._normal(columns, [r[4]-center for r in rows])
+    else:
+        j = len(base["means"])
+        gram, rhs = fit._extend_normal(rows, base, terms, [(p[j]-m)/s for p in points])
     model = dict(features=base["features"]+[name], means=means, scales=scales, ridge=fit._RIDGE,
                  intercept_bps=center, weights_bps=fit._solve(gram,rhs))
-    model["sigma_bps"] = sqrt(fsum((r[4]-fit._predict(model,p))**2 for r,p in zip(rows,points))/len(rows))
+    model["sigma_bps"] = fit._sigma(model, rows, points)
     check(model["sigma_bps"] > 0, "IDEA_SIGMA")
     return base, model
 

@@ -60,20 +60,69 @@ def _flag(point):
     return point["depth0_bid"] > point["depth0_ask"]
 
 
+def _complete(tape, opening, data_end):
+    """A sufficient check for the common undamaged archive. Otherwise use safe_prefix."""
+    if data_end or tape.num_rows != 4680:
+        return None
+    if (str(tape["ts"].type) != "timestamp[us, tz=UTC]" or
+            any(str(tape[name].type) != "bool" for name in ("halted", "depth5_truncated")) or
+            any(str(tape[name].type) != "double" for name in _NUMERIC) or
+            any(tape[name].null_count for name in _COLUMNS)):
+        return None
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    from datetime import datetime
+    from .core import ET
+    # The UTC tag encodes NY wall time. Check each integer microsecond.
+    local = instant(opening).astimezone(ET).replace(tzinfo=None)
+    if local.time().isoformat() != "09:30:00":
+        return None
+    offset = (local - datetime(1970, 1, 1)).days * 86_400_000_000 + 34_200_000_000
+    def values(k):
+        return tape[k].to_numpy()
+    expected = offset + np.arange(1, 4681, dtype="int64") * 5000000
+    if not np.array_equal(tape["ts"].cast("int64").to_numpy(), expected):
+        return None
+    if values("halted").any() or values("depth5_truncated").any():
+        return None
+    series = {k: values(k) for k in _NUMERIC}
+    if any(not np.isfinite(x).all() or (x < 0).any() for x in series.values()):
+        return None
+    mid = series["midquote"]
+    # Strict interior only. Every value near the 20% decimal boundary is checked
+    # with the original Decimal path. These guards never define a new rejection.
+    if ((series["spread"] >= 10000).any() or (mid < 1e-8).any() or (mid > 1e10).any() or
+            (np.abs(mid[1:] - mid[:-1]) >= .19 * mid[:-1]).any()):
+        return None
+    side = series["depth0_bid"] > series["depth0_ask"]
+    return mid.tolist(), {t: bool(side[t-1]) for t in range(384, 4609, 24)}
+
+
+_NUMERIC = ("midquote", "spread", "depth0_bid", "depth0_ask", "depth5_bid", "depth5_ask")
+_COLUMNS = ("ts", "halted", "depth5_truncated", *_NUMERIC)
+
+
+def _extract(tape, record, session):
+    complete = _complete(tape, session["open_at"], record["data_end"])
+    if complete is not None:
+        mid, flags = complete
+        reason = None
+    else:
+        data = tape.select(list(_COLUMNS)).to_pylist()
+        mid, reason = source.safe_prefix(data, session["open_at"], record["data_end"])
+        flags = {t: _flag(data[t-1]) for t in range(384, min(4608, len(mid))+1, 24)}
+    return dict(mid=mid, flags=flags, reason=reason, complete=reason is None, source_pin=record["sha256"])
+
+
 def _decode(blob, record, session):
     from pyarrow import BufferReader
     import pyarrow.parquet as pq
 
     table = pq.ParquetFile(BufferReader(blob))
     check(table.metadata.num_rows == int(record["rows"]) == 4680, "QUEUE_ROWS")
-    data = table.read(columns=["ts", "halted", "depth5_truncated", "midquote", "spread",
-                               "depth0_bid", "depth0_ask", "depth5_bid", "depth5_ask"],
-                      use_threads=False).to_pylist()
-    mid, reason = source.safe_prefix(data, session["open_at"], record["data_end"])
-    # Only the interval ending at the grid boundary. Equality is False.
-    flags = {t: _flag(data[t-1])
-             for t in range(384, min(4608, len(mid))+1, 24)}
-    return dict(mid=mid, flags=flags, reason=reason, complete=reason is None, source_pin=record["sha256"])
+    return _extract(table.read(columns=list(_COLUMNS), use_threads=False), record, session)
 
 
 def _index(plan, sessions, earlier, original, pins, prior):

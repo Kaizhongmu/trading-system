@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from math import fsum, isfinite, sqrt
-from operator import mul
+from operator import itemgetter, mul
 from pathlib import Path
 import sys
 
@@ -42,6 +42,31 @@ def _predict(model, x):
         x, model["means"], model["scales"], model["weights_bps"]))
 
 
+def _sigma(model, rows, points):
+    """Avoid per-row generators for the two common widths. Keep multiply before divide."""
+    center = model["intercept_bps"]
+    b, m, s = model["weights_bps"], model["means"], model["scales"]
+    pairs = zip(rows, points)
+    if len(b) == 4:
+        b0, b1, b2, b3 = b
+        m0, m1, m2, m3 = m
+        s0, s1, s2, s3 = s
+        residuals = (r[4] - (center + fsum((
+            b0*(x[0]-m0)/s0, b1*(x[1]-m1)/s1,
+            b2*(x[2]-m2)/s2, b3*(x[3]-m3)/s3))) for r, x in pairs)
+    elif len(b) == 5:
+        b0, b1, b2, b3, b4 = b
+        m0, m1, m2, m3, m4 = m
+        s0, s1, s2, s3, s4 = s
+        residuals = (r[4] - (center + fsum((
+            b0*(x[0]-m0)/s0, b1*(x[1]-m1)/s1,
+            b2*(x[2]-m2)/s2, b3*(x[3]-m3)/s3,
+            b4*(x[4]-m4)/s4))) for r, x in pairs)
+    else:
+        residuals = (r[4] - _predict(model, x) for r, x in pairs)
+    return sqrt(fsum(e**2 for e in residuals)/len(rows))
+
+
 def _normal(columns, target):
     """One window only. Mirror the normal matrix, never reorder rows or fuse products."""
     n = len(target)
@@ -55,8 +80,13 @@ def _normal(columns, target):
 
 
 def _fit(rows):
+    return _fit_terms(rows)[0]
+
+
+def _fit_terms(rows):
+    """One local fit. Retain its arithmetic only for an immediate paired extension."""
     check(len({r[0] for r in rows}) >= _MIN_DAYS, "INSUFFICIENT_TRAINING_DAYS")
-    columns = list(zip(*(r[3] for r in rows)))
+    columns = list(zip(*map(itemgetter(3), rows)))
     check(len(columns) == len(_NAMES), "FIT_WIDTH")
     means, scales, features = [], [], []
     for c in columns:
@@ -68,14 +98,26 @@ def _fit(rows):
         features.append([(v-mean)/scale for v in c])
     y = [r[4] for r in rows]
     center = _mean(y)
-    gram, rhs = _normal(features, [v-center for v in y])
+    target = [v-center for v in y]
+    gram, rhs = _normal(features, target)
     model = dict(features=list(_NAMES), means=means, scales=scales, ridge=_RIDGE,
                  intercept_bps=center, weights_bps=_solve(gram, rhs))
-    model["sigma_bps"] = sqrt(fsum((r[4]-_predict(model, r[3]))**2 for r in rows)/len(rows))
+    model["sigma_bps"] = _sigma(model, rows, map(itemgetter(3), rows))
     model["zero_sigma_bps"] = sqrt(fsum(map(mul, y, y))/len(y))
     check(min(model["sigma_bps"], model["zero_sigma_bps"]) > 0, "FIT_SIGMA")
     canonical(model)
-    return model
+    return model, (rows, model, features, target, gram, rhs)
+
+
+def _extend_normal(rows, model, terms, column):
+    """Complete the final column without recomputing any of the old dot products."""
+    source, base, columns, target, gram, rhs = terms
+    n = len(target)
+    check(source is rows and base is model and len(rows) == n == len(column), "FIT_PAIR")
+    cross = [fsum(map(mul, c, column))/n for c in columns]
+    expanded = [row + [v] for row, v in zip(gram, cross)]
+    expanded.append(cross + [fsum(map(mul, column, column))/n + _RIDGE])
+    return expanded, rhs + [fsum(map(mul, column, target))/n]
 
 
 def _metrics(model, rows):

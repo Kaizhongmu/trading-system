@@ -1,5 +1,7 @@
 # trading-system
 
+[LIVE-01.24 历史回放性能核对](milestones/M6/paired-runtime.md)覆盖同窗拟合复用、五秒档案逐点回退、可选依赖检查和原结果一致性。
+
 [双路采集核验](milestones/M1/sample-receipts.md)按原始请求、实收结果和报道分别复查。收件有返回、可见部分正文与准入是三种状态。研究和影子只读既有回执。
 
 [前瞻对账](milestones/M6/forward-session.md)在证券目录校验失败时保留真实缺失与停报。目录失败不会授予场所身份、基准冻结、预测或计日资格。
