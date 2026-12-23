@@ -234,7 +234,8 @@ def _latest(rows):
     return last
 
 
-def _scope(row, now):
+def _draft(row):
+    """Recompute the original empty report without changing the registered first day."""
     data = row["data"]
     report, plans = data["report"], data["plans"]
     start = report["first_day"]
@@ -245,9 +246,17 @@ def _scope(row, now):
                 calendar_available_at=data["calendar_available_at"])
     original = live_streak.summarize(**args, through=report["through"], as_of=earlier)
     _require(canonical(original) == canonical(report))
+    masks = {frozenset(p["instrument_ids"]) for p in plans.values()}
+    _require(len(masks) == 1)
+    return args, masks.pop()
+
+
+def _scope(row, now):
+    args, symbols = _draft(row)
+    start = args["first_day"]
     today = instant(now).astimezone(ET).date().isoformat()
     target = date.fromisoformat(start)
-    session, = calendar_rows(target, target, available_at=data["calendar_available_at"])
+    session, = calendar_rows(target, target, available_at=args["calendar_available_at"])
     _require(instant(now) < instant(session["open_at"]))
     current = live_streak.summarize(**args, through=today, as_of=now)
     _require(current["status"] == ("NOT_STARTED" if today < start else "OPEN_SESSION")
@@ -255,9 +264,7 @@ def _scope(row, now):
              and current["system"]["status"] == "UNVERIFIED_REGISTRY"
              and current["system"]["missing_targets"] == []
              and current["system"]["total"] == current["system"]["current"] == 0)
-    masks = {frozenset(p["instrument_ids"]) for p in plans.values()}
-    _require(len(masks) == 1)
-    return start, masks.pop(), session["open_at"]
+    return start, symbols, session["open_at"]
 
 
 def _history(row, history_root, prices_root, symbols):
@@ -356,6 +363,10 @@ def _safety(row, symbols, book, seals, confirmation):
              and _count(confirmation["anchor"]["count"]) == row["seq"])
     sealed = forward_session.verified_seal(private_dir(Path(seals)), confirmation=confirmation, book=book)
     _require(canonical(sealed) == canonical(row))
+    return _slot_counts(row, symbols)
+
+
+def _slot_counts(row, symbols):
     data = row["data"]
     at, journal = data["as_of"], data["journal"]
     end = instant(at)

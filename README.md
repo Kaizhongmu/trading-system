@@ -1,5 +1,7 @@
 # trading-system
 
+[盘中前台核验](milestones/M6/foreground-audit.md)减少同一格内重复检查，同时保留消息时钟和独立核账。[夜间记录](milestones/M6/close-log.md)按同一次登记区分停报和未观察。
+
 [开盘至收盘检验](milestones/M6/preopen-study.md)沿用日频训练与复盘，在同一风险下核验前一交易日的日内信息。可查看两个训练截止的逐月结果，另可在开盘前封存一次本机研究问题。只做诊断，无正式预测或交易。
 
 [个股波动](milestones/M6/stock-volatility.md)在现有研究台增加六分钟预测的风险校准对照。可逐日切换全部时格、非重叠时格、零收益及市场基准。仅限本机开发研究。

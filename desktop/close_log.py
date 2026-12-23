@@ -4,7 +4,7 @@ This reader handles unscored, unreleased observations only. No timer or network.
 """
 from datetime import date
 
-from trading_system import forward_session as session, live_book, trading_clock
+from trading_system import forward_session as session, live_book, live_streak, trading_clock
 from trading_system.close_receipts import audit_close
 from trading_system.core import canonical, check, decode, digest, instant
 from trading_system.desk_inputs import inside
@@ -13,7 +13,7 @@ from trading_system.shadow_exchange import private_read
 from trading_system.live_policy import live_settings
 from trading_system.run_policy import decision_ref
 
-from .forward_projection import _latest, _safety, _scope
+from .forward_projection import _draft, _latest, _safety, _scope, _slot_counts
 
 
 def _pin(value):
@@ -80,10 +80,43 @@ def verify_close(book, seals, *, anchor, confirmation, path, pin):
     return data
 
 
+def _night_scope(rows, registration, audit):
+    """Only night gaps can advance beyond the first open. Never move the draft clock."""
+    data = registration["data"]
+    check(sum(r["kind"] == "registration" for r in rows) == 1
+          and data.get("released", False) is False, "NIGHT_REGISTRY")
+    day = date.fromisoformat(audit["target_session"])
+    first = date.fromisoformat(data["report"]["first_day"])
+    if day < first:
+        return _scope(registration, audit["observed_at"])
+
+    args, symbols = _draft(registration)
+    available = args["calendar_available_at"]
+    history = trading_clock.calendar_rows(first, day, available_at=available)
+    closed = [s["session_date"] for s in history if s["open_at"]]
+    check(closed and closed[-1] == audit["target_session"]
+          and history[-1]["close_at"] == audit["close_at"]
+          and instant(audit["close_at"]) <= instant(audit["started_at"]), "NIGHT_SESSION")
+    current = live_streak.summarize(**args, through=closed[-1], as_of=audit["observed_at"])
+    system = current["system"]
+    check(current["status"] == "CLOSED" and current["closed"] == closed and not current["pending"]
+          and current["registry_digest"] == data["registration_digest"]
+          and current["registry_verified"] is current["released"] is current["production_changed"] is False
+          and system["status"] == "UNVERIFIED_REGISTRY" and system["missing_targets"] == []
+          and system["missing"] == closed and system["total"] == system["current"] == 0, "NIGHT_DRAFT")
+    for row in rows:
+        if row["kind"] == "safety":
+            _slot_counts(row, symbols)
+    target = history[-1]["next_session"]
+    next_date = date.fromisoformat(target)
+    upcoming, = trading_clock.calendar_rows(next_date, next_date, available_at=available)
+    return target, symbols, upcoming["open_at"]
+
+
 def _context(rows, close, confirmation):
     last = _latest(rows)
     audit = close["audit"]
-    target, symbols, opening = _scope(last["registration"], audit["observed_at"])
+    target, symbols, opening = _night_scope(rows, last["registration"], audit)
     check(confirmation["anchor"]["head"] == _pin(last["close_receipt"])
           and close["safety"]["anchor"]["head"] == _pin(last["safety"])
           and instant(opening) == instant(audit["next_open_at"])
@@ -99,6 +132,9 @@ def _context(rows, close, confirmation):
     pins.update(book=_pin(rows[-1]), close_witness=confirmation["seal_pin"])
     reasons = ["NO_REVIEWED_PRIOR", "NO_REGISTERED_TRAINING_VERSION", "RAW_ONLY",
                "NO_APPROVED_MINUTE_SOURCE", "NO_TRUE_OFI"]
+    # Preserve legacy pre-open checkpoint bytes. A later all-missing grid is a gap only.
+    if audit["target_session"] >= last["registration"]["data"]["report"]["first_day"] and not close["slots"]["withheld"]:
+        reasons.append("NO_OBSERVED_SLOTS")
     counts = audit["counts"]
     if counts["arrived"] + counts["cached"] != counts["total"]:
         reasons.append("CLOSE_INPUT_INCOMPLETE")
