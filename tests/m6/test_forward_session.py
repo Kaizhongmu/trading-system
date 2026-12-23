@@ -41,7 +41,8 @@ class Forward(unittest.TestCase):
         self.data = dict(groups={"X": "g"}, funds=["SPY"], prices=self.dir / "prices",
                          params={"slot_minutes": 2}, screen=dict(status="unknown", issues=["STALE_BATCH"]),
                          plan=dict(directory=["dir", "d"], list_version="pack", market="SPY"),
-                         refresh=dict(directory=dict(batch_id="d", sealed_at=AT, rows=[self.screen])))
+                         refresh=dict(directory=dict(status="screened", batch_id="d",
+                                                     sealed_at=AT, rows=[self.screen])))
         plan = patch.object(fs, "load_plan", return_value=self.data)
         plan.start()
         self.addCleanup(plan.stop)
@@ -153,6 +154,51 @@ class Forward(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NO_OBSERVED_JOURNAL"):
             fs.reconcile_slots(self.book, self.seals, anchor=self.anchor, path=self.dir/"p", pin="d")
         self.assertFalse((self.dir/"journal").exists())
+
+    def test_unresolved_screen_still_seals_actual_gaps_but_cannot_capture_controls(self):
+        from trading_system.shadow_journal import Journal
+        self.data["output"] = self.dir
+        Journal(self.dir / "journal")
+        for status, batch in (("DIRECTORY_TIME", "d"), ("TIMEOUT", None)):
+            if not batch:
+                del self.data["plan"]["directory"]
+            self.data["screen"] = dict(status="unknown", rows=[], issues=[status])
+            self.data["refresh"]["directory"] = dict(self.data["screen"], attempted=True)
+            with self.assertRaisesRegex(ValueError, "SCREEN_ID|DIRECTORY_REQUIRED"):
+                self.capture(False)
+            proof = fs.reconcile_slots(self.book, self.seals, anchor=self.anchor,
+                                       path=self.dir/"p", pin=digest(status.encode()))
+            data = self.seal(proof)["data"]
+            self.assertEqual(data["screen"], dict(status="unknown", directory=batch,
+                                                  issues=[status], source_sealed_at=None))
+            self.assertEqual(data["day_credit"], 0)
+            self.assertGreater(data["counts"]["expected"], 0)
+            self.assertEqual(data["counts"]["expected"], data["counts"]["missing"])
+            self.assertEqual(data["counts"]["observed"], 0)
+        self.assertEqual(self.anchor["count"], 2)
+
+    def test_directory_failure_cannot_mint_seal_pass_or_erase_reason(self):
+        self.data["screen"] = dict(status="unknown", rows=[], issues=["DIRECTORY_TIME"])
+        original = dict(self.data["screen"], attempted=True)
+        for k, v in (("status","screened"), ("attempted",False), ("issues",[]),
+                     ("issues",["TIMEOUT"]), ("batch_id","d"), ("sealed_at",AT), ("rows",[self.screen])):
+            self.data["refresh"]["directory"] = dict(original, **{k:v})
+            with self.subTest(k=k), self.assertRaises(ValueError):
+                fs._screen(self.data)
+        self.data["refresh"]["directory"] = original
+        self.data["screen"] = dict(self.data["screen"], status="screened")
+        with self.assertRaisesRegex(ValueError, "SCREEN_UNRESOLVED"):
+            fs._screen(self.data)
+        self.assertEqual(book.read(self.book, anchor=self.anchor), [])
+
+    def test_successful_original_and_later_unknown_do_not_change_provenance(self):
+        self.assertEqual(fs._screen(self.data), dict(directory="d", status="unknown",
+                                                     issues=["STALE_BATCH"], source_sealed_at=AT))
+        self.data["screen"] = dict(status="screened", rows=[self.screen], issues=[])
+        self.assertEqual(fs._screen(self.data)["source_sealed_at"], AT)
+        self.data["refresh"]["directory"]["batch_id"] = "another"
+        with self.assertRaisesRegex(ValueError, "SCREEN_ID"):
+            fs._screen(self.data)
 
     def test_only_actual_minute_and_no_positive_credit(self):
         from trading_system import trading_clock as tc
