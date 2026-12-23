@@ -1141,3 +1141,74 @@ policyMode(1);
 find("tracks")[1].children[1].onclick();
 move(0);
 assert.equal(get("view").textContent,priorStock);
+
+// HIST-27. Synthetic full-day counts only. First ten usable parent days establish the reference.
+active = true;
+function phaseGrid(n,gain) {
+  return [n,-2.75+gain,-3,2,Math.floor(n*.8),Math.floor(n*.9),4,5,4.4,5.5,
+    n,Math.floor(n*.7),Math.floor(n*.85),5,6];
+}
+const phaseRows = bandList.map((b,i) => {
+  const n = Math.min(120,Math.max(0,i-104));
+  const live = n>=60;
+  return {day:b.day,n,version:live ? i.toString(16).padStart(12,"0") : null,update:i===first26,
+    all:live ? phaseGrid(177,.5) : null,six:live ? phaseGrid(59,-.25) : null};
+});
+const phasePacket = {...stockPacket,phase:phaseRows,phase_at:"2026-12-23T05:00:01.123458-05:00"};
+const phaseTab = d => goStudy(d,14);
+phaseTab(phasePacket);
+assert.equal(trackNames().length,15);
+assert.equal(trackNames().at(-1),"分时风险");
+assert.equal(get("time").title,phasePacket.phase_at);
+assert.equal(get("tuning")["data-phase"],"all");
+assert.match(get("tune-day").textContent,/主方案减原风险\+0\.500000.*同尺度零 \+0\.750000/);
+assert.match(get("tune-year").textContent,/164 日 \/ 29028 格.*MAE.*方向命中.*主 ACI.*80% 覆盖.*90% 全宽5\.0005\.5006\.000/);
+assert.match(get("view").textContent,/市场中间价/);
+assert.match(get("view").textContent,/不晋级，不计真实影子日/);
+assert.match(get("coverage").textContent,/联合版本变化164 次.*倍率表变化1 次/);
+move(first26);
+const beforePhase = get("view").textContent;
+assert.match(get("tune-year").textContent,/1 日 \/ 177 格/);
+policyMode(1);
+assert.equal(get("tuning")["data-phase"],"six");
+assert.match(get("tune-year").textContent,/主方案减原风险-0\.250000.*1 日 \/ 59 格/);
+find("tracks")[1].children[1].onclick();
+assert.match(get("plot").textContent,/0\.0000/);
+get("band-picker").value="2025";
+get("band-picker").onchange();
+assert.equal(get("date").textContent,"2025-12-31");
+move(163);
+assert.match(get("tuning").textContent,/成熟日不足 60.*尚无已核配对/);
+assert.match(get("coverage").textContent,/成熟日59/);
+assert.doesNotMatch(get("view").textContent,/NaN|Infinity|undefined/);
+move(164);
+assert.match(get("coverage").textContent,/成熟日60/);
+function editPhase(i,fn) {
+  const phase = phaseRows.slice();
+  phase[i] = JSON.parse(JSON.stringify(phase[i]));
+  fn(phase[i]);
+  return phase;
+}
+phaseTab({...phasePacket,phase:editPhase(lastBandIndex,r=>r.all[1]=1)});
+move(first26);
+assert.equal(get("view").textContent,beforePhase);
+const phaseSlim = {...report,minute:stockMinute,bands:bandList,bands_at:bandsPacket.bands_at,center:centerRows,
+  center_at:centerPacket.center_at,stock:stockRows,stock_at:stockPacket.stock_at,phase_at:phasePacket.phase_at};
+for (const bad of [{phase_at:stockPacket.stock_at,phase:phaseRows},{phase:phaseRows.slice(1)},
+    {phase:editPhase(163,r=>r.all=phaseGrid(177,0))},{phase:editPhase(164,r=>r.update=true)},
+    ...[r=>r.day=phaseRows[200].day,r=>r.n--,r=>r.version=null,r=>r.extra=1,r=>r.six=null,
+        r=>r.all[0]--,r=>r.all[9]=-1,r=>r.all[10]=0,r=>r.six[5]=60,r=>r.six[14]=90,
+        r=>r.six[1]="PRIVATE"].map(fn=>({phase:editPhase(lastBandIndex,fn)}))]) {
+  mountFilings({...phaseSlim,...bad});
+  assert.deepEqual(trackNames(),["日线","分钟","风险校准","均值校准","个股波动"]);
+}
+goStudy({...phaseSlim,phase:editPhase(lastBandIndex,r=>{
+  for (const v of [r.all,r.six]) v.splice(10,5,0,0,0,null,null);
+})},5);
+assert.match(get("tune-day").textContent,/有效格1771770.*90% 全宽5\.0005\.500—/);
+active=false;
+const expiredPhase = get("view").textContent;
+policyMode(1);
+find("tracks")[1].children[1].onclick();
+move(0);
+assert.equal(get("view").textContent,expiredPhase);
