@@ -242,3 +242,24 @@
  .ov-paired-modes .ov-toggle{font-size:12px;padding:7px 2px}
  .ov-tracks[data-paired=true][data-early=true] .ov-toggle:nth-child(5){grid-column:auto}
 }
+
+.ov-band-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+.ov-band-group{display:grid;gap:3px;padding:11px 13px;border-radius:9px;background:#eff5fd;color:#29579a;font-size:13px;font-variant-numeric:tabular-nums}
+.ov-band-group:nth-child(2){background:#eef7f6;color:#08635e}
+.ov-band-group:nth-child(3){background:#fbf4e9;color:#91531c}
+.ov-band-group b{font-size:19px;font-weight:600}
+.ov-band-coverage{margin-top:18px;border-top:1px solid #e4ebf3;padding-top:14px}
+.ov-band-coverage svg{display:block;width:100%;margin-top:7px;fill:var(--subtle);font-size:13px}
+.ov-band-coverage .ov-axis-dates{margin-left:8%}
+.ov-band-legend{display:flex;gap:12px;margin-top:6px;color:#2462ae;font-size:12px}
+.ov-band-legend span+span{color:#a15a21}
+@media(max-width:620px){
+ .ov-band-strip{grid-template-columns:1fr;gap:5px}
+ .ov-band-group{grid-template-columns:1fr auto;align-items:center;padding:7px 10px}
+ .ov-band-group b{grid-column:2;grid-row:1/3;font-size:15px}
+ .ov-band-group small{font-size:12px}
+ .ov-band-coverage svg{font-size:15px}
+}
+
+.ov-band-year{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--subtle)}
+.ov-band-picker{background:white;color:var(--ink);border:1px solid #c9d5e5;border-radius:7px;padding:5px 8px;max-width:100%;font:inherit}

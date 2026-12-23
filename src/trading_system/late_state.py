@@ -97,7 +97,7 @@ def _validated(state,report,plan,days,study,schema):
           and canonical(plan["method"])==canonical(study.METHOD),"LATE_SCOPE")
     history = state["history"]
     model = state["base"]["models"]
-    check([r["day"] for r in history]==days[-254:-2] and canonical(study.fit(history))==canonical(state["fitted"])
+    check([r["day"] for r in history]==days[-study.METHOD["lookback"]-2:-2] and canonical(study.fit(history))==canonical(state["fitted"])
           and state["fitted"]["active"] is True and model["version"]==digest(canonical(model["models"]))
           and model["through"]<=state["through"] and state["base"]["eligible"] is False,
           "LATE_VERSION")

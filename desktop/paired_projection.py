@@ -176,6 +176,32 @@ def _paired(row, issue, outcome, grid, schema):
     _eq(row["six"], factor.total([v for v in actual if (v["step"]-first) % 72 == 0]), "PAIR_SIX")
 
 
+def _bands(row, issue, outcome, opening, closing):
+    """Recreate the grouping, including the warm-up losses without an issued forecast."""
+    from trading_system import risk_bands
+    day = row["day"]
+    points, values = [], {}
+    for raw,y in zip(opening["rows"],closing["actual_bps"]):
+        step,_,_,joint,current,zero,_ = raw
+        points.append(dict(step=step, sides=dict(joint=joint,current=current,zero=zero)))
+        if y is not None:
+            values[str(step)] = {name:dict(actual_bps=y) for name in ("zero","without")}
+    labels = dict(day=day,clean=row["regular"] and row["market_gap"] is None,
+                  scores={},base=values,missing=closing["missing"])
+    records = issue["forecasts"]
+    for item,raw in zip(records,opening["rows"]):
+        check(instant(item["start"])==instant(raw[1]) and instant(item["end"])==instant(raw[2]),
+              "PAIR_BAND_CLOCK")
+        for name in factor.BANDS:
+            _band(item["bands"][name],item["sides"][name][0])
+        check(bool(item["bands"]["with"])==bool(item["bands"]["without"]), "PAIR_BAND_COVER")
+    marks,gaps,updates = risk_bands.settle(day,records,points,issue["x"],labels,model=issue["model"])
+    _eq([marks,gaps,updates],[outcome[k] for k in ("actual","missing","feedback")],"PAIR_BAND_RESULTS")
+    _eq([row["all"],row["six"],row["issued"],row["missing"],row["groups"]],
+        [factor.total(marks),factor.total(marks[::3]),len(records),len(gaps),
+         [sum(x["group"]==j for x in records) for j in range(3)]],"PAIR_BAND_SUMS")
+
+
 def _monthly_counts(rows, summary, schema):
     # Flow availability can reduce issues but does not resize the regular grid.
     slots = len(factor.SLOTS) if schema == "HIST-18" else len(_GRID)
@@ -185,7 +211,7 @@ def _monthly_counts(rows, summary, schema):
 
 
 def _ledger(source, price_root, report_pin, price_pin, days, schema):
-    check(schema in ("HIST-18", "HIST-19") and days and all(type(d) is str
+    check(schema in ("HIST-18", "HIST-19", "HIST-20") and days and all(type(d) is str
           and date.fromisoformat(d).isoformat() == d for d in days)
           and days == tuple(sorted(set(days))), "PAIR_CALENDAR")
     check(private_dir(source) != private_dir(price_root)
@@ -256,7 +282,10 @@ def _ledger(source, price_root, report_pin, price_pin, days, schema):
                   and opening["bound_issue"] == row["issue"] and closing["issue"] == ip
                   and closing["bound_close"] == row["receipt"], "PAIR_BINDING")
             grid, graded = _prices(day, row, issue, opening, closing)
-            _paired(row, issue, outcome, grid, schema)
+            if schema == "HIST-20":
+                _bands(row,issue,outcome,opening,closing)
+            else:
+                _paired(row, issue, outcome, grid, schema)
             head, price_head = row["receipt"], cp
             issued += len(grid)
             scored += graded["n"]
