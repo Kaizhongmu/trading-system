@@ -1,5 +1,11 @@
 # 项目决策台账
 
+## LIVE-01.30　固定风险后的六分钟收益校准
+
+问题是原预测的幅度和方向在相同风险下有无额外信息。参考 [Mincer 与 Zarnowitz 的预测检验](https://www.nber.org/books-and-chapters/economic-forecasts-and-expectations-analysis-forecasting-behavior-and-performance/evaluation-economic-forecasts)采用截距和斜率诊断。[Campbell 与 Thompson](https://academic.oup.com/rfs/article-abstract/21/4/1509/1567518)讨论样本外收益预测中的约束。将斜率向零收缩并拒绝翻转方向是本项目的研究取值，不能据此事先认定短周期会改善。[Heston、Korajczyk 与 Sadka](https://onlinelibrary.wiley.com/doi/full/10.1111/j.1540-6261.2010.01573.x)研究个股横截面的日内规律。同一时段的历史偏移仅作为对照，不能将个股横截面结论移给单一市场序列。
+
+先登记[候选和敏感性](config/parameters/README.md)，再按原有封存时钟及两日延迟生成预测。主对照为同波动率的零均值。先前开发期已有多轮分析，滚动检验依然有事后选题风险。时间偏移未稳定改善，缩小预测均值也没有通过主检验。全部保留供复核。禁止按命中率临时换主项，禁止访问独立留出或将档案结果视为可交易表现。
+
 ## LIVE-01.29 · S78 报告的校准数值
 
 声明窗口逐日账已有预测和已实现结果。读取器用本账按成熟日期独立复算，避免重新打开底层行情。复算必须核九组误差、等级反馈、截断计数与两日等待队列。登记、已有预测和实际验证边界不改。见[故障复现](docs/defects.md)。
