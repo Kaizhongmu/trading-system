@@ -7,6 +7,33 @@ const {resolve,join} = require("node:path");
 const {readFile, lstat} = require("node:fs/promises");
 const assert = require("node:assert/strict");
 
+// Read the original template before accept() consumes it. No rows leave the page.
+function expectedTracks(template) {
+  const h = JSON.parse(template.content.textContent);
+  const catalog = [
+    ["daily","日线"], ["minute","分钟"], ["midpoint","市场中间价",225],
+    ["depth","挂量校准",414], ["early","早期市场",502], ["transfer","跨期复验",505],
+    ["issuer","日频调参",414], ["flow","成交方向",754], ["late","尾盘增量",1258],
+    ["bands","风险校准",2426], ["pool","日频组合",414], ["policy","政策窗口",2426],
+    ["center","均值校准",2426], ["stock","个股波动",39], ["phase","分时风险",2426],
+    ["amplitude","幅度校准",2426],
+  ];
+  return catalog.flatMap(([key,label,size]) => {
+    const field = key+"_at";
+    if (size && !Object.hasOwn(h,key) && !Object.hasOwn(h,field)) return [];
+    const rows = h[key], clock = size ? h[field] : h.run_at;
+    if (!Array.isArray(rows) || !rows.length || (size && rows.length !== size) ||
+        typeof clock !== "string" || !Number.isFinite(Date.parse(clock))) throw Error("Track contract");
+    const policy = key === "policy";
+    const shown = policy ? rows.filter(r => r.status === "scheduled") : rows;
+    const last = shown.length-1;
+    const selected = policy && (shown.findLast(r => r.interval) || shown.findLast(r => r.scored));
+    const index = selected ? shown.indexOf(selected) : last;
+    return [{key,label,clock,last,index,day:shown[index].day,first:shown[0].day,
+      start:rows[0].day,end:rows.at(-1).day,max:rows.length-1}];
+  });
+}
+
 async function exercise(browser, raw, width, file) {
   const desk = JSON.parse(raw);
   const context = await browser.newContext({viewport:{width,height:960},serviceWorkers:"block"});
@@ -23,7 +50,10 @@ async function exercise(browser, raw, width, file) {
   const load = s => page.evaluate(data => window.CandidateDesk.accept(data),s);
   const fits = async () => assert.equal(await page.evaluate(() =>
     document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
-  const replay = await page.locator('template#replay-data').count() === 1;
+  const template = page.locator("template#replay-data");
+  const replay = await template.count() ? await template.evaluate(expectedTracks) : null;
+  if (["--require-midpoint","--require-depth","--require-risk","--require-filings"]
+      .some(flag => process.argv.includes(flag))) assert(desk.runtime && replay);
   assert.equal(await visible(),false);
   assert.equal(await load(raw),true);
   assert.equal(await page.locator(".company").count(),desk.companies.length);
@@ -37,16 +67,30 @@ async function exercise(browser, raw, width, file) {
     if (replay) {
       assert.equal(await page.locator("template#replay-data").count(),0);
       await pages.nth(4).click();
-      const tracks = await page.locator(".ov-replay-title .ov-toggle").count();
-      assert([2,3,4].includes(tracks));
-      if (process.argv.includes("--require-depth")) assert.equal(tracks,4);
-      if (process.argv.includes("--require-midpoint")) assert.equal(tracks,3);
+      const buttons = page.locator(".ov-replay-title .ov-toggle");
+      const tracks = await buttons.count();
+      assert.equal(tracks,replay.length);
+      if (process.argv.includes("--require-depth")) assert(tracks===4 && replay[3].key==="depth");
+      if (process.argv.includes("--require-midpoint")) assert(tracks===3 && replay[2].key==="midpoint");
+      if (process.argv.includes("--require-risk")) assert(replay.some(t => t.key==="depth"));
       for (let i = 0; i < tracks; i++) {
-        await page.locator(".ov-replay-title .ov-toggle").nth(i).click();
+        const t = replay[i], button = buttons.nth(i);
+        assert.equal(await button.textContent(),t.label);
+        await button.click();
+        assert.equal(await button.getAttribute("aria-pressed"),"true");
+        assert.equal(await page.locator('.ov-replay-title .ov-toggle[aria-pressed="true"]').count(),1);
+        const clock = page.locator(".ov-header time.ov-time");
+        assert.equal(await clock.getAttribute("datetime"),t.clock);
+        assert.equal(await clock.getAttribute("title"),t.clock);
         const cursor = page.locator(".ov-cursor");
-        assert.equal(await cursor.inputValue(),await cursor.getAttribute("max"));
+        const position = async (index,max,day) => {
+          assert.equal(await cursor.getAttribute("max"),String(max));
+          assert.equal(await cursor.inputValue(),String(index));
+          assert.equal(await page.locator(".ov-date").textContent(),day);
+        };
+        await position(t.index,t.last,t.day);
         await fits();
-        await shot(["daily-replay","minute-replay","midpoint-replay","depth-replay"][i]);
+        await shot(t.key+"-replay");
         if (process.argv.includes("--require-risk")) {
           const risk = page.locator(".ov-risk");
           assert.equal(await risk.count(),i===3 ? 1 : 0);
@@ -105,9 +149,20 @@ async function exercise(browser, raw, width, file) {
             await shot("filing-replay");
           }
         }
-        await page.locator(".ov-step").first().click();
-        assert.equal(await cursor.inputValue(),"0");
-        assert.equal(await page.locator(".ov-strip").count(),0);
+        const step = name => page.locator(".ov-rail").getByRole("button",{name,exact:true});
+        if (t.key==="policy") {
+          const modes = page.locator(".ov-policy-modes");
+          assert.equal(await modes.getByRole("button",{name:"仅预定日"}).getAttribute("aria-pressed"),"true");
+          if (t.index) await step("首日").click();
+          await position(0,t.last,t.first);
+          await modes.getByRole("button",{name:"全部交易日"}).click();
+          await step("末日").click();
+          await position(t.max,t.max,t.end);
+          await fits();
+        }
+        await step("首日").click();
+        await position(0,t.max,t.start);
+        assert.equal(await page.locator(".ov-strip").count(),t.key==="early" ? 2 : 0);
         await fits();
       }
       await pages.nth(0).click();
@@ -265,4 +320,8 @@ async function exercise(browser, raw, width, file) {
   try {
     for (const width of [1280,390]) await exercise(browser,data.toString("utf8"),width,file);
   } finally { await browser.close(); }
-})().catch(() => { console.error("LOCAL_DESK_CHECK_FAILED"); process.exitCode=1; });
+})().catch(error => {
+  const line = error.stack?.match(/\bat [^\n]*review_browser\.cjs:(\d+):\d+/u)?.[1];
+  console.error("LOCAL_DESK_CHECK_FAILED" + (line ? " line "+line : ""));
+  process.exitCode=1;
+});
