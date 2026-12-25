@@ -10,6 +10,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimePolicy(unittest.TestCase):
+    def test_receipts_require_full_source_and_actual_day_coverage(self):
+        expected={"data_builder","page_builder","shadow_builder","professional_supervisor"}
+        marker="LIVE-01.40 · "
+        for path in (ROOT/".codex"/"agents").glob("*.toml"):
+            rules=path.read_text(encoding="utf8").split('developer_instructions = """\n')[1].split('"""')[0]
+            shared,_,role=rules.partition("只收尾并通知 Mu。")
+            self.assertNotIn(marker,shared)
+            self.assertEqual(role.count(marker),int(path.stem in expected),path.stem)
+        for path in (ROOT/"AGENTS.md",ROOT/".agents"/"skills"/"skill1-intake"/"SKILL.md"):
+            body=path.read_text(encoding="utf8")
+            self.assertIn(marker,body)
+            self.assertIn("milestones/M6/session-receipts.md",body)
+
     def test_private_storage_and_recovery_are_required_before_cleanup(self):
         for path in [ROOT/"AGENTS.md", *(ROOT/".codex"/"agents").glob("*.toml")]:
             body=path.read_text(encoding="utf8").split("只收尾并通知 Mu。", 1)[0]

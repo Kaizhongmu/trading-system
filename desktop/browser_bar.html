@@ -11,3 +11,19 @@
     <p>实钟记录以上方交易日期为准。下方研究区保留原始快照时间。历史回放和停报均不计入真实有效日。</p>
   </div>
 </details>
+<details class="desk-clock" id="sessions" hidden>
+  <summary>
+    <span class="desk-badge">收盘对账</span>
+    <span id="session-target"></span>
+    <span id="session-received"></span>
+    <span id="session-range"></span>
+    <span class="desk-metrics" id="session-totals" role="status"></span>
+    <span class="desk-expand">逐日详情</span>
+  </summary>
+  <div class="desk-details" id="session-body" hidden>
+    <div class="session-meta"><strong id="session-scope"></strong><span id="session-asof"></span></div>
+    <div id="session-days"></div>
+    <p id="session-revision"></p>
+    <p>停报是已观察但未发预测。未观察为记录缺口。上方实钟以自身观察日期为准。</p>
+  </div>
+</details>

@@ -1,5 +1,7 @@
 # trading-system
 
+打开[收盘对账](http://127.0.0.1:8765/#sessions)可查看已核区间的逐日时格、停报、未观察和来源修订。须使用本人 Mac 上配有[核验快照](milestones/M6/session-receipts.md)的版本。
+
 **在已配置的 Mac 上使用**　双击 [启动研究台](desktop/start-research.command) 打开 [本机研究台](http://127.0.0.1:8765/)。浏览器里可看候选、每日核对、历史训练和实钟停报原因。运行包、有效期与重启说明见[使用指南](milestones/M4/browser.md)。
 
 [存储与恢复](docs/governance/storage.md)说明如何区分代码交付、受控研究制品和本机运行集。公开仓不提供真实数据包。
