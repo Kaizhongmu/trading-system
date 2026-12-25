@@ -14,7 +14,7 @@ from trading_system.core import canonical, decode, digest, instant
 NOW = "2025-07-04T13:00:00-04:00"
 ASOF = "2025-07-04T12:00:00-04:00"
 STAMP = "2025-07-04T11:00:00-04:00"
-ARRIVAL = "2025-07-03T13:00:00-04:00"
+ARRIVAL = "2025-07-03T16:00:00-04:00"
 UNTIL = "2025-07-05T12:00:00-04:00"
 NAMES = list("ABCD")
 
@@ -59,6 +59,7 @@ class ReceiptSummary(TestCase):
                         dict(as_of="2025-07-03T12:59:59.999999-04:00"),
                         dict(latest_received="2025-07-04T11:00:00.000001-04:00"),
                         dict(latest_received="2025-07-03T12:59:59.999999-04:00"),
+                        dict(latest_received="2025-07-03T15:59:59.999999-04:00"),
                         dict(credit=False),dict(credit=1),dict(received=5),dict(directory="clean")):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 sr.verify_summary(dict(summary,**changes),runtime,NOW)
@@ -82,7 +83,8 @@ class ReceiptSummary(TestCase):
             with self.assertRaises(ValueError):
                 sr.verify_summary(summary,dict(runtime,**change),NOW)
         for changes in (dict(forecast={}),dict(adjusted=0),dict(daily=[]),dict(daily=[dict(date="2025-07-02")]),
-                        dict(observed_at="2025-07-03T13:00:00.000001-04:00")):
+                        dict(observed_at="2025-07-03T15:59:59.999999-04:00"),
+                        dict(observed_at="2025-07-03T16:00:00.000001-04:00")):
             r = deepcopy(runtime)
             r["companies"]["A"].update(changes)
             with self.assertRaises(ValueError):

@@ -29,7 +29,19 @@ function fixture() {
     days:[{...day("2025-07-02","regular",5,6),close_witness:true},day("2025-07-03","early",3,0),day("2025-07-04","closed",0,0)],
     prior_revision:{date:"2025-07-03",affected:2,volume_only:0,fields:["trade_count","volume","vwap"]},credit:0};
 }
-async function page({status=200,hash="#sessions",data=fixture(),failure,invalidResearch=false}={}) {
+const NOW=Date.parse("2025-07-04T14:00:00.001Z");
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+async function page({status=200,hash="#sessions",data=fixture(),failure,invalidResearch=false,
+                     expiry=String(NOW+60000),pending,now=NOW}={}) {
+  const timers=new Map();
+  class Clock extends Date { static now() { return now; } }
+  let next=0,unblock,elapsed=0;
+  const delayed=()=>new Promise(resolve=>{unblock=resolve;});
+  const schedule=(fn,ms)=>{
+    assert.ok(ms>0 && ms<=2147483647);
+    timers.set(++next,{fn,ms});
+    return next;
+  };
   const nodes = Object.fromEntries([...ids,"history-link","empty","message"].map(k=>[k,new Element()]));
   nodes.sessions.hidden=nodes["session-body"].hidden=nodes.empty.hidden=true;
   nodes.empty.querySelector=()=>nodes.message;
@@ -39,7 +51,7 @@ async function page({status=200,hash="#sessions",data=fixture(),failure,invalidR
   }
   const tabs=Array.from({length:5},()=>new Element()), choice=new Element();
   choice.textContent="幅度校准";
-  const events={},listeners={},requests=[],location={hash},callbacks=[];
+  const events={},listeners={},requests=[],location={hash,reload(){ this.reloaded=true; }},callbacks=[];
   const document={getElementById:k=>nodes[k],createElement:()=>new Element(),
     querySelectorAll:q=>q===".ov-tab"?tabs:[choice],addEventListener:(k,f)=>{events[k]=f;}};
   const window={addEventListener:(k,f)=>(listeners[k]??=[]).push(f)};
@@ -50,16 +62,32 @@ async function page({status=200,hash="#sessions",data=fixture(),failure,invalidR
       checked:2,planned:2,held:4,issued:0,missing:0,over10:0,over20:0,reasons:[]})};
     assert.equal(url,"/sessions.json");
     if (failure==="network") throw Error("sensitive");
-    return {status,ok:status===200,json:async()=>{
+    if (pending==="fetch") await delayed();
+    return {status,ok:status===200,headers:{get:key=>{
+      assert.equal(key,"X-Session-Expires-Ms");
+      return expiry;
+    }},json:async()=>{
+      if (pending==="json") await delayed();
       if (failure==="decode") throw Error("sensitive");
       return data;
     }};
   };
   script.runInNewContext({window,document,location,fetch,CandidateDesk:{accept:()=>true},
-    AbortController,setTimeout,clearTimeout,setInterval:f=>callbacks.push(f),
+    Date:Clock,performance:{now:()=>elapsed},AbortController,setTimeout:schedule,clearTimeout:key=>timers.delete(key),setInterval:f=>callbacks.push(f),
     history:{replaceState:(_,unused,route)=>{location.hash=route;}}});
-  await new Promise(resolve=>setImmediate(resolve));
-  return {nodes,tabs,choice,requests,callbacks,events,location,route(h) {
+  await flush();
+  return {nodes,tabs,choice,requests,callbacks,events,location,timers,
+    set(t) { now=t; },
+    elapse(t) { elapsed=t; },
+    fire() {
+      assert.equal(timers.size,1);
+      const [[id,alarm]]=timers;
+      timers.delete(id);
+      alarm.fn();
+    },
+    dispatch(k,e={}) { for (const listener of listeners[k]) listener(e); },
+    async complete() { unblock(); await flush(); },
+    route(h) {
     location.hash=h;
     for (const listener of listeners.hashchange) listener();
   }};
@@ -104,6 +132,70 @@ async function page({status=200,hash="#sessions",data=fixture(),failure,invalidR
   assert.ok(old.nodes.sessions.hidden && !old.nodes.sessions.open);
   assert.equal(old.tabs[4].clicks,1);
   assert.equal(old.choice.clicks,1);
+  assert.equal(old.timers.size,0);
+  function cleared(v) {
+    const node=v.nodes;
+    assert.equal(node.sessions.dataset.mode,"off");
+    assert.ok(node["session-body"].hidden && !node.sessions.hidden);
+    assert.match(node["session-totals"].textContent,/过期|不可用/);
+    for (const id of ["days","target","range","asof","received","scope","revision"])
+      assert.equal(node["session-"+id].textContent,"");
+    assert.equal(v.timers.size,0);
+    assert.equal(v.requests.filter(r=>r.url==="/sessions.json").length,1);
+    assert.match(node["desk-badge"].textContent,/观察结束/);
+  }
+  for (const expiry of [null,"","+123"," 123","1e13","9999999999999.0","9007199254740992","9007199254740991",
+                         String(NOW-1),String(NOW)]) cleared(await page({expiry}));
+  const long=await page({expiry:String(NOW+2147483647+53)});
+  assert.equal([...long.timers.values()][0].ms,2147483647);
+  long.set(NOW+2147483647);
+  long.fire();
+  assert.equal([...long.timers.values()][0].ms,53);
+  long.set(NOW+2147483647+52);
+  long.fire();
+  assert.equal([...long.timers.values()][0].ms,1);
+  assert.equal(long.nodes["session-days"].children.length,3);
+  long.set(NOW+2147483647+53);
+  long.fire();
+  cleared(long);
+  for (const pending of ["fetch","json"]) {
+    for (const timerFired of [true,false]) {
+      const late=await page({pending});
+      late.set(NOW+10000);
+      if (timerFired) {
+        late.fire();
+        cleared(late);
+      }
+      await late.complete();
+      cleared(late);
+    }
+    const skew=await page({pending});
+    skew.set(NOW+1000);
+    skew.elapse(10001);
+    await skew.complete();
+    cleared(skew);
+    const stale=await page({pending,expiry:String(NOW+200)});
+    stale.set(NOW+200);
+    await stale.complete();
+    cleared(stale);
+  }
+  for (const event of ["visibilitychange","focus","pageshow","tick"]) {
+    const asleep=await page();
+    asleep.set(NOW+60001);
+    if (event==="visibilitychange") await asleep.events.visibilitychange();
+    else if (event==="tick") await asleep.callbacks[0]();
+    else asleep.dispatch(event,{persisted:true});
+    if (event==="pageshow") assert.equal(asleep.location.reloaded,true);
+    cleared(asleep);
+    asleep.set(NOW);
+    asleep.dispatch("focus");
+    cleared(asleep);
+  }
+  cleared(await page({now:NOW-1}));
+  const rollback=await page();
+  rollback.set(NOW-1);
+  rollback.dispatch("focus");
+  cleared(rollback);
   const zero=fixture();
   zero.days[0].withheld=0;
   zero.days[0].missing=zero.days[0].expected;

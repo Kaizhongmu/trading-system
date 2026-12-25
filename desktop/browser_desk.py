@@ -123,6 +123,10 @@ class Handler(preview._Handler):
             self.send_header(name,value)
         if compressed:
             self.send_header("Content-Encoding","gzip")
+        if code == 200 and self.path == "/sessions.json":
+            stop = self.server.valid[1]
+            limit = int(stop.timestamp()) * 1000 + stop.microsecond // 1000
+            self.send_header("X-Session-Expires-Ms",str(limit))
         self.end_headers()
         if self.command!="HEAD" and body:
             self.wfile.write(body)

@@ -61,6 +61,7 @@ def _check_day(s, row, size, startup):
 
 
 def verify_summary(summary, runtime, now):
+    from trading_system.market_feed import daily_gate
     check(set(summary) == {"as_of","target","latest_received","received","expected",
                            "directory","days","prior_revision","credit"}
           and type(summary["credit"]) is int and summary["credit"] == 0
@@ -86,12 +87,13 @@ def verify_summary(summary, runtime, now):
     for i, (session, row) in enumerate(zip(expected, days)):
         _check_day(session, row, len(companies), i == 0)
     end = next(s["close_at"] for s in expected if s["session_date"] == summary["target"])
-    check(instant(end) <= instant(summary["latest_received"]) <= instant(runtime["as_of"])
+    gate = max(instant(end),daily_gate(summary["target"]))
+    check(gate <= instant(summary["latest_received"]) <= instant(runtime["as_of"])
           <= instant(summary["as_of"]) <= instant(now), "RECEIPT_TIME")
     for item in companies.values():
         check(item["forecast"] is None and item["adjusted"] is False
               and item["daily"] and item["daily"][-1]["date"] == summary["target"]
-              and instant(end) <= instant(item["observed_at"]) <= instant(summary["latest_received"]),
+              and gate <= instant(item["observed_at"]) <= instant(summary["latest_received"]),
               "RECEIPT_COMPANY")
 
 

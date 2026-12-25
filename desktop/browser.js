@@ -43,6 +43,7 @@
     }
   }
   function openSessions() {
+    checkSessions();
     const box=el("sessions");
     if (location.hash==="#sessions" && !box.hidden) {
       box.open=true;
@@ -133,31 +134,75 @@
         "变动列包括"+changed.map(k=>columns[k]).join("、")+"。"+
         (prices ? "开高低收有变动。" : "开高低收均未改变。")+
         "按完整原行核对，变动限于成交量的有 "+rev.volume_only+" 项。" : "未发现变动列。");
-    el("session-body").hidden=false;
+    return asof.us;
   }
+  // A single immutable snapshot. Timeout and expiry revoke it even if abort is ignored.
+  let checkSessions=()=>{};
   async function sessions() {
-    const box=el("sessions");
-    const control=new AbortController(), timer=setTimeout(()=>control.abort(),10000);
-    try {
-      const response=await fetch("/sessions.json",{cache:"no-store",mode:"same-origin",redirect:"error",signal:control.signal});
-      if (response.status===404) return;
-      if (!response.ok) throw Error();
-      presentSessions(await response.json());
-    } catch {
+    const box=el("sessions"), control=new AbortController();
+    const elapsed=()=>globalThis.performance?.now() ?? Date.now();
+    const started=Date.now(), timeout=started+10000, limit=elapsed()+10000;
+    let expires=Infinity, asOf=null, timer, stopped=false;
+    function stop(expired=false) {
+      if (stopped) return;
+      stopped=true;
+      clearTimeout(timer);
+      control.abort();
       box.dataset.mode="off";
       el("session-body").hidden=true;
       for (const k of ["range","target","received","scope","asof","revision","days"]) el("session-"+k).replaceChildren();
-      el("session-totals").textContent="收盘记录不可用，请刷新后重试。";
-    } finally {
-      clearTimeout(timer);
+      el("session-totals").textContent=expired?"收盘快照已过期，请刷新。":"收盘记录不可用，请刷新后重试。";
+      box.hidden=false;
+      box.open=false;
     }
-    box.hidden=false;
-    openSessions();
+    function valid() {
+      if (stopped) return false;
+      const now=Date.now(), pending=asOf===null;
+      const remaining=pending ? Math.min(timeout-now,limit-elapsed()) : Infinity;
+      if (!Number.isSafeInteger(now) || now>=expires ||
+          (pending ? now<started || remaining<=0 : now*1000<asOf)) {
+        stop(now>=expires);
+        return false;
+      }
+      clearTimeout(timer);
+      timer=setTimeout(valid,Math.ceil(Math.min(2147483647,remaining,expires-now)));
+      return true;
+    }
+    checkSessions=valid;
+    if (!valid()) return;
+    try {
+      const response=await fetch("/sessions.json",{cache:"no-store",mode:"same-origin",redirect:"error",signal:control.signal});
+      if (!valid()) return;
+      if (response.status===404) {
+        stopped=true;
+        clearTimeout(timer);
+        return;
+      }
+      if (!response.ok) throw Error();
+      const raw=response.headers.get("X-Session-Expires-Ms");
+      if (typeof raw!=="string" || !/^[1-9]\d{0,15}$/u.test(raw) || !Number.isSafeInteger(Number(raw))) throw Error();
+      expires=Number(raw);
+      if (!Number.isFinite(new Date(expires).getTime())) throw Error();
+      if (!valid()) return;
+      const data=await response.json();
+      if (!valid()) return;
+      const stamp=presentSessions(data);
+      if (!valid()) return;
+      asOf=stamp;
+      if (!valid()) return;
+      el("session-body").hidden=false;
+      box.hidden=false;
+      openSessions();
+    } catch {
+      stop();
+    }
   }
+  window.addEventListener("focus",()=>checkSessions());
   window.addEventListener("hashchange",openSessions);
   sessions();
   let checking=false;
   async function refresh() {
+    checkSessions();
     if (checking || document.hidden) return;
     checking=true;
     const controller=new AbortController(), alarm=setTimeout(() => controller.abort(),5000);
@@ -181,7 +226,7 @@
       clearTimeout(alarm); checking=false;
     }
   }
-  window.addEventListener("pageshow",event=>{if(event.persisted) location.reload();});
+  window.addEventListener("pageshow",event=>{checkSessions(); if(event.persisted) location.reload();});
   document.addEventListener("visibilitychange",refresh);
   setInterval(refresh,15000);
   refresh();

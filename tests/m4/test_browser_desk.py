@@ -26,14 +26,14 @@ class Wire:
 
 
 class BrowserDesk(TestCase):
-    def request(self,path="/",method="GET",host="127.0.0.1:4321",more="",valid=True,clock=None):
+    def request(self,path="/",method="GET",host="127.0.0.1:4321",more="",valid=True,clock=None,until=None):
         now=datetime.now(ET)
         raw=b"example"
         pair=(raw,gzip.compress(raw))
         srv=SimpleNamespace(authority="127.0.0.1:4321",
-                            resources={"/":pair,"/research.json":pair},
+                            resources={"/":pair,"/research.json":pair,"/sessions.json":pair},
                             clock=clock or (lambda now:dict(held=0)),
-                            valid=(now-timedelta(days=2),now+timedelta(days=1 if valid else -1)))
+                            valid=(now-timedelta(days=2),until or now+timedelta(days=1 if valid else -1)))
         wire=Wire(f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n".encode())
         desk.Handler(wire,("127.0.0.1",0),srv)
         answer=HTTPResponse(Wire(wire.sent),method=method)
@@ -68,6 +68,21 @@ class BrowserDesk(TestCase):
             raise ValueError("private")
         self.assertEqual(self.request("/clock.json",clock=fail)[::2],(503,b""))
         self.assertEqual(self.request("/clock.json")[2],canonical(dict(held=0)))
+
+    def test_closed_summary_expiry_is_server_bound(self):
+        limit = (datetime.now(ET)+timedelta(days=1)).replace(microsecond=123999)
+        header = "X-Session-Expires-Ms"
+        for method in ("HEAD","GET"):
+            status,headers,_ = self.request("/sessions.json",method=method,until=limit)
+            self.assertEqual(status,200)
+            self.assertEqual(headers[header],str(int(limit.timestamp())*1000+123))
+        for path in ("/clock.json","/","/research.json"):
+            self.assertNotIn(header,self.request(path)[1])
+        for extra in ({"valid":False},{"more":"Sec-Fetch-Site: cross-site\r\n"}):
+            status,headers,body = self.request("/sessions.json",**extra)
+            self.assertIn(status,(403,410))
+            self.assertNotIn(header,headers)
+            self.assertNotIn(b"example",body)
 
     def setUp(self):
         tmp=TemporaryDirectory()
