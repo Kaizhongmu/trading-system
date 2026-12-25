@@ -13,3 +13,37 @@
 .desk-clock+.intro{padding-top:18px}
 @media(max-width:800px){.desk-clock summary{flex-wrap:wrap;gap:6px 12px;padding:11px}.desk-metrics{order:4;width:100%}.desk-clock,.desk-badge{font-size:12px}.desk-badge{padding:3px 6px}.desk-clock+.intro{align-items:flex-start;gap:8px;flex-direction:column}.desk-clock+.intro #cutoff{text-align:left}.top-end>span{display:none}}
 @media(max-width:430px){.desk-expand{font-size:0}.desk-expand:after{font-size:14px}.top-end{gap:6px}.topbar .section-title{display:none}}
+
+#sessions{margin-top:8px;scroll-margin-top:12px}
+#sessions .desk-badge{background:#e8f4f3;color:#166862}
+#sessions[data-mode=off] .desk-badge,#sessions[data-mode=off] .desk-metrics,.session-gap{color:#975311}
+#sessions[data-mode=off] .desk-expand,#sessions summary span:empty{display:none}
+#sessions summary{flex-wrap:wrap;gap:7px 16px}
+#sessions .desk-details{line-height:1.6}
+.session-meta,.session-day{display:flex;align-items:center;justify-content:space-between;gap:6px 18px;flex-wrap:wrap}
+#session-days{margin:10px 0 12px;border-block:1px solid #e4eaf2}
+.session-day{padding:9px 0}
+.session-day+.session-day{border-top:1px solid #edf1f6}
+.session-day strong,.session-meta strong{color:#213957}
+.session-day .session-kind{display:inline-block;min-width:4em;margin-left:10px;color:#64748a}
+.session-day .session-counts{display:flex;flex-wrap:wrap;gap:2px 14px;font-variant-numeric:tabular-nums}
+.session-start{display:grid;gap:2px}
+.session-start strong{color:#166862}
+.session-start span{color:#566782;font-size:12px}
+#session-range{white-space:nowrap}
+#session-revision{margin-bottom:4px}
+@media(min-width:801px) and (max-width:1240px){
+ #sessions:not([data-mode=off]) summary{display:grid;grid-template-columns:auto 1fr 1fr auto}
+ #session-range{grid-area:2/2}
+ #session-totals{grid-area:2/3}
+ #sessions .desk-expand{grid-area:1/4/3/5}
+}
+@media(max-width:800px){
+ #sessions .desk-details{padding:10px 12px}
+ #session-received,#session-range,.session-day .session-counts{width:100%;order:3}
+ #sessions .desk-expand{order:2}
+ .session-start{width:100%}
+ #sessions summary{gap:4px 10px}
+ .session-day{gap:4px 8px}
+ .session-day .session-kind{min-width:0;margin-left:6px}
+}

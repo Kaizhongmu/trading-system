@@ -123,6 +123,10 @@ class Handler(preview._Handler):
             self.send_header(name,value)
         if compressed:
             self.send_header("Content-Encoding","gzip")
+        if code == 200 and self.path == "/sessions.json":
+            stop = self.server.valid[1]
+            limit = int(stop.timestamp()) * 1000 + stop.microsecond // 1000
+            self.send_header("X-Session-Expires-Ms",str(limit))
         self.end_headers()
         if self.command!="HEAD" and body:
             self.wfile.write(body)
@@ -198,6 +202,9 @@ def main():
     port=params["port"]
     check(type(port) is int and 1024<=port<=65535,"PORT")
     assets,valid=documents(Path(params["release"]),params["manifest"])
+    if "sessions" in params:
+        from .session_receipts import bind
+        bind(assets,valid,Path(os.path.abspath(opts.config)),params["sessions"],params["origin"])
     def clock(now):
         return read_clock(Path(params["clock"]),params["origin"],now)
     check(valid[0]<=datetime.now(ET)<valid[1],"TIME")
