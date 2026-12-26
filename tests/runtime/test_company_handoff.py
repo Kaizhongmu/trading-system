@@ -113,7 +113,7 @@ def scheduled(e, settings):
     return preview
 
 
-def close_and_settle(e, settings, *, delayed):
+def add_closes(e, available=None):
     b = e.b
     with b.transaction():
         for j, symbol in enumerate(("UNIT", "MKT", "SECT", *lab.NAMES[1:])):
@@ -130,12 +130,15 @@ def close_and_settle(e, settings, *, delayed):
                     low=p - 0.2,
                     volume=1480,
                     source="fixture",
-                    available_at=et(day, "16:00:10").isoformat(),
+                    available_at=available or et(day, "16:00:10").isoformat(),
                     adjustment="adjusted",
                     adjustment_version="fixture",
                 )
             )
 
+
+def close_and_settle(e, settings, *, delayed):
+    add_closes(e)
     if delayed:
         task = next(t for t in e.tasks(day, settings) if t.name == "prepare" and t.part == "v1")
         e.clock = lambda: task.when + timedelta(milliseconds=398)
@@ -356,6 +359,90 @@ class Rank(TestCase):
                     self.assertEqual(
                         b.conn.execute("SELECT * FROM seals ORDER BY seq").fetchall(), before
                     )
+                    b.verify()
+                finally:
+                    b.close()
+
+    def test_legacy_v2_with_no_new_baseline_can_still_settle_previous_stock(self):
+        from unittest.mock import patch
+        from trading_system.runtime import outcomes
+
+        with TemporaryDirectory() as folder:
+            e = prepared(Path(folder).resolve(), amplitude=True)
+            b = e.b
+            try:
+                b.select(lab.clock("17:00"), **new)
+                scheduled(e, new)
+                sunday, monday = "2027-01-03", "2027-01-04"
+                e = Engine(b, first, monday)
+                empty = selection("VOID", "MKT", "SECT")
+                b.select(et(sunday, "23:57").isoformat(), **empty)
+                v1 = next(t for t in e.tasks(sunday, empty) if t.name == "prepare" and t.part == "v1")
+                v2 = next(t for t in e.tasks(monday, empty) if t.name == "prepare" and t.part == "v2")
+                e.execute(v1)
+                self.assertEqual(b.read("task", v1.key)["status"], "NO_PRIOR")
+                add_closes(e, et(monday, "08:29").isoformat())
+                now = v2.when + timedelta(milliseconds=398)
+                e.clock = lambda: now
+                with patch.object(outcomes, "_record", lambda book, *args: book.label(*args)):
+                    e.execute(v2)
+                self.assertEqual(b.read("task", v2.key)["status"], "NO_V1_BASELINE")
+                self.assertIsNone(b.recorded("daily", day, v2.when.isoformat()))
+                for k in (None, 0, 1):
+                    r = result.project(b, now.isoformat(), symbol="UNIT", day=day, slot=k)
+                    self.assertEqual(r["status"], "mature")
+                    self.assertEqual(instant(r["event_results"][0]["label_at"]), now)
+                self.assertIsNone(b.read("checkpoint", v2.key))
+                b.verify()
+            finally:
+                b.close()
+
+    def test_legacy_consumers_use_only_verified_labels_and_actual_clocks(self):
+        from unittest.mock import patch
+        from trading_system.runtime import outcomes, daily_shadow, metrics
+
+        for separate in (False, True):
+            with self.subTest(separate=separate), TemporaryDirectory() as folder:
+                e = prepared(Path(folder).resolve(), amplitude=True)
+                b = e.b
+                try:
+                    b.select(lab.clock("17:00"), **new)
+                    scheduled(e, new)
+                    delayed = []
+
+                    def record(book, *args):
+                        if separate:
+                            delayed.append(args)
+                        else:
+                            book.label(*args)
+
+                    with patch.object(outcomes, "_record", record):
+                        at = close_and_settle(e, new, delayed=True)
+                    if separate:
+                        b.once("unrelated", at.isoformat(), lambda: [b.label(*r) for r in delayed])
+                    ts = at.isoformat()
+                    row = metrics.report(b, day, day, ts)["days"][0]
+                    count = int(not separate)
+                    self.assertEqual((row["checked"], row["issued"], row["labeled"]), (4, 4, 1 + count))
+                    self.assertEqual(row["settled"], bool(count))
+                    if separate:
+                        with self.assertRaisesRegex(ValueError, "LABEL_TIMESTAMP"):
+                            daily_shadow._label(b, day, ts)
+                        self.assertEqual(row["reasons"]["LABEL_TIMESTAMP"], 1)
+                    else:
+                        self.assertEqual(instant(row["label_at"]), at)
+                        self.assertEqual(instant(e._errors(new, ts)["id"][0]["available_at"]), at)
+                        self.assertEqual(instant(e._samples(new, ts)[1]["matured_at"]), at)
+                        self.assertEqual(instant(daily_shadow._label(b, day, ts)["available_at"]), at)
+                    friday = "2027-01-08"
+                    e = Engine(b, first, friday)
+                    task = next(
+                        t for t in e.tasks(friday, new) if t.name == "prepare" and t.part == "friday"
+                    )
+                    e.execute(task)
+                    self.assertEqual(b.read("checkpoint", task.key)["matured_errors"], count)
+                    self.assertEqual(b.read("training", task.key)["samples"], 1 + count)
+                    self.assertEqual(b.read("fit_review", task.key)["n_labels"], count)
                     b.verify()
                 finally:
                     b.close()

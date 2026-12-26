@@ -272,7 +272,7 @@ def report(book, first, last, at):
         if r["day"] in rows and r["day"] not in warm:
             audit.record(r)
     for labeled in (True, False):
-        for _, r, label in book.rows("slot", at, labeled=labeled, after=after):
+        for _, r, label in book.rows("slot", at, labeled=labeled, after=after, include_rejected=True):
             if r["day"] not in rows or r["day"] in warm:
                 continue
             line = rows[r["day"]]
@@ -304,8 +304,8 @@ def report(book, first, last, at):
             line["issued"] += 1
             if pred.get("model_used") == "WARMUP_DRIFT":
                 line["clock_warmup"] += 1
-            if not labeled:
-                line["reasons"]["PENDING_LABEL"] += 1
+            if label is None:
+                line["reasons"]["LABEL_TIMESTAMP" if labeled else "PENDING_LABEL"] += 1
                 continue
             line["labeled"] += 1
             if pred.get("model_used") == "WARMUP_DRIFT":

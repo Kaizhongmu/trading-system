@@ -53,7 +53,7 @@ const words={
   INSUFFICIENT_CALIBRATION_ID:"日内校准样本不足",INSUFFICIENT_CALIBRATION_ON:"隔夜校准样本不足",INSUFFICIENT_CALIBRATION_CLOSE:"收盘校准样本不足",
   INSUFFICIENT_ERROR_MONITOR:"误差监测样本不足",INSUFFICIENT_RESIDUAL_MONITOR:"残差监测样本不足",
   SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
-  HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",SOURCE_CONFIG_INVALID:"公告源配置无效",
+  HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
   WAITING_REVIEW:"等待复核任务",NO_ELIGIBLE_TASK:"没有满足登记条件的改进任务",REGISTERED:"候选已登记",
   WAIT_NEXT_V1:"等待下一张首版卡",WAITING_DAILY_OUTCOME:"等待日频实际结果",ISOLATED_ERROR:"本次候选已隔离",
   candidate:"候选版本",parameter:"参数",registered_at:"登记时间",ready_for_trial:"可开始试验",training_days:"估计日数",oos_days:"样本外日数",

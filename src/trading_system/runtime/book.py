@@ -85,6 +85,89 @@ def selection(
     )
 
 
+def _legacy_label(book, topic, rowid, registered, data):
+    """Only older prepare jobs stored the scheduled cutoff inside a delayed label."""
+    from .clock import calendar, date_at, day_tasks
+
+    cutoff = data["available_at"]
+    check(
+        topic in ("slot", "daily", "event_window")
+        and "input_cutoff" not in data
+        and 0 < (instant(registered) - instant(cutoff)).total_seconds() < 60,
+        "LABEL_TIMESTAMP",
+    )
+    # Find the one verified transaction that actually wrote this label. A task
+    # with a matching wall time elsewhere in the book does not suffice.
+    db = book.conn
+    if book.job:
+        # The outer write transaction already holds the writer lock. Verify its
+        # committed prefix separately, never the unsealed work in progress.
+        previous = Book(book.root, book.mode, readonly=True)
+        try:
+            previous.conn.execute("BEGIN")
+            row = previous.conn.execute(
+                "SELECT topic,at,body FROM labels WHERE rowid=?", (rowid,)
+            ).fetchone()
+            check(row == (topic, registered, canonical(data)), "LABEL_TIMESTAMP")
+            return _legacy_label(previous, topic, rowid, registered, data)
+        finally:
+            previous.close()
+    book.verify()
+    bounds = dict(jobs=0, labels=0, messages=0)
+    for (raw,) in db.execute("SELECT ends FROM seals ORDER BY seq"):
+        end = decode(raw)
+        if end["labels"] >= rowid:
+            break
+        bounds = end
+    else:
+        raise ValueError("LABEL_TIMESTAMP")
+    check(end["jobs"] == bounds["jobs"] + 1, "LABEL_TIMESTAMP")
+    day = date_at(cutoff)
+    dates = {s["session_date"]: s for s in calendar(day, day)}
+    tasks = day_tasks(day, dates, 2, deploy=book.mode != "local")
+    scheduled = next((t for t in tasks if t.name == "prepare" and t.when.isoformat() == cutoff), None)
+    check(scheduled, "LABEL_TIMESTAMP")
+    prior = db.execute(
+        "SELECT m.body FROM jobs j JOIN messages m ON m.job=j.id "
+        "WHERE j.rowid=? AND j.id=? AND j.at=? AND m.topic='task' AND m.id=j.id "
+        "AND m.at=j.at AND m.seq>? AND m.seq<=?",
+        (end["jobs"], scheduled.key, registered, bounds["messages"], end["messages"]),
+    ).fetchone()
+    check(prior, "LABEL_TIMESTAMP")
+    notice = decode(prior[0])
+    settled = notice.get("settled", {})
+    count = {
+        "slot": settled.get("minutes"),
+        "daily": settled.get("daily"),
+        "event_window": settled.get("events", {}).get("filled"),
+    }[topic]
+    check(
+        notice.get("task") == "prepare"
+        and notice.get("part") == scheduled.part
+        and notice.get("target") == scheduled.target
+        and notice.get("mode") == book.mode
+        and (
+            notice.get("status") in ("ESTIMATED", "NO_PRIOR")
+            or (
+                scheduled.part == "v2"
+                and notice.get("status") == "NO_V1_BASELINE"
+                and notice.get("fit") is False
+                and notice.get("gaps") == ["REVISION_NEEDS_BASELINE"]
+            )
+        )
+        and instant(notice["at"]) == instant(registered)
+        and type(count) is int
+        and count > 0
+        and count
+        == db.execute(
+            "SELECT count(*) FROM labels WHERE rowid>? AND rowid<=? AND topic=?",
+            (bounds["labels"], end["labels"], topic),
+        ).fetchone()[0],
+        "LABEL_TIMESTAMP",
+    )
+    return dict(data, input_cutoff=cutoff, available_at=registered)
+
+
 class Book:
     def __init__(self, folder, mode, *, readonly=False):
         check(mode in ("local", "replay", "fixture"), "MODE")
@@ -220,7 +303,32 @@ class Book:
     def latest(self, topic, at):
         return next(iter(self.history(topic, at)), None)
 
-    def rows(self, topic, at, *, labeled=None, after=None, descending=False, limit=-1):
+    def outcome(self, topic, rowid, registered, raw, *, strict=False):
+        data = decode(raw)
+        if strict or (topic in ("daily", "event_window", "slot") and "available_at" in data):
+            check("available_at" in data, "LABEL_TIMESTAMP")
+            if instant(data["available_at"]).isoformat(timespec="microseconds") != registered:
+                try:
+                    return _legacy_label(self, topic, rowid, registered, data)
+                except ValueError as exc:
+                    if strict or str(exc) != "LABEL_TIMESTAMP":
+                        raise
+                    # An unproven old timestamp cannot supply a training or
+                    # scoring target. The individual result reports the error.
+                    return None
+        return data
+
+    def recorded(self, topic, key, at):
+        row = self.conn.execute(
+            "SELECT rowid,at,body FROM labels WHERE topic=? AND id=? AND at<=?",
+            (topic, key, instant(at).isoformat(timespec="microseconds")),
+        ).fetchone()
+        if row:
+            return self.outcome(topic, *row, strict=True)
+
+    def rows(
+        self, topic, at, *, labeled=None, after=None, descending=False, limit=-1, include_rejected=False
+    ):
         """A feature-only query never joins a target table."""
         t = instant(at).isoformat(timespec="microseconds")
         fields = "m.id,m.body"
@@ -228,7 +336,7 @@ class Book:
         params = []
         condition = ""
         if labeled is not None:
-            fields += ",l.body"
+            fields += ",l.rowid,l.at,l.body"
             table += " LEFT JOIN labels l ON l.id=m.id AND l.topic=m.topic AND l.at<=?"
             params.append(t)
             condition += " AND l.id IS " + ("NOT NULL" if labeled else "NULL")
@@ -243,7 +351,10 @@ class Book:
             f" ORDER BY m.at {order}, m.seq {order} LIMIT ?"
         )
         for key, body, *label in self.conn.execute(sql, params):
-            yield key, decode(body), decode(label[0]) if label and label[0] else None
+            value = self.outcome(topic, *label) if label and label[0] else None
+            if labeled is True and value is None and not include_rejected:
+                continue
+            yield key, decode(body), value
 
     def unsettled(self, topic, at):
         """Write queue only. Never use a later label as a feature or write it twice."""

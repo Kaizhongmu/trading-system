@@ -63,13 +63,13 @@ def history(book, begin, last, at):
     plan = book.latest("plan", at) or {}
     floor = plan.get("first") or (plan.get("initialization") or {}).get("through_exclusive")
     sql = """
-        SELECT m.id, m.body, m.at, y.body, y.at, t.body FROM messages m
+        SELECT m.id, m.body, m.at, y.body, y.at, t.body, y.rowid FROM messages m
         LEFT JOIN labels y ON y.topic=m.topic AND y.id=m.id AND y.at<=?
         LEFT JOIN messages t ON t.topic='task' AND t.id=m.job AND t.at<=?
         WHERE m.topic='daily' AND m.id BETWEEN ? AND ? AND m.at<=? ORDER BY m.id
     """
     records, labels, warm = {}, {}, set()
-    for day, raw, sent, outcome, received, task in book.conn.execute(
+    for day, raw, sent, outcome, received, task, rowid in book.conn.execute(
         sql, (cutoff, cutoff, begin, last, cutoff)
     ):
         row = decode(raw)
@@ -81,7 +81,9 @@ def history(book, begin, last, at):
             warm.add(day)
         records[day] = row
         if outcome and row["issued"]:
-            y = decode(outcome)
+            y = book.outcome("daily", rowid, received, outcome)
+            if y is None:
+                continue
             card = row["card"]
             if (
                 row.get("day") == day == card.get("target")
@@ -89,6 +91,7 @@ def history(book, begin, last, at):
                 and instant(sent) == instant(row["at"])
                 and instant(sent)
                 <= instant(y["observed_at"])
+                <= instant(y.get("input_cutoff", y["available_at"]))
                 <= instant(y["available_at"])
                 <= instant(received)
             ):

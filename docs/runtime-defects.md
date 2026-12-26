@@ -166,3 +166,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT46 | 计划截止与实际登记差几毫秒，标签时间不一致致复盘无法打开 | 延时到达时保留独立输入截止。收盘标签、事件标签和六分钟标签均按实际写入时刻可见，复算只用原截止的行情。`test_event_prior_residual_and_late_night_registration_are_separate` |
 | RT46 复验 | 旧版在准备任务晚到时将计划时刻写入三个标签正文，查询报 LABEL_TIMESTAMP | 只读核验同次事务内的计划、任务、标签和实际登记时间，恢复旧截止。跨事务、无收件或提前查询不放行。见 `test_company_handoff` |
 | QA36 | 夜间复盘晚到后重启，准备按计划截止再次写入已登记的日线和事件标签 | 写入只认尚未登记的主键，读侧按原时点筛选。重启不改原件，不把延后登记的结果送入较早的训练。见 `test_company_handoff` |
+| RT46 补修 | 盘前换股无基线时上一只股票的已结算日卡不可读，另有迟到反馈在页面、训练与复盘使用不同时间 | 仅接纳已结算的 v2 退出分支。统一按原收件作业和实际可见时刻读取，跨事务只保留预测，误差、盘中训练、周曲线、候选日均不采用。见 `test_company_handoff` |

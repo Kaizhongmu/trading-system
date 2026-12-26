@@ -205,15 +205,13 @@ def _issued(book, settings, day, at):
 
 
 def _label(book, day, at):
-    raw = book.conn.execute(
-        "SELECT body FROM labels WHERE topic='daily' AND id=? AND at<=?", (day, utc(at))
-    ).fetchone()
-    if not raw:
+    result = book.recorded("daily", day, at)
+    if not result:
         return None
-    result = decode(raw[0])
     check(
         instant(_session(day)["close_at"])
         <= instant(result["observed_at"])
+        <= instant(result.get("input_cutoff", result["available_at"]))
         <= instant(result["available_at"])
         <= instant(at)
         and result["source"],
@@ -726,8 +724,9 @@ def _proof(book, settings, day, at, state):
     check(outcome, "MISSING_DAILY_OUTCOME")
     symbol = settings["symbol"]
     feed = Feed(book)
-    price = feed.price(symbol, day, outcome["available_at"])
-    prev = feed.price(symbol, session["previous_session"], outcome["available_at"])
+    cutoff = outcome.get("input_cutoff", outcome["available_at"])
+    price = feed.price(symbol, day, cutoff)
+    prev = feed.price(symbol, session["previous_session"], cutoff)
     check(
         outcomes._observable(price, symbol, day)
         and outcome["source"] == pin([prev, price])
