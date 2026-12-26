@@ -431,12 +431,13 @@ function checkPanel(row,r,card){
       const rule=x.rule;
       const item=(r.review?.tasks||[]).find(t=>t.scope===row.symbol+"/"+rule.metric&&t.check&&
         t.check.state===x.state&&Object.entries(rule).every(([k,v])=>t.check.rule[k]===v));
-      const label=x.state==="clear"?"未触发":x.state==="triggered"?"已触发":x.conflict?"同日观测冲突 · 待核":"缺少合格观测 · 待核";
+      const label=x.state==="clear"?"未触发":x.state==="triggered"?"已触发":x.withdrawn?"当期依据失效 · 待核":x.conflict?"同日观测冲突 · 待核":"缺少合格观测 · 待核";
       const entry=box("rule-check block",p(ruleName(rule)+"　·　"+label,x.state==="clear"?"":"warn"),
         p(rule.condition+" · 验证期 "+rule.horizon+" 个季度","note"));
       if(x.observed_on)entry.append(p("观测日 "+x.observed_on+(x.value!=null?"　·　实测 "+x.value+" "+rule.unit:"")));
       else if(x.value!=null)entry.append(p("实测 "+x.value+" "+rule.unit));
       if(x.available_at)entry.append(p("可知 "+local(x.available_at)+" ET","note"));
+      if(x.withdrawn)entry.append(p((x.withdrawn_at?"失效 "+local(x.withdrawn_at)+" ET · ":"")+"当期原值已撤下，不使用早期数值。","note"));
       if(item)entry.append(p((item.owner==="Agent2"?"公司重评":"指标补核")+"任务 "+short(item.id)+" · "+item.action));
       else if(x.request_reassessment)entry.append(p("已申请重评，原评分保留。"));
       entry.append(originals([rule.source_ref,...x.evidence_refs]));
@@ -456,7 +457,7 @@ function checkPanel(row,r,card){
       if(same&&(!v.state||v.state==="scheduled")&&v.scheduled_day===card.target&&card.event_flags?.includes(v.type))
         line.append(p("日卡 "+short(card.version)+" 含"+labels[v.type]+"标记。"));
       if(v.state!=="withdrawn")line.append(originals(v.article_refs||[]));
-      else line.append(p("请以重新核定的公告为准，较早的安排不会自动恢复。","note"));
+      else line.append(p((v.withdrawn_at?"失效 "+local(v.withdrawn_at)+" ET · ":"")+"请以重新核定的公告为准，较早的安排不会自动恢复。","note"));
       section.append(line);
     }
     out.append(section);

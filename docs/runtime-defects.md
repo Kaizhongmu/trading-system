@@ -282,3 +282,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT82 | 一条评级缺目标价导致整份财务被拒收，已核估值和同类对照只能在原字段查 | 评级和目标价逐项留缺，单条不作共识，已核统计与四季结果保留。同类别、同日同口径正倍数及相同财季单列比较，不反写评分。test_research_runtime、test_company_handoff、browser_ranking、browser_research |
 | RT82-A | 口径均填未知时算出了估值中位数，没有增长年数也把 PEG 纳入比较 | 识别明确期间，增长率年数与方向单独绑定 PEG。未识别值照常展示。test_research_runtime 的 valuation_requires_period |
 | RT83 | 旧日实测晚核，撤销新日重评。已取消的预定事项被晚审旧稿或依据换版重新激活 | 按观测期、声明时钟和可用时钟分别处理。同日冲突、撤件和取消不派生数值或日卡标记。每日页对照重评、补核、日程及采用卡号。test_research_runtime、test_company_handoff 和 browser_ranking |
+| RT83-A | 最近一期实测依据失效，借用较早值误撤重评。跨日更新又被初版日期拒收 | 只保留曾核实的观测期边界。当前无依据时不显示旧值，通知指标补核。已核更新版可支持更新日实测，不改原首发和一致预期截止。test_research_runtime、test_company_handoff、browser_ranking |

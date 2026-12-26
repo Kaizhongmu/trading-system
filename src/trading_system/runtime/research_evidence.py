@@ -283,6 +283,27 @@ def _previous_notice(row, records, start, end, arrivals, reviews, chains):
         )
         match = next((x for x in verified[row["kind"]] if x["ref"] == ref(row)), None)
         if match:
+            if row["kind"] == "indicator":
+                from .research_market import indicators
+
+                if not indicators([match], origin, Counter()):
+                    return None
+                # A previously reviewed observation sets a lower bound on
+                # the period only. Drop its value and its sources completely.
+                return {
+                    k: match[k]
+                    for k in (
+                        "symbol",
+                        "metric",
+                        "category",
+                        "scope",
+                        "unit",
+                        "observed_on",
+                        "reviewed_at",
+                        "ref",
+                    )
+                    if k in match
+                }
             if row["kind"] == "upcoming":
                 published = max(
                     (origin[k].get("updated_at") or origin[k]["published_at"] for k in refs), key=instant
@@ -468,13 +489,25 @@ def register(records, *, at, start, _recover_stops=True):
                 "unlisted",
                 "expired",
             )
-            if _recover_stops and row.get("symbol") and (plan or stop):
+            measure = (
+                row.get("kind") == "indicator"
+                and row.get("purpose", "measurement") == "measurement"
+                and row.get("scope", "security") == "security"
+            )
+            if _recover_stops and row.get("symbol") and (plan or stop or measure):
                 try:
                     accepted = _previous_notice(row, records, start, end, arrivals, reviews, chains)
                 except ERRORS:
                     accepted = None
                 if accepted:
-                    ready["retired_plans" if plan else "retired_stops"].append(accepted)
+                    if plan or measure:
+                        when = retired_at(row["article_refs"])
+                        if when and when > instant(accepted["reviewed_at"]):
+                            accepted["withdrawn_at"] = when.isoformat()
+                    destination = (
+                        "retired_plans" if plan else "retired_metrics" if measure else "retired_stops"
+                    )
+                    ready[destination].append(accepted)
     for tasks in ready.values():
         tasks.sort(key=lambda r: (instant(r["reviewed_at"]), r["ref"]))
     if ready.get("event"):

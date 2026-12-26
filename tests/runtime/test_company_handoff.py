@@ -236,7 +236,7 @@ def from_reviewed_index(
                         horizon=2,
                         source=0,
                     )
-                    for m in ("demand", "capacity", "supply")
+                    for m in ("demand", "capacity", "supply", "inventory")
                 ]
             pending.append(p.send("agent2", body, when="13:10"))
         p.articles = pairs["UNIT"]
@@ -258,6 +258,29 @@ def from_reviewed_index(
             assert p.row(incomplete, "13:19")["status"] == "delivered"
         if alerts:
             alerted_packet(p, report)
+            notice = lab.article(article_id="third", body_sha256=lab.ref("third"))
+            withdrawn = dict(
+                notice,
+                revision=2,
+                updated_at=lab.clock("13:36"),
+                body_seen_at=lab.clock("13:37"),
+                first_knowable_at=lab.clock("13:38"),
+                available_at=lab.clock("13:39"),
+                body_sha256=lab.ref("revoked"),
+            )
+            item = dict(
+                kind="indicator",
+                by="author",
+                article_refs=[lab.ref(notice)],
+                symbol="UNIT",
+                metric="inventory",
+                category="test",
+                observed_on=lab.DAY,
+                unit="unit",
+                value=66,
+                available_at=lab.clock("13:34"),
+            )
+            news_in(engine, lab.checked(notice) + lab.checked(item) + lab.checked(withdrawn))
         add_history(engine)
         service.preview(engine, old, lab.clock("14:01"))
         return engine
@@ -494,7 +517,13 @@ class Rank(TestCase):
                 records = next(
                     row["invalidation"] for row in r["observations"] if row["symbol"] == "UNIT"
                 )
-                self.assertEqual([x["state"] for x in records], ["triggered", "clear", "unknown"])
+                self.assertEqual(
+                    [x["state"] for x in records], ["triggered", "clear", "unknown", "unknown"]
+                )
+                self.assertTrue(records[-1]["withdrawn"])
+                self.assertEqual(instant(records[-1]["withdrawn_at"]), instant(lab.clock("13:39")))
+                self.assertIsNone(records[-1]["value"])
+                self.assertEqual(records[-1]["evidence_refs"], [])
                 self.assertEqual(records[0], t["check"])
                 point = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
                 self.assertEqual((point["status"], point["card_version"]), ("mature", c["version"]))

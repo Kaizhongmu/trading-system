@@ -426,6 +426,9 @@ def schedules(jobs, companies, target, errors, *, evidence=None, decisions=None)
             # document. Wait for a fresh notice on the same subject.
             errors["SCHEDULE_WITHDRAWN"] += 1
             if decisions is not None:
+                clocks = [v.get("withdrawn_at") for v in active if v.get("current") is False]
+                if all(clocks):
+                    detail["withdrawn_at"] = min(clocks, key=instant)
                 decisions.append(dict(detail, state="withdrawn"))
             continue
         if len(versions) > 1:

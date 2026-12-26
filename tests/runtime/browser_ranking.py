@@ -109,9 +109,12 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                     "未触发",
                     "缺少合格观测 · 待核",
                     "指标补核任务",
+                    "当期依据失效 · 待核",
+                    "13:39:00 ET · 当期原值已撤下",
                 ):
                     expect(notes).to_contain_text(line)
-                assert notes.locator(".rule-check").count() == 3
+                assert notes.locator(".rule-check").count() == 4
+                assert "实测 66" not in notes.inner_text()
                 notes.locator("summary").first.click()
                 expect(notes).to_contain_text("Earnings release UNIT")
                 plans = observation.locator(".company-plans")

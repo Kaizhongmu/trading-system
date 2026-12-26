@@ -585,6 +585,52 @@ class ResearchTests(TestCase):
         check = item["check"]
         self.assertEqual((check["state"], check["value"], check["observed_on"]), ("triggered", 6, DAY))
         self.assertEqual(check["evidence_refs"], [ref(z)])
+        revised = dict(
+            z,
+            revision=2,
+            updated_at=clock("16:10"),
+            body_seen_at=clock("16:15"),
+            first_knowable_at=clock("16:18"),
+            available_at=clock("16:20"),
+            body_sha256=ref("new"),
+        )
+        for rev in (revised, dict(revised, revision=3)):
+            delivery = rows + checked(rev) + indicator(rev, DAY, 5, "16:31")
+            frozen = run(delivery, at=clock("16:19"))
+            self.assertIn("REASSESS", frozen["gaps"])
+            for when in ("16:20", "16:30"):
+                current = run(delivery, at=clock(when), previous=frozen)
+                (wait,) = (x for x in current["tasks"] if x["reason"] == "METRIC_WITHDRAWN")
+                self.assertEqual(wait["check"]["observed_on"], DAY)
+                self.assertEqual(wait["check"]["evidence_refs"], [])
+                self.assertIsNone(wait["check"]["value"])
+                self.assertNotIn("REASSESS", current["gaps"])
+            restored = run(delivery, at=clock("16:31"), previous=current)
+            if rev["revision"] == 2:
+                (rec,) = (x for x in restored["tasks"] if x["reason"] == "REASSESS")
+                self.assertEqual(rec["check"]["value"], 5)
+                self.assertEqual(rec["check"]["evidence_refs"], [ref(rev)])
+            else:
+                self.assertIn("METRIC_WITHDRAWN", restored["gaps"])
+        # The new edition may report the following day's actual measurement,
+        # but does not redate original publication or enable later periods.
+        earlier = prev(z)
+        revised_later = dict(
+            revised, published_at=earlier["published_at"], first_seen_at=earlier["first_seen_at"]
+        )
+        revised_rows = checked(a) + checked(b) + checked(c) + checked(earlier) + checked(revised_later)
+        revised_rows += indicator(a, old, 12, "16:00") + indicator(revised_later, DAY, 5, "16:31")
+        self.assertNotIn("REASSESS", run(revised_rows, at=clock("16:30"))["gaps"])
+        updated = run(revised_rows, at=clock("16:31"))
+        self.assertIn("REASSESS", updated["gaps"])
+        self.assertNotIn("INDICATOR_INVALID", updated["quality"]["errors"])
+        later = run(revised_rows + indicator(revised_later, TARGET, 9, "16:45"))
+        self.assertEqual(later["quality"]["errors"]["INDICATOR_INVALID"], 1)
+        self.assertIn("REASSESS", later["gaps"])
+        # An invalid or never admitted metric does not block a legitimate older observation.
+        invalid = checked(a) + checked(b) + checked(c) + checked(z) + indicator(a, old, 12, "16:00")
+        for pending in (indicator(z, DAY, 6, "17:00"), indicator(z, TARGET, 6, "15:00")):
+            self.assertNotIn("METRIC_WITHDRAWN", run(invalid + pending + checked(revised))["gaps"])
         third = article(article_id="other")
         rows += checked(third) + indicator(third, DAY, 12, "17:00")
         self.assertIn("REASSESS", run(rows, at=clock("16:59"))["gaps"])

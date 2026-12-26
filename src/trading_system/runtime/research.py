@@ -71,7 +71,9 @@ def _tasks(quality, companies, observations, ledger, errors, trends, selected):
             if alert["state"] == "triggered":
                 issue("Agent2", "REASSESS", scope, "复核原论点，保留原分", alert=alert)
             if alert["state"] == "unknown":
-                if alert.get("conflict"):
+                if alert.get("withdrawn"):
+                    issue("Agent3", "METRIC_WITHDRAWN", scope, "原观测依据失效，补核当期原件", alert=alert)
+                elif alert.get("conflict"):
                     issue("Agent3", "METRIC_CONFLICT", scope, "同日观测冲突，核对原值与单位", alert=alert)
                 else:
                     issue("Agent3", "METRIC_MISSING", scope, "补核失效指标", alert=alert)
@@ -333,6 +335,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         timeline,
         policy,
         errors,
+        withdrawn=jobs.get("retired_metrics", ()),
     )
     for row in market:
         row["article_refs"] = [r["ref"] for r in news if r["in_window"] and row["symbol"] in r["symbols"]]

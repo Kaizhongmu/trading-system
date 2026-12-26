@@ -444,7 +444,7 @@ def _structure(days, policy):
     ]
 
 
-def _checks(company, observations, indicators):
+def _checks(company, observations, indicators, *, withdrawn=()):
     """Use the latest observation, not the last review of any period."""
     results = []
     first_day = (
@@ -473,8 +473,9 @@ def _checks(company, observations, indicators):
                 candidates.append(
                     (row["day"], instant(observed), row[rule["metric"]], [row["snapshot_ref"]])
                 )
-        for item in indicators:
-            if (
+
+        def matches(item):
+            return (
                 item["symbol"] == company["symbol"]
                 and item["unit"] == rule["unit"]
                 and item["metric"] == rule["metric"]
@@ -482,7 +483,10 @@ def _checks(company, observations, indicators):
                 and item["observed_on"] >= first_day
                 and item["category"] == company["category"]
                 and item.get("scope", "security") == "security"
-            ):
+            )
+
+        for item in indicators:
+            if matches(item):
                 candidates.append(
                     (
                         item["observed_on"],
@@ -493,7 +497,14 @@ def _checks(company, observations, indicators):
                 )
         state, value, refs = "unknown", None, []
         meta = {}
-        if candidates:
+        retired = [x for x in withdrawn if matches(x)]
+        last_retired = max((x["observed_on"] for x in retired), default=None)
+        if last_retired and all(day < last_retired for day, *_ in candidates):
+            meta.update(observed_on=last_retired, withdrawn=True)
+            clocks = [x.get("withdrawn_at") for x in retired if x["observed_on"] == last_retired]
+            if clocks and all(clocks):
+                meta["withdrawn_at"] = max(clocks, key=instant)
+        elif candidates:
             observed_on = max(c[0] for c in candidates)
             current = [c for c in candidates if c[0] == observed_on]
             latest = max(c[1] for c in current)
@@ -519,6 +530,12 @@ def _checks(company, observations, indicators):
 
 
 def indicators(jobs, evidence, errors):
+    def report_day(source, measurement):
+        # The exact edition may report a newer observation. Never move the
+        # original publication or a pre-event consensus to the update clock.
+        stamp = source.get("updated_at") if measurement else None
+        return instant(stamp or source["published_at"]).astimezone(ET).date().isoformat()
+
     out = []
     for job in jobs:
         try:
@@ -528,7 +545,7 @@ def indicators(jobs, evidence, errors):
                 and date.fromisoformat(job["observed_on"]).isoformat() == job["observed_on"]
                 and all(
                     job["observed_on"]
-                    <= instant(evidence[k]["published_at"]).astimezone(ET).date().isoformat()
+                    <= report_day(evidence[k], job.get("purpose", "measurement") == "measurement")
                     and job["category"] in evidence[k]["domains"]
                     for k in job["article_refs"]
                 ),
@@ -601,6 +618,8 @@ def observations(
     timeline,
     policy,
     errors,
+    *,
+    withdrawn=(),
 ):
     days = sorted(day for day, r in dates.items() if r["close_at"] and instant(r["close_at"]) <= end)
     active = {c["symbol"] for c in companies if c["symbol"] is not None}
@@ -657,7 +676,7 @@ def observations(
         matching = _matches(symbol, peers, bars[symbol], returns, settings, days, dates, policy)
         if not matching["sample_count"]:
             gaps.append(matching["reason"])
-        checks = _checks(c, obs, metrics)
+        checks = _checks(c, obs, metrics, withdrawn=withdrawn)
         out.append(
             dict(
                 symbol=symbol,
