@@ -183,6 +183,15 @@ def exercise(page, width, destination, port):
         day_review(readback)
 
     revisit(end)
+    # Simulate withdrawal on manual refresh without touching the archive or
+    # actually requesting downloads. Reload must verify the same issued record.
+    page.route("**/api/refresh", lambda r: r.fulfill(json={}), times=1)
+    page.route("**/api/history-point?*", lambda r: r.fulfill(json={"status": "missing"}), times=1)
+    with page.expect_response(lambda r: "/api/history-point?" in r.url):
+        page.locator("#refresh").click()
+    panel.get_by_text("本机缺完整研究原件。", exact=True).wait_for()
+    assert not panel.locator(".history-day").count()
+    revisit(end)
     # The last requested record, even if unavailable, takes priority over a
     # previously returned price. Suppress just that read without changing the server.
     page.route("**/api/history-point?*", lambda r: r.fulfill(json={}), times=1)

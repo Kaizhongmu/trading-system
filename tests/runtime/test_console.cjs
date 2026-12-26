@@ -738,3 +738,25 @@ test("history selection restores the exact cursor, never a forecast or a previou
   blocked.storePoint(v);
   assert.deepEqual({...blocked.recallPoint(now)},asked);
 });
+
+test("manual refresh discards the point and study before waiting, then rechecks after the queue",async()=>{
+  let release,clears=0,reads=0;
+  const nodes={refresh:{},settings:{open:false}};
+  const ctx=vm.createContext({page:"live",mode:"",resetPast(){clears++},forgetPoint(){clears++},
+    $:k=>nodes[k],message(){},updateTimer:0,reload(){reads++},clearTimeout(){},setTimeout(){},
+    post:()=>new Promise(resolve=>{release=resolve})});
+  vm.runInContext(code.slice(code.indexOf("let awaitingRefresh="),code.indexOf("function priceStudyLine("))+
+    code.slice(code.indexOf('$("refresh").onclick='),code.indexOf("function studyLocation(")),ctx);
+  const click=nodes.refresh.onclick();
+  assert.equal(clears,2);
+  assert.equal(reads,0);
+  release({requested_at:"2025-02-04T05:01:00Z"});
+  await click;
+  assert.equal(reads,1);
+  assert.equal(clears,4);
+  ctx.progressRefresh({service:{status:"refresh"}});
+  assert.ok(nodes.refresh.disabled);
+  ctx.progressRefresh({service:{status:"online",refreshed_at:"2025-02-04T05:01:01Z"}});
+  assert.ok(!nodes.refresh.disabled);
+  assert.equal(vm.runInContext("awaitingRefresh",ctx),null);
+});

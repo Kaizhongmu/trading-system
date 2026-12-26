@@ -669,6 +669,8 @@ function historyPanel(){
 
 let awaitingRefresh=null;
 function trackRefresh(result,label){
+  // A desk poll may have completed while the manual request was in flight.
+  if(page==="live"){resetPast();forgetPoint();}
   if(result.requested_at)awaitingRefresh={at:Date.parse(result.requested_at),began:Date.now(),label};
   reload();
 }
@@ -1002,7 +1004,10 @@ function live(d){
   if(!mode){
     const journal=journalPicker(d.local_history||[],true);
     if(journal)out.append(journal);
-    if(d.market&&d.mode==="local")out.append(historyPoint(),historyPanel());
+    if(d.market&&d.mode==="local"){
+      if(awaitingRefresh)out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
+      else out.append(historyPoint(),historyPanel());
+    }
   }
   if(d.series.length)out.append(panel(s.symbol+" · "+d.day+" 最近时格 · 历史",table(["格末","预测","上涨概率","波动","状态"],d.series.slice(-12).reverse().map(x=>[hm(x[1]),ret(x[2]),pct(x[4]),bp(x[3]),x[2]==null?"停报":"研究记录"]))));
   screen(out);
@@ -1334,6 +1339,7 @@ $("refresh").onclick=async()=>{
   try{
     if(mode||page==="report"){await reload();return;}
     $("refresh").disabled=true;
+    if(page==="live"){resetPast();forgetPoint();}
     trackRefresh(await post("/api/refresh",{}),"");
   }catch{$("refresh").disabled=false;message("本机服务不可用。")}
 };
