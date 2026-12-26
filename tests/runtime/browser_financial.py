@@ -29,9 +29,29 @@ def inspect(port, active, output, intake):
                 if intake:
                     panel = page.locator(".filing-refresh")
                     expect(panel).to_contain_text("07:10:00 ET")
-                    expect(panel).to_contain_text("23:50:00 ET")
-                    expect(panel).to_contain_text("SEC_UNAVAILABLE_OR_INVALID")
-                    expect(panel).to_contain_text(data["financials"][0]["version"][:12])
+                    event = data["financial_intake"][0]
+                    if event["status"] == "missed":
+                        expect(panel).to_contain_text("原定 2026/12/26 23:50:00 ET")
+                        expect(panel).to_contain_text("本轮漏收")
+                        expect(panel).to_contain_text("DEADLINE")
+                    elif event["status"] == "no_quarters":
+                        expect(panel).to_contain_text("无可核财季")
+                        expect(panel).to_contain_text(event["previous"]["version"][:12])
+                        expect(panel).not_to_contain_text("未查到此前")
+                    elif event.get("first_received_at"):
+                        expect(panel).to_contain_text("本版收齐 2026/12/27 07:10:00 ET")
+                        expect(panel).to_contain_text(data["financials"][0]["version"][:12])
+                        page.locator("summary").filter(has_text="UNIT · SEC 财季原始测算").click()
+                        expect(page.locator(".filing-usage")).to_contain_text(
+                            "同份文件首次收齐于 2026/12/26 07:10:00 ET"
+                        )
+                        expect(page.locator(".filing-usage")).to_contain_text(
+                            event["replaced_version"][:12]
+                        )
+                    else:
+                        expect(panel).to_contain_text("23:50:00 ET")
+                        expect(panel).to_contain_text("SEC_UNAVAILABLE_OR_INVALID")
+                        expect(panel).to_contain_text(data["financials"][0]["version"][:12])
                     expect(page.locator("summary").filter(has_text="UNIT · SEC 财季原始测算")).to_contain_text(
                         "当前未引用"
                     )
@@ -39,8 +59,14 @@ def inspect(port, active, output, intake):
                     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                     assert not errors, errors
                     if output:
-                        panel.screenshot(path=output / f"scheduled-filing-{width}.png")
-                    print(width, "after restart, morning 4 quarters retained, night missing", flush=True)
+                        panel.screenshot(path=output / f"scheduled-filing-{event['status']}-{width}.png")
+                    print(
+                        width,
+                        "after restart",
+                        event["status"],
+                        event.get("reason", event.get("quarters")),
+                        flush=True,
+                    )
                     page.close()
                     continue
                 firm = next(x for x in data["research"]["companies"] if x["symbol"] == "UNIT")
@@ -143,9 +169,22 @@ def serve(driver, output):
     case.setUp()
     try:
         engine, _ = case.revised_company()
-        for active, intake in ((False, False), (True, False), (False, True)):
+        for active, intake in (
+            (False, None),
+            (True, None),
+            (False, "fail_night"),
+            (False, "missed"),
+            (False, "empty"),
+            (False, "recovered"),
+        ):
+            if intake:
+                source = FinancialPackets()
+                source.setUp()
+                case.addCleanup(source.doCleanups)
+            else:
+                source = case
             now = (
-                case.scheduled_company(fail_night=True)
+                source.scheduled_company(**{intake: True})
                 if intake
                 else et(day, "09:38:08")
                 if active
@@ -154,10 +193,10 @@ def serve(driver, output):
             if active:
                 engine.run(through=now.isoformat())
             web = desk.server(
-                case.home,
+                source.home,
                 0,
                 mode="local" if intake else "fixture",
-                archive=case.home / "empty" if intake else None,
+                archive=source.home / "empty" if intake else None,
                 clock=lambda: now,
                 stopped=Event(),
                 notify=Event(),

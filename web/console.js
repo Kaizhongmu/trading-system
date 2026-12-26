@@ -352,13 +352,15 @@ function pendingResearch(d){
     const snapshot=box("filing-refresh",node("h4","SEC 财季 · 最近一次定时收件"));
     for(const x of d.financial_intake){
       const failure=x.status==="unavailable"||!x.quarters;
-      const previous=cards.find(a=>a.symbol===x.symbol&&a.quarters?.length);
-      snapshot.append(p(x.symbol+" · "+local(x.finished)+" ET · "+(x.status==="unavailable"?"收件失败":!x.quarters?"无可核财季":
-        x.fresh?"新收 "+x.quarters+" 季":"与已存版本相同"),failure?"warn":""));
+      const previous=x.previous||cards.find(a=>a.symbol===x.symbol&&a.quarters?.length&&Date.parse(a.received_at)<=Date.parse(x.finished));
+      const state={missed:"本轮漏收 · 不补采",fault:"收件任务失败",unavailable:"收件失败"}[x.status]||
+        (!x.quarters?"无可核财季":x.fresh?"新收 "+x.quarters+" 季":"与已存版本相同");
+      snapshot.append(p(x.symbol+" · "+local(x.finished)+" ET · "+state,failure?"warn":""));
+      if(x.planned)snapshot.append(p("原定 "+local(x.planned)+" ET","note"));
       if(failure){
         snapshot.append(p((x.reason||"NO_VERIFIED_QUARTERS")+" · "+(previous?"此前快照 "+short(previous.version)+" 于 "+local(previous.received_at)+" ET 收齐。":"未查到此前可用快照。")+
-          "核对获准主体、公开联系标识和两份原件，下一收件周期重试。","note"));
-      }else snapshot.append(p("快照 "+short(x.version)+" · 首次收齐 "+local(x.received_at)+" ET　·　复核和评分采用情况见下方。","note"));
+          (x.status==="missed"?"保持计算进程运行，等待下一收件周期。":"核对获准主体、公开联系标识和两份原件，下一收件周期重试。"),"note"));
+      }else snapshot.append(p("快照 "+short(x.version)+" · "+(x.first_received_at?"本版收齐 ":"首次收齐 ")+local(x.received_at)+" ET　·　复核和评分采用情况见下方。","note"));
     }
     entry.append(snapshot);
   }
@@ -386,6 +388,7 @@ function pendingResearch(d){
     const status=scored?(profile?"当前资料与评分依据":"上期资料 · 评分仍采用"):profile?"本期资料 · 未用于当前评分":"当前未引用";
     const block=box("filing-usage",
       p((x.latest===false?"历史快照":"最近快照")+" "+short(x.version)+" · 收齐 "+local(x.received_at)+" ET","note"));
+    if(x.first_received_at)block.append(p("同份文件首次收齐于 "+local(x.first_received_at)+" ET。此后曾收到 "+short(x.replaced_version)+"，本次按新版本重新复核。","note"));
     if(!usage.length)block.append(p("当前公司资料和评分尚未引用这份快照。申报原件与金额需经独立复核。","note"));
     for(const u of usage){
       block.append(p("公司版 "+short(u.company_version)+" · 采用 "+u.quarters.join("、")),

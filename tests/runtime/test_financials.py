@@ -463,7 +463,65 @@ class FinancialPackets(TestCase):
         self.assertEqual(len(item["financials"]["missing_documents"]), 1)
         self.assertEqual(len(item["job"]["quarters"]), 3)
 
-    def scheduled_company(self, *, fail_night=False):
+    def test_return_to_identical_bytes_requires_review_and_never_backdates(self):
+        old, _, send = self.filing_proposal()
+        review = self.reviewer()
+        key = send("13:07")
+        original = review.row(key, "13:08")["packet"]
+        review.review(original, "13:09")
+        updated = self.new_pair("13:10", revenue=160)
+        middle = review.row(key, "13:11")["packet"]
+        path = self.b.root / "research-packets"
+
+        def get(ident):
+            return decode((path / (ident + ".json")).read_bytes())
+
+        self.assertEqual(get(middle)["job"]["quarters"][-1]["revenue"], "160")
+        restored = financials.receive(self.b, **dict(self.options, clock=lambda: clock("13:12")))
+        self.assertEqual(restored["first_received_at"], old["received_at"])
+        self.assertEqual(restored["facts_sha256"], old["facts_sha256"])
+        self.assertEqual(restored["replaced_version"], updated["version"])
+        self.assertEqual(restored["received_at"], clock("13:12"))
+        self.assertEqual(financials.current(self.b, clock("13:11"))[0]["version"], updated["version"])
+        again = financials.receive(self.b, **dict(self.options, clock=lambda: clock("13:13")))
+        self.assertEqual(again, restored)
+        row = review.row(key, "13:14")
+        self.assertEqual(row["status"], "awaiting_review")
+        self.assertNotIn(row["packet"], (original, middle))
+        waiting = get(row["packet"])
+        self.assertEqual(waiting["financials"]["version"], restored["version"])
+        q = waiting["job"]["quarters"][-1]
+        self.assertEqual((q["revenue"], q["financial_clock"]["basis_at"]), ("120", clock("13:12")))
+        self.assertFalse(self.b.read("research_delivery", key))
+        self.assertEqual(len(self.f.records("news", clock("13:14"))), 4)
+        review.review(row["packet"], "13:15")
+        self.assertEqual(review.row(key, "13:16")["status"], "delivered")
+        self.b.verify()
+
+    def test_no_quarters_prevents_review_until_original_data_return(self):
+        old, _, send = self.filing_proposal()
+        review = self.reviewer()
+        key = send("13:07")
+        packet = review.row(key, "13:08")["packet"]
+        review.review(packet, "13:09")
+        missing = write(self.home / "blank", dict(self.raw[1], facts={"us-gaap": {}}), "13:10")
+        financials.receive(
+            self.b, **dict(self.options, files=[self.files[0], missing], clock=lambda: clock("13:10"))
+        )
+        self.assertEqual(
+            briefs.queue(self.b, clock("13:10"))["rows"][0]["reason"], "DRAFT_SOURCE_CHANGED"
+        )
+        self.assertEqual(review.row(key, "13:11")["status"], "blocked")
+        restored = financials.receive(self.b, **dict(self.options, clock=lambda: clock("13:12")))
+        self.assertNotEqual(old["version"], restored["version"])
+        new = review.row(key, "13:13")
+        self.assertEqual(new["status"], "awaiting_review")
+        self.assertNotEqual(new["packet"], packet)
+        self.assertEqual(
+            desk.project(self.b, at=clock("13:14"))["financials"][0]["version"], restored["version"]
+        )
+
+    def scheduled_company(self, *, fail_night=False, missed=False, empty=False, recovered=False):
         from trading_system.core import instant
         from datetime import timedelta
         from unittest.mock import Mock
@@ -475,6 +533,10 @@ class FinancialPackets(TestCase):
         day = "2026-12-26"
         cursor = et(day, "07:09:58")
         timeline = [et(day, t) for t in ("07:10", "07:10:03", "23:50", "23:50:09", "23:50:15")]
+        if missed:
+            timeline = timeline[:2] + [et(day, t) for t in ("23:59:05", "23:59:30", "23:59:45")]
+        if recovered:
+            timeline += [et("2026-12-27", t) for t in ("07:10", "07:10:03")]
         b.select(cursor.isoformat(), **SETTINGS)
         cfg = dict(
             ciks=["7"], issuers=[], agent="Research sample@example.invalid", financials={"UNIT": "7"}
@@ -502,6 +564,8 @@ class FinancialPackets(TestCase):
             cursor += timedelta(milliseconds=100)
             if pair and fail_night and cursor.hour == 23:
                 raise OSError("upstream-private-message")
+            if pair and (empty or recovered) and cursor.hour == 23:
+                return canonical(dict(self.raw[1], facts={"us-gaap": {}}))
             return canonical(self.raw[int(pair)])
 
         def start():
@@ -519,21 +583,19 @@ class FinancialPackets(TestCase):
                 service.serve(self.home, 0, self.home / "empty", fetch=False, reader=False, filings=True)
 
         start()
-        self.assertEqual(
-            calls,
-            [
-                ("07:09:58", False),
-                ("07:10:00", False),
-                ("07:10:00", True),
-                ("23:50:00", False),
-                ("23:50:00", True),
-            ],
-        )
+        expected = [("07:09:58", False), ("07:10:00", False), ("07:10:00", True)]
+        if not missed:
+            expected += [("23:50:00", False), ("23:50:00", True)]
+        if recovered:
+            expected += [("07:10:00", False), ("07:10:00", True)]
+        self.assertEqual(calls, expected)
+        restart = cursor.strftime("%H:%M:%S")
         start()
-        self.assertEqual(calls[5:], [("23:50:15", False)])
+        self.assertEqual(calls, [*expected, (restart, False)])
         end = cursor.isoformat()
         self.assertFalse(b.latest("fault", end))
-        (record,) = [x for _, x, _ in b.rows("financial_review", end)]
+        record, *later = [x for _, x, _ in b.rows("financial_review", end)]
+        self.assertEqual(len(later), 2 if recovered else 1 if empty else 0)
         self.assertEqual(record["received_at"], et(day, "07:10").replace(microsecond=200000).isoformat())
         self.assertEqual(len(record["lead_refs"]), 4)
         self.assertEqual(len(Feed(b).records("news", end)), 8)
@@ -546,11 +608,28 @@ class FinancialPackets(TestCase):
         self.assertEqual(morning["financials"][0]["usage"], [])
         self.assertEqual(morning["research"]["at"], et(day, "07:10:03").isoformat())
         after = desk.project(b, at=end)
-        self.assertEqual(after["financials"], morning["financials"])
+        if not (empty or recovered):
+            self.assertEqual(after["financials"], morning["financials"])
         self.assertIsNone(after["research"]["score"])
-        self.assertEqual(sum(1 for t, _, _ in b.rows("task", end) if "/intake/" in t), 2)
+        self.assertEqual(
+            sum(1 for t, _, _ in b.rows("task", end) if "/intake/" in t), 3 if recovered else 2
+        )
         last = after["financial_intake"][0]
-        if fail_night:
+        if empty or recovered:
+            night = desk.project(b, at=et(day, "23:50:09").isoformat())
+            self.assertEqual(night["financials"][0]["quarters"], [])
+            self.assertEqual(night["financial_intake"][0]["previous"]["version"], record["version"])
+            self.assertEqual(last["version"], after["financials"][0]["version"])
+            if recovered:
+                self.assertEqual(last["first_received_at"], record["received_at"])
+                self.assertEqual(last["received_at"], later[1]["received_at"])
+                self.assertEqual((last["quarters"], last["fresh"]), (4, True))
+                self.assertNotEqual(last["version"], record["version"])
+        elif missed:
+            self.assertEqual((last["status"], last["reason"]), ("missed", "DEADLINE"))
+            self.assertEqual(last["previous"]["version"], record["version"])
+            self.assertEqual(last["planned"], et(day, "23:50").isoformat())
+        elif fail_night:
             self.assertEqual(last["reason"], "SEC_UNAVAILABLE_OR_INVALID")
             self.assertNotIn("version", last)
         else:
@@ -561,11 +640,70 @@ class FinancialPackets(TestCase):
         b.verify()
         return cursor
 
+    def test_late_intake_does_not_show_the_morning_attempt_as_current(self):
+        self.scheduled_company(missed=True)
+
+    def test_scheduled_restore_reuses_leads_and_preserves_prior_usable_time(self):
+        self.scheduled_company(recovered=True)
+
     def test_index_and_statements_share_first_source_and_restart(self):
         self.scheduled_company()
 
     def test_failed_second_download_does_not_reissue_morning_snapshot(self):
         self.scheduled_company(fail_night=True)
+
+    def test_scheduled_index_is_independent_of_quarterly_failures_and_issuer_rename(self):
+        from trading_system.runtime import connections
+
+        cfg = dict(
+            ciks=["7"], issuers=[], agent="Research sample@example.invalid", financials={"UNIT": "7"}
+        )
+        local = Book(self.home / "local", "local")
+        self.addCleanup(local.close)
+        local.select(clock("13:00"), **SETTINGS)
+        feed = Feed(local)
+        initial = financials.receive(local, **dict(self.options, clock=lambda: clock("13:01")))
+
+        def receive(when, *responses, profile=cfg):
+            write(self.home / "sources.json", profile)
+            at = clock(when)
+            with patch.object(connections, "stamp", return_value=at), patch.object(
+                connections.sources, "_now", return_value=at
+            ), patch.object(financials, "sleep"), patch.object(
+                connections.sources, "_get", side_effect=responses
+            ) as fetch:
+                result = connections.receive_public(feed, self.home, at, scheduled=True)
+            self.assertEqual(fetch.call_count, len(responses))
+            return result, desk.project(local, at=at)["financial_intake"]
+
+        sub, facts = self.raw
+        first, seen = receive("13:03", canonical(sub), canonical(facts))
+        self.assertEqual((first["hits"], first["rows"]), (8, 4))
+        self.assertEqual(seen[0]["version"], initial["version"])
+        renamed, latest = receive(
+            "13:05",
+            canonical(dict(sub, name="New issuer")),
+            canonical(dict(facts, entityName="New issuer")),
+        )
+        self.assertEqual((renamed["hits"], renamed["rows"]), (8, 0))
+        self.assertNotEqual(latest[0]["version"], initial["version"])
+        self.assertEqual(
+            set(local.latest("financial_review", clock("13:05"))["lead_refs"].values()),
+            set(initial["lead_refs"].values()),
+        )
+        self.assertEqual(len(feed.records("news", clock("13:05"))), 8)
+        failed, view = receive("13:07", profile=dict(cfg, financials={"UNIT": "9"}))
+        self.assertEqual(
+            (failed["hits"], view[0]["finished"], view[0]["reason"]),
+            (0, clock("13:07"), "FINANCIAL_CONFIG"),
+        )
+        _, view = receive("13:08", canonical(sub), profile=dict(cfg, financials={"OUT": "7"}))
+        self.assertEqual(view, [])
+        missing, view = receive("13:09", canonical(sub), OSError())
+        self.assertEqual((missing["hits"], view[0]["status"]), (8, "unavailable"))
+        missing, view = receive("13:10", OSError())
+        self.assertEqual((missing["hits"], view[0]["reason"]), (0, "SEC_SUBMISSIONS_MISSING"))
+        local.verify()
 
     def test_only_authorized_selected_financials_can_request_companyfacts(self):
         from trading_system.runtime import connections
@@ -597,6 +735,46 @@ class FinancialPackets(TestCase):
             self.assertEqual(get.call_count, 2)
             self.assertTrue(all("submissions" in call.args[0] for call in get.call_args_list))
         self.assertFalse(local.latest("financial_review", clock("13:09")))
+
+    def test_scope_rechecked_at_transmission_after_rate_limit(self):
+        from trading_system.runtime import connections
+
+        cfg = dict(
+            ciks=["7"], issuers=[], agent="Research sample@example.invalid", financials={"UNIT": "7"}
+        )
+        b = Book(self.home / "local", "local")
+        self.addCleanup(b.close)
+        f = Feed(b)
+        b.select(clock("13:00"), **SETTINGS)
+        for when, reason in (("13:01", "CIK_SCOPE"), ("13:03", "FINANCIAL_SCOPE")):
+            path = write(self.home / "sources.json", cfg)
+            at = clock(when)
+
+            def pause(_):
+                if reason == "CIK_SCOPE":
+                    write(path, dict(cfg, financials={}))
+                else:
+                    b.select(at, **dict(SETTINGS, symbol="OTHER", peers=[]))
+
+            with patch.object(connections, "stamp", return_value=at), patch.object(
+                connections.sources, "_now", return_value=at
+            ), patch.object(financials, "sleep", side_effect=pause), patch.object(
+                connections.sources, "_get", return_value=canonical(self.raw[0])
+            ) as get:
+                report = connections.receive_public(f, self.home, at, scheduled=True)
+            self.assertEqual(get.call_count, 1)
+            self.assertIn("submissions", get.call_args.args[0])
+            self.assertEqual(report["financials"][0]["reason"], reason)
+            self.assertIsNone(b.latest("financial_review", at))
+
+        path = write(self.home / "sources.json", dict(cfg, ciks=["7", "9"]))
+        with patch.object(connections, "sleep", side_effect=lambda _: write(path, cfg)), patch.object(
+            connections.sources, "_get", return_value=canonical(self.raw[0])
+        ) as get:
+            result = connections.public_filings(self.home)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(result[-1]["reason"], "SOURCE_CONFIG_CHANGED")
+        b.verify()
 
     def test_no_inferred_cik_or_automatic_external_access(self):
         for kw, code in (

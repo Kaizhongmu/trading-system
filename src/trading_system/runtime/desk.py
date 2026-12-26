@@ -120,6 +120,53 @@ def _slot_status(book, day, at, requested, settings, daily, current, first):
     return dict(result, state="PROCESSING" if now <= due.when + timedelta(seconds=2) else "NO_RECEIPT")
 
 
+def _financial_intake(book, at):
+    """Join the last scheduled receipt to any later missed intake and as-of history."""
+    last = next(
+        (
+            x
+            for _, x, _ in book.rows("filings", at, descending=True)
+            if x.get("financials") or x.get("scheduled")
+        ),
+        None,
+    )
+    if not last or not last.get("financials"):
+        return []
+    rows = last["financials"]
+    for key, task, _ in book.rows("task", at, after=last["finished"], descending=True):
+        if task["task"] != "intake":
+            continue
+        planned = task.get("planned") or key.split("/", 1)[0]
+        if instant(planned) <= instant(last["started"]):
+            continue
+        if task.get("status") in ("MISSED", "FAULT"):
+            rows = [
+                dict(
+                    symbol=row["symbol"],
+                    planned=planned,
+                    finished=task["at"],
+                    status=task["status"].lower(),
+                    reason=task.get("reason") or "INTAKE_FAULT",
+                )
+                for row in rows
+            ]
+        break
+    for row in rows:
+        if row.get("quarters"):
+            continue
+        previous = next(
+            (
+                s
+                for _, s, _ in book.rows("financial_review", row["finished"], descending=True)
+                if s["symbol"] == row["symbol"] and s["quarters"]
+            ),
+            None,
+        )
+        if previous:
+            row["previous"] = {k: previous[k] for k in ("version", "received_at")}
+    return rows
+
+
 def project(book, *, at, day=None, slot=None, archive=None, first=None, with_basis=True):
     wall = at
     # Navigation can list other dates. All detail panels share one strict cursor.
@@ -709,14 +756,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         inbox=book.latest("inbox", at),
         minute_pull=book.latest("minute_pull", at),
         filings=book.latest("filings", at),
-        financial_intake=next(
-            (
-                x["financials"]
-                for _, x, _ in book.rows("filings", at, descending=True)
-                if x.get("financials")
-            ),
-            [],
-        ),
+        financial_intake=_financial_intake(book, at),
         incidents=incidents,
         clearances=clearances,
         safety=book.latest("safety", at),

@@ -89,10 +89,19 @@ def public_filings(home, *, selected=(), snapshots=None):
             else "SOURCE_CONFIG_INVALID"
         )
         return [sources.gap(WEB, "SEC / IR", reason)]
+
+    def current():
+        try:
+            return config == private_config(home, "sources.json")
+        except (OSError, ValueError, TypeError):
+            return False
+
     rows = []
     for i, cik in enumerate(ids):
         if i:
             sleep(0.25)
+        if not current():
+            return rows + [sources.gap(WEB, "SEC / IR", "SOURCE_CONFIG_CHANGED")]
         if snapshots is not None and cik in targets:
             entry = dict(symbol=targets[cik], cik=cik)
             snapshots.append(entry)
@@ -100,6 +109,8 @@ def public_filings(home, *, selected=(), snapshots=None):
         else:
             rows.extend(sources.sec_records(cik, agent=agent))
     for item in feeds:
+        if not current():
+            return rows + [sources.gap(WEB, "SEC / IR", "SOURCE_CONFIG_CHANGED")]
         # Contact details supplied to SEC are never forwarded to issuers.
         rows.extend(sources.issuer_records(**item, agent="LocalResearch/1"))
     return rows
@@ -128,6 +139,7 @@ def _financial_snapshots(book, snapshots, rejected):
                 received_at=packet["received_at"],
                 status=packet["status"],
                 fresh=instant(start) <= instant(packet["received_at"]),
+                **{k: packet[k] for k in ("first_received_at", "replaced_version") if k in packet},
             )
             if not packet["quarters"]:
                 rejected.append("NO_VERIFIED_QUARTERS")
@@ -148,26 +160,68 @@ def receive_public(feed, home, at, *, scheduled=False):
     snapshots = []
     rows = public_filings(home, selected=selected, snapshots=snapshots)
     finished = stamp()
+
+    def identity(row):
+        if (
+            row.get("method") in ("sec_submissions", "sec_companyfacts")
+            and row.get("accession")
+            and row.get("source_url")
+            and row.get("publisher") == "SEC"
+        ):
+            # The issuer name in the title may change. A different document
+            # or amendment retains its own URL or accession.
+            return "SEC", row["accession"], row["source_url"]
+        return row.get("channel"), row["article_id"], row["revision"]
+
     seen = {
-        (r.get("channel"), r["article_id"], r["revision"])
+        identity(r)
         for _, r in feed.envelopes("news", finished)
-        if r.get("method") in ("issuer_feed", "sec_submissions") and r.get("article_id")
+        if r.get("method") in ("issuer_feed", "sec_submissions", "sec_companyfacts")
+        and r.get("article_id")
+        and not r.get("is_backfill")
+        and not r.get("archive_only")
     }
     fresh, rejected = [], []
     for r in rows:
         if r.get("kind") == "gap":
             rejected.append(r["reason"])
         else:
-            key = r["channel"], r["article_id"], r["revision"]
+            key = identity(r)
             if key in seen:
                 continue
             seen.add(key)
         fresh.append(r)
     ref = digest(canonical(rows))
     n = feed.news(fresh, ref=ref, received=finished) if fresh else 0
+    index_hits = sum(r.get("kind") != "gap" for r in rows)
     paired = _financial_snapshots(feed.book, snapshots, rejected) if snapshots else []
     if paired:
         finished = stamp()
+    elif selection and (
+        failure := next(
+            (
+                code
+                for code in rejected
+                if code
+                in (
+                    "SOURCE_CONFIG_INVALID",
+                    "SOURCE_CONFIG_CHANGED",
+                    "FINANCIAL_CONFIG",
+                    "SEC_CONTACT_REQUIRED",
+                )
+            ),
+            None,
+        )
+    ):
+        # An invalid profile has no trustworthy symbol mapping. Identify the
+        # affected selection from the journal, never from rejected input.
+        affected = {
+            x["symbol"] for _, x, _ in feed.book.rows("financial_review", at) if x["symbol"] in selected
+        }
+        paired = [
+            dict(symbol=s, started=at, finished=finished, status="unavailable", reason=failure)
+            for s in sorted(affected | {selection["symbol"]})
+        ]
     result = dict(
         **(dict(financials=paired) if paired else {}),
         route="public_filings",
@@ -175,7 +229,8 @@ def receive_public(feed, home, at, *, scheduled=False):
         started=at,
         finished=finished,
         rows=n,
-        hits=len(rows) - len(rejected),
+        hits=index_hits,
+        scheduled=bool(selection),
         gaps=sorted(set(rejected)),
     )
     feed.book.once("filings/" + at, finished, lambda: feed.book.send("filings", at, result))

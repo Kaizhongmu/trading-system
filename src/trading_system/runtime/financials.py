@@ -18,32 +18,44 @@ from .workspace import configure_ca, private, save
 LIMIT = 48 * 1024 * 1024
 
 
-def _download(book, cik, *, symbol, submissions):
+def _download(book, cik, *, symbol, submissions, clock):
     from .connections import _check_filings, private_config
 
     check(book.mode == "local", "OFFLINE_ONLY")
-    config = private_config(book.root.parent, "sources.json")
-    ids, _, agent = _check_filings(config)
-    if submissions is not None:
-        # Recheck the operator's mapping immediately before the second request.
-        value = config.get("financials", {}).get(symbol)
-        check(value and _cik(value) == cik, "CIK_SCOPE")
+    scheduled = submissions is not None
+    if scheduled:
         check(type(submissions) is bytes and len(submissions) <= LIMIT, "SEC_BYTES")
-    check(cik in {_cik(i) for i in ids}, "CIK_SCOPE")
-    check(re.search(r"[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}", agent), "SEC_CONTACT_REQUIRED")
     configure_ca()
-    root = "https://data.sec.gov/"
-    try:
-        sub = (
-            submissions
-            if submissions is not None
-            else sources._get(f"{root}submissions/CIK{cik}.json", agent)
-        )
-        sleep(0.25)
-        facts = sources._get(f"{root}api/xbrl/companyfacts/CIK{cik}.json", agent, limit=LIMIT)
-        return sub, facts
-    except (HTTPException, OSError, ValueError) as exc:
-        raise ValueError("SEC_UNAVAILABLE_OR_INVALID") from exc
+
+    def authorized():
+        config = private_config(book.root.parent, "sources.json")
+        ids, _, agent = _check_filings(config)
+        if scheduled:
+            value = config.get("financials", {}).get(symbol)
+            check(value and _cik(value) == cik, "CIK_SCOPE")
+        check(cik in {_cik(i) for i in ids}, "CIK_SCOPE")
+        check(re.search(r"[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}", agent), "SEC_CONTACT_REQUIRED")
+        scope = book.latest("selection", clock())
+        check(scope and symbol in (scope["symbol"], *scope["peers"]), "FINANCIAL_SCOPE")
+        return agent
+
+    def fetch(path, **kwargs):
+        # The rate-limit pause, a pending index or another request can outlive
+        # the operator's permission. Do not cache the scope or contact across calls.
+        agent = authorized()
+        try:
+            return sources._get("https://data.sec.gov/" + path, agent, **kwargs)
+        except (HTTPException, OSError, ValueError) as exc:
+            raise ValueError("SEC_UNAVAILABLE_OR_INVALID") from exc
+
+    if submissions is None:
+        submissions = fetch(f"submissions/CIK{cik}.json")
+    else:
+        authorized()
+    sleep(0.25)
+    facts = fetch(f"api/xbrl/companyfacts/CIK{cik}.json", limit=LIMIT)
+    authorized()
+    return submissions, facts
 
 
 def _retain(folder, raw):
@@ -67,7 +79,7 @@ def receive(book, *, symbol, cik, clock, files=(), download=False, submissions=N
     check(len(files) == (0 if download else 2), "SEC_PAIR_REQUIRED")
     check(download or submissions is None, "SEC_PAIR_REQUIRED")
     if download:
-        pair = _download(book, cik, symbol=symbol, submissions=submissions)
+        pair = _download(book, cik, symbol=symbol, submissions=submissions, clock=clock)
     else:
         pair = tuple(read_private(path, limit=LIMIT, cutoff=start) for path in files)
     fixture = book.mode == "fixture"
@@ -76,14 +88,30 @@ def receive(book, *, symbol, cik, clock, files=(), download=False, submissions=N
     for raw in pair:
         require_environment(dict(record=_json(raw), fixture=fixture), book.mode)
     key = ref([symbol, cik, *map(digest, pair)])
-    prior = book.read("financial_review", key)
+    first = book.read("financial_review", key)
     directory = private((book.root if fixture else book.root.parent) / "financial-receipts")
-    if prior:
-        for raw in pair:
-            _retain(directory, raw)
-        return prior
+    if first:
+        check(instant(first["received_at"]) <= instant(at), "FINANCIAL_CLOCK")
+        latest = next(
+            row
+            for _, row, _ in book.rows("financial_review", at, descending=True)
+            if row["symbol"] == symbol
+        )
+        if latest.get("first_receipt", latest["id"]) == key:
+            for raw in pair:
+                _retain(directory, raw)
+            return latest
+        # A → B → A is a new review of the original bytes. Keep all previous
+        # clocks and decisions, and give this transition its own receipt.
+        key = ref([key, latest["id"], at])
     data = project(*pair, symbol=symbol, received_at=at, as_of=at)
     check(cik == data["cik"], "SEC_CIK_MISMATCH")
+    if first:
+        data.update(
+            first_receipt=first["id"],
+            first_received_at=first["received_at"],
+            replaced_version=latest["version"],
+        )
     for raw in pair:
         _retain(directory, raw)
     feed = Feed(book)
@@ -154,6 +182,8 @@ def changed(packet, latest):
         or instant(row["received_at"]) < instant(packet["at"])
     ):
         return False
+    if packet["job"].get("financial_receipt"):
+        return True
     links = {x["source_url"] for x in packet["articles"]}
     return any(x.get("document") in links for x in row["origins"].values())
 
@@ -284,22 +314,25 @@ def summary(packet):
     if not packet:
         return
     return {
-        k: packet[k]
-        for k in (
-            "id",
-            "version",
-            "symbol",
-            "cik",
-            "received_at",
-            "method",
-            "status",
-            "review_required",
-            "lead_refs",
-            "quarters",
-            "gaps",
-            "orders",
-            "production",
-        )
+        **{k: packet[k] for k in ("first_received_at", "replaced_version") if k in packet},
+        **{
+            k: packet[k]
+            for k in (
+                "id",
+                "version",
+                "symbol",
+                "cik",
+                "received_at",
+                "method",
+                "status",
+                "review_required",
+                "lead_refs",
+                "quarters",
+                "gaps",
+                "orders",
+                "production",
+            )
+        },
     }
 
 
