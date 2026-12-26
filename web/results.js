@@ -22,6 +22,27 @@ function eventTable(head,rows){
   for(const cell of result.querySelectorAll("td"))cell.dataset.heading=head[cell.cellIndex];
   return result;
 }
+function sampleLine(window){
+  if(!window)return "没有可用收件";
+  const summary=window.samples+" / 20 可比"+(window.first?" · "+window.first+" 至 "+window.last:"");
+  return summary+(window.ratio!=null?"":!window.samples&&window.clock===null?" · 观察时刻未核":
+    window.samples<20?" · 可比日不足":window.mean===0?" · 分母为零":" · 缺本期量");
+}
+function volumeEffect(risk){
+  if(!risk)return box("");
+  const daily=risk.volume_window,pre=risk.pre_volume_window;
+  if(!daily)return p("此卡使用较早的量比口径，原估计照存。不能确认 20 日时段一致，量比不作比较。","note");
+  const rows=[["正盘",daily],["盘前",pre]].map(([name,w])=>[name,w?.day,count(w?.volume),num(w?.mean,2),num(w?.ratio,4),sampleLine(w)]);
+  const body=box("volume-effect",table(["时段","比较日","当期量","此前均量","量比","基准窗口"],rows),
+    p("按前 20 个交易日逐日核对。正盘只比较相同时长，盘前只比较同来源、同观察时刻。","note"));
+  if(pre)body.append(p("盘前数据来自 "+pre.source+"，观察时间 "+(pre.clock?pre.clock+" ET":"未核实")+"。","note"));
+  for(const [label,w] of [["正盘",daily],["盘前",pre]]){
+    if(w?.missing?.length)body.append(p(label+"缺少可比量的日期　"+w.missing.join("、"),"note"));
+  }
+  if(risk.volume_bps==null)body.append(p("没有可用量比，风险估计保留其余合格项。","note"));
+  else body.append(p("成交量对日内波动的增量 "+bp(risk.volume_bps)+"。量比只影响风险。"));
+  return details("成交量如何影响波动估计",body);
+}
 function eventCalculation(row){
   const e=row.evidence;
   const start=row.partial?"首笔成交":"开盘";
@@ -30,7 +51,11 @@ function eventCalculation(row){
   const rows=e.legs.map((b,i)=>[["个股","市场","板块"][i]+" · "+b.symbol,money(b.start_price),money(b.close),
     bp(b.move_bps),num(b.coefficient,4),bp(b.contribution_bps)]);
   return details("D+"+row.k+" · "+row.day+"　核对日内残差 "+bp(row.id_bps),box("event-calculation",
-    intro,eventTable(["角色与代码",start,"收盘","变动","系数","计入残差"],rows),
+    intro,
+    e.legacy_volume?p("此笔按早期口径登记，原量比保留在来源中，不用于同时段比较。","note"):
+      p("正盘量比 "+num(row.volume_ratio,4)+"　"+sampleLine(e.volume_window)+
+       (e.volume_window?.missing?.length?"。无可比量的日期　"+e.volume_window.missing.join("、"):""),"note"),
+    eventTable(["角色与代码",start,"收盘","变动","系数","计入残差"],rows),
     p("三项贡献之和为日内残差。系数已含扣减符号，按未舍入数值核算。事前系数截止 "+local(row.beta_cutoff)+" ET。","note"),
     eventTable(["代码","价格来源","复权版","收盘行情收件 ET"],e.legs.map(b=>[b.symbol,b.source,b.version,local(b.received)]))));
 }
@@ -94,6 +119,7 @@ function linkedResearch(r){
     [l,bp(basis.precision[k]?.prior),bp(basis.precision[k]?.local),bp(r.parameters[k]?.estimate)])),
     p("市场 β "+num(r.parameters.beta_market?.estimate,4)+" · 板块 β "+num(r.parameters.beta_sector?.estimate,4),"note"));
   chosen.append(node("h4","每日更新"));
+  chosen.append(volumeEffect(basis.risk));
   if(basis.events.length){
     chosen.append(table(["事件","首次可知 ET","可用 ET","年龄（交易日）","隔夜","日内","响应"],basis.events.map(x=>
       [({earnings:"财报",macro:"宏观",expiry:"到期"})[x.kind]||tr(x.kind),local(x.first_known_at),local(x.available_at),x.k,bp(x.on),bp(x.id),

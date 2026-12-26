@@ -49,6 +49,8 @@ def inspect(port, output):
             detail.locator("summary").filter(has_text="核对日内残差").first.click()
             evidence = detail.locator(".event-calculation").first
             expect(evidence).to_be_visible()
+            expect(evidence).to_contain_text("正盘量比")
+            expect(evidence).to_contain_text("可比日不足")
             for expected in ("version-B", "12:19:00", "10:18:01", "个股 · UNIT", "市场 · MKT", "板块 · SECT"):
                 expect(evidence).to_contain_text(expected)
             assert evidence.locator(".scroll").evaluate_all(

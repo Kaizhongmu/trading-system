@@ -8,6 +8,7 @@ from statistics import mean
 from ..core import canonical, check, digest, instant
 from ..observations import log_bps, volume_ratio
 from ..slots import HORIZON, MINUTE
+from .daily_data import volume_window
 from .integrity import adjustment_kind, basis, price_scope, scope_ok
 from .restrictions import crosses, trade_spans, window_interrupted
 
@@ -171,7 +172,7 @@ def _event_pair(feed, symbol, previous, day, at, version=None):
     )
 
 
-def _event_label(feed, dates, traded, item, origin, at, *, evidence=None):
+def _event_label(feed, dates, traded, item, origin, at, *, evidence=None, legacy_volume=False):
     symbol, event, beta = origin["symbol"], origin["event"], origin["beta"]
     d, k = item["day"], item["k"]
     if not beta:
@@ -255,7 +256,11 @@ def _event_label(feed, dates, traded, item, origin, at, *, evidence=None):
         (feed.price(symbol, day, at, scope=price_scope(prices[0])) or {}).get("volume")
         for day in prior_days
     ]
-    ratio = volume_ratio(prices[0]["volume"], volumes)
+    sample = volume_window(prior_days, volumes, d, prices[0]["volume"], dates=dates)
+    ratio = volume_ratio(prices[0]["volume"], volumes) if legacy_volume else sample["ratio"]
+    if evidence is not None:
+        evidence["volume_window"] = sample
+        evidence["legacy_volume"] = legacy_volume
     yesterday, today = pair[0]
     gap = not yesterday["low"] <= today["open"] <= yesterday["high"]
     return (
@@ -268,6 +273,7 @@ def _event_label(feed, dates, traded, item, origin, at, *, evidence=None):
             id_bps=intraday,
             partial=partial,
             volume_ratio=ratio,
+            **({} if legacy_volume else {"volume_window": sample}),
             gap=gap,
             gap_rule="open_outside_yesterday_range",
             available_at=at,

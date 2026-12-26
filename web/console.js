@@ -52,6 +52,7 @@ const words={
   calendar:"交易日历",intake:"收件",prepare:"夜间或盘前准备",activate:"锁定版本",slot:"盘中预测",settle:"标签成熟",review:"收盘复核",end:"日终结算",
   MISSED:"错过截止",FAULT:"运行故障",ESTIMATED:"已估计",NO_PRIOR:"无先验",RESEARCH:"研究诊断",NO_SAVED_CARDS:"近期无新存卡片",
   SHORT_EVENT_LIBRARY:"成熟事件不足",UNVERIFIED_LISTING:"交易资格未核验",NO_REVIEWED_COEFFICIENT_PRIORS:"缺已核文献系数",
+  VOLUME_WINDOW_INCOMPLETE:"正盘量比缺同长交易日，未采用",PRE_VOLUME_WINDOW_INCOMPLETE:"盘前量比缺同源同时刻收件，未采用",
   NO_STOCK_PRE:"缺个股盘前价",NO_SECTOR_PRE:"缺板块盘前价",NO_MARKET_PRE:"缺市场盘前价",
   INSUFFICIENT_CALIBRATION_ID:"日内校准样本不足",INSUFFICIENT_CALIBRATION_ON:"隔夜校准样本不足",INSUFFICIENT_CALIBRATION_CLOSE:"收盘校准样本不足",
   INSUFFICIENT_ERROR_MONITOR:"误差监测样本不足",INSUFFICIENT_RESIDUAL_MONITOR:"残差监测样本不足",
@@ -362,10 +363,10 @@ function studyPanel(d){
       ["收盘至收盘",ret(c.mu_close),bp(c.mu_close)],["日内波动",bp(c.sigma_day),tr(c.rv_basis)]]),
     table(["市场 β","板块 β","趋势","震荡","事件","参考前收","隐含收盘价"],[[num(c.beta_market),num(c.beta_sector),
       pct(c.regime?.trend),pct(c.regime?.range),pct(c.regime?.event),money(c.previous_close),money(c.implied_close)]]),
-    details("估计使用的价格与缺项",gaps(c.gaps)),
+    volumeEffect(c.risk),details("估计使用的价格与缺项",gaps(c.gaps)),
     c!==d.provisional&&d.provisional?.target===c.target&&d.provisional?.symbol===c.symbol&&d.provisional.sigma_day>0?
       details("比较最新非定时试算",box("",p("最近读取于 "+local(d.provisional.at)+" ET，未覆盖已登记的准备版本。"),
-        table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]))):box(""),
+        table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]),volumeEffect(d.provisional.risk))):box(""),
     p("缺少合格的新闻或盘前数据时，只使用已核实的输入。试算不计入回放或影子日。","note"));
 }
 
@@ -519,7 +520,7 @@ function daily(d){
     out.append(panel("先验卡 · "+d.revision,p(local(c.at)+"　/　版本 "+short(c.version)+"　/　数据截至 "+c.window_end),
       table(["趋势","震荡","事件","市场 β","板块 β","90% 日内区间"],[[pct(c.regime.trend),pct(c.regime.range),pct(c.regime.event),
       num(c.beta_market),num(c.beta_sector),c.bands?.id?.["90"]?.map(bp).join(" 至 ")||"样本不足"]]),gaps(c.gaps),
-      details("估计与校准",view({风险:c.risk,响应:c.events,校准:c.calibration,波动份额:c.shares,弱项:c.weak})),
+      volumeEffect(c.risk),details("估计与校准",view({风险:c.risk,响应:c.events,校准:c.calibration,波动份额:c.shares,弱项:c.weak})),
       details("周度基线与复核",view(d.baseline))));
   }else {
     const trial=studyPanel(d);

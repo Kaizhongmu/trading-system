@@ -221,7 +221,13 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
         market_benchmark_id=market_id,
     )
     mu_on, mu_id = forecast["mu_on_bps"], forecast["mu_id_bps"]
-    risk = volatility_terms(data, symbol, pre[symbol], levels, impact["flags"], p, overlay)
+    risk = volatility_terms(
+        data, symbol, pre[symbol], levels, impact["flags"], p, overlay, calendar=cal, pre_day=pre_day
+    )
+    if risk["volume_ratio"] is None:
+        row["gaps"].append("VOLUME_WINDOW_INCOMPLETE")
+    if risk["pre_volume_window"] and risk["pre_volume_ratio"] is None:
+        row["gaps"].append("PRE_VOLUME_WINDOW_INCOMPLETE")
     sigma_day = risk["sigma_day_bps"]
     if risk["iv_mode"] == "OFF":
         row["gaps"].append("IV_OFF")

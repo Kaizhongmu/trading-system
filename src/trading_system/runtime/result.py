@@ -503,7 +503,14 @@ def event_results(book, feed, settings, target, at, decisions):
         check(close <= instant(observed) <= instant(at), "EVENT_TARGET_CLOCK")
         evidence = {}
         value, gap = _event_label(
-            feed, dates, trading_days, item, origin, observed, evidence=evidence if label else None
+            feed,
+            dates,
+            trading_days,
+            item,
+            origin,
+            observed,
+            evidence=evidence if label else None,
+            legacy_volume=bool(label and "volume_window" not in label),
         )
         if not label:
             results.append(dict(info, status="pending", reason=gap or "PENDING_EVENT_RECEIPT"))
@@ -528,7 +535,8 @@ def event_results(book, feed, settings, target, at, decisions):
                 id_bps=label["id_bps"],
                 partial=label["partial"],
                 gap=label["gap"],
-                volume_ratio=label["volume_ratio"],
+                volume_ratio=label["volume_ratio"] if "volume_window" in label else None,
+                legacy_volume_ratio=label["volume_ratio"] if "volume_window" not in label else None,
                 source=label["source"],
                 beta=label["beta"],
                 market_beta=origin["beta"]["market"],

@@ -463,6 +463,7 @@ class Feed:
                     pre_bps=pre["pre_bps"],
                     pre_volume=pre.get("pre_volume"),
                     pre_at=pre["available_at"],
+                    pre_observed_at=pre["observed_at"],
                     pre_source=pre["source"],
                 )
         return result

@@ -8,7 +8,7 @@ from ..baseline import _levels, _number
 from .integrity import missing_adjustment_version, scope_ok
 from ..core import ET, canonical, check, decode, digest, instant
 from ..desk_inputs import settings as run_settings
-from ..observations import log_bps, range_position
+from ..observations import log_bps, range_position, volume_ratio
 from ..run_policy import overlay
 from ..trading_clock import calendar_rows, check_batch_clock
 
@@ -318,6 +318,75 @@ def variance_profiles(panel, symbol, calendar, p):
     return output
 
 
+def same_session_volumes(days, volumes, day, dates):
+    """S12 uses the preceding sessions in place, never a longer substitution window."""
+    check(len(days) == len(volumes) <= 20 and all(d < day for d in days), "VOLUME_WINDOW")
+    session = dates[day]["session_type"]
+    return [v if dates[d]["session_type"] == session else None for d, v in zip(days, volumes)]
+
+
+def volume_window(days, values, day, volume, *, dates=None):
+    """A missing comparator is distinct from an observed ratio at or below one."""
+    if dates is not None:
+        values = same_session_volumes(days, values, day, dates)
+    n = sum(x is not None for x in values)
+    avg = fsum(values) / 20 if n == 20 else None
+    return dict(
+        rule="S12/1",
+        day=day,
+        first=days[0] if days else None,
+        last=days[-1] if days else None,
+        samples=n,
+        volume=volume,
+        mean=avg,
+        ratio=volume_ratio(volume, values),
+        missing=[d for d, v in zip(days, values) if v is None],
+    )
+
+
+def _pre_clock(day, when, ready):
+    if not when:
+        return None
+    try:
+        stamp = instant(when).astimezone(ET)
+        if (
+            stamp.date().isoformat() == day
+            and 4 <= stamp.hour
+            and (stamp.hour, stamp.minute) < (9, 30)
+            and stamp <= instant(ready)
+        ):
+            return stamp.time().isoformat()
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def pre_volume_window(history, symbol, pre, pre_day, calendar):
+    """Use only matching premarket observations. An early regular close is immaterial."""
+    if not pre or pre.get("pre_volume") is None:
+        return None
+    current = _number(pre["pre_volume"])
+    check(current >= 0, "PRE_VOLUME")
+    clock = _pre_clock(pre_day, pre.get("observed_at"), pre["available_at"])
+    prior = [k for k in calendar if k < pre_day and calendar[k]["open_at"]][-20:]
+    values = []
+    for day in prior:
+        bar = history.get(day, {}).get(symbol, {})
+        ready = bar.get("pre_at")
+        when = bar.get("pre_observed_at")
+        quantity = bar.get("pre_volume")
+        if not (
+            clock
+            and bar.get("pre_source", bar.get("source")) == pre["source"]
+            and _pre_clock(day, when, ready) == clock
+            and type(quantity) in (int, float)
+            and 0 < quantity <= 2**63 - 1
+        ):
+            quantity = None
+        values.append(quantity)
+    return dict(volume_window(prior, values, pre_day, current), clock=clock, source=pre["source"])
+
+
 def premarket(panel, day, name, cutoff, *, same_day):
     row = panel.get(day, {}).get(name)
     if not row or instant(row["available_at"]) > cutoff:
@@ -335,10 +404,14 @@ def premarket(panel, day, name, cutoff, *, same_day):
         observed = instant(row.get("observed_at", ready)).astimezone(ET)
         check(observed.date().isoformat() == day and observed.hour >= 4, "PREMARKET_TIME")
         check(observed <= instant(ready), "PREMARKET_ORDER")
+    elif row.get("pre_observed_at"):
+        if not _pre_clock(day, row["pre_observed_at"], ready):
+            return None
     volume = row.get("pre_volume")
     check(volume is None or _number(volume) >= 0, "PRE_VOLUME")
     return dict(
         pre_bps=_number(row["pre_bps"]),
+        observed_at=row.get("observed_at") if same_day else row.get("pre_observed_at"),
         pre_volume=row.get("pre_volume"),
         iv_bps=row.get("iv_bps"),
         source=source,

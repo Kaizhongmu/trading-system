@@ -10,7 +10,7 @@ from ..observations import log_bps
 from ..prior import daily_increment, sigma_rank, variance_shares, volatility, weak_update
 from ..prior_check import regime
 from .daily_curves import exposure, group, parent_id
-from .daily_data import pin
+from .daily_data import pin, pre_volume_window, volume_window
 
 
 def _flags(event, flags):
@@ -187,19 +187,22 @@ def weak(research, settings, history, beta, p, scale, cutoff):
     )
 
 
-def volatility_terms(history, symbol, pre, levels, flags, p, overlay):
+def volatility_terms(history, symbol, pre, levels, flags, p, overlay, *, calendar, pre_day):
     rows = [panel[symbol] for panel in history.values()]
     last = rows[-1]
     base = levels["sigma_bps"]
-    vr = last["volume"] / mean(row["volume"] for row in rows[-21:-1])
-    pre_volume = (pre or {}).get("pre_volume")
-    past = [row.get("pre_volume") for row in rows[-21:-1]]
-    pre_ratio = None
-    if pre_volume is not None and all(x is not None and _number(x) > 0 for x in past):
-        check(_number(pre_volume) >= 0, "PRE_VOLUME")
-        pre_ratio = pre_volume / mean(past)
-    excess = max(0.0, vr - 1, (pre_ratio or 0.0) - 1)
-    volume = p["volume_loading"] * base * min(excess, 2.0)
+    days = list(history)
+    session = volume_window(
+        days[-21:-1], [r["volume"] for r in rows[-21:-1]], days[-1], last["volume"], dates=calendar
+    )
+    prior = pre_volume_window(history, symbol, pre, pre_day, calendar)
+    vr = session["ratio"]
+    pre_ratio = prior["ratio"] if prior else None
+    observed = [x for x in (vr, pre_ratio) if x is not None]
+    volume = None
+    if observed:
+        excess = max(0.0, max(observed) - 1)
+        volume = p["volume_loading"] * base * min(excess, 2.0)
     negative = p["negative_loading"] * max(0.0, -log_bps(rows[-2]["close"], last["close"]))
     iv = (pre or {}).get("iv_bps")
     if iv is None:
@@ -214,7 +217,7 @@ def volatility_terms(history, symbol, pre, levels, flags, p, overlay):
         pre_bps=pre_value,
         abs_pre_loading=p["pre_loading"],
         negative_bps=negative,
-        volume_bps=volume,
+        volume_bps=volume if volume is not None else 0.0,
         iv_bps=iv * p["iv_weight"] if iv is not None else None,
         event_multipliers=multipliers,
         cap=t["event_cap"],
@@ -222,6 +225,8 @@ def volatility_terms(history, symbol, pre, levels, flags, p, overlay):
     return dict(
         result,
         volume_ratio=vr,
+        volume_window=session,
+        pre_volume_window=prior,
         pre_volume_ratio=pre_ratio,
         volume_bps=volume,
         negative_bps=negative,

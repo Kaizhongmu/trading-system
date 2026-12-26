@@ -10,7 +10,7 @@ from statistics import mean, stdev
 from ..candles import _atr, _patterns, _shape
 from ..core import ET, check, instant
 from ..observations import historical_match, log_bps, ma_distance, range_position, volume_ratio
-from .daily_data import safe_fields
+from .daily_data import safe_fields, same_session_volumes
 from .integrity import adjustment_kind, missing_adjustment_version, price_scope, scope_ok
 from .source_rules import subjects
 from .outcomes import _adjusted, _residual_fit
@@ -99,11 +99,9 @@ def _comparable(rows, i, count):
 
 
 def _history_volume(i, rows, days, dates):
-    session = dates[days[i]]["session_type"]
-    return [
-        v["volume"] if v and dates[d]["session_type"] == session else None
-        for d, v in zip(days[max(0, i - 20) : i], _comparable(rows, i, 20)[:-1])
-    ]
+    recent = days[max(0, i - 20) : i]
+    values = [v["volume"] if v else None for v in _comparable(rows, i, 20)[:-1]]
+    return same_session_volumes(recent, values, days[i], dates)
 
 
 def _fields_at(result, i, rows, policy):
@@ -262,6 +260,16 @@ def observation_inputs(feed, analysis):
             rebuilt = _observe(
                 days.index(day), source, days, dates, policy, detailed=True, inputs=details
             )
+            if rebuilt != row and any(v and "pre_observed_at" in v for v in source):
+                # An older daily join only carried the premarket receipt time.
+                # Compare the complete old projection before attaching any values.
+                old = [
+                    {k: v for k, v in x.items() if k != "pre_observed_at"} if x else None for x in source
+                ]
+                details = {}
+                rebuilt = _observe(
+                    days.index(day), old, days, dates, policy, detailed=True, inputs=details
+                )
             if rebuilt == row:
                 entries[day] = details
         if entries:

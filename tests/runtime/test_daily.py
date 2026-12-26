@@ -241,7 +241,8 @@ class DailyTests(unittest.TestCase):
         self.assertIn("NO_MARKET_PRE", card(args, b)["gaps"])
 
     def test_volume_and_rank_only_do_not_change_means(self):
-        args = sample()
+        # A complete regular-session S12 window. A separate test covers early closes.
+        args = sample("2026-11-06")
         b = estimate(args)
         old = card(args, b)
         args["panel"][old["pre_day"]]["AA"]["volume"] *= 7
