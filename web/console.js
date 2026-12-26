@@ -719,9 +719,7 @@ function research(d){
     node("h4","本机历史档案 · 分路版本数"),
     table(["采集路径","入库","有正文","本轮范围","可用"],archiveCounts),
     p("正文包括部分阅读。未经复核的内容保留为线索。"),details("逐源缺口",view(q.routes||{})),details("失败原因与次数",view(q.failures||[])));
-  const trends=panel("方向与需求",r.trends?.length?view(r.trends):empty("暂无交叉验证充分的趋势。"),
-    p("方向周期为 "+d.selection.weeks+" 周，出现重大事件时提前复核。"),
-    details("尚待验证的方向（"+(r.trend_leads?.length||0)+"）",view(r.trend_leads||[])));
+  const trends=currentTrends(r,d.selection.weeks);
   screen(box("",title("01　研究范围",d.selection.category||"方向与公司",d.selection.symbol+"　/　同业 "+(d.selection.peers.join(" · ")||"未指定")+"　/　市场 "+d.selection.market+"　/　板块 "+d.selection.sector),
     marketBlock(d),
     stats([["关注股票",d.selection.symbol,"基准与同业可编辑"],["本机新闻",r.news?.length??0,"全部可见版本"],["已核依据",q.registered??0,"可用于研判"],["在列公司",(r.companies||[]).filter(x=>x.rank).length,"评分完整且可排名"]]),

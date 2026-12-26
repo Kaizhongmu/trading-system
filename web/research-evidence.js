@@ -15,6 +15,29 @@ function reportItem(a){
     本机收件:a.transport_at,原始记录:a.ref,原文版本:a.revision,限制:a.limitations,状态:a.status})));
   return details(header+a.title,info,a.publisher+" · "+local(a.first_knowable_at||a.observed_at));
 }
+function currentTrends(r,weeks){
+  const rows=r.trends||[],sources=new Map((r.news||[]).map(a=>[a.ref,a]));
+  const out=panel("方向与需求",p("每 "+weeks+" 周复核，重大事件可提前触发。"+
+    (r.next_assessment_at?"下次周期复核 "+local(r.next_assessment_at)+" ET。":""),"note"));
+  if(!rows.length)out.append(empty("暂无交叉验证充分的趋势。"));
+  for(const t of rows){
+    const body=box("direction-reading",p(t.logic),p("需求规模 "+t.demand_scale+" · 预期窗口 "+t.expected_window),
+      p("材料可用 "+local(t.available_at)+" ET · 评估 "+local(t.assessed_at||r.assessment_at)+" ET","note"),
+      box("cols",box("",node("h4","判断依据"),view(t.drivers)),box("",node("h4","失效条件"),view(t.falsifiers))),
+      p("影响 "+num(t.impact)+" · "+(t.method?"历史上升频率":"主观概率")+" "+pct(t.probability)+" · 置信度 "+pct(t.confidence),"note"));
+    if(t.method)body.append(p(t.method+" · "+t.observations+" 次观测","note"));
+    body.append(node("h4","原件与首次可知时间"));
+    for(const key of t.article_refs||[]){
+      const article=sources.get(key);
+      body.append(article?reportItem(article):p("本快照缺少原件 "+short(key),"warn"));
+    }
+    body.append(details("方向版本与引用",view(t)));
+    out.append(details(t.rank+" · "+t.category+" · "+t.subsector,body,
+      (t.duration==="structural"?"结构性":"短期")+" · "+t.expected_window));
+  }
+  out.append(details("尚待验证的方向（"+(r.trend_leads?.length||0)+"）",view(r.trend_leads||[])));
+  return out;
+}
 function trendHistory(r){
   const h=r.history;
   if(!h||mode)return box("");
@@ -91,6 +114,9 @@ function reviewedCompany(c,assessedAt){
   if(a.name){
     main.append(p("资料截至 "+local(c.as_of)+" ET　·　资料版 "+short(c.source_version),"note"));
     if(c.score_source){
+      if(c.first_scored_at&&c.first_scored_at!==c.score_at)
+        main.append(p("首次分项 "+local(c.first_scored_at)+" ET · 同业补齐 "+local(c.score_at)+" ET，已核原分不变。","note"));
+      assessedAt=c.score_at||assessedAt;
       main.append(p((assessedAt?"评估截止 "+local(assessedAt)+" ET　·　":"")+"评分版 "+short(c.score_version)+"　·　依据 "+short(c.score_source),"note"));
       if(!versionMatched(c)){
         main.append(p("本期评分沿用原依据。新资料待下一次评估，尚未用于分项或排名。","warn"));

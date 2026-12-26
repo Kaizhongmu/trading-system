@@ -193,6 +193,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
                 "policy",
                 "diagnostic_status",
                 "assessment_at",
+                "next_assessment_at",
+                "score_at",
                 "trends",
                 "trend_leads",
                 "universe",

@@ -472,7 +472,7 @@ def register(records, *, at, start):
 def trend_analysis(evidence, jobs, at, weeks, errors):
     """Rank explicitly assessed hypotheses; unsupported categories remain leads."""
     cutoff = instant(at).astimezone(ET)
-    begin = cutoff - timedelta(weeks=weeks)
+    begin = (cutoff - timedelta(days=weeks * 7 - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     by_category, current = defaultdict(list), {}
     for key, row in evidence.items():
         if instant(row["published_at"]) >= begin:
@@ -540,7 +540,7 @@ def metric_trends(metrics, evidence, at, weeks, policy, errors):
     A value is usable only when independent publications corroborate that
     measurement and unit. Overlapping quotations never create extra periods.
     """
-    begin = (instant(at).astimezone(ET) - timedelta(weeks=weeks)).date().isoformat()
+    begin = (instant(at).astimezone(ET).date() - timedelta(days=weeks * 7 - 1)).isoformat()
     series = defaultdict(lambda: defaultdict(list))
     for row in metrics:
         if (

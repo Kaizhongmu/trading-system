@@ -846,6 +846,128 @@ class ReviewRegressions(TestCase):
         )
         self.assertIsNone(self.last_day(run([], panel=visible, at=clock("18:59")))["after_hours_bps"])
 
+    def test_first_peer_group_uses_active_members_and_does_not_refit_an_existing_cohort(self):
+        a, b = article(), article(APPLE)
+        news = checked(a) + checked(b)
+        rows = news[:]
+        for i, s in enumerate(NAMES, 1):
+            rows += checked(company([a, b], symbol=s, index=i), when=clock("15:45" if i < 6 else "15:47"))
+        seed = run(news, at=clock("15:42"))
+        before = run(rows, at=clock("15:46"), previous=seed)
+        initial = self.selected(before)
+        self.assertEqual((before["score"], before["rank"]), (None, None))
+        self.assertEqual(initial["missing_fields"], ["growth", "profitability"])
+        self.assertEqual(before["score_at"], clock("15:46"))
+        batch = run(rows, previous=before, at=clock("15:48"))
+        ready = self.selected(batch)
+        direct = run(rows, at=clock("15:48"))
+        self.assertEqual(ready["score_version"], self.selected(direct)["score_version"])
+        self.assertEqual((batch["score"], batch["rank"]), (2.9, 6))
+        self.assertEqual(batch["assessment_at"], seed["at"])
+        self.assertEqual(batch["next_assessment_at"], seed["next_assessment_at"])
+        self.assertEqual(batch["score_at"], batch["at"])
+        self.assertEqual(ready["first_scored_at"], before["at"])
+        self.assertEqual(ready["score_source"], initial["score_source"])
+        self.assertEqual(ready["reasons"]["growth"]["peers"], 5)
+        self.assertEqual(
+            [ready["scores"][k] for k, v in initial["scores"].items() if v is not None],
+            [v for v in initial["scores"].values() if v is not None],
+        )
+        halted = rows + checked(
+            dict(
+                kind="listing",
+                symbol=NAMES[-1],
+                article_refs=[ref(a)],
+                status_ref=ref(a),
+                status="halted",
+                by="author",
+                available_at=clock("15:49"),
+            )
+        )
+        for prior in (None, seed, before):
+            withheld = run(halted, previous=prior)
+            self.assertIsNone(withheld["score"])
+            self.assertEqual(self.selected(withheld)["missing_fields"], ["growth", "profitability"])
+        excluded = run(halted, previous=batch)
+        self.assertEqual(self.selected(excluded)["score_version"], ready["score_version"])
+        self.assertEqual((excluded["score"], excluded["rank"]), (2.9, 5))
+        self.assertEqual(excluded["score_at"], batch["at"])
+        fresh = company([a, b], index=99, available_at=clock("16:00"))
+        current = run(rows + checked(fresh), previous=batch)
+        c = self.selected(current)
+        self.assertNotEqual(c["source_version"], c["score_source"])
+        self.assertEqual(c["score_version"], ready["score_version"])
+        self.assertEqual(ref({k: v for k, v in batch.items() if k != "version"}), batch["version"])
+        # A legacy snapshot can contain an incumbent score without the new
+        # per-category state. Reconstruct its peer refs; do not rescore it.
+        legacy = {k: v for k, v in direct.items() if k not in ("version", "assessment_inputs")}
+        upgraded = run(halted, previous=dict(legacy, version=ref(legacy)))
+        self.assertEqual(self.selected(upgraded)["score_version"], ready["score_version"])
+        self.assertEqual(upgraded["rank"], 5)
+
+    def test_first_qualified_trend_uses_inclusive_ny_dates_and_does_not_reset_on_revision(self):
+        a, b = article(published_at=clock("00:00", "2026-12-04")), article(APPLE)
+
+        def data(item, at, logic):
+            return dict(
+                kind="trend",
+                sector="test",
+                subsector="example",
+                logic=logic,
+                demand_scale="5 units",
+                article_refs=[ref(item), ref(b)],
+                topic="technology",
+                duration="structural",
+                expected_window="quarter",
+                category="test",
+                by="author",
+                available_at=clock(at),
+                confidence=0.4,
+                probability=0.6,
+                impact=0.7,
+                falsifiers=["reversal"],
+                drivers=["orders"],
+            )
+
+        news = checked(a) + checked(b)
+        seed = run(news, at=clock("15:42"))
+        backup = article(
+            article_id="another",
+            locator="another",
+            source_url="https://example.invalid/another",
+            body_sha256=ref("independent"),
+        )
+        earlier = checked(backup) + checked(data(backup, "15:44", "previous"))
+        self.assertEqual(run(news + earlier)["trends"][0]["logic"], "previous")
+        accepted = news + earlier + checked(data(a, "15:45", "first"))
+        first = run(accepted, previous=seed, at=clock("15:46"))
+        self.assertEqual(first["trends"][0]["logic"], "first")
+        self.assertEqual(first["trends"][0]["assessed_at"], first["at"])
+        self.assertEqual(first["assessment_at"], seed["at"])
+        self.assertEqual(
+            run(accepted + checked(data(a, "16:00", "next")), previous=first)["trends"], first["trends"]
+        )
+        outdated = dict(a, published_at=clock("23:59", "2026-12-03"))
+        self.assertEqual(
+            run(checked(outdated) + checked(b) + checked(data(outdated, "15:45", "too old")))["trends"],
+            [],
+        )
+        revised = dict(
+            a,
+            revision=2,
+            updated_at=clock("16:01"),
+            body_seen_at=clock("16:02"),
+            body_sha256=ref("changed"),
+            first_knowable_at=clock("16:03"),
+            available_at=clock("16:04"),
+        )
+        changed = accepted + checked(revised)
+        revoked = run(changed, previous=first, at=clock("16:05"))
+        self.assertEqual(revoked["trends"], [])
+        self.assertEqual(
+            run(changed + checked(data(revised, "17:00", "revise")), previous=revoked)["trends"], []
+        )
+
     def test_rt07_frozen_assessment_always_refreshes_trading_state(self):
         a, b = article(), article(APPLE)
         source = checked(a) + checked(b)

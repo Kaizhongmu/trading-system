@@ -227,6 +227,7 @@ def _points(book, feed, settings, day, session, issued, label, at, forecasts, ga
     for symbol in sorted(eligible):
         try:
             company = companies[symbol]
+            measured = company.get("score_at", old.get("assessment_at", old["score_at"]))
             check(
                 company["status"] == "active"
                 and not company["missing_fields"]
@@ -234,6 +235,7 @@ def _points(book, feed, settings, day, session, issued, label, at, forecasts, ga
                 and company["total"] == _score(company, scale)
                 and company["score_version"]
                 == pin([company["score_source"], company["scores"], company["reasons"]])
+                and _clock(measured) <= _clock(old["at"])
                 and _clock(company["as_of"]) <= issue
                 and _clock(company["status_at"]) <= issue,
                 "SCORE_NOT_EFFECTIVE",
@@ -241,7 +243,7 @@ def _points(book, feed, settings, day, session, issued, label, at, forecasts, ga
             y, units, price = (stock, basis, stock_ref) if symbol == settings["symbol"] else quote(symbol)
             check(units == basis, "MONITOR_BASIS")
             forecast, ref = _forecast(
-                symbol, company, day, settings, issued, forecasts, opening, old["score_at"], gaps
+                symbol, company, day, settings, issued, forecasts, opening, measured, gaps
             )
             points.append(
                 dict(

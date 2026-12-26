@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 
@@ -144,6 +145,59 @@ def intraday_flag(*, settings, at, calendar, records, include_events=False):
     )
 
 
+def _first_assessments(old):
+    """Recover per-source clocks once when continuing a pre-upgrade cycle."""
+    if "assessment_inputs" in old:
+        return deepcopy(old["assessment_inputs"])
+    first = old.get("assessment_at")
+    profiles = {}
+    for row in old.get("companies", []):
+        if not row.get("score_source"):
+            continue
+        key = row["symbol"] or "@" + ref(["benchmark", row["detail"]["name"]])
+        pin = profiles[key] = dict(source=row["score_source"], at=first)
+        for metric in ("growth", "profitability"):
+            peers = row["reasons"].get(metric, {}).get("peer_refs")
+            if peers:
+                pin[metric] = dict(at=first, peers=list(peers))
+    return dict(profiles=profiles, trends={t["category"]: first for t in old.get("trends", [])})
+
+
+def _directions(at, weeks, evidence, proposals, metrics, policy, errors, locks, prior_refs):
+    # Admit the first qualified direction per category, holding it for the
+    # remaining cycle. Only current originals can support the frozen judgment.
+    trends, leads = [], []
+    for stamp in sorted({at, *locks.values()}, key=instant):
+        end = instant(stamp)
+        known = {k: v for k, v in evidence.items() if instant(v["reviewed_at"]) <= end}
+
+        def eligible(rows):
+            return [
+                r
+                for r in rows
+                if (locks.get(r["category"], at) if isinstance(r.get("category"), str) else at) == stamp
+                and instant(r["reviewed_at"]) <= end
+            ]
+
+        found, missing = trend_analysis(known, eligible(proposals), stamp, weeks, errors)
+        found.extend(metric_trends(eligible(metrics), known, stamp, weeks, policy, errors))
+        # If a revision removes the chosen hypothesis, do not revive a
+        # runner-up or recompute that date on a shorter metric history.
+        trends.extend(
+            dict(t, assessed_at=stamp)
+            for t in found
+            if t["category"] not in locks or t["ref"] in prior_refs
+        )
+        if stamp == at:
+            leads = missing
+    trends.sort(key=lambda r: (-r["impact"], -r["probability"], -r["confidence"], r["ref"]))
+    for i, item in enumerate(trends, 1):
+        item["rank"] = i
+        locks.setdefault(item["category"], at)
+    leads = [r for r in leads if not any(t["category"] == r["category"] for t in trends)]
+    return trends, leads
+
+
 def _assess(settings, at, previous, jobs, evidence, metrics, policy, errors, states, material_events):
     weeks = settings["weeks"]
     now = instant(at).astimezone(ET)
@@ -159,28 +213,30 @@ def _assess(settings, at, previous, jobs, evidence, metrics, policy, errors, sta
         or material
         or old.get("weeks") != weeks
         or old.get("category") != settings["category"]
-        or (evidence and not old.get("evidence_count"))
+        or (evidence and not old.get("evidence_count") and not old.get("assessment_inputs"))
     )
     assessed = at if due else old_time
-    # A changed edition instantly withdraws the old conclusion. It never
-    # imports a future assessment into the previous scheduled run.
-    cutoff = instant(assessed)
-
-    def batch(kind):
-        return [row for row in jobs[kind] if instant(row["reviewed_at"]) <= cutoff]
-
-    known = {k: v for k, v in evidence.items() if instant(v["reviewed_at"]) <= cutoff}
-    trends, leads = trend_analysis(known, batch("trend"), assessed, weeks, errors)
-    selected = [r for r in metrics if instant(r["reviewed_at"]) <= cutoff]
-    trends.extend(metric_trends(selected, known, assessed, weeks, policy, errors))
-    trends.sort(key=lambda r: (-r["impact"], -r["probability"], -r["confidence"], r["ref"]))
-    for i, item in enumerate(trends, 1):
-        item["rank"] = i
-    leads = [r for r in leads if not any(t["category"] == r["category"] for t in trends)]
-    companies = company_analysis(
-        settings, jobs["company"], evidence, at, errors, assessment_at=assessed, states=states
+    cycle = _first_assessments({} if due else old)
+    trends, leads = _directions(
+        at,
+        weeks,
+        evidence,
+        jobs["trend"],
+        metrics,
+        policy,
+        errors,
+        cycle["trends"],
+        {t["ref"] for t in old.get("trends", [])},
     )
-    return assessed, trends, leads, companies
+    companies = company_analysis(
+        settings, jobs["company"], evidence, at, errors, states=states, pins=cycle["profiles"]
+    )
+    # On-schedule profiles inherit the cycle time, as in previous snapshots.
+    for company in companies:
+        if company.get("score_at") == assessed:
+            company.pop("first_scored_at")
+            company.pop("score_at")
+    return assessed, trends, leads, companies, cycle
 
 
 def analyze(*, settings, at, target, calendar, panel, records, previous, policy=None, monitor=None):
@@ -204,7 +260,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
     ]
     states = listing_states(settings, jobs, at, errors)
     major = _major_events(settings, jobs, timeline, states, dates, target)
-    assessed, trends, leads, companies = _assess(
+    assessed, trends, leads, companies, cycle = _assess(
         settings, at, previous, jobs, evidence, metrics, policy, errors, states, major
     )
     symbol = settings["symbol"]
@@ -304,7 +360,8 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         score=selected["total"] if eligible_score else None,
         score_effective=eligible_score,
         provisional=not eligible_score,
-        score_at=assessed,
+        score_at=selected.get("score_at", assessed),
+        **(dict(assessment_inputs=cycle) if any(cycle.values()) else {}),
         rank=selected["rank"],
         start=selected["start"],
         upcoming=upcoming,

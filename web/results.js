@@ -200,6 +200,8 @@ function linkedResearch(r){
     p("研究截止 "+local(firm.at)+" ET · 版本 "+short(firm.version)+"。已核材料 "+count(basis.registered)+
       " 份，新闻档案 "+count(basis.article_count)+" 条。","note"));
   if(firm.score_version||firm.covered_weight){
+    if(firm.first_assessed_at&&firm.first_assessed_at!==firm.assessed_at)
+      chosen.append(p("首次分项 "+local(firm.first_assessed_at)+" ET · 同业补齐 "+local(firm.assessed_at)+" ET","note"));
     chosen.append(p("分项评估 "+local(firm.assessed_at)+" ET · 评分版 "+short(firm.score_version)+" · 已覆盖 "+pct(firm.covered_weight,0)+" 的权重。","note"),
       table(["分项","原分","权重","加权分","依据"],weightKeys.map((k,i)=>{
         const a=firm.reasons[k],why=a?.reason||((a?.pct!=null)?num(a.pct)+"% · "+(a.method||"")+((a.peers!=null)?" · 同业 "+a.peers+" 家":""):"待补资料");

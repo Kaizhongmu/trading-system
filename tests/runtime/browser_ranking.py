@@ -27,6 +27,17 @@ def exercise(port, width, output, settle, neutral, on_receipt):
             card = page.locator("summary").filter(has_text="UNIT · " + firm["detail"]["name"]).first
             card.click()
             item = card.locator("..")
+            if not settle and not neutral:
+                assert initial["assessment_at"][11:16] == "13:09"
+                assert initial["score_at"][11:16] == "14:01" and firm["score_at"] == initial["score_at"]
+                expect(item).to_contain_text("14:01:00 ET")
+                reading = page.locator(".direction-reading").first
+                reading.locator("..").locator(":scope > summary").click()
+                for text in ("预期窗口 five", "失效条件", "counter", "13:09:00 ET", "Earnings release UNIT"):
+                    expect(reading).to_contain_text(text)
+                assert reading.locator(":scope > details").count() == 3
+                if output:
+                    reading.screenshot(path=output / f"first-direction-{width}.png")
             item.get_by_text("核对公司财季 · 4 季", exact=True).click()
             period = item.locator(".company-fiscal")
             expect(period.locator("table").first.locator("tbody tr")).to_have_count(4)

@@ -269,3 +269,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT78 | 按股复盘页刷新时跳回首股，整日未发还会选中第一格 | 当前标签页只沿用未过期选择，按原位读取时钟和原件。test_console 和 browser_business 核对同一笔预测、预热、整日缺口、重读和复位 |
 | RT78-A | 从已发格改选未发格、别的股票或全天缺件日，请求失败或未返回就刷新，系统重读了旧选择 | 从已核选项发起请求时先保存新选择，沿用原有效期。test_console、browser_business 覆盖失败后重读及未决切换 |
 | RT78-B | 工作台按钮只更新主面板，历史原件撤下后仍见旧值 | 主动刷新立即撤销旧值，后台收件完再核原位。test_console 和 browser_business 核验排队与撤件，原反例两种屏宽均通过 |
+| RT79 | 文章到齐后空预览占用了三周评估，后到的已核趋势与首批公司没有分数。首评未先排除独立停牌的同业 | 按类别和原始公司档案锁定首次评估。每个可比项在合格同业首次满五家时才计算，之后沿用原组。test_research_runtime 覆盖分批、撤回、同业、停牌及旧版。test_company_handoff、browser_ranking 验证独立送审、调权、定时发卡和首格成熟 |
+| RT79-A | 三周回看多计一天或其部分时段 | 按含观察日的 21 个美东日期计算正文、指标的首日。test_research_runtime 核对首日午夜及前一分钟 |

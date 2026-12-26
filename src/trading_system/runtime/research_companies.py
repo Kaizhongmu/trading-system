@@ -432,22 +432,46 @@ def _blank(symbol, category):
     )
 
 
-def _peer_scores(rows):
-    """Q09. Tied observations share their average position in a five-bin ranking."""
+def _peer_scores(rows, pins, at, states, latest):
+    """Q09. Lock each comparable set only when its first estimate is possible."""
     by_group = defaultdict(list)
+    sources = {r["source_version"]: r for r in rows}
+    active = set()
     for row in rows:
-        if row["status"] == "active" and not row["start"]:
-            by_group[row["category"]].append(row)
+        symbol = row["symbol"]
+        state = states.get(symbol, {})
+        if symbol and state.get("status") == "active" and row["category"] == latest[symbol]["category"]:
+            active.add(symbol)
+            if not state.get("start"):
+                by_group[row["category"]].append(row)
     for row in rows:
-        if row["status"] != "active":
+        symbol = row["symbol"]
+        if not symbol:
             continue
+        pin = pins[symbol]
+        row["first_scored_at"] = row["score_at"] = pin["at"]
         for metric in ("growth", "profitability"):
             x = row["_metrics"].get(metric)
-            peers = [r for r in by_group[row["category"]] if metric in r["_metrics"]]
-            other = [r for r in peers if r["symbol"] != row["symbol"]]
-            if x is None or len(other) < 5:
+            if x is None:
                 continue
-            values = [r["_metrics"][metric] for r in other]
+            group = pin.get(metric)
+            if group is None:
+                if symbol not in active:
+                    continue
+                peers = sorted(
+                    r["source_version"]
+                    for r in by_group[row["category"]]
+                    if r["symbol"] != symbol and metric in r["_metrics"]
+                )
+                if len(peers) < 5:
+                    continue
+                group = pin[metric] = dict(at=at, peers=peers)
+            refs = group["peers"]
+            # A withdrawn source invalidates its comparisons. Never silently
+            # replace that peer or re-bin an already scored stock after a halt.
+            if not all(k in sources and metric in sources[k]["_metrics"] for k in refs):
+                continue
+            values = [sources[k]["_metrics"][metric] for k in refs]
             rank = 1 + sum(y < x for y in values) + Fraction(sum(y == x for y in values), 2)
             row["scores"][metric] = ceil(5 * rank / (len(values) + 1))
             row["reasons"][metric] = dict(
@@ -455,8 +479,9 @@ def _peer_scores(rows):
                 peers=len(values),
                 mean_rank=float(rank),
                 method="同主分类五分位",
-                peer_refs=sorted(r["source_version"] for r in other),
+                peer_refs=refs,
             )
+            row["score_at"] = max(row["score_at"], group["at"], key=instant)
     for row in rows:
         row.pop("_metrics")
         row["score_version"] = ref([row["source_version"], row["scores"], row["reasons"]])
@@ -508,10 +533,14 @@ def reweight(companies, weights):
     return sorted(out, key=lambda r: (r["start"], r["rank"] or len(out) + 1, r["symbol"] or ""))
 
 
-def company_analysis(settings, jobs, evidence, at, errors, *, assessment_at, states):
+def company_analysis(settings, jobs, evidence, at, errors, *, states, pins):
     selected = {settings["symbol"], *settings["peers"]}
     category = settings["category"]
-    latest, frozen = {}, {}
+    latest, by_version = {}, {}
+
+    def identity(key):
+        return key if isinstance(key, str) else "@" + ref(list(key))
+
     for job in jobs:
         try:
             symbol = job.get("symbol")
@@ -519,27 +548,37 @@ def company_analysis(settings, jobs, evidence, at, errors, *, assessment_at, sta
                 continue
             key = symbol or ("benchmark", job["name"])
             latest[key] = job
-            if instant(job["reviewed_at"]) <= instant(assessment_at):
-                frozen[key] = job
+            by_version[job["ref"]] = job
         except ERRORS:
             errors["COMPANY_SCOPE"] += 1
-    # Freeze the evidence-based sub-scores, including the comparable
-    # universe, at the assessment clock. A halt must not re-score its peers.
+
+    # A previous empty preview cannot score a company. Admit each first
+    # reviewed profile once; newer editions can update facts, never its score.
     scored = {}
-    for key, job in frozen.items():
+    for key, job in latest.items():
+        tag = identity(key)
+        pin = pins.get(tag)
+        original = by_version.get(pin["source"]) if pin else job
+        if original is None:
+            continue
         try:
-            scored[key] = _company(job, evidence, assessment_at, selected)
+            read_at = pin["at"] if pin else at
+            check(instant(original["reviewed_at"]) <= instant(read_at) <= instant(at), "SCORE_CLOCK")
+            scored[key] = _company(original, evidence, read_at, selected)
+            if not pin:
+                pins[tag] = dict(source=original["ref"], at=at)
         except ERRORS:
             errors["COMPANY_INVALID"] += 1
-    _peer_scores(list(scored.values()))
+    _peer_scores(list(scored.values()), pins, at, states, latest)
     rows = []
     for key, job in latest.items():
         old = scored.get(key)
-        if job is frozen.get(key):
-            if old is None:
-                continue
+        if old is not None and old["source_version"] == job["ref"]:
             row = old
         else:
+            pin = pins.get(identity(key))
+            if old is None and (not pin or pin["source"] == job["ref"]):
+                continue
             try:
                 row = _company(job, evidence, at, selected, assess=False)
             except ERRORS:
@@ -547,8 +586,9 @@ def company_analysis(settings, jobs, evidence, at, errors, *, assessment_at, sta
                 continue
             row.pop("_metrics")
             if old and old["category"] == row["category"]:
-                for field in ("scores", "reasons", "score_version"):
-                    row[field] = old[field]
+                for field in ("scores", "reasons", "score_version", "score_at", "first_scored_at"):
+                    if field in old:
+                        row[field] = old[field]
             else:
                 row["score_version"] = None
         row["score_source"] = old["source_version"] if old and row["score_version"] else None

@@ -115,6 +115,9 @@ def from_reviewed_index(root, *, conflict=False):
         trend = p.send("agent1", when="13:06")
         p.review(p.row(trend, "13:07")["packet"], "13:08")
         assert p.row(trend, "13:09")["status"] == "delivered"
+        service.preview(engine, old, lab.clock("13:09"))
+        seed = engine.previous_research(old, lab.clock("13:09"), preview=True)
+        assert seed["score"] is None and seed["evidence_count"] == 2
         pending = []
         for i, s in enumerate(lab.NAMES, 1):
             p.articles = pairs[s]
@@ -235,7 +238,63 @@ def close_and_settle(e, settings, *, delayed):
     return e.clock() if delayed else task.when
 
 
+def weekend_peer(root):
+    e = prepared(root, missing=True)
+    try:
+        e.run(through=et(first, "23:59:45").isoformat())
+    finally:
+        e.b.close()
+    e = Engine(Book(root / "fixture", "fixture"), first, day)
+    try:
+        firm = lab.company([lab.article(), lab.article(lab.APPLE)], symbol=lab.NAMES[-1], index=6)
+        with e.b.transaction():
+            for record in lab.checked(firm, when=lab.clock("17:18", "2026-12-26")):
+                e.feed.put(
+                    dict(fixture=True, kind="news", available_at=record["available_at"], record=record)
+                )
+        e.run(through=et(day, "09:38:08").isoformat())
+        return e
+    except BaseException:
+        e.b.close()
+        raise
+
+
 class Rank(TestCase):
+    def test_midcycle_first_score_enters_the_card_without_retrofitting_the_baseline(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            at = et(day, "09:38:08").isoformat()
+            b = weekend_peer(root).b
+            try:
+                friday = desk.project(b, at=et(first, "23:59:45").isoformat())["research"]
+                self.assertIsNone(friday["score"])
+                self.assertIsNone(friday["rank"])
+                active = desk.project(b, at=at)
+                page = active["research"]
+                self.assertEqual((page["score"], page["rank"]), (3.15, 6))
+                self.assertEqual(page["score_at"], lab.clock("23:59", "2026-12-27"))
+                self.assertEqual(page["assessment_at"], friday["assessment_at"])
+                self.assertEqual(page["next_assessment_at"], friday["next_assessment_at"])
+                first_slot = result.project(b, at, symbol="UNIT", day=day, slot=0)
+                self.assertEqual(first_slot["status"], "mature")
+                self.assertEqual(first_slot["card_version"], active["card"]["version"])
+                basis = first_slot["basis"]
+                self.assertEqual(basis["company"]["first_assessed_at"], friday["assessment_at"])
+                self.assertEqual(basis["company"]["assessed_at"], page["score_at"])
+                self.assertEqual(basis["company"]["score"], page["score"])
+                self.assertEqual(basis["company"]["version"], active["card"]["research_version"])
+                self.assertIsNone(basis["fitted_company"]["score"])
+                self.assertIsNone(basis["coefficient_inputs"]["score"])
+                self.assertEqual(basis["coefficient_inputs"]["multiplier"], 1.0)
+                b.verify()
+            finally:
+                b.close()
+            b = Book(root / "fixture", "fixture")
+            try:
+                self.assertEqual(result.project(b, at, symbol="UNIT", day=day, slot=0), first_slot)
+            finally:
+                b.close()
+
     def test_reviewed_event_survives_refresh_then_flows_to_card_slot_and_label(self):
         for conflict in (True, False):
             with self.subTest(conflict=conflict), TemporaryDirectory() as folder:
