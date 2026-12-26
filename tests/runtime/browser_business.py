@@ -243,7 +243,7 @@ def exercise(page, width, destination, port):
     assert not failures, failures
 
 
-def exercise_address(page, width, destination, port):
+def exercise_address(page, width, destination, port, unselected=False):
     from urllib.parse import urlsplit, parse_qs
     from playwright.sync_api import expect
 
@@ -252,8 +252,16 @@ def exercise_address(page, width, destination, port):
     page.set_default_timeout(32000)
     base = f"http://127.0.0.1:{port}"
     query = lambda response: "/api/history-point?" in response.url
+    writes = []
+    if unselected:
+        page.on("request", lambda req: writes.append(req.url) if req.method == "POST" else None)
+        page.goto(base + "/")
+        expect(page.get_by_role("button", name="设置股票", exact=True)).to_be_visible()
     with page.expect_response(query) as opened:
-        page.goto(base + "/#live")
+        if unselected:
+            page.get_by_role("link", name="查看历史六分钟结果").click()
+        else:
+            page.goto(base + "/#live")
     initial = opened.value.json()
     p = initial["point"]
     assert initial["status"] == "verified" and p["actual_bps"] is not None
@@ -291,6 +299,17 @@ def exercise_address(page, width, destination, port):
     with page.expect_response(query) as restored:
         page.get_by_role("link", name="返回盘中预测，改选历史时格").click()
     assert restored.value.json()["point"] == p and not urlsplit(page.url).query
+    if unselected:
+        expect(page.get_by_role("button", name="设置股票", exact=True)).to_be_visible()
+        expect(page.get_by_label("复盘股票", exact=True)).to_have_value(initial["symbol"])
+        expect(page.get_by_label("复盘时格", exact=True)).to_have_value(str(initial["slot"]))
+        expect(area).to_contain_text(f'{p["error_bps"]:.2f} bp')
+        assert not writes, writes
+        if destination:
+            page.screenshot(path=str(destination / f"empty-ledger-{width}.png"))
+        with page.expect_response(query) as reread:
+            page.reload()
+        assert reread.value.json()["point"] == p and not writes
     with page.expect_response(query) as unissued:
         page.get_by_label("复盘时格", exact=True).select_option("0")
     gap = unissued.value.json()
@@ -315,6 +334,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
     parser.add_argument("--address", action="store_true")
+    parser.add_argument("--unselected", action="store_true")
     parser.add_argument("--port", type=int, default=8769)
     args = parser.parse_args()
     with sync_playwright() as c:
@@ -322,7 +342,10 @@ if __name__ == "__main__":
         for w, h in ((1360, 920), (390, 844)):
             screen = browser.new_page(viewport=dict(width=w, height=h), locale="zh-CN")
             try:
-                (exercise_address if args.address else exercise)(screen, w, args.output, args.port)
+                if args.address or args.unselected:
+                    exercise_address(screen, w, args.output, args.port, args.unselected)
+                else:
+                    exercise(screen, w, args.output, args.port)
             finally:
                 screen.close()
         browser.close()

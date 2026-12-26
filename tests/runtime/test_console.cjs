@@ -853,3 +853,39 @@ test("a failed daily evidence join cannot be called an empty day",()=>{
   assert.match(text(["RESEARCH_NOT_AVAILABLE"]),/尚无可查/);
   assert.match(text([]),/没有收到/);
 });
+
+test("a local archive can be opened before choosing any live stock",()=>{
+  let view,reads=0;
+  function box(type,...children){return {type,children,dataset:{},append(...v){children.push(...v)}}}
+  const ctx={mode:"",page:"research",postingRefresh:false,awaitingRefresh:null,expiryTimer:null,
+    box,p:x=>x,button:x=>x,panel:box,node:box,screen:x=>view=x,clearTimeout(){},
+    historyPoint(){reads++;return "point";},historyPanel(){return "summary";},body:{}};
+  vm.runInNewContext(code.slice(code.indexOf("function beforeSelection("),code.indexOf("function render(poll")),ctx);
+  const show=(mode="local",poll=false)=>ctx.beforeSelection({mode},poll);
+  show();
+  assert.match(JSON.stringify(view),/设置股票/);
+  assert.match(JSON.stringify(view),/查看历史六分钟结果/);
+  assert.equal(reads,0);
+  ctx.page="live";
+  show();
+  assert.deepEqual(view.children.slice(1),["point","summary"]);
+  assert.match(JSON.stringify(view),/设置股票/);
+  ctx.body.firstElementChild=view;
+  ctx.archivedPoint={node:{isConnected:true}};ctx.pastPanel={isConnected:true};
+  show("local",true);
+  assert.equal(reads,1);
+  ctx.postingRefresh=true;
+  show("local",true);
+  assert.doesNotMatch(JSON.stringify(view),/point|summary/);
+  ctx.postingRefresh=false;
+  ctx.archivedPoint=null;
+  show("local",true);
+  assert.equal(reads,2);
+  for(const mode of ["fixture","replay"]){
+    show(mode);
+    assert.doesNotMatch(JSON.stringify(view),/point|summary|查看历史/);
+  }
+  ctx.mode="some-replay";
+  show();
+  assert.equal(reads,2);
+});

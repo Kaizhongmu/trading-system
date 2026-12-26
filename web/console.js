@@ -1031,7 +1031,7 @@ function liveRevision(d,now){
 function live(d,poll=false){
   const root=body.firstElementChild;
   const revision=mode?null:liveRevision(d,Date.now());
-  const historyReady=d.mode!=="local"||!d.market||(archivedPoint?.node.isConnected&&pastPanel?.isConnected);
+  const historyReady=d.mode!=="local"||(archivedPoint?.node.isConnected&&pastPanel?.isConnected);
   if(poll&&!mode&&!postingRefresh&&!awaitingRefresh&&historyReady&&livePanels.get(root)===revision){
     pollJournals(root);
     return;
@@ -1082,7 +1082,7 @@ function live(d,poll=false){
   if(!mode){
     const journal=journalPicker(d.local_history||[],true);
     if(journal)out.append(journal);
-    if(d.market&&d.mode==="local"){
+    if(d.mode==="local"){
       if(postingRefresh||awaitingRefresh)out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
       else out.append(historyPoint(),historyPanel());
     }
@@ -1491,6 +1491,27 @@ function switchView(tab){
 }
 $("environment").onchange=e=>{mode=e.target.value;day="";filter="";lane="";switchView()};
 $("day").onchange=e=>{day=e.target.value;switchView()};
+function beforeSelection(d,poll){
+  clearTimeout(expiryTimer);
+  const localResearch=!mode&&d.mode==="local";
+  const history=localResearch&&page==="live";
+  const reading=history&&!postingRefresh&&!awaitingRefresh;
+  if(reading&&poll&&body.firstElementChild?.dataset.unselected&&
+      archivedPoint?.node.isConnected&&pastPanel?.isConnected)return;
+  const actions=box("buttons",button("设置股票",()=>setup()));
+  const start=panel("开始研究",p("先选择关注股票、市场与板块基准，启用本机跟踪。"),actions);
+  const out=box("block",start);
+  if(history){
+    out.dataset.unselected="true";
+    if(reading)out.append(historyPoint(),historyPanel());
+    else out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
+  }else if(localResearch){
+    const archive=node("a","查看历史六分钟结果","sample-link");
+    archive.href="#live";
+    actions.append(archive);
+  }
+  screen(out);
+}
 function render(poll=false){
   const d=state;page=location.hash.slice(1);
   if(!["research","day","live","report","log"].includes(page))page="research";
@@ -1521,7 +1542,7 @@ function render(poll=false){
     if(body.firstElementChild!==group)screen(group);
     return;
   }
-  if(!d.selection&&page!=="report"){screen(panel("开始研究",p("先选择关注股票、市场与板块基准。"),button("设置股票",()=>setup())));return;}
+  if(!d.selection&&page!=="report"){beforeSelection(d,poll);return;}
   if(page==="live")live(d,poll);
   else ({research,day:daily,report:assessment,log:logPage})[page](d);
   clearTimeout(expiryTimer);
