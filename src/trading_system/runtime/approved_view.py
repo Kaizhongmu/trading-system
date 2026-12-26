@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from functools import lru_cache
 import re
 
 from ..core import check, instant, decode
@@ -288,6 +289,13 @@ def historical(home, params, mode, clock):
         b.close()
 
 
+@lru_cache(maxsize=1)
+def _display_files(folder, mode, day, pin):
+    # Keep only proof fingerprints and scope for the latest display.
+    # Every request reopens all files and uses its own database connection.
+    return {}
+
+
 def current(b, at, *, enabled):
     """The live area may only expose a current delivery. History needs an explicit key."""
     day = date_at(at)
@@ -371,6 +379,14 @@ def current(b, at, *, enabled):
             check(rec["validity"]["minute"] == minute_plan["valid_until"], "SHADOW_VALIDITY")
         if rec.get("market_control"):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
+        from .minute_resume import RestoredMinutes, stream_veto
+
+        end = instant(rec["end"])
+        files = _display_files(b.root, b.mode, day, approval)
+        source = RestoredMinutes(feed, sealed=files)
+        veto = source.gap(row["settings"], rec["input_cutoff"], day, end, preview=True)
+        if reason := veto or stream_veto(b, end, at):
+            return dict(result, gaps=[reason])
         visible = _slot_view(rec)
         if (visible["ofi_control"] or {}).get("raw"):
             from .approved_flow import withdrawal

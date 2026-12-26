@@ -311,7 +311,7 @@ class Session:
             day,
             end,
             preview=True,
-            arithmetic=self.produce,
+            arithmetic=True,
         ):
             return
         try:
@@ -424,7 +424,9 @@ class Session:
 
         gap = self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None
         memo, self._flow_warm = self._flow_warm, None
-        restored_gap = e.restored_minutes.gap(settings, at, day, end)
+        # The ordinary estimate may just have consumed this prefix. It is
+        # safe to start arithmetic, never to release on the earlier read.
+        restored_gap = e.restored_minutes.gap(settings, at, day, end, preview=True, arithmetic=True)
         observation = None if restored_gap else flow.inspect(e, row, index, end, at, gap)
         signal = Signal(symbol, day, settings["minutes"], end.isoformat(), rec["run"])
         circuit = Guard({})
@@ -565,6 +567,10 @@ class Session:
                     "SHADOW_VALIDITY",
                 )
                 source.confirm_slot(ctx, index, proof, panel)
+                if veto := e.restored_minutes.gap(settings, at, day, end):
+                    observation = None
+                    guard.slot_holds(e.b, symbol, sent, [veto])
+                    raise ValueError(veto)
                 from .minute_resume import stream_veto
 
                 if veto := stream_veto(e.b, end, sent):
@@ -620,7 +626,10 @@ class Session:
         e.b.advance(rec["at"])
         e.b.send(SLOT, key, rec)
         if observation and observation["mode"] == flow.TRUE:
-            if issue["kind"] == "PREDICTION" or not flow.withdrawal(e.b, row, observation["raw"]):
+            if issue["kind"] == "PREDICTION" or (
+                not e.restored_minutes.gap(settings, at, day, end)
+                and not flow.withdrawal(e.b, row, observation["raw"])
+            ):
                 flow.retain(e.b, row, observation["raw"])
         return dict(
             issued=issue["kind"] == "PREDICTION", at=rec["at"], gaps=issue.get("reason_codes", [])

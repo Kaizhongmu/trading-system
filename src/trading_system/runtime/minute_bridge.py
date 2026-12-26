@@ -92,10 +92,11 @@ def _selection(plan, settings):
     return ids
 
 
-def _proof(fd, end, pin, fixture, at):
+def _proof(fd, end, pin, fixture, at, *, reader=None):
+    read = reader or _read
     name = _name(end)
-    raw = _read(fd, name + ".decision")
-    check(_read(fd, _marker(name + ".decision", raw)) == b"", "DECISION_CHANGED")
+    raw = read(fd, name + ".decision")
+    check(read(fd, _marker(name + ".decision", raw)) == b"", "DECISION_CHANGED")
     stamp = decode(raw)
     check(
         stamp.keys()
@@ -123,7 +124,7 @@ def _proof(fd, end, pin, fixture, at):
         # Publication can race the start of a poll. Never read the sealed
         # batch before the next poll's clock reaches the decision.
         raise FileNotFoundError
-    raw = _read(fd, name + ".receipt")
+    raw = read(fd, name + ".receipt")
     receipt = decode(raw)
     check(
         digest(raw) == stamp["receipt"]
@@ -133,7 +134,7 @@ def _proof(fd, end, pin, fixture, at):
     )
     stored = instant(receipt["stored_at"])
     check(end <= stored <= checked, "STORAGE_CLOCK")
-    raw = _read(fd, name + ".batch")
+    raw = read(fd, name + ".batch")
     batch = decode(raw)
     check(
         digest(raw) == receipt["batch"]

@@ -131,6 +131,42 @@ class Recovery(TestCase):
                     self.assertEqual(out["status"], "stopped")
                     self.assertIn("MARKET_MINUTE_EVIDENCE", rec["prediction"]["gaps"])
 
+    def test_each_publication_reopens_original_content_and_permissions(self):
+        c = self.legacy(None)
+        end = END + MINUTE
+        at = (end + 8 * SECOND).isoformat()
+        restored = c.engine.restored_minutes
+
+        def read():
+            return restored.gap(SETTINGS, at, DAY, end)
+
+        self.assertIsNone(read())
+        self.assertEqual(len(restored.checked), 6)
+        self.assertIsNone(read())
+        for channel, suffix in (
+            (c.root, ".bar"),
+            (c.root, ".envelope"),
+            (c.root, ".source"),
+            (c.root, ".decision"),
+            (c.root, ".receipt"),
+            (c.root, ".batch"),
+            (c.root, ".capture"),
+            (c.verifier, ".verified"),
+            (c.exports, ".json"),
+            (c.exports, ".jsonl"),
+        ):
+            with self.subTest(suffix=suffix):
+                path = sorted(channel.glob("*" + suffix))[0]
+                raw = path.read_bytes()
+                path.write_bytes(b" " + raw[1:])
+                self.assertEqual(read(), "MARKET_MINUTE_EVIDENCE")
+                path.write_bytes(raw)
+                path.chmod(0o644)
+                self.assertEqual(read(), "MARKET_MINUTE_EVIDENCE")
+                path.chmod(0o600)
+                self.assertIsNone(read())
+        self.assertEqual(c.book.verify()["imports"], 2)
+
     def test_preload_only_transforms_closed_exports_between_minutes(self):
         from trading_system.runtime.clock import Task
         from trading_system.runtime import minute_producer_source as source
@@ -227,6 +263,24 @@ class Recovery(TestCase):
         self.assertNotEqual(rec["forecast"]["kind"], "PREDICTION")
         self.assertIsNone(approved_view.current(book, rec["at"], enabled=True).get("live"))
         self.assertEqual(book.verify()["imports"], 2)
+
+    def test_receipt_withdrawn_after_local_estimate_stops_independent_release(self):
+        s = self.shadow()
+        s.deliver(0)
+        path = sorted(s.root.glob("*.receipt"))[-1]
+        ordinary = s.e.slot
+
+        def withdraw(*args, **kwargs):
+            out = ordinary(*args, **kwargs)
+            self.assertTrue(s.e.restored_minutes.checked)
+            path.rename(path.with_suffix(".held"))
+            return out
+
+        with patch.object(s.e, "slot", side_effect=withdraw):
+            result = s.slot(0)
+        self.assertIn("MARKET_MINUTE_EVIDENCE", result["forecast"]["reason_codes"])
+        view = approved_view.project(s.e.b, result["at"], day=APPROVED_DAY, symbol="AA", slot=0)
+        self.assertEqual((view["status"], view["uses"]), ("stopped", 0))
 
     def test_prime_does_not_freeze_permission_before_dispatch(self):
         for kind in ("batch", "bar", "envelope"):

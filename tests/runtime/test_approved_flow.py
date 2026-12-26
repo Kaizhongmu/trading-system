@@ -198,6 +198,58 @@ class Flow(TestCase):
         self.assertIsNone(flow.capture(s.e, ctx, row, 1, end, received.isoformat()))
         self.assertEqual(self.b.read(topic, key)["raw"], 5)
 
+    def test_receipt_lost_during_flow_calculation_is_not_registered(self):
+        from unittest.mock import patch
+
+        s = self.s
+        row = s.activate()
+        s.deliver(1)
+        _, sig, ev = original(1, s.event)
+        received = flow_packet(s, 1, sig, ev)
+        end = instant(sig.slot_end)
+        args = (s.e, s.e.shadow.loaded[1], row, 1, end, received.isoformat())
+        path = sorted(s.root.glob("*.receipt"))[-1]
+        hidden = path.with_suffix(".held")
+        calculate = flow.flow.choose_flow
+
+        def withdraw(*a, **kw):
+            result = calculate(*a, **kw)
+            path.rename(hidden)
+            return result
+
+        self.assertIsNone(s.e.restored_minutes.gap(row["settings"], args[-1], DAY, end))
+        with patch.object(flow.flow, "choose_flow", side_effect=withdraw):
+            self.assertEqual(flow.capture(*args), "MARKET_MINUTE_EVIDENCE")
+        topic, key = flow._topic(row, 1), flow._key(row, 1)
+        self.assertIsNone(self.b.read(topic, key))
+        hidden.rename(path)
+        self.assertIsNone(flow.capture(*args))
+        self.assertEqual(self.b.read(topic, key)["raw"], 5)
+
+    def test_quote_deadline_counts_the_final_receipt_scan(self):
+        from unittest.mock import patch
+
+        s = self.s
+        row = s.activate()
+        s.deliver(1)
+        _, sig, ev = original(1, s.event)
+        received = flow_packet(s, 1, sig, ev)
+        end = instant(sig.slot_end)
+        moment = received
+        s.e.clock = lambda: moment
+        args = (s.e, s.e.shadow.loaded[1], row, 1, end, received.isoformat())
+        original_gap = s.e.restored_minutes.gap
+
+        def cross(*args, **kwargs):
+            nonlocal moment
+            result = original_gap(*args, **kwargs)
+            moment = end + timedelta(seconds=7, microseconds=1)
+            return result
+
+        with patch.object(s.e.restored_minutes, "gap", side_effect=cross):
+            self.assertEqual(flow.capture(*args), "FLOW_LATE")
+        self.assertIsNone(self.b.read(flow._topic(row, 1), flow._key(row, 1)))
+
     def test_true_order_flow_review_and_signed_proxy(self):
         s = self.s
         self.assertTrue(s.activate()["slot_ready"])

@@ -130,13 +130,23 @@ def capture(e, ctx, row, i, end, at):
     try:
         if not (ctx.verifier / ("flow-" + str(i) + ".json")).exists():
             return
-        # A staged prefix may only accelerate arithmetic. A receipt is a
-        # write and needs the entire original chain available at capture time.
-        if reason := e.restored_minutes.gap(row["settings"], at, row["day"], end, preview=True):
-            return reason
         ctx.current(e.b.root.parent, row["settings"], at, e.b.mode)
         obs = _raw(e, row, i, end, at, ctx.verifier)
-        e.b.once(topic + key, obs["at"], lambda: e.b.send(topic, key, obs))
+        # Even a valid observation requires the complete minute chain at handoff.
+        if reason := e.restored_minutes.gap(row["settings"], at, row["day"], end, preview=True):
+            return reason
+        if reason := withdrawal(e.b, row, obs):
+            return reason
+        current = e.clock().isoformat() if e.clock else at
+        ctx.current(e.b.root.parent, row["settings"], current, e.b.mode)
+        seen = e.clock().isoformat() if e.clock else at
+        limit = end + (7 if obs["mode"] == TRUE else 10) * SECONDS
+        check(instant(obs["at"]) <= instant(current) <= instant(seen) <= limit, "FLOW_LATE")
+        if seen != obs["at"]:
+            obs.pop("version")
+            obs.update(at=seen)
+            obs["version"] = bind(obs)
+        e.b.once(topic + key, seen, lambda: e.b.send(topic, key, obs))
     except src.ERRORS as exc:
         return src.reason(exc)
 

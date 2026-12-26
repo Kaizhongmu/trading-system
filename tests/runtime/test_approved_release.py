@@ -48,6 +48,28 @@ class Release(TestCase):
 
         return patch.object(obj, method, side_effect=delayed)
 
+    def test_current_view_reopens_bound_minute_files_without_rewriting_history(self):
+        s = self.s
+        s.deliver(0)
+        rec = s.slot(0)
+        at = self.now.isoformat()
+
+        def view():
+            return approved_view.current(self.book, at, enabled=True)
+
+        self.assertEqual(view()["live"]["forecast"], rec["forecast"])
+        unchanged = self.book.verify()
+        path = next(s.root.glob("*.receipt"))
+        original = path.read_bytes()
+        path.write_bytes(b" " + original[1:])
+        self.assertEqual(view()["gaps"], ["MARKET_MINUTE_EVIDENCE"])
+        self.assertNotIn("live", view())
+        history = approved_view.project(self.book, at, symbol="AA", day=DAY, slot=0)
+        self.assertEqual(history["issue"]["forecast"], rec["forecast"])
+        path.write_bytes(original)
+        self.assertEqual(view()["live"]["forecast"], rec["forecast"])
+        self.assertEqual(self.book.verify(), unchanged)
+
     def test_withdrawn_feature_proof_during_dispatch(self):
         self.s.deliver(0)
         old = approved_shadow._message

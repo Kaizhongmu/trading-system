@@ -1,7 +1,7 @@
 """Synchronize approved append-only local exports. Never replay a past minute."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 import os
 from pathlib import Path
@@ -21,8 +21,8 @@ from .minute_producer import Producer, _code
 from .minute_producer_source import _packet, channels
 
 
-def _tail(src, name, opening_pin, prior, *, sealed_only=False):
-    """Read at most the previous sealed byte range and one new minute, not the day."""
+@contextmanager
+def _stream_file(src, name, opening_pin):
     descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src)
     try:
         info = os.fstat(descriptor)
@@ -34,24 +34,7 @@ def _tail(src, name, opening_pin, prior, *, sealed_only=False):
             "STREAM_FILE",
         )
         identity = digest(canonical([opening_pin, name, info.st_dev, info.st_ino]))
-        start, previous = 0, b""
-        if prior:
-            start, offset = prior["stop"], prior["start"]
-            check(prior["identity"] == identity, "STREAM_REPLACED")
-            check(
-                type(start) is int and type(offset) is int and 0 <= offset < start <= offset + LIMIT,
-                "STREAM_CURSOR",
-            )
-            check(info.st_size >= start, "STREAM_TRUNCATED")
-            previous = os.pread(descriptor, start - offset, offset)
-            check(digest(previous) == prior["digest"], "STREAM_PREFIX_CHANGED")
-        if sealed_only:
-            check(prior, "STREAM_CURSOR")
-            raw = b""
-        else:
-            check(info.st_size <= start + LIMIT, "STREAM_BURST")
-            raw = os.pread(descriptor, info.st_size - start, start) if info.st_size > start else b""
-            check(len(raw) == info.st_size - start, "STREAM_TRUNCATED")
+        yield descriptor, info, identity
         after = os.fstat(descriptor)
         check(
             after.st_size >= info.st_size
@@ -59,9 +42,50 @@ def _tail(src, name, opening_pin, prior, *, sealed_only=False):
             and os.path.samestat(info, os.stat(name, dir_fd=src, follow_symlinks=False)),
             "STREAM_REPLACED",
         )
-        return identity, start, previous, raw
     finally:
         os.close(descriptor)
+
+
+def _segment(fd, info, identity, prior):
+    start, offset = prior["stop"], prior["start"]
+    check(prior["identity"] == identity, "STREAM_REPLACED")
+    check(
+        type(start) is int and type(offset) is int and 0 <= offset < start <= offset + LIMIT,
+        "STREAM_CURSOR",
+    )
+    check(info.st_size >= start, "STREAM_TRUNCATED")
+    previous = os.pread(fd, start - offset, offset)
+    check(
+        len(previous) == start - offset and digest(previous) == prior["digest"], "STREAM_PREFIX_CHANGED"
+    )
+    return start, previous
+
+
+def _tail(src, name, opening_pin, prior, *, sealed_only=False):
+    """Read at most the previous sealed byte range and one new minute, not the day."""
+    with _stream_file(src, name, opening_pin) as (descriptor, info, identity):
+        start, previous = _segment(descriptor, info, identity, prior) if prior else (0, b"")
+        if sealed_only:
+            check(prior, "STREAM_CURSOR")
+            raw = b""
+        else:
+            check(info.st_size <= start + LIMIT, "STREAM_BURST")
+            raw = os.pread(descriptor, info.st_size - start, start) if info.st_size > start else b""
+            check(len(raw) == info.st_size - start, "STREAM_TRUNCATED")
+        return identity, start, previous, raw
+
+
+def confirm_ranges(src, plan, layout, opening_pin, batches):
+    """One descriptor per stream per release, one fresh read per original range."""
+    by_name = {}
+    for batch in batches:
+        for _, name, cursor in streams(plan, layout, batch):
+            check(cursor, "STREAM_CURSOR")
+            by_name.setdefault(name, []).append(cursor)
+    for name, ranges in by_name.items():
+        with _stream_file(src, name, opening_pin) as (descriptor, info, identity):
+            for cursor in ranges:
+                _segment(descriptor, info, identity, cursor)
 
 
 def streams(plan, layout, prior):

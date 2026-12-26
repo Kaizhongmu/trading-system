@@ -51,6 +51,51 @@ class Producer(TestCase):
             self.assertGreater(check.call_count, count)
             self.assertFalse(check.call_args.kwargs.get("preview"))
 
+    def test_factor_output_rechecks_every_minute_before_delivery(self):
+        from unittest.mock import patch
+        from trading_system.runtime import feature_producer as producer
+
+        s = self.s
+        calculate = producer._factors
+
+        def withdraw(*args, **kwargs):
+            factors = calculate(*args, **kwargs)
+            p = sorted(s.root.glob("*.receipt"))[0]
+            self.assertFalse((s.delivery / "0.json").exists())
+            p.rename(p.with_suffix(".held"))
+            return factors
+
+        with patch.object(producer, "_factors", side_effect=withdraw):
+            propose(s, 0, verify=False)
+        self.assertFalse((s.delivery / "0.json").exists())
+        self.assertIsNone(s.e.shadow.delivery)
+        issued = s.slot(0)["forecast"]
+        self.assertIn("MARKET_MINUTE_EVIDENCE", issued["reason_codes"])
+
+    def test_checked_earlier_bar_is_reopened_in_the_next_prefix(self):
+        s = self.s
+        propose(s, 0)
+        first = s.slot(0)
+        path = next(s.root.glob("*.bar"))
+        hidden = path.with_suffix(".held")
+        # Deliver the new pair before removing the old shared input.
+        calculate = s.e.shadow.prime
+        from unittest.mock import patch
+
+        def withdraw(e, now):
+            path.rename(hidden)
+            return calculate(e, now)
+
+        with patch.object(s.e.shadow, "prime", side_effect=withdraw):
+            propose(s, 1, verify=False)
+        self.assertFalse((s.delivery / "1.json").exists())
+        stopped = s.slot(1)["forecast"]
+        self.assertIn("MARKET_MINUTE_EVIDENCE", stopped["reason_codes"])
+        self.assertEqual(first, self.b.read("approved_forecast", DAY + "/0"))
+        self.assertEqual(
+            project(self.b, et(DAY, "09:34:09").isoformat(), symbol="AA", day=DAY, slot=1)["uses"], 1
+        )
+
     def test_proposed_only_then_verified_reload_and_maturity(self):
         s = self.s
         s.e.shadow.prime(s.e, et(DAY, "09:32:01"))

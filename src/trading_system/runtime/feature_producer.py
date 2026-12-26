@@ -21,7 +21,7 @@ ROLES = ("equity", "market", "sector")
 
 
 def _prefix(e, ctx, settings, end, at):
-    gap = e.restored_minutes.gap(settings, at, ctx.plan["day"], end, preview=True)
+    gap = e.restored_minutes.gap(settings, at, ctx.plan["day"], end, preview=True, arithmetic=True)
     if gap:
         raise ValueError(gap)
     opened = instant(ctx.daily["session"]["open_at"])
@@ -299,8 +299,13 @@ def produce(e, ctx, settings, index, end, at):
     )
     proposal = dict(schema=src.VERSION, fixture=not real, producer=PRODUCER, signal=signal, inputs=args)
     raw = canonical(proposal)
-    ctx.current(e.b.root.parent, settings, finished.isoformat(), e.b.mode)
-    check(now <= finished <= observed() < end + timedelta(seconds=8), "FEATURE_DEADLINE")
+    # A proposal goes to an independent party. Reopen the original chain
+    # here, after computing the factors and before committing the file.
+    if gap := e.restored_minutes.gap(settings, at, day, end, preview=True):
+        raise ValueError(gap)
+    checked = observed()
+    ctx.current(e.b.root.parent, settings, checked.isoformat(), e.b.mode)
+    check(now <= finished <= checked <= observed() < end + timedelta(seconds=8), "FEATURE_DEADLINE")
     _write(target, raw)
     return dict(
         status="AWAITING_REVIEW",

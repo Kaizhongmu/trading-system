@@ -153,7 +153,7 @@ def exports(s, root, plan, end, minute, j, expected):
     return observed
 
 
-def phase(home, state, stack, config, conflict):
+def phase(home, state, stack, config, conflict, withdraw=False):
     yield et(DAY, "08:46")
     s, out, v, plan, opening = supplier(home, state.b, stack, config)
     yield et(DAY, "08:58")
@@ -198,6 +198,18 @@ def phase(home, state, stack, config, conflict):
             value["volume"] += 1
             with path.open("ab") as dest:
                 dest.write(canonical(value) + b"\n")
+        if withdraw and i == 1:
+            ordinary = state.current.slot
+
+            def revoke(*args, **kwargs):
+                result = ordinary(*args, **kwargs)
+                proof = v / (name + ".verified")
+                proof.rename(proof.with_suffix(".held"))
+                return result
+
+            with patch.object(state.current, "slot", side_effect=revoke):
+                yield end + 8 * SEC
+            return
         yield end + 8 * SEC
         record = state.b.read("approved_forecast", DAY + "/" + str(i))
         assert record, state.b.latest("fault", state.now.isoformat())
@@ -211,7 +223,7 @@ def phase(home, state, stack, config, conflict):
             assert not state.current.restored_minutes.checked
 
 
-def exercise(home, *, conflict=False):
+def exercise(home, *, conflict=False, withdraw=False):
     state = SimpleNamespace(b=Book(home / "fixture", "fixture"), now=et(DAY, "08:45"))
     config = prior.prepare(home)
     state.b.select(et(DAY, "00:00").isoformat(), **config[0])
@@ -249,7 +261,7 @@ def exercise(home, *, conflict=False):
         return state.current
 
     with ExitStack() as stack:
-        times = phase(home, state, stack, config, conflict)
+        times = phase(home, state, stack, config, conflict, withdraw)
         for restart in range(2):
             with patch.object(service, "Book", return_value=state.b), patch.object(
                 service, "server", side_effect=serve
@@ -300,6 +312,22 @@ class Handoff(TestCase):
             desk.display(home, {}, None, lambda: state.now, "fixture", approved=True)["prior_drafts"], []
         )
         return approved_view.project(book, self.at, day=DAY, symbol="AA", slot=0)
+
+    def test_worker_observes_witness_withdrawal_between_the_two_dispatches(self):
+        with TemporaryDirectory() as tmp:
+            state = exercise(Path(tmp).resolve(), withdraw=True)
+            book = state.b
+            try:
+                report = approved_view.project(book, state.now.isoformat(), day=DAY, symbol="AA", slot=1)
+                self.assertEqual((report["status"], report["uses"]), ("stopped", 1))
+                rec = book.read("approved_forecast", DAY + "/1")
+                self.assertIn("MARKET_MINUTE_EVIDENCE", rec["forecast"]["reason_codes"])
+                self.assertEqual(
+                    book.read("approved_forecast", DAY + "/0")["forecast"]["kind"], "PREDICTION"
+                )
+                self.assertEqual(book.verify()["pending"], 0)
+            finally:
+                book.close()
 
     def test_same_prior_read_and_settled_after_worker_restart(self):
         end = self.run_session()

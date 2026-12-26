@@ -255,8 +255,10 @@ def verified(
     *,
     conversions=None,
     bound=None,
+    reader=None,
 ):
     """Only pins supplied on the independent verification channel can reach the receiver."""
+    read = reader or _read
     rec = decode(frozen)
     fixture = start["fixture"]
     keys = plan["feeds"].keys()
@@ -274,7 +276,7 @@ def verified(
     staged = instant(rec["stored_at"])
     check(end <= generated <= staged <= at, "CAPTURE_CLOCK")
     try:
-        raw = _read(proof, _name(end) + ".verified")
+        raw = read(proof, _name(end) + ".verified")
     except FileNotFoundError:
         return None
     witness_pin = digest(raw)
@@ -290,7 +292,7 @@ def verified(
     )
     check(staged <= instant(witness["verified_at"]) <= at, "VERIFICATION_CLOCK")
     for key in keys:
-        raw = _read(src, _name(end) + "." + ticker(key) + ".json")
+        raw = read(src, _name(end) + "." + ticker(key) + ".json")
         check(digest(raw) == rec["sources"][key], "EXPORT_CHANGED")
         # A restored session can have an entire day of opened exports.
         # Reuse only the deterministic transformation, keyed by its exact
@@ -312,9 +314,9 @@ def verified(
         if bound is not None and key in bound:
             check(bound[key] == [envelope.decode(), payload.decode()], "MINUTE_CHANGED")
         check(
-            _read(fd, name + ".source") == raw
-            and _read(fd, name + ".bar") == payload
-            and _read(fd, name + ".envelope") == envelope,
+            read(fd, name + ".source") == raw
+            and read(fd, name + ".bar") == payload
+            and read(fd, name + ".envelope") == envelope,
             "PRODUCER_CHANGED",
         )
         check(witness["envelopes"][key] == digest(envelope), "UNVERIFIED_PACKET")

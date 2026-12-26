@@ -31,6 +31,22 @@ def exercise(port, scenario):
                 print(w, "unreleased draft", one["prior_card_id"][:12], flush=True)
                 page.close()
                 continue
+            if scenario == "withdrawn":
+                with page.expect_response(lambda r: "/api/desk?" in r.url) as response:
+                    page.goto(f"http://127.0.0.1:{port}/#live")
+                approved = response.value.json()["approved"]
+                assert "live" not in approved and approved["gaps"] == ["MARKET_MINUTE_EVIDENCE"]
+                assert approved["last_valid"]["symbol"] == "AA"
+                expect(page.get_by_text("隔离测试 · 核准影子预测 · 当前无结果", exact=True)).to_be_visible()
+                expect(page.get_by_text("无法核实三路分钟的原始收件决定", exact=False).first).to_be_visible()
+                history = page.locator(".shadow-result")
+                expect(history).to_contain_text(f"{10000*log(102.60/102)+0.761849565:.5f}")
+                page.reload()
+                expect(history).to_contain_text(f"{10000*log(102.60/102)+0.761849565:.5f}")
+                assert not failures and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(w, "withdrawn receipt removes current, previous label retained", flush=True)
+                page.close()
+                continue
             if scenario == "flow":
                 with page.expect_response(lambda r: "/api/shadow-result?" in r.url) as http:
                     page.goto(f"http://127.0.0.1:{port}/#live")
@@ -289,6 +305,7 @@ def serve(driver, auto, execution=False, flow=False, cycle=False):
                 scenarios = (
                     (
                         ("draft", "08:46"),
+                        ("withdrawn", "09:38:09"),
                         ("auto", "09:38:09"),
                         ("missing", "09:44:08"),
                         ("review", "23:59:05"),
@@ -304,6 +321,10 @@ def serve(driver, auto, execution=False, flow=False, cycle=False):
                     scenarios = (("flow", "23:59:05"),)
                 for case, stamp in scenarios:
                     now = et(DAY, stamp)
+                    if case == "withdrawn":
+                        receipt = sorted(app.root.glob("*.receipt"))[-1]
+                        withheld = receipt.with_suffix(".held")
+                        receipt.rename(withheld)
                     subprocess.run(
                         [
                             driver,
@@ -317,6 +338,8 @@ def serve(driver, auto, execution=False, flow=False, cycle=False):
                         check=True,
                         timeout=120,
                     )
+                    if case == "withdrawn":
+                        withheld.rename(receipt)
             finally:
                 service.shutdown()
                 service.server_close()
