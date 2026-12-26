@@ -402,7 +402,6 @@ def _session(day):
 def _research_basis(book, row, baseline):
     """Recover the two research snapshots used by estimation and the locked card."""
     from .daily_data import analysis, pin, verify
-    from .research_companies import reweight
 
     cp, card, settings = row["checkpoint"], row["card"], row["settings"]
     cutoff = instant(card["at"])
@@ -430,9 +429,20 @@ def _research_basis(book, row, baseline):
     if fitted is not current:
         analysis(fitted, settings, baseline["target"], instant(baseline["at"]))
 
+    return _basis(settings, card, baseline, current, fitted, original)
+
+
+def _basis(settings, card, baseline, current, fitted, original):
+    from .daily_data import pin
+    from .research_companies import reweight
+
+    cutoff = instant(card["at"])
+    cohort = baseline["cohort"]
+    symbol = settings["symbol"]
+
     def company(source):
         companies = reweight(source["companies"], settings["weights"])
-        (one,) = [c for c in companies if c["symbol"] == row["symbol"]]
+        (one,) = [c for c in companies if c["symbol"] == symbol]
         check(
             one["rank"] == source["rank"] and (one["total"] if one["rank"] else None) == source["score"],
             "SCORE_BINDING",
@@ -453,7 +463,7 @@ def _research_basis(book, row, baseline):
         )
         return dict(
             {k: one.get(k) for k in fields},
-            symbol=row["symbol"],
+            symbol=symbol,
             at=source["at"],
             assessed_at=source["assessment_at"],
             version=source["version"],
@@ -473,7 +483,7 @@ def _research_basis(book, row, baseline):
         event = events[effect["version"]]
         check(
             event["event_id"] == effect["event_id"]
-            and row["symbol"] in event["symbols"]
+            and symbol in event["symbols"]
             and instant(event["available_at"]) <= cutoff,
             "EFFECT_BINDING",
         )
@@ -487,7 +497,7 @@ def _research_basis(book, row, baseline):
                 sources=event["article_refs"],
             )
         )
-    tracked = event_references(current["events"], row["symbol"])
+    tracked = event_references(current["events"], symbol)
     for item in tracked:
         refs.update(item["sources"])
     titles = [
@@ -515,6 +525,63 @@ def _research_basis(book, row, baseline):
         gaps=current["gaps"],
         weak=card["weak"],
         risk=card["risk"],
+    )
+
+
+def prepared_basis(book, settings, card, at, *, checkpoint=None, trial=None, preview=None):
+    """A trial stays separate from the scheduled messages and never reads a later preview."""
+    from .daily_data import analysis, pin
+    from .daily_result import breakdown
+
+    if checkpoint:
+        check(
+            checkpoint["eligible"]
+            and not checkpoint["holds"]
+            and checkpoint["settings"] == settings
+            and checkpoint["card"] == pin(card)
+            and checkpoint["target"] == card["target"]
+            and checkpoint["at"] == card["at"],
+            "PREPARED_SCOPE",
+        )
+        baseline = book.read("baseline", checkpoint["baseline"])
+        # The 23:59 cutoff and the actual receipt of that job can differ. Bound
+        # the original research by the same checkpoint, not the next preview.
+        stored = book.conn.execute(
+            """SELECT c.at FROM messages c
+               JOIN messages p ON p.topic='prior' AND p.id=? AND p.seq<c.seq AND p.at<=c.at
+               JOIN messages r ON r.topic='research' AND r.id=? AND r.seq<c.seq AND r.at<=c.at
+               WHERE c.topic='checkpoint' AND c.body=? AND c.at<=? AND c.job=c.id""",
+            (checkpoint["card"], checkpoint["research"], canonical(checkpoint), utc(at)),
+        ).fetchone()
+        check(stored and instant(stored[0]) >= instant(card["at"]), "PRIOR_RECEIPT")
+        received = stored[0]
+        row = dict(checkpoint=checkpoint, settings=settings, card=card, day=card["target"], at=received)
+        basis = _research_basis(book, row, baseline)
+    else:
+        baseline = trial["trial_baseline"]
+        received = trial["at"]
+        check(instant(received) <= instant(at), "PREVIEW_FUTURE")
+        check(
+            trial["selection"] == pin(settings)
+            and trial["card"] == card
+            and trial["target"] == card["target"]
+            and trial["at"] == card["at"] == preview["at"]
+            and preview["version"] == card["research_version"] == baseline["research_version"]
+            and preview["rank"] == card["rank"]
+            and baseline["at"] == card["at"]
+            and baseline["target"] == card["target"],
+            "PREVIEW_SCOPE",
+        )
+        analysis(preview, settings, card["target"], instant(card["at"]))
+        basis = _basis(settings, card, baseline, preview, preview, pin(preview))
+    return dict(
+        basis=basis,
+        parameters=baseline["parameters"],
+        symbol=card["symbol"],
+        day=card["target"],
+        card_version=card["version"],
+        received_at=received,
+        attribution=breakdown(Feed(book), settings, card, baseline),
     )
 
 
@@ -821,7 +888,24 @@ def _daily(book, row, at, feed, base):
         for key, field in (("overnight", "on"), ("intraday", "id"), ("close", "close"))
     ]
     panel = feed.panel(row["settings"], base["cutoff"], row["day"])
-    source = [_bar(panel.get(base["window_end"], {}).get(symbol)) for symbol in names(row["settings"])]
+    source = [
+        _bar(panel.get(base["window_end"], {}).get(symbol)) for symbol in names(row["settings"])[:3]
+    ]
+    from .daily_result import breakdown
+
+    try:
+        attribution = breakdown(
+            feed,
+            row["settings"],
+            row["card"],
+            book.read("baseline", row["checkpoint"]["baseline"]),
+            panel=panel,
+        )
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError):
+        # Preserve a verified original result when an old series cannot be
+        # reconstructed. Never plug in the latest price panel.
+        attribution = None
+        source = []
     return dict(
         status="mature" if label else "pending",
         reason=None if reason == "BEFORE_WINDOW_END" else reason,
@@ -834,6 +918,7 @@ def _daily(book, row, at, feed, base):
         start=session["open_at"],
         end=session["close_at"],
         input_bars=source,
+        attribution=attribution,
         downstream=_usage(book, row, at, base),
         **_post(book, row, label, at),
     )

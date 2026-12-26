@@ -113,9 +113,35 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                     labels = area.locator(".event-followup")
                     expect(labels).to_contain_text("中性事件保留实际反应")
                     expect(labels).to_contain_text("2027-01-12")
-                    assert labels.locator("tbody tr").count() == 6
+                    windows = labels.locator("table").first.locator("tbody tr")
+                    expect(windows).to_have_count(6)
+                    assert windows.locator("td:first-child").all_text_contents() == [
+                        "D+" + str(i) for i in (0, 1, 2, 3, 5, 10)
+                    ]
+                    calculations = labels.locator(".event-calculation")
+                    expect(calculations).to_have_count(1 if settle else 0)
                     if settle:
-                        expect(labels).to_contain_text("23.76 bp")
+                        expect(windows.first).to_contain_text("23.76 bp")
+                        labels.locator("summary").filter(has_text="核对日内残差").click()
+                        expect(calculations).to_be_visible()
+                        for index in (0, 1):
+                            expect(
+                                calculations.locator("table").nth(index).locator("tbody tr")
+                            ).to_have_count(3)
+                        for role in ("个股 · UNIT", "市场 · MKT", "板块 · SECT"):
+                            expect(calculations).to_contain_text(role)
+                        if context == "live":
+                            calculations.scroll_into_view_if_needed()
+                            before = page.evaluate("scrollY")
+                            with page.expect_response(
+                                lambda r: "/api/result?" in r.url and "slot=0" in r.url, timeout=14000
+                            ) as tick:
+                                pass
+                            assert tick.value.json()["card_version"] == card
+                            expect(calculations).to_be_visible()
+                            assert abs(page.evaluate("scrollY") - before) < 100
+                            labels.locator("summary").filter(has_text="核对日内残差").click()
+                            expect(calculations).not_to_be_visible()
                     if output:
                         labels.scroll_into_view_if_needed()
                         page.screenshot(path=str(output / f"neutral{context}{width}.png"))

@@ -1,5 +1,5 @@
 """Anonymous local-only refresh and quote tests. No external source is called."""
-from datetime import timedelta
+from datetime import timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -282,15 +282,13 @@ class Daily(TestCase):
                 self.assertEqual(row["archive_gaps"], ["AAA/DAILY_RECEIPT_REJECTED"])
         self.b.verify()
 
-    def test_prepared_v1_and_v2_are_visible_before_activation_including_midnight(self):
+    def prepared_engine(self, clock):
         from trading_system.runtime.engine import Engine
-        from trading_system.runtime.desk import project
         from math import sin, exp
 
         monday = "2026-12-28"
         self.b.select(AT, **CFG)
-        now = et(FRI, "23:59")
-        engine = Engine(self.b, FRI, monday, clock=lambda: now)
+        engine = Engine(self.b, FRI, monday, clock=clock)
         sessions = [x for x in engine.calendar if x["open_at"] and x["session_date"] < FRI][-84:]
         with self.b.transaction():
             for i, day in enumerate(sessions):
@@ -312,9 +310,82 @@ class Daily(TestCase):
                             available_at=day["close_at"],
                         )
                     )
+        return engine
+
+    def test_day_hold_removes_prepared_and_trial_from_both_views(self):
+        from trading_system.runtime import guard, desk
+
+        now = et(FRI, "23:59")
+        e = self.prepared_engine(lambda: now)
+        task = next(t for t in e.tasks(FRI, CFG) if t.name == "prepare" and t.part == "friday")
+        e.execute(task)
+        service.preview(e, CFG, (now + timedelta(seconds=1)).isoformat())
+        good = desk.project(self.b, at=(now + timedelta(seconds=2)).isoformat())
+        self.assertTrue(good["prepared"]["evidence"]["attribution"])
+        self.assertTrue(good["provisional_basis"])
+        stamp = (now + timedelta(seconds=3)).isoformat()
+        saved = self.b.latest
+
+        def older(topic, at):
+            value = saved(topic, at)
+            if topic.startswith("tentative/"):
+                value.pop("trial_baseline")
+            return value
+
+        with patch.object(self.b, "latest", older):
+            old = desk.project(self.b, at=stamp)
+            self.assertEqual(old["provisional"], good["provisional"])
+            self.assertIsNone(old["provisional_basis"])
+
+        def broken(topic, at):
+            value = saved(topic, at)
+            if topic.startswith("tentative/"):
+                value["trial_baseline"] = None
+            return value
+
+        with patch.object(self.b, "latest", broken):
+            for with_basis in (False, True):
+                screen = desk.project(self.b, at=stamp, with_basis=with_basis)
+                self.assertIn("PRIOR_INPUTS_UNAVAILABLE", screen["provisional_holds"])
+                self.assertIsNone(screen["provisional"])
+                self.assertEqual(screen["prepared"]["card"], good["prepared"]["card"])
+                self.assertEqual("evidence" in screen["prepared"], with_basis)
+        original = self.b.read
+
+        def missing(topic, key):
+            return None if topic == "baseline" else original(topic, key)
+
+        with patch.object(self.b, "read", missing):
+            for with_basis in (False, True):
+                screen = desk.project(self.b, at=stamp, with_basis=with_basis)
+                self.assertIn("PRIOR_INPUTS_UNAVAILABLE", screen["prepared"]["holds"])
+                self.assertIsNone(screen["prepared"]["card"])
+                self.assertEqual(screen["provisional"], good["provisional"])
+        self.b.once(
+            "test-trip",
+            stamp,
+            lambda: guard.trip(self.b, stamp, "PART1", CFG["symbol"], ["T16_COVERAGE_ID"]),
+        )
+        for with_basis in (True, False):
+            held = desk.project(self.b, at=stamp, with_basis=with_basis)
+            self.assertIn("HOLD_PART1", held["prepared"]["holds"])
+            self.assertIsNone(held["prepared"]["card"])
+            self.assertIsNone(held["provisional"])
+            self.assertIsNone(held["provisional_basis"])
+        self.assertTrue(self.b.latest("checkpoint", stamp)["eligible"])
+
+    def test_prepared_v1_and_v2_are_visible_before_activation_including_midnight(self):
+        from trading_system.runtime.desk import project
+        from math import sin
+
+        monday = "2026-12-28"
+        now = et(FRI, "23:59")
+        engine = self.prepared_engine(lambda: now)
         for day, rev in ((FRI, "friday"), ("2026-12-27", "v1"), (monday, "v2")):
             task = next(x for x in engine.tasks(day, CFG) if x.name == "prepare" and x.part == rev)
-            now = task.when
+            # Live jobs start after their scheduled cutoff. Do not borrow a later
+            # preview or filter the original research by the theoretical instant.
+            now = task.when + timedelta(milliseconds=377)
             engine.execute(task)
             projected = project(self.b, at=now.isoformat())
             self.assertFalse(projected["activated"])
@@ -323,6 +394,26 @@ class Daily(TestCase):
             self.assertEqual(projected["prepared"]["revision"], rev)
             self.assertTrue(projected["prepared"]["card"], projected["prepared"])
             self.assertGreater(projected["prepared"]["card"]["sigma_day"], 0)
+            prepared = projected["prepared"]
+            evidence = prepared["evidence"]
+            prior = prepared["card"]
+            self.assertEqual(evidence["card_version"], prior["version"])
+            self.assertEqual(evidence["basis"]["company"]["version"], prior["research_version"])
+            self.assertEqual(evidence["attribution"]["terms"]["id"]["final"], prior["mu_id"])
+            self.assertEqual(evidence["attribution"]["cutoff"], task.when.isoformat())
+            self.assertEqual(evidence["received_at"], now.astimezone(timezone.utc).isoformat())
+            if rev == "friday":
+                service.preview(engine, CFG, (now + timedelta(minutes=3)).isoformat())
+                fresh = project(self.b, at=(now + timedelta(minutes=4)).isoformat())
+                self.assertEqual(fresh["prepared"], prepared)
+                self.assertNotEqual(fresh["research"]["version"], prior["research_version"])
+                self.assertEqual(
+                    fresh["provisional_basis"]["card_version"], fresh["provisional"]["version"]
+                )
+                self.assertEqual(
+                    fresh["provisional_basis"]["basis"]["company"]["version"],
+                    fresh["research"]["version"],
+                )
             if rev == "v1":
                 for time in ("00:00", "08:29:59"):
                     self.assertEqual(

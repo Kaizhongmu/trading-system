@@ -160,6 +160,27 @@ def _market(data, name, pre):
     )
 
 
+def estimate(baseline, market_forecast, sector_forecast, impact, terms, *, with_terms=False):
+    estimates = baseline["parameters"]
+    bm = baseline["beta_market"]
+    return means(
+        alpha_on=estimates["alpha_on_bps"]["estimate"],
+        alpha_id=estimates["alpha_id_bps"]["estimate"],
+        beta_market=bm,
+        beta_sector=baseline["beta_sector"],
+        market_pre=market_forecast["on"],
+        sector_pre=sector_forecast["on"],
+        event_on=impact["on"],
+        event_id=impact["id"],
+        weak_on=0.0,
+        weak_id=terms["id"],
+        phi=baseline["config"]["overlay"]["D129"]["phi"],
+        market_benchmark_on=bm * market_forecast["on"],
+        market_benchmark_id=bm * market_forecast["id"],
+        with_terms=with_terms,
+    )
+
+
 def _prepare(row, settings, at, target, calendar, panel, research, baseline, errors):
     cal = sessions(calendar, target, at)
     days = list(cal)
@@ -205,21 +226,7 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
     if rv_basis == "RANGE_PROXY":
         row["gaps"].append(rv_basis)
     terms = weak(research, settings, data, (bm, bs), p, estimates["sigma_id_bps"]["estimate"], cutoff)
-    forecast = means(
-        alpha_on=estimates["alpha_on_bps"]["estimate"],
-        alpha_id=estimates["alpha_id_bps"]["estimate"],
-        beta_market=bm,
-        beta_sector=bs,
-        market_pre=market_forecast["on"],
-        sector_pre=sector_forecast["on"],
-        event_on=impact["on"],
-        event_id=impact["id"],
-        weak_on=0.0,
-        weak_id=terms["id"],
-        phi=overlay["D129"]["phi"],
-        market_benchmark_on=market_on,
-        market_benchmark_id=market_id,
-    )
+    forecast = estimate(baseline, market_forecast, sector_forecast, impact, terms)
     mu_on, mu_id = forecast["mu_on_bps"], forecast["mu_id_bps"]
     risk = volatility_terms(
         data, symbol, pre[symbol], levels, impact["flags"], p, overlay, calendar=cal, pre_day=pre_day

@@ -120,7 +120,7 @@ def _slot_status(book, day, at, requested, settings, daily, current, first):
     return dict(result, state="PROCESSING" if now <= due.when + timedelta(seconds=2) else "NO_RECEIPT")
 
 
-def project(book, *, at, day=None, slot=None, archive=None, first=None):
+def project(book, *, at, day=None, slot=None, archive=None, first=None, with_basis=True):
     wall = at
     # Navigation can list other dates. All detail panels share one strict cursor.
     days = [r["target"] for r in book.history("calendar", at, 40)]
@@ -160,7 +160,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
         daily = None
     cp = daily["checkpoint"] if daily else book.latest("checkpoint", at)
     when = cp["at"] if cp else at
-    preview_card = None
+    preview_card = candidate = preview = None
     analysis = book.read("research", cp["research"]) if cp else book.latest("preview", at)
     if book.mode == "local" and day == date_at(wall):
         preview = book.latest("preview", at)
@@ -247,7 +247,14 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
     if restricted or "HOLD_PART1" in active_holds:
         active = False
     peer_holds = inactive_peers(Feed(book), settings, at) if settings and book.mode == "local" else []
-    if selected_restricted or peer_holds:
+    preparation_holds = []
+    if settings and book.mode == "local" and day == date_at(wall) and slot is None:
+        if guard.outstanding(book, at, settings["symbol"], "PART1"):
+            preparation_holds.append("HOLD_PART1")
+    preview_holds = list(preparation_holds)
+    if preview_card:
+        preview_holds.extend(g for g in preview_card.get("gaps", []) if g.startswith("T16_"))
+    if selected_restricted or peer_holds or preview_holds:
         preview_card = None
     if not active:
         card = None
@@ -436,7 +443,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
 
     study_card = daily_shadow.research_card(book, locked_settings, day, at) if active else None
     market = None
-    prepared = None
+    prepared = preview_basis = None
     if settings and book.mode == "local" and day == date_at(wall) and slot is None:
         from .market_view import snapshot
 
@@ -460,6 +467,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
                 if future.get("eligible")
                 and future.get("card")
                 and not selected_restricted
+                and not preparation_holds
                 and not peer_holds
                 else None
             )
@@ -477,6 +485,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
                     dict.fromkeys(
                         [
                             *future.get("holds", []),
+                            *preparation_holds,
                             *(["INACTIVE_TARGET"] if selected_restricted else []),
                             *(["INACTIVE_MEMBER"] if peer_holds else []),
                         ]
@@ -486,6 +495,41 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
                 gaps=future.get("prior_gaps", []),
                 card=item,
             )
+        if prepared or preview_card:
+            from .result import prepared_basis
+
+            # Both pages must agree on eligibility. Only the daily page ships
+            # the original inputs and the full explanation to the browser.
+            if prepared and prepared["card"] and not prepared["holds"]:
+                try:
+                    evidence = prepared_basis(book, settings, prepared["card"], at, checkpoint=future)
+                    if with_basis:
+                        prepared["evidence"] = evidence
+                except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+                    prepared["holds"].append("PRIOR_INPUTS_UNAVAILABLE")
+                    prepared["card"] = None
+            if preview_card and preview_card.get("sigma_day"):
+                try:
+                    check(
+                        preview_card["symbol"] == settings["symbol"]
+                        and preview_card["at"] == candidate["at"]
+                        and preview_card["target"] == candidate["target"] == preview["target"]
+                        and preview_card["research_version"] == preview["version"]
+                        and preview_card["version"]
+                        == bind({k: v for k, v in preview_card.items() if k != "version"}),
+                        "PREVIEW_SCOPE",
+                    )
+                    # A legacy trial only stored the card. Never substitute
+                    # today's fit for it or silently accept a missing new fit.
+                    if "trial_baseline" in candidate:
+                        evidence = prepared_basis(
+                            book, settings, preview_card, at, trial=candidate, preview=preview
+                        )
+                        if with_basis:
+                            preview_basis = evidence
+                except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+                    preview_holds.append("PRIOR_INPUTS_UNAVAILABLE")
+                    preview_card = None
         if analysis and analysis.get("selection_ref") != bind(settings):
             visible = {"archive": visible["archive"]} if "archive" in visible else {}
             visible["updates_pending"] = True
@@ -573,6 +617,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
         day_gaps=stop_codes,
         inactive_peers=(daily or {}).get("inactive_peers", []),
         provisional=preview_card,
+        provisional_basis=preview_basis,
+        provisional_holds=preview_holds,
         active_settings=daily and daily["settings"],
         revision=cp and cp["revision"],
         tasks=book.history("task", at, 15),
@@ -677,7 +723,13 @@ def display(home, params, archive, clock, mode, *, approved=False):
         book.conn.execute("PRAGMA query_only=ON")
         book.conn.execute("BEGIN")
         value = project(
-            book, at=at, day=day, slot=slot, archive=archive, first=summary["first"] if run else None
+            book,
+            at=at,
+            day=day,
+            slot=slot,
+            archive=archive,
+            first=summary["first"] if run else None,
+            with_basis=not current,
         )
         value["report"] = None if day or slot is not None else summary
         if run:

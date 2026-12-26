@@ -111,7 +111,7 @@ def preview(engine, settings, at):
         monitor=lambda symbols: engine.feed.panel(settings, at, target, only=symbols),
     )
     book = engine.b
-    preview_card = None
+    preview_card = baseline = None
     # An unscheduled preview never updates a fitted state, comparison or issue.
     if (
         not session["open_at"]
@@ -130,7 +130,14 @@ def preview(engine, settings, at):
         book.send(
             "tentative/" + engine.research_scope(settings),
             at,
-            dict(at=at, selection=result["selection_ref"], card=preview_card, target=target),
+            dict(
+                at=at,
+                selection=result["selection_ref"],
+                card=preview_card,
+                target=target,
+                # This baseline belongs to the unscheduled trial only.
+                trial_baseline=baseline if preview_card and preview_card.get("sigma_day") else None,
+            ),
         )
 
     book.once("preview/" + at, at, publish_preview)

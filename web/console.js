@@ -21,6 +21,7 @@ const title=(label,heading,detail)=>box("title",box("label",label),node("h2",hea
 const weightKeys=ResearchRank.keys;
 const dims=["技术壁垒","增速","盈利能力","成熟度","需求契合","Rule of 40"];
 const words={
+  PRIOR_INPUTS_UNAVAILABLE:"日卡依据未能核实，请核对制卡时的原始收件和基线",
   CANDIDATE_EXPIRED_OR_FUTURE:"公司试阅已过期或尚未生效，需有效原件",
   MARKET_HALT_STATUS:"市场指数出现交易中断",SECTOR_HALT_STATUS:"板块指数出现交易中断",SYMBOL_HALTED_OR_WARMUP:"个股停牌或复牌后预热",
   ready:"已就绪",working:"运行中",refresh:"正在读取",starting:"启动中",fault:"待排查",select:"待选股",
@@ -425,6 +426,7 @@ function studyPanel(d){
   const trial=study(d);
   if(!trial){
     if(d.prepared?.holds?.length)return panel("下一交易日 · 暂缓启用",gaps(d.prepared.holds),gaps(d.prepared.gaps));
+    if(d.provisional_holds?.length)return panel("非定时试算 · 暂停",gaps(d.provisional_holds));
     return null;
   }
   const c=trial.card;
@@ -434,10 +436,11 @@ function studyPanel(d){
       ["收盘至收盘",ret(c.mu_close),bp(c.mu_close)],["日内波动",bp(c.sigma_day),tr(c.rv_basis)]]),
     table(["市场 β","板块 β","趋势","震荡","事件","参考前收","隐含收盘价"],[[num(c.beta_market),num(c.beta_sector),
       pct(c.regime?.trend),pct(c.regime?.range),pct(c.regime?.event),money(c.previous_close),money(c.implied_close)]]),
+    trialInputs(c,c===d.provisional?d.provisional_basis:d.prepared?.evidence),
     volumeEffect(c.risk),details("估计使用的价格与缺项",gaps(c.gaps)),
     c!==d.provisional&&d.provisional?.target===c.target&&d.provisional?.symbol===c.symbol&&d.provisional.sigma_day>0?
       details("比较最新非定时试算",box("",p("最近读取于 "+local(d.provisional.at)+" ET，未覆盖已登记的准备版本。"),studyVersions(d.provisional),
-        table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]),volumeEffect(d.provisional.risk))):box(""),
+        table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]),volumeEffect(d.provisional.risk),trialInputs(d.provisional,d.provisional_basis))):box(""),
     p("缺少合格的新闻或盘前数据时，只使用已核实的输入。试算不计入回放或影子日。","note"));
 }
 
@@ -1020,7 +1023,7 @@ function dayFresh(d,now){
 function dayVersion(d){
   const a=d?.approved;
   return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
-    d?.prepared,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
+    d?.prepared,d?.provisional?.version,d?.provisional_holds,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
     d?.counts?.settlement,d?.research?.event_tracking?.windows,d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.map(x=>[x.day,x.labeled])],
     (k,v)=>k==="as_of"?undefined:v);
 }

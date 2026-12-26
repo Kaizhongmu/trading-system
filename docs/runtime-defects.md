@@ -244,3 +244,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT70-D | 重读已收批次时检索到同一分钟尚未收到的停牌通知，提前拒绝或给错原因 | 各入口按实际可见时钟限制冲突检查。test_approved_release、test_minute_bridge 和 test_minute_resume 覆盖签发前中断、签发后到达和重启 |
 | RT70-E | 读到回执后至写完之间，可见的停牌通知漏查，冲突回执还可能早于检查 | 同事务在写前和结束复查当前柱和上一柱。冲突回滚，重复收件不加行。test_minute_bridge 核 16 组写入和重读边界 |
 | RT70-F | 签发后一微秒的起价中断撤下实时预测，但仍在六分钟后写误差 | 两路均按标签时刻核实起价分钟的三路中断，原签发保留。后到否定不回写已登记标签，普通训练排除已知失效配对。test_approved_release、test_interruption 验证前后相邻柱、重启与评分 |
+| RT73 | 周末准备与非定时试算仅见版本，无法核对当时三路日线及隔夜、日内贡献 | 按原任务收件绑定研究与估计，按制卡截止取数。新试算隔离保存自己的估计。test_refresh、test_daily_result、browser_daily_result 核对任务迟到、输入不符、早收与日内使用。browser_ranking 分开核对事件六个窗口及残差明细 |
+| RT73-A | 盘中刷新会关闭正在核对的公司资料与事件明细，窄屏读不到三路残差 | 按原卡和时格保留展开位置。只在新响应通过核对时重画内容。browser_ranking 等候同格重读并核对控件、卡号、滚动与手工收合 |

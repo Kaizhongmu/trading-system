@@ -95,6 +95,61 @@ function eventWindows(events,windows,area="day"){
   }
   return out;
 }
+function dailyTerms(r){
+  const a=r.attribution;
+  if(!a||a.version!==r.card_version||a.symbol!==r.symbol||a.target!==r.day)
+    return p("无法按原版本核对这张日卡的分项。保留原结果，不采用后到资料。","warn");
+  const {on,id,phi}=a.terms, b=v=>Number.isFinite(v)?num(v,4)+" bp":"—";
+  const events=r.basis.events||[];
+  const eventTerm=(key,v)=>events.some(e=>Number.isFinite(e[key]))?b(v):(events.length?"缺可用幅度":"无可计入事件");
+  const info=box("day-terms",
+    p(a.symbol+" · "+a.target+" · 日卡 "+short(a.version)+" · 截止 "+local(a.cutoff)+" ET"),
+    p("每个时段把本股模型与市场 β 基准各取一半。下表分项为合并前的对数基点，按原精度求和。","note"),
+    table(["收益分项","隔夜","日内"],[
+      ["个股 α",b(on.alpha),b(id.alpha)],
+      ["市场 β × 隔夜市场估计",b(on.market),"不适用"],
+      ["板块 β × 隔夜板块估计",b(on.sector),"不适用"],
+      ["隔夜预期 × −"+num(phi,3),"不适用",b(id.overnight)],
+      ["事件已计入量",eventTerm("on",on.event),eventTerm("id",id.event)],
+      ["弱信号已计入量","不适用",b(id.weak)],
+      ["本股模型合计",b(on.raw),b(id.raw)],
+      ["市场 β 基准",b(on.benchmark),b(id.benchmark)],
+      ["合并后预期",b(on.final),b(id.final)]
+    ]),
+    p("前收至收盘 "+b(a.close)+"。日内回调项使用合并后的隔夜预期。未获准的事件幅度不参与求和。","note"));
+  const basis=(v)=>v.basis==="premarket"?a.pre_day+" 盘前":"相邻收盘至开盘均值";
+  const group=box("term-inputs",eventTable(["角色","隔夜输入","隔夜口径","日内基准输入"],[
+    [a.market+" · 市场",b(a.market_forecast.on),basis(a.market_forecast),b(a.market_forecast.id)],
+    [a.sector+" · 板块",b(a.sector_forecast.on),basis(a.sector_forecast),"不适用"]
+  ]),p("历史均值使用 22 个交易日内的 21 组相邻数据。市场日内基准取后 21 天开盘至收盘的平均收益，再乘以市场 β。日线版本 "+short(a.panel_version)+"。","note"));
+  if(a.lag)group.append(p("最近一个交易日资料不全，窗口截至 "+a.inputs[a.symbol].at(-1).day+"。","warn"));
+  for(const code of [a.symbol,a.market,a.sector]){
+    const series=a.inputs[code], pre=a.pre[code], last=series.at(-1);
+    group.append(details(code+" · "+series[0].day+" 至 "+last.day,box("",
+      p(last.source+" · "+(last.adjustment==="raw"?"未复权":"复权 "+(last.edition||""))+
+        (pre?" · "+a.pre_day+" 盘前 "+b(pre.pre_bps)+" · "+pre.source+" · "+local(pre.available_at)+" ET 可知":" · 未取得可用盘前数据"),"note"),
+      eventTable(["交易日","开盘","最高","最低","收盘","成交量","可知时刻 ET"],series.map(x=>
+        [x.day,money(x.open),money(x.high),money(x.low),money(x.close),count(x.volume),local(x.available_at)])))));
+  }
+  info.append(details("估计所用的三路日线与盘前输入",group));
+  const buckets=[],size=30/a.minutes;
+  const time=k=>hm(Date.parse(a.session)+k*a.minutes*60000).slice(0,5);
+  for(let i=0;i<a.slots.length;i+=size){
+    const share=a.shares.slice(i,i+size).reduce((s,x)=>s+x,0);
+    buckets.push([time(i)+" – "+time(i+size),pct(share,3),b(a.slots[i]),b(Math.sqrt(share)*a.sigma)]);
+  }
+  info.append(details("日内分时波动 · "+a.slots.length+" 格",box("term-risk",
+    p("每 "+a.minutes+" 分钟一格，同一半小时内等分方差。全日波动 "+b(a.sigma)+"，"+
+      (a.method==="rv_shrinkage"?"使用历史已实现波动与先验的收缩估计。":"沿用 U 形先验。")+"这里仅列先验风险，盘中预测另见「盘中预测」。","note"),
+    eventTable(["时段 ET","方差份额","每格波动","半小时波动"],buckets))));
+  return details("隔夜与日内预期如何算出",info);
+}
+function trialInputs(c,r){
+  if(!r||r.card_version!==c.version||r.day!==c.target||r.symbol!==c.symbol||r.basis?.company?.version!==c.research_version)
+    return p("这版试算未留存完整估计依据，不能用更新后的公司资料补算。","note");
+  return box("day-origin",p("制卡研究 "+short(c.research_version)+" · 记录于 "+local(r.received_at)+" ET。下方按原卡核对，最新研究另列。","note"),
+    dailyTerms(r),linkedResearch(r));
+}
 function linkedResearch(r){
   const basis=r.basis,firm=basis.company,fit=basis.fitted_company,cohort=basis.cohort,w=basis.coefficient_inputs;
   const score=x=>x.score==null?"暂无完整排名":num(x.score)+" 分 · 第 "+x.rank+" / "+x.ranked+" 名";
@@ -267,6 +322,41 @@ function closingFacts(r){
   if(issued&&c.inferences?.length)show.append(marketInferences(c));
   return show;
 }
+// The live page re-reads both the clock and the historical record every
+// five seconds. Keep just disclosure positions for this issue, never its DOM,
+// forecasts or labels. Missing/withdrawn data cannot be recovered from here.
+const openResults=new Map();
+function keepResultPlace(root,identity){
+  const key=JSON.stringify(identity);
+  const opened=openResults.get(key)||new Set();
+  const titles=new Map();
+  for(const section of root.querySelectorAll("details")){
+    if(section.parentElement?.classList.contains("event-windows"))continue;
+    const caption=section.querySelector(":scope > summary")?.textContent;
+    if(!caption)continue;
+    // Residual details have the realized value in the title. D+ and date
+    // identify the window even when the outcome becomes available later.
+    const label=caption.split("　核对日内残差")[0];
+    const n=titles.get(label)||0;
+    titles.set(label,n+1);
+    const id=JSON.stringify([label,n]);
+    if(opened.has(id))section.open=true;
+    section.addEventListener("toggle",()=>{
+      if(!section.isConnected)return;
+      if(section.open)opened.add(id);else opened.delete(id);
+      openResults.delete(key);
+      if(opened.size)openResults.set(key,opened);
+      if(openResults.size>8)openResults.delete(openResults.keys().next().value);
+    });
+  }
+  return root;
+}
+function reserveResultSpace(node,identity){
+  const key=JSON.stringify(identity);
+  const same=[...document.querySelectorAll("[data-journal]")].find(x=>x.dataset.journal===key);
+  node.dataset.journal=key;
+  if(same)node.style.minHeight=same.getBoundingClientRect().height+"px";
+}
 function pricingResult(r){
   if(r.status==="missing"||r.status==="stopped"){
     const blocked=box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
@@ -301,10 +391,12 @@ function pricingResult(r){
   out.append(p("输入截止 "+local(isSlot?r.input_cutoff:r.cutoff)+" ET　·　日卡 "+short(r.card_version)+"　·　盘中参数 "+short(r.model_version),"note"));
   if(isSlot)out.append(issueDetails(r,item.model));
   if(r.candidate)out.append(candidateComparison(r.candidate,item.actual_bps));
+  if(!isSlot)out.append(dailyTerms(r));
   if(r.basis)out.append(linkedResearch(r));
-  const evidence=box("",table(["代码","交易日","终点","开盘","收盘","成交量","资料来源","可知时间 ET"],
+  const evidence=box("",r.input_bars.some(Boolean)?box("",table(["代码","交易日","终点","开盘","收盘","成交量","资料来源","可知时间 ET"],
     r.input_bars.filter(Boolean).map(b=>[b.symbol,b.day,hm(b.end),money(b.open),money(b.close),count(b.volume),b.source,local(b.available_at)])),
-    p("表中为输入窗口末端取得的行情。先验卡使用截至 "+r.window_end+" 的历史序列。","note"),
+    p("表中为输入窗口末端取得的行情。先验卡使用截至 "+r.window_end+" 的历史序列。","note")):
+      p("未能核对当时的输入行情，暂不显示价格。","warn"),
     table(["基线","日卡启用 ET","趋势","震荡","事件","此前日内误差数"],[[short(r.baseline_version),local(r.activated_at),
       pct(r.regime.trend),pct(r.regime.range),pct(r.regime.event),r.calibration_errors]]),
     details("完整版本与输入引用",view({研究:r.research_ref,基线:r.baseline_version,先验:r.card_version,
@@ -330,7 +422,7 @@ function pricingResult(r){
         (n.model_version===r.model_version?"盘中参数保持 "+short(n.model_version):"盘中参数变更为 "+short(n.model_version))+"。"+
         (n.first_consumed?"首次实际预测在 "+hm(n.first_consumed)+" ET。":"未发现该日已发的盘中预测。"))));
   }else out.append(p(n?n.day+" 未启用日卡。":"当前范围尚无下一次同配置启用记录。","note"));
-  return out;
+  return keepResultPlace(out,["research",r.run,r.symbol,r.day,r.slot,r.card_version,r.prediction_ref]);
 }
 function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=false}){
   const heading=slot!=null?"历史时格与六分钟实际值":stopped?"当日未发卡 · 收盘后核对":"历史日卡与实际值";
@@ -339,6 +431,7 @@ function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=
   let serial=0;
   async function show(date){
     const stamp=++serial;
+    reserveResultSpace(body,["research",run,symbol,date,slot]);
     body.replaceChildren(p("正在读取 "+symbol+" 的 "+date+" 记录…","note"));
     const params=new URLSearchParams({symbol,day:date});
     if(run)params.set("run",run);
@@ -352,6 +445,8 @@ function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=
       body.replaceChildren(pricingResult(value));
     }catch{
       if(stamp===serial)body.replaceChildren(p("无法核对同一标的和窗口的记录。","warn"),button("重读该日",()=>show(date)));
+    }finally{
+      if(stamp===serial)body.style.minHeight="";
     }
   }
   if(choices.length)out.append(stampedSelector("核对交易日",choices.map(d=>[d,symbol+" · "+d]),day,show));
@@ -687,6 +782,7 @@ function shadowReview(x){
 }
 function approvedResult({symbol,day,slot}){
   const out=box("shadow-result",p("正在核对原件和事后标签…","note"));
+  reserveResultSpace(out,["approved",symbol,day,slot]);
   async function load(){
     const query=new URLSearchParams({symbol,day});
     if(slot!=null)query.set("slot",slot);
@@ -717,8 +813,11 @@ function approvedResult({symbol,day,slot}){
       const n=x.next;
       out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+
           (n.first?"　首次实际使用 "+hm(n.first)+" ET。":"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));
+      keepResultPlace(out,["approved",symbol,day,slot,x.daily?.prior?.prior_card_id,x.issue?.forecast?.forecast_id]);
     }catch{
       out.replaceChildren(p("未能核准这条记录，已撤下预测。","warn"),button("重新核对",load));
+    }finally{
+      out.style.minHeight="";
     }
   }
   load();
