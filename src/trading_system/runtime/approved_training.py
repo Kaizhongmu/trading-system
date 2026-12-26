@@ -95,6 +95,9 @@ def _batch(day, panel, session, cutoff):
 
 def _panels(b, settings, dates, through, cutoff, root):
     """Keep calendar holes, never trade incomplete days for older successful ones."""
+    from .minute_resume import disputed_prefixes
+
+    disputed = disputed_prefixes(b, cutoff.isoformat())
     panel, versions, excluded = {}, {}, {}
     latest = None
     for d, session in reversed(dates.items()):
@@ -102,6 +105,9 @@ def _panels(b, settings, dates, through, cutoff, root):
             continue
         r = b.read(REVIEW, d)
         if not r or instant(r["at"]) > cutoff or r.get("settings") != bind(settings):
+            continue
+        if d in disputed:
+            excluded[d] = "DISPUTED_MINUTE"
             continue
         if not r.get("panel"):
             excluded[d] = "INCOMPLETE_DAY"

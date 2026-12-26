@@ -60,6 +60,8 @@ class ApprovedClose(unittest.TestCase):
                 self.assertEqual(result["uses"], 0)
                 self.assertIsNone(result["label"])
                 self.assertEqual(result["settlement_gaps"], ["MARKET_MINUTE_CONFLICT"])
+                self.assertEqual(result["review"]["missing"]["DISPUTED_MINUTE"], 1)
+                self.assertIsNone(result["review"]["panel"])
                 self.assertEqual(book.verify()["labels"], 0)
 
     def test_original_issue_event_and_both_labels_survive_restart_and_close(self):

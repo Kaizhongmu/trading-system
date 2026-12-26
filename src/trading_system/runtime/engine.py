@@ -311,11 +311,15 @@ class Engine:
 
     def _observed(self, settings, at):
         """Raw factor history has no target join and cannot supply test or shadow credit."""
+        from .minute_resume import disputed_prefixes
+
+        removed = disputed_prefixes(self.b, at)
         selection = bind(settings)
         for _, rec, _ in self.b.rows("slot", at):
             f = rec["features"]
             if (
                 rec["selection"] == selection
+                and (rec["day"] not in removed or instant(rec["end"]) < removed[rec["day"]])
                 and f.get("digest")
                 and not f["gaps"]
                 and not set(rec["prediction"]["gaps"]).intersection(
@@ -328,7 +332,9 @@ class Engine:
     def _samples(self, settings, at):
         samples, cards, transforms = [], {}, {}
         from .restrictions import trade_spans
+        from .minute_resume import disputed_prefixes
 
+        removed = disputed_prefixes(self.b, at)
         fills = review_io.executions(self.feed, settings["symbol"], at)
         spans = {}
         anchors = {}
@@ -364,6 +370,8 @@ class Engine:
             # A correction can arrive after a label was recorded. Keep the
             # original as-of score, but exclude any now-disputed training pair.
             end = instant(item["end"])
+            if day in removed and removed[day] <= end + HORIZON:
+                continue
             if any(a < end and (b is None or b > end - MINUTE) for a, b in anchors[day]):
                 continue
             if any(a < end + HORIZON and (b is None or b > end) for a, b in spans[day]):
@@ -833,9 +841,9 @@ class Engine:
                 frozen_features, frozen = features, prediction
             else:
                 frozen_features, frozen = predict(row["frozen"], fixed)
-        from .minute_resume import stream_veto
+        from .minute_resume import prefix_veto
 
-        if not recovered_gap and (veto := stream_veto(self.b, end, at)):
+        if not recovered_gap and (veto := prefix_veto(self.b, session, end, at)):
             holds = guard.slot_holds(self.b, settings["symbol"], at, [veto])
             prediction, frozen = stopped(veto, *holds), None
         completed = self.clock().astimezone(ET).isoformat() if self.clock else at

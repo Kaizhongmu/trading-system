@@ -423,7 +423,7 @@ class Session:
         )
         fallback = rec.copy()
         from . import approved_flow as flow
-        from .minute_resume import stream_veto
+        from .minute_resume import prefix_veto, stream_veto
 
         gap = self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None
         memo, self._flow_warm = self._flow_warm, None
@@ -576,7 +576,7 @@ class Session:
                     raise ValueError(veto)
                 inspected = now()
                 check(instant(inspected) >= t, "SHADOW_CLOCK")
-                if veto := stream_veto(e.b, end, inspected):
+                if veto := prefix_veto(e.b, e.dates[day], end, inspected):
                     observation = None
                     guard.slot_holds(e.b, symbol, inspected, [veto])
                     raise ValueError(veto)

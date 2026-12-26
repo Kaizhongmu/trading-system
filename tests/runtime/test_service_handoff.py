@@ -227,13 +227,32 @@ def phase(home, state, stack, config, conflict, withdraw=False, tail=None):
         ev["approved_refs"] = refs | {f["market_snapshot_ref"], f["transform_audit_ref"]}
         for h in ev["health"].values():
             h["available_at"] = (end + 3 * SEC).isoformat()
+        if tail == "prefix" and i > 1:
+            assert not (s.delivery / (str(i) + ".json")).exists()
+            yield end + 8 * SEC
+            assert not (s.delivery / (str(i) + ".json")).exists()
+            continue
         sf.witness_proposal(s, i, m, ev)
-        if tail and i == 1:
+        if tail == "poll" and i:
+            flow_packet(s, i, sig, ev, continuous=True)
+        if tail and i == 1 and tail != "poll":
             flow_packet(s, i, sig, ev)
+            if tail == "prefix":
+                other = out / (DAY + ".MB.jsonl")
+                original = other.read_bytes()
+                repeat_line(other, identical=False)
             if tail in ("before", "same"):
                 repeat_line(equity, identical=tail == "same")
         yield end + 6 * SEC
-        if tail and i == 1:
+        if tail == "prefix" and i == 1:
+            assert state.b.latest("minute_veto", state.now.isoformat())
+            other.write_bytes(original)
+            yield None
+            s.reopen(state.b)
+            yield end + 7 * SEC
+            yield end + 8 * SEC
+            continue
+        if tail and i == 1 and tail != "poll":
             if tail == "after":
                 repeat_line(equity, identical=False)
             yield end + 8 * SEC
@@ -304,7 +323,7 @@ def exercise(home, *, conflict=False, withdraw=False, tail=None):
 
     with ExitStack() as stack:
         times = phase(home, state, stack, config, conflict, withdraw, tail)
-        for restart in range(2):
+        for restart in range(3 if tail == "prefix" else 2):
             with patch.object(service, "Book", return_value=state.b), patch.object(
                 service, "server", side_effect=serve
             ), patch.object(service, "Engine", side_effect=build), patch.object(
@@ -383,6 +402,82 @@ class Handoff(TestCase):
                     self.assertEqual(book.verify()["pending"], 0)
                 finally:
                     book.close()
+
+    def test_conflicted_market_bar_excluded_from_later_submissions_after_restart(self):
+        with TemporaryDirectory() as tmp:
+            state = exercise(Path(tmp).resolve(), tail="prefix")
+            book = state.b
+            try:
+                at = state.now.isoformat()
+                self.assertEqual(book.verify()["imports"], 8)
+                self.assertEqual(book.latest("minute_veto", at)["reason"], "MARKET_MINUTE_CONFLICT")
+                for i in (1, 2, 3):
+                    report = approved_view.project(book, at, day=DAY, symbol="AA", slot=i)
+                    self.assertEqual((report["status"], report["uses"]), ("stopped", 1))
+                    self.assertIn("MARKET_MINUTE_CONFLICT", report["issue"]["forecast"]["reason_codes"])
+                first = approved_view.project(book, at, day=DAY, symbol="AA", slot=0)
+                self.assertIsNone(first["label"])
+                self.assertIn("MARKET_MINUTE_CONFLICT", first["settlement_gaps"])
+            finally:
+                book.close()
+
+    def test_later_poll_retracts_affected_quote_on_screen_and_from_next_fit(self):
+        from trading_system.runtime import connections, approved_flow as flow, minute_resume
+
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            state = exercise(home, tail="poll")
+            book = state.b
+            t = et(DAY, "09:39") + SEC
+            close = et(DAY, "09:38")
+            try:
+                row = book.read("approved_day", DAY)
+                self.assertEqual(
+                    approved_view.current(book, t.isoformat(), enabled=True)["live"]["slot"], 3
+                )
+                raw = home / "minute-source" / (DAY + ".AA.jsonl")
+                original = raw.read_bytes()
+                repeat_line(raw, identical=False)
+                with patch("trading_system.minute_intake._now", return_value=t), patch.object(
+                    connections, "stamp", return_value=t.isoformat()
+                ):
+                    failed = connections.MinutePoll(home, stream=True).tick(
+                        Engine(book, DAY, DAY), t, row["settings"]
+                    )
+                self.assertEqual(failed["reason_codes"], ["STREAM_CONFLICT"])
+                self.assertEqual(instant(failed["conflicting_end"]), close)
+                raw.write_bytes(original)
+            finally:
+                book.close()
+
+            after = t + SEC
+            visible = desk.display(home, {}, None, lambda: after, "fixture", approved=True)["approved"]
+            self.assertFalse(visible.get("live"))
+            self.assertEqual(visible["gaps"], ["MARKET_MINUTE_CONFLICT"])
+            b = Book(home / "fixture", "fixture", readonly=True)
+            try:
+                before = (t - timedelta(microseconds=1)).isoformat()
+                self.assertIsNone(minute_resume.window_veto(b, close, close, before))
+                self.assertEqual(
+                    minute_resume.window_veto(b, close, close, t.isoformat()), "MARKET_MINUTE_CONFLICT"
+                )
+                first = approved_view.project(b, t.isoformat(), day=DAY, symbol="AA", slot=0)
+                self.assertAlmostEqual(first["label"]["actual_bps"], 10000 * log(102.6 / 102), places=9)
+                self.assertEqual(
+                    approved_view.project(b, t.isoformat(), day=DAY, symbol="AA", slot=3)["uses"], 4
+                )
+                next_day = "2026-04-01"
+                engine = Engine(b, next_day, next_day)
+                tomorrow = dict(row, day=next_day, at=et(next_day, "09:00").isoformat())
+                for i, count in ((1, 1), (2, 1), (3, 0)):
+                    old = b.read(flow._topic(row, i), flow._key(row, i))
+                    end = et(next_day, "09:30") + (2 * i + 2) * MINUTE
+                    current = dict(old, day=next_day, at=(end + 6 * SEC).isoformat(), end=end.isoformat())
+                    norm = flow._normalize(engine, tomorrow, current)
+                    self.assertEqual(norm["observations"], count)
+                self.assertEqual(b.verify()["pending"], 0)
+            finally:
+                b.close()
 
     def test_worker_observes_witness_withdrawal_between_the_two_dispatches(self):
         with TemporaryDirectory() as tmp:

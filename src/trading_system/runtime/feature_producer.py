@@ -305,10 +305,10 @@ def produce(e, ctx, settings, index, end, at):
         raise ValueError(gap)
     checked = observed()
     ctx.current(e.b.root.parent, settings, checked.isoformat(), e.b.mode)
-    from .minute_resume import stream_veto
+    from .minute_resume import prefix_veto
 
     inspected = observed()
-    if reason := stream_veto(e.b, end, inspected.isoformat(), handoff=True):
+    if reason := prefix_veto(e.b, ctx.daily["session"], end, inspected.isoformat(), handoff=True):
         raise ValueError(reason)
     check(
         now <= finished <= checked <= inspected <= observed() < end + timedelta(seconds=8),

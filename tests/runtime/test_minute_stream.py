@@ -264,6 +264,40 @@ class Stream(TestCase):
         self.assertEqual(row["reason_codes"], ["STREAM_CONFLICT"])
         self.assertEqual(self.c.book.verify()["inputs"], 0)
 
+    def test_conflict_targets_only_the_original_minute_during_final_commit(self):
+        from trading_system.runtime.minute_resume import window_veto
+
+        previous = decode(self.lines()[0])
+        self.deliver()
+        end = END + MINUTE
+        self.append(*self.lines(end))
+        self.assertIsNone(self.c.poll(end))
+        self.c.observe(end)
+        put = self.c.engine.feed.put
+
+        def interleave(item, **kw):
+            put(item, **kw)
+            if item["symbol"] == "CCC":
+                self.append(canonical(dict(previous, volume=previous["volume"] + 1)) + b"\n")
+
+        with patch.object(self.c.engine.feed, "put", side_effect=interleave):
+            result = self.c.poll(end, 3)
+        self.assertEqual(result["reason_codes"], ["STREAM_CONFLICT"])
+        self.assertEqual(self.c.book.verify()["inputs"], 3)
+        self.reopen()
+        at = (end + 4 * SECOND).isoformat()
+        self.assertEqual(window_veto(self.c.book, END, END, at), "MARKET_MINUTE_CONFLICT")
+        self.assertIsNone(window_veto(self.c.book, end, end, at))
+
+    def test_two_different_new_bars_do_not_invalidate_the_previous_close(self):
+        self.deliver()
+        current = self.lines(END + MINUTE)
+        self.append(*current, canonical(dict(decode(current[0]), volume=101)) + b"\n")
+        result = self.c.poll(END + MINUTE)
+        self.assertEqual(result["reason_codes"], ["STREAM_CONFLICT"])
+        self.assertNotIn("conflicting_end", result)
+        self.assertIsNone(self.c.book.latest("minute_veto", result["as_of"]))
+
     def _at_settlement(self, *, late=False, repeat=False, conflict=False):
         self.separate()
         c = self.c
@@ -327,6 +361,38 @@ class Stream(TestCase):
         row = self._at_settlement(repeat=True)
         self.assertEqual(row["status"], "mature")
         self.assertAlmostEqual(row["points"][0]["actual_bps"], 10000 * log(75.14 / 75.02), places=9)
+
+    def test_late_dispute_removes_only_dependent_rows_from_the_next_fit(self):
+        self._at_settlement(repeat=True)
+        end = END + 7 * MINUTE
+        old = decode(self.lines(end)[0])
+        self.append(canonical(dict(old, volume=old["volume"] + 1)) + b"\n", path=self.files["AAA"])
+        result = self.c.poll(end + MINUTE)
+        self.assertEqual(result["reason_codes"], ["STREAM_CONFLICT"])
+        self.reopen()
+        engine = self.c.engine
+        seen = instant(result["as_of"])
+        for when, expected, samples in (
+            (seen - SECOND, [0, 1, 2, 3], [0]),
+            (seen, [0, 1, 2], []),
+            (seen - SECOND, [0, 1, 2, 3], [0]),
+        ):
+            cutoff = when.isoformat()
+            self.assertEqual([f["slot"] for f in engine._observed(SETTINGS, cutoff)], expected)
+            self.assertEqual([r["slot"] for r in engine._samples(SETTINGS, cutoff)], samples)
+        from trading_system.runtime import desk
+
+        dashboard = desk.project(self.c.book, at=seen.isoformat())
+        self.assertEqual(dashboard["slot_status"]["state"], "STOPPED")
+        self.assertIsNone(dashboard["live"]["prediction"]["mean_bps"])
+        self.assertIsNone(dashboard["live"]["frozen"])
+        self.assertFalse(dashboard["live"]["factors"])
+        self.assertIn("MARKET_MINUTE_CONFLICT", dashboard["live"]["prediction"]["gaps"])
+        archive = desk.project(self.c.book, at=seen.isoformat(), day=DAY, slot=3)
+        self.assertIsNotNone(archive["live"]["prediction"]["mean_bps"])
+        first = project(self.c.book, seen.isoformat(), symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(first["status"], "mature")
+        self.assertAlmostEqual(first["points"][0]["actual_bps"], 10000 * log(75.14 / 75.02), places=9)
 
     def test_previous_close_retry_after_receipt_is_honored_through_next_minute(self):
         previous = self.lines(END + 6 * MINUTE)[0]

@@ -401,6 +401,23 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         )
     ):
         interruptions.append("WAIT_NEW_SLOT")
+    price_gap = None
+    if (
+        live
+        and daily
+        and slot is None
+        and book.mode in ("local", "fixture")
+        and current["day"] == date_at(wall)
+        and live["prediction"].get("mean_bps") is not None
+        and live["prediction"].get("expires_at")
+        and instant(wall) < instant(live["prediction"]["expires_at"])
+    ):
+        from .minute_resume import display_gap
+
+        price_gap = display_gap(Feed(book), daily["settings"], current, wall)
+        if price_gap:
+            interruptions.append(price_gap)
+            slot_status["state"] = "STOPPED"
     if live and (
         restricted or interruptions or active_holds and live["prediction"].get("mean_bps") is not None
     ):
@@ -411,8 +428,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         )
         live["frozen"] = None
     if live:
-        live["quality"] = current["features"]["quality"]
-        live["factors"] = current["features"]["raw"]
+        live["quality"] = {} if price_gap else current["features"]["quality"]
+        live["factors"] = {} if price_gap else current["features"]["raw"]
         if book.mode == "local" and slot is None and live["prediction"].get("cost_bps") is not None:
             from ..costs import cost_display
             from .signal_factors import _get_cost

@@ -105,7 +105,7 @@ def streams(plan, layout, prior):
 def confirm(src, plan, layout, opening_pin, cursor, end, *, later=False):
     """Reopen the current close. Extra copies are harmless, conflicting tails are a veto."""
     sizes, retries = {}, {}
-    for _, name, sealed in streams(plan, layout, cursor):
+    for owner, name, sealed in streams(plan, layout, cursor):
         identity, offset, content, extra = _tail(src, name, opening_pin, sealed)
         if extra:
             check(extra.endswith(b"\n"), "STREAM_INCOMPLETE_LINE")
@@ -124,7 +124,16 @@ def confirm(src, plan, layout, opening_pin, cursor, end, *, later=False):
                     preceding = True
                     continue
                 # Later minutes can already exist on disk during catch-up.
-                check(later and instant(decode(line)["end"]) > end, "STREAM_CONFLICT")
+                row = decode(line)
+                moment = instant(row["end"])
+                if (
+                    previous
+                    and moment == end - MINUTE
+                    and row.get("symbol") in plan["feeds"]
+                    and owner in (None, row["symbol"])
+                ):
+                    raise ValueError("STREAM_PREVIOUS_CONFLICT")
+                check(later and moment > end, "STREAM_CONFLICT")
             if preceding and not later:
                 retries[name] = dict(size=len(extra), digest=digest(extra))
         sizes[name] = identity, offset + len(extra)
@@ -150,7 +159,7 @@ def _group(tail, previous, plan, sessions, pin, fixture, end, read_at, *, owner=
         key, when = ticker(row["symbol"]), instant(row["end"])
         check(key in plan["feeds"] and owner in (None, key), "STREAM_SCOPE")
         if when == end - MINUTE and last:
-            check(raw in last, "STREAM_CONFLICT")
+            check(raw in last, "STREAM_PREVIOUS_CONFLICT")
             repeated += 1
             continue
         check(when == end, "STREAM_INTERVAL")
@@ -183,6 +192,14 @@ def _publish(src, end, records):
             os.unlink(temporary, dir_fd=src)
     if missing:
         os.fsync(src)
+
+
+def _conflict_time(result, end):
+    # Distinguish a changed retry of the preceding close from two conflicting
+    # copies of the *new* minute. Keep the external error code stable.
+    if result["reason_codes"] == ["STREAM_PREVIOUS_CONFLICT"]:
+        return dict(result, reason_codes=["STREAM_CONFLICT"], conflicting_end=(end - MINUTE).isoformat())
+    return result
 
 
 class Stream:
@@ -375,7 +392,7 @@ class Stream:
                     },
                 )
             except intake._ERRORS + (sqlite3.Error,) as exc:
-                return report("BLOCKED", _code(exc, "STREAM_READ_OR_PUBLISH"))
+                return _conflict_time(report("BLOCKED", _code(exc, "STREAM_READ_OR_PUBLISH")), end)
         result = self.producer.tick(
             engine,
             published,
@@ -384,5 +401,4 @@ class Stream:
             approval_pin=pin,
             stream_source=(opening_pin, layout, cursor),
         )
-        result = dict(result, stream=cursor, layout=layout)
-        return result
+        return _conflict_time(dict(result, stream=cursor, layout=layout), end)

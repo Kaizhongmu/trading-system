@@ -480,6 +480,10 @@ test("a running service distinguishes minute source, review, expiry and collecti
   assert.match(text(),/最近已核收件/);
   data.as_of=clock("09:32:10");
   assert.match(text(),/回执已过期/);
+  Object.assign(row,{end:clock("09:32:00"),status:"BLOCKED",reason_codes:["STREAM_CONFLICT"],conflicting_end:end});
+  assert.match(text(),/前一分钟的重传.*09:32.*09:31.*相关时格暂停展示/);
+  row.conflicting_end=row.end;
+  assert.match(text(),/同格分钟行情冲突/);
   data.day="2026-11-30";
   assert.match(text(),/尚无当日收件/);
   data.market.phase="closed";

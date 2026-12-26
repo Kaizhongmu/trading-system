@@ -449,7 +449,22 @@ class MinutePoll:
             # Evidence of the last observed wait, not a claim about later arrivals.
             result = dict(result, last_wait=last_wait)
         if not engine.b.has("minute_pull/" + key):
-            engine.b.once(
-                "minute_pull/" + key, stamp(), lambda: engine.b.send("minute_pull", key, result)
-            )
+
+            def store():
+                engine.b.send("minute_pull", key, result)
+                if self.stream and "conflicting_end" in result:
+                    from .minute_resume import record_veto
+
+                    # Persist the previous close's veto with the failed poll.
+                    # No subsequent restart can see one without the other.
+                    affected = instant(result["conflicting_end"])
+                    check(
+                        result["status"] == "BLOCKED"
+                        and result["reason_codes"] == ["STREAM_CONFLICT"]
+                        and opening < affected == end - timedelta(minutes=1),
+                        "STREAM_INTERVAL",
+                    )
+                    record_veto(engine.b, affected, result["as_of"], "MARKET_MINUTE_CONFLICT")
+
+            engine.b.once("minute_pull/" + key, stamp(), store)
         return result

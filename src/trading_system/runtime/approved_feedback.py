@@ -132,7 +132,11 @@ def review(e, row, at, gaps):
             issued += 1
     if len(observed) < len(planned):
         missing["INCOMPLETE_DAY"] = len(planned) - len(observed)
+    from .minute_resume import window_veto
+
     opening, stop = instant(session["open_at"]), instant(session["close_at"])
+    if window_veto(b, opening, stop, at):
+        missing["DISPUTED_MINUTE"] += 1
     for symbol in names(row["settings"])[:3]:
         if restrictions.crosses(
             restrictions.trade_spans(e.feed, symbol, day, at, row["settings"]["peers"]), opening, stop

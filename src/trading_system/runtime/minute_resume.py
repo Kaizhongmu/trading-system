@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from datetime import timedelta
+from functools import lru_cache
 import os
 import sqlite3
 import stat
@@ -23,16 +24,43 @@ def known_vetoes(book, start, end, at):
     cutoff = instant(at)
     for key, data in book.conn.execute(
         "SELECT id,body FROM messages WHERE topic='minute_veto' AND id>=? AND id<=? AND at<=? ORDER BY at",
-        (utc(start.isoformat()), utc(end.isoformat()), utc(at)),
+        (utc(start.isoformat()) if start else "", utc(end.isoformat()), utc(at)),
     ):
         entry = decode(data)
         if instant(entry["at"]) <= cutoff:
             yield key, entry["reason"]
 
 
+def disputed_prefixes(book, at):
+    """First disputed close by session, for training on full intraday price prefixes."""
+    removed = {}
+    for key, _ in known_vetoes(book, None, instant(at), at):
+        end = instant(key)
+        day = end.astimezone(ET).date().isoformat()
+        removed[day] = min(removed.get(day, end), end)
+    return removed
+
+
 def window_veto(book, start, end, at):
     """Only vetoes already observed at this cutoff can withhold a result."""
     return next((reason for _, reason in known_vetoes(book, start, end, at)), None)
+
+
+def record_veto(book, end, at, reason):
+    """Record the affected close at discovery time in the caller's transaction."""
+    key = utc(end.isoformat())
+    if not book.read("minute_veto", key):
+        book.send("minute_veto", key, dict(end=end.astimezone(ET).isoformat(), at=at, reason=reason))
+
+
+def prefix_veto(book, session, end, at, *, handoff=False):
+    """The M3 price tapes include every closed minute since the open."""
+    from ..slots import MINUTE
+
+    # Inspect the new tail even when a previous conflict is already on file.
+    return stream_veto(book, end, at, handoff=handoff) or window_veto(
+        book, instant(session["open_at"]) + MINUTE, end, at
+    )
 
 
 def stream_veto(book, end, at, *, handoff=False):
@@ -93,19 +121,28 @@ def stream_veto(book, end, at, *, handoff=False):
     except intake._ERRORS as exc:
         reason = (
             "MARKET_MINUTE_CONFLICT"
-            if str(exc) in ("STREAM_CONFLICT", "STREAM_INCOMPLETE_LINE", "STREAM_TAIL_CHANGED")
+            if str(exc)
+            in (
+                "STREAM_CONFLICT",
+                "STREAM_PREVIOUS_CONFLICT",
+                "STREAM_INCOMPLETE_LINE",
+                "STREAM_TAIL_CHANGED",
+            )
             else "MARKET_MINUTE_EVIDENCE"
         )
         # Remember a failed close even if a later check sees just the old bytes.
         # The original receipt and previously published values remain intact.
-        if (book.job or handoff) and not book.read("minute_veto", utc(key)):
+        if book.job or handoff:
+            previous = str(exc) == "STREAM_PREVIOUS_CONFLICT"
 
             def record():
-                book.send("minute_veto", utc(key), dict(end=key, at=at, reason=reason))
+                record_veto(book, end, at, reason)
+                if previous:
+                    record_veto(book, end - MINUTE, at, reason)
 
             if book.job:
                 record()
-            else:
+            elif not book.read("minute_veto", utc(key)):
                 # The worker can notice a conflict while preparing an independent
                 # submission between two scheduled transactions. Read-only page
                 # checks never enter this branch. Preserve the first veto even
@@ -128,6 +165,29 @@ def settlement_gap(book, start, end, at):
             return reason
         moment += MINUTE
     return None
+
+
+@lru_cache(maxsize=1)
+def _display_files(folder, mode, day):
+    # Each entry is scoped to the approval pin, receipt and source. Reopen
+    # the files on every request. Never cache an eligibility decision.
+    return {}
+
+
+def display_gap(feed, settings, record, at):
+    """The two live screens must withdraw the same disputed price prefix."""
+    from .result import _session
+
+    book = feed.book
+    day = record["day"]
+    end = instant(record["end"])
+    if reason := prefix_veto(book, _session(day), end, at):
+        return reason
+    if not record.get("input_cutoff"):
+        return "MARKET_MINUTE_EVIDENCE"
+    files = _display_files(book.root, book.mode, day)
+    source = RestoredMinutes(feed, sealed=files)
+    return source.gap(settings, record["input_cutoff"], day, end, preview=True)
 
 
 def _unchanged(directory, name, length, expected):

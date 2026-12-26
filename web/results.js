@@ -911,7 +911,8 @@ function shadowReview(x){
   else out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
   if(review?.pairs){
     out.append(p("计划 "+review.planned+" 格，发出 "+review.issued+" 格。"+
-        (review.panel?"全日样本已交给夜间训练。":"全日样本不完整，本日不参与训练。"),"note"),
+        (review.missing?.DISPUTED_MINUTE?"存在无法核实的分钟行情。保留当时记录，本日不参与训练。":
+          review.panel?"全日样本已交给夜间训练。":"全日样本不完整，本日不参与训练。"),"note"),
        table(["同窗基准","配对数","平均对数得分差"],Object.entries(review.pairs).map(([key,v])=>
         [key==="drift"?"只用漂移":scoreLabels[key]||key,v.n,v.n?num(v.delta_log_score,5):"无可比资料"])),
        p("得分差为原预测减基准。缺少的订单流和成交成本不计分。","note"));
@@ -925,6 +926,8 @@ function shadowReview(x){
     const line=note.revision==="friday"?"周五复估":"夜间审核";
     out.append(node("h4",line+" · "+local(note.cutoff)+" ET"),
         p((note.decision==="RETAIN"?"保留原模型 ":"未完成训练，保留原模型 ")+short(note.model)+"。"+why(note.reasons)+"。"));
+    const disputes=Object.entries(note.excluded||{}).filter(([,reason])=>reason==="DISPUTED_MINUTE").map(([day])=>day);
+    if(disputes.length)out.append(p("因分钟行情存疑排除 "+disputes.join("、")+"。先前的复盘保留。","note"));
     if(note.decision==="RETAIN"){
       out.append(p("有效 "+note.complete+" / "+note.closed+" 个交易日，共 "+note.points+" 格。隔离最近 "+note.embargo+
         " 日后可拟合 "+note.train_days+" 日，所需样本外交易日 "+note.required_oos+"。","note"));
