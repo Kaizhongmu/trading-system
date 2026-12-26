@@ -41,6 +41,12 @@ python3.11 -m venv .venv
 - 私有目录归当前用户且权限 `0700`，配置和证据用 `0600`。使用本机实路径。不要把真实材料放进公开仓库、共享盘或日志。程序没有券商、下单、付费 API 或正式发布接口。
 - 命令行选股也可用 `./trade select --config "$HOME/private-research/settings.json"`。字段见 [selection](../src/trading_system/runtime/book.py)。命令行等价入口为 `./trade select --symbol "$STOCK" --market "$MARKET" --sector "$SECTOR" --peers "$PEER" --minutes 2 --weeks 3 --cohort 21 --weights 25 15 15 15 20 10`。可省略同业。六权按壁垒、增速、盈利、成熟度、需求契合、Rule of 40 排列，须精确合计 100%。每格支持 1、2、3 或 6 分钟，预测期限均为六分钟。
 
+### 命令未完成时
+
+`./trade status` 只在本机端口明确拒绝连接时返回 `stopped`。当前环境限制回环访问、连接中断或超时时，状态未知。请在允许访问本机的终端核实状态，再决定是否重启。`DIFFERENT_WORKSPACE` 表示端口上的工作台使用了另一个目录。停机前会再次核实工作目录。`PORT_OCCUPIED` 时检查端口或改用同一组 `--port` 参数操作新实例。
+
+命令失败时，从标准错误读取错误码和中文提示，退出码为 2。`CODE_CHANGED_NEW_RUN_REQUIRED` 时保留原目录，在原版本恢复，或对新版本另起回放。`RESTORE_NEW_ROOT_ONLY` 时指定没有现有账本的新工作目录。`NO_OVERWRITE` 时原有目标保留。服务端详情只查私有工作目录内的 `service.log`。
+
 ## 输入和时钟
 
 [同一套控制器](../src/trading_system/runtime/engine.py)处理本机与历史任务。按交易所日历和美东时区，07:10、23:50 收件。周五和周日各自 23:59 保存版本，周一先验 v1 取周日截止。盘前 08:30 若符合条件另存 v2，09:00 锁定当天版本。盘中在格末后 8 秒核对，10 秒内交付，收盘前无法覆盖六分钟的格仅结算。收盘后一分钟复核，夜间运行学习、候选检验与训练，23:59:45 日结。休市日保留日历、收件与适用的夜间任务。

@@ -1,0 +1,200 @@
+"""Anonymous boundary cases for source revisions, routing and the live ten-minute flag."""
+from copy import deepcopy
+from unittest import TestCase
+from trading_system.news_routes import APPLE
+from trading_system.runtime.research import intraday_flag
+from test_research_runtime import (
+    article,
+    checked,
+    clock,
+    company,
+    event,
+    ref,
+    run,
+    CAL,
+    SETTINGS,
+    TARGET,
+    DAY,
+)
+
+
+def timed(t):
+    return {
+        k: clock("12:%02d" % (t + i))
+        for i, k in enumerate(
+            ("published_at", "first_seen_at", "body_seen_at", "first_knowable_at", "available_at")
+        )
+    }
+
+
+def voted(reports, when, delivery, **values):
+    job = event(reports, major=True, available_at=clock(delivery), **values)
+    for v in job["ballots"]:
+        v.update(intensity=0.89, at=clock(when))
+    return job
+
+
+def flag(data, time):
+    return intraday_flag(settings=SETTINGS, at=clock(time), records=data, calendar=CAL)
+
+
+class Attribution(TestCase):
+    def test_direct_and_indirect_never_borrow_tier_or_clock_in_either_order(self):
+        for direct_route in (APPLE, "Web Search"):
+            other = "Web Search" if direct_route == APPLE else APPLE
+            a = article(direct_route, symbols=["UNIT"])
+            b = article(other, symbols=["WRONG"], **timed(1))
+            corpus = checked(a) + checked(b) + checked(company([a], quarters=[], basis={}))
+            for trans_first in (True, False):
+                direct = voted([a], "13:16", "13:19" if trans_first else "13:18", type="macro")
+                trans = voted(
+                    [b],
+                    "13:17",
+                    "13:18" if trans_first else "13:19",
+                    type="macro",
+                    transmission="Higher financing costs",
+                )
+                data = corpus + checked(trans) + checked(direct)
+                before = run(data, at=clock("13:18"))
+                self.assertEqual(len(before["events"]), 1)
+                after = run(data, at=clock("13:20"), previous=before)
+                self.assertEqual(after["events"], [])
+                self.assertNotIn("EVENT_CHAIN_INVALID", after["gaps"])
+                self.assertEqual(after["event_versions"][0], before["events"][0])
+                (current,) = after["event_ledger"]
+                self.assertEqual(current["revision"], 2)
+                self.assertIn("direct_transmission_conflict", current["exclusions"])
+                self.assertEqual(
+                    (
+                        current["first_day"],
+                        current["session_type"],
+                        current["source_ref"],
+                        current["source_tier"],
+                        current["first_published_at"],
+                    ),
+                    (TARGET, "postmarket", ref(a), a["credibility"], a["published_at"]),
+                )
+                separate = {row["relation"]: row for row in current["attributions"]}
+                self.assertEqual(separate["transmitted"]["first_day"], DAY)
+                self.assertEqual(separate["transmitted"]["transmission"], "Higher financing costs")
+                self.assertEqual(separate["transmitted"]["source_tier"], b["credibility"])
+                self.assertEqual(separate["direct"]["first_published_at"], a["published_at"])
+                self.assertEqual(
+                    run(list(reversed(data)), at=clock("13:20"), previous=before)["event_ledger"],
+                    after["event_ledger"],
+                )
+
+    def test_major_is_cleared_on_role_conflict_not_resurrected_by_second_entry(self):
+        a = article(symbols=["UNIT"], **timed(3))
+        b = article(APPLE, symbols=["WRONG"], **timed(1))
+        base = (
+            checked(a)
+            + checked(b)
+            + checked(company([a], quarters=[], basis={}, available_at=clock("12:09")))
+        )
+        direct = voted([a], "12:12", "12:13", type="macro")
+        indirect = voted([b], "12:14", "12:15", type="macro", transmission="Rising cost of funding")
+        corpus = base + checked(direct) + checked(indirect)
+        self.assertTrue(flag(corpus, "12:13")["major"])
+        self.assertFalse(flag(corpus, "12:16")["major"])
+        self.assertFalse(run(corpus)["events"])
+
+    def test_a_late_earlier_publication_keeps_first_revision_under_review(self):
+        later = article(symbols=["UNIT"])
+        earlier = article(APPLE, symbols=["UNIT"], **timed(1))
+        base = (
+            checked(later)
+            + checked(earlier)
+            + checked(company([later, earlier]))
+            + checked(event([later]))
+        )
+        before = run(base)
+        current = run(base + checked(event([earlier], available_at=clock("13:21"))), previous=before)
+        self.assertFalse(current["events"])
+        self.assertEqual(current["event_versions"][0], before["events"][0])
+        self.assertIn("origin_clock_conflict", current["event_ledger"][0]["exclusions"])
+
+    def test_same_scores_do_not_renew_retired_evidence_or_erase_old_history(self):
+        a, b = article(**timed(1)), article(APPLE, **timed(1))
+        common = (
+            checked(a)
+            + checked(b)
+            + checked(company([a], quarters=[], basis={}, available_at=clock("12:09")))
+        )
+        old = voted([a, b], "12:17", "12:18")
+        initial = common + checked(old)
+        original = run(initial, at=clock("12:20"))
+        self.assertTrue(flag(initial, "12:20")["major"])
+        revised = dict(
+            b,
+            revision=2,
+            updated_at=clock("12:21"),
+            body_seen_at=clock("12:22"),
+            first_knowable_at=clock("12:23"),
+            available_at=clock("12:25"),
+            body_sha256=ref("updated"),
+        )
+        data = initial + checked(revised)
+        self.assertFalse(flag(data, "12:26")["major"])
+        reference = ref(old)
+        correct = voted([a], "12:29", "12:30", replaces_assessment=reference)
+        unrelated = voted([a], "12:26", "12:27", replaces_assessment=ref("invalid"))
+        stale = voted([a], "12:17", "12:27")
+        partial = voted([a], "12:26", "12:27", replaces_assessment=reference)
+        partial["ballots"][-1] = old["ballots"][-1]
+        for bad in [
+            stale,
+            dict(stale, replaces_assessment=reference),
+            voted([a], "12:26", "12:27"),
+            unrelated,
+            partial,
+        ]:
+            failed = data + checked(bad)
+            self.assertFalse(flag(failed, "12:28")["major"])
+            state = run(failed, previous=original, at=clock("12:28"))
+            self.assertNotIn("EVENT_INPUT_REMOVED", state["gaps"])
+            self.assertFalse(state["events"])
+            self.assertIn("superseded", state["event_ledger"][0]["exclusions"])
+            self.assertEqual(state["event_versions"], original["event_versions"])
+            fixed = failed + checked(correct)
+            self.assertTrue(flag(fixed, "12:31")["major"])
+            new = run(fixed, previous=state, at=clock("12:31"))
+            self.assertEqual(len(new["event_versions"]), 2)
+            self.assertEqual(new["events"][0]["prior_revision_ref"], original["events"][0]["version"])
+            self.assertEqual(run(fixed, at=clock("12:20")), original)
+
+    def test_retyping_receipt_times_cannot_reuse_bound_votes(self):
+        a, b = article(**timed(1)), article(APPLE, **timed(1))
+        common = (
+            checked(a)
+            + checked(b)
+            + checked(company([a], quarters=[], basis={}, available_at=clock("12:09")))
+        )
+        old = voted([a, b], "12:17", "12:18")
+        for i, v in enumerate(old["ballots"], 1):
+            v.update(poll="first", seat=i, receipt=ref(i))
+        revoked = dict(
+            b,
+            revision=2,
+            updated_at=clock("12:21"),
+            body_seen_at=clock("12:22"),
+            first_knowable_at=clock("12:23"),
+            available_at=clock("12:25"),
+            body_sha256=ref("updated"),
+        )
+        chain = common + checked(old) + checked(revoked)
+        successor = voted([a], "12:26", "12:27", replaces_assessment=ref(old))
+        for i, v in enumerate(successor["ballots"], 1):
+            v.update(poll="second", seat=i, receipt=ref(i))
+        self.assertFalse(flag(chain + checked(successor), "12:28")["major"])
+        for i, v in enumerate(successor["ballots"], 1):
+            v["receipt"] = ref(100 + i)
+        self.assertTrue(flag(chain + checked(successor), "12:28")["major"])
+        same_poll = deepcopy(successor)
+        for ballot in same_poll["ballots"]:
+            ballot["poll"] = "first"
+        self.assertFalse(flag(chain + checked(same_poll), "12:28")["major"])
+        for change in (dict(poll="first"), dict(seat=3), dict(receipt=ref(102))):
+            bad = deepcopy(successor)
+            bad["ballots"][0].update(change)
+            self.assertFalse(flag(chain + checked(bad), "12:28")["major"])

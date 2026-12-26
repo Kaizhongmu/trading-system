@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from datetime import date
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
+import re
 import signal
 import threading
 
@@ -14,15 +15,26 @@ from .engine import Engine
 from .workspace import inbox, intake, lock, now, private, snapshot, stamp
 
 
-def contact(port, stop=False):
+def contact(port, stop=False, *, workspace=None):
+    """Only a refused connection means stopped. Verify the workspace again before POST."""
     conn = HTTPConnection("127.0.0.1", port, timeout=3)
     try:
         conn.request("GET", "/api/status")
         resp = conn.getresponse()
         check(resp.status == 200, "PORT_OCCUPIED")
-        data = decode(resp.read(16384))
-        check(data.get("service") == "trading-research", "PORT_OCCUPIED")
-        token = data.pop("token")
+        try:
+            data = decode(resp.read(16384))
+        except ValueError as exc:
+            raise ValueError("PORT_OCCUPIED") from exc
+        token = data.pop("token", None)
+        check(
+            data.get("service") == "trading-research"
+            and isinstance(data.get("workspace"), str)
+            and isinstance(token, str)
+            and re.fullmatch("[0-9a-f]{64}", token),
+            "PORT_OCCUPIED",
+        )
+        check(workspace is None or data["workspace"] == workspace, "DIFFERENT_WORKSPACE")
         if stop:
             conn.close()
             conn.request(
@@ -33,6 +45,12 @@ def contact(port, stop=False):
         return data
     except ConnectionRefusedError:
         return None
+    except PermissionError as exc:
+        raise ValueError("LOCAL_SERVICE_ACCESS_DENIED") from exc
+    except TimeoutError as exc:
+        raise ValueError("LOCAL_SERVICE_TIMEOUT") from exc
+    except (ConnectionError, HTTPException) as exc:
+        raise ValueError("LOCAL_SERVICE_INTERRUPTED") from exc
     finally:
         conn.close()
 

@@ -1,5 +1,9 @@
 # 当前进度
 
+## 本地运行与历史评估 · 第七版复验
+
+已修订 3cda148 的[分包归因、撤回重评、网页金额与命令恢复提示](docs/runtime-defects.md)。`PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime -v` 通过 361 项，规则与技能 35 项。前版短流程、14 天隔离运行、恢复摘要、独立原价复算均一致，旧账留存。下一步绑定提交独立复核，短集成后跑同一窗口，核对服务、恢复和评估。原文、实人独立核验、同步分钟、成交成本及独立实物备份还需外部条件。
+
 ## 本地运行与历史评估 · 第六版复验
 
 已修订 148f7e0 的 [RT22、RT26、RT27 补充及 QA24](docs/runtime-defects.md)，增加方向和公司来源清单、未上市标杆分列、已核公司每日行情与原估计组隔离。`PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime -v` 通过 346 项，规则和技能 35 项，另用 `browser_scope.py` 验证两种宽度下的隔离操作。上一版短流程 4 项、连续 14 天历史运行、恢复三份摘要及独立原价复算均通过。保留旧账，下一步绑定本次提交独立验收，再核短流程、回放、实机恢复与评估。真实依赖未因工程验证解除。

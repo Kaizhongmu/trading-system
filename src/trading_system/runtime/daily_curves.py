@@ -124,7 +124,7 @@ def _joint(rows, support, threshold):
     return results
 
 
-def _observed(calendar, labels, cutoff, names):
+def _observed(calendar, labels, cutoff, names, held=frozenset()):
     """Resolve by parent and symbol. Never use post-event revisions as initial features."""
     days = list(calendar)
     ordinal = {day: i for i, day in enumerate(days)}
@@ -141,6 +141,9 @@ def _observed(calendar, labels, cutoff, names):
         session = calendar[day]
         check(instant(session["close_at"]) <= instant(row["available_at"]), "IMMATURE_LABEL")
         event, k = row["event"], row["k"]
+        if event.get("event_id") in held:
+            exclusions["DISPUTED_EVENT_LINK"] += 1
+            continue
         if event.get("review_reasons") or event.get("is_backfill"):
             exclusions["UNAPPROVED_EVENT_FEATURES"] += 1
             continue
@@ -196,12 +199,14 @@ def _observed(calendar, labels, cutoff, names):
     return ordinal, events, outcomes, observed, pin([snapshots[k] for k in sorted(snapshots)]), audit
 
 
-def fit_curves(settings, calendar, labels, cutoff, config):
+def fit_curves(settings, calendar, labels, cutoff, config, *, held=frozenset()):
     symbol = settings["symbol"]
     names = {symbol, *settings["peers"]}
     rule = config["R01"]
     half_life = config["overlay"]["T07"]["half_life_sessions"]
-    ordinal, events, outcomes, observed, snapshot, audit = _observed(calendar, labels, cutoff, names)
+    ordinal, events, outcomes, observed, snapshot, audit = _observed(
+        calendar, labels, cutoff, names, held
+    )
     active = defaultdict(list)
     for (_, name), event in sorted(events.items()):
         parent = parent_id(event)

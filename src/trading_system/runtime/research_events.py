@@ -40,6 +40,14 @@ def _poll(job, articles):
         ],
     )
     check(all(ready <= instant(v["at"]) <= instant(job["available_at"]) for v in votes), "VOTE_CLOCK")
+    if any(any(k in v for k in ("poll", "seat", "receipt")) for v in votes):
+        check(
+            all(text(v["receipt"]) and text(v["poll"]) and type(v["seat"]) is int for v in votes)
+            and len({v["poll"] for v in votes}) == 1
+            and len({v["receipt"] for v in votes}) == 3
+            and {v["seat"] for v in votes} == {1, 2, 3},
+            "BALLOT_BINDING",
+        )
     medians, widths = [], []
     for key, low in (("direction", -1), ("intensity", 0)):
         x = sorted(number(v[key], low, 1) for v in votes)
@@ -88,6 +96,9 @@ def _assessment(job, history, dates):
         check(consensus is None, "NO_BASELINE")
     for k in ("major", "expiration", "is_backfill"):
         check(type(job.get(k, False)) is bool, "EVENT_FLAGS")
+    if job.get("replaces_assessment") is not None:
+        check(text(job["replaces_assessment"]), "INVALID_EVENT_REPLACEMENT")
+    direct = all(symbol in r["symbols"] for r in reports)
     tier = reports[0]["credibility"]
     return dict(
         event_id=event_id,
@@ -103,6 +114,8 @@ def _assessment(job, history, dates):
         available_at=job["reviewed_at"],
         assessed_at=job.get("source_reviewed_at", job["reviewed_at"]),
         assessment_visible_at=job["reviewed_at"],
+        relation="direct" if direct else "transmitted",
+        transmission=job.get("transmission") if not direct else None,
         source_tier=tier,
         credibility=overlay()["credibility"][tier],
         source_ref=refs[0],
@@ -117,68 +130,148 @@ def _assessment(job, history, dates):
         current=job["current"],
         _retired=job.get("support_retired_at"),
         _replaces=job.get("replaces_assessment"),
+        _witnesses=tuple(v.get("receipt") or ref(v) for v in job["ballots"]),
+        _poll_id=job["ballots"][0].get("poll"),
         _voted=min((v["at"] for v in job["ballots"]), key=instant),
         **_poll(job, reports),
     )
 
 
-def _consolidate(rows, timeline):
-    """Retain all reporting paths. An explicit correction cannot reset event age."""
-    first = rows[0]
-    versions, seen, current = [], set(), {}
+def _retired_by(row, stamp):
+    return bool(row.get("_retired") and instant(row["_retired"]) <= stamp)
+
+
+def _successor_valid(known, item, timeline):
+    """Compare against what was withdrawn by the incoming assessment's own clock."""
+    cutoff = instant(item["available_at"])
+    if _retired_by(item, cutoff):
+        return False
+    if not known:
+        return True
+    prior = timeline[known["source_ref"]]
+    source = timeline[item["source_ref"]]
+    same = known["source_ref"] == item["source_ref"]
+    if _retired_by(known, cutoff):
+        # A newly reviewed primary edition is itself a verifiable link. If the
+        # primary was reused, the replacement must instead identify its predecessor.
+        linked = (
+            not same
+            and source["article_id"] == prior["article_id"]
+            and source["channel"] == prior["channel"]
+            and prior["revision"] < source["revision"]
+        )
+        if not linked and item["_replaces"] != known["assessment_ref"]:
+            return False
+        if instant(item["_voted"]) < instant(known["_retired"]):
+            return False
+        if known.get("_poll_id") and item.get("_poll_id") == known["_poll_id"]:
+            return False
+        if set(item["_witnesses"]) & set(known["_witnesses"]):
+            return False
+    elif same:
+        # Re-sending the same material cannot extend a live ten-minute window.
+        if set(known["article_refs"]) == set(item["article_refs"]):
+            return False
+        if any(known[k] != item[k] for k in ("direction", "intensity", "surprise")):
+            return False
+    elif prior["article_id"] == source["article_id"] and prior["channel"] == source["channel"]:
+        return prior["revision"] < source["revision"]
+    return True
+
+
+def _consolidate(rows, timeline, errors):
+    """Make one immutable revision at each accepted receipt. Never merge attribution roles."""
+    versions, seen, current, first = [], set(), {}, {}
+    ambiguous = set()
+    accepted = {}
     for item in rows:
         primary = timeline[item["source_ref"]]
-        origin = primary["channel"], primary["article_id"]
-        check(
-            instant(item["first_published_at"]) >= instant(first["first_published_at"]),
-            "EVENT_ORIGIN_CONFLICT",
-        )
+        role = item["relation"]
+        origin = role, primary["channel"], primary["article_id"]
         known = current.get(origin)
-        if known and known["source_ref"] == item["source_ref"]:
-            # A previously verified secondary source or consensus was withdrawn.
-            # Reassessment requires an explicit predecessor and fresh ballots.
-            reverified = (
-                known.get("_retired")
-                and item["_replaces"] == known["assessment_ref"]
-                and instant(known["_retired"]) <= instant(item["_voted"])
+        predecessor = item["_replaces"]
+        if predecessor:
+            # Do not let a citation to some earlier version bypass the active predecessor.
+            prev = accepted.get(predecessor)
+            if not prev or known and prev != known:
+                errors["INVALID_EVENT_REPLACEMENT"] += 1
+                continue
+            known = prev
+        if not _successor_valid(known, item, timeline):
+            errors["STALE_EVENT_ASSESSMENT"] += 1
+            continue
+        t = instant(item["available_at"])
+        # Changing the primary source of the same story cannot revive old votes.
+        expired = [v for v in current.values() if _retired_by(v, t)]
+        if not known and any(set(v["article_refs"]) & set(item["article_refs"]) for v in expired):
+            errors["INVALID_EVENT_REPLACEMENT"] += 1
+            continue
+        if any(
+            instant(item["_voted"]) < instant(v["_retired"])
+            and (
+                v["source_ref"] in item["article_refs"] or set(item["_witnesses"]) & set(v["_witnesses"])
             )
-            check(
-                reverified
-                or (known["direction"], known["intensity"], known["surprise"])
-                == (item["direction"], item["intensity"], item["surprise"]),
-                "REUSED_EVENT_VERSION",
-            )
-        elif known:
-            check(timeline[known["source_ref"]]["revision"] < primary["revision"], "STALE_EVENT")
+            for v in expired
+        ):
+            errors["STALE_EVENT_ASSESSMENT"] += 1
+            continue
+        accepted[item["assessment_ref"]] = item
+        first.setdefault(role, item)
+        if instant(item["first_published_at"]) < instant(first[role]["first_published_at"]):
+            ambiguous.add(role)
         seen.update(item["article_refs"])
         current[origin] = item
-        tier = min(_TIERS.index(r["source_tier"]) for r in current.values())
-        best = [r for r in current.values() if _TIERS.index(r["source_tier"]) == tier]
+        available = [r for r in current.values() if not _retired_by(r, t)]
+        roles = {r["relation"] for r in available}
+        selected = "direct" if "direct" in roles else "transmitted"
+        pool = [r for r in available if r["relation"] == selected]
+        tier = min(_TIERS.index(r["source_tier"]) for r in pool)
+        best = [r for r in pool if _TIERS.index(r["source_tier"]) == tier]
         lead = max(best, key=lambda r: (instant(r["available_at"]), r["assessment_ref"]))
+        source = first[selected]
         event = dict(
             lead,
             revision=len(versions) + 1,
             available_at=item["available_at"],
-            first_published_at=first["first_published_at"],
-            first_known_at=first["first_known_at"],
-            session_type=first["session_type"],
-            first_day=first["first_day"],
+            first_published_at=source["first_published_at"],
+            first_known_at=source["first_known_at"],
+            session_type=source["session_type"],
+            first_day=source["first_day"],
             article_refs=sorted(seen),
             review_reasons=list(lead["review_reasons"]),
             prior_revision_ref=versions[-1]["version"] if versions else None,
         )
+        if len(roles) > 1:
+            event["review_reasons"].append("direct_transmission_conflict")
+            fields = (
+                "relation",
+                "transmission",
+                "first_published_at",
+                "first_known_at",
+                "session_type",
+                "first_day",
+                "source_tier",
+                "source_ref",
+                "article_refs",
+                "assessment_ref",
+                "available_at",
+            )
+            event["attributions"] = [
+                {k: v[k] for k in fields}
+                for v in sorted(available, key=lambda r: (r["relation"], r["assessment_ref"]))
+            ]
+        if selected in ambiguous:
+            event["review_reasons"].append("origin_clock_conflict")
         groups = {direction_group(r["direction"]) for r in best}
         surprises = {r["surprise"] for r in best} - {"no_baseline"}
         if len(groups) > 1 or len(surprises) > 1:
             event["review_reasons"].append("same_tier_conflict")
-        # "current" is a query-time projection. Later article versions must
-        # not invalidate the previously issued event's immutable identity.
         live = event.pop("current")
-        for private in ("_retired", "_replaces", "_voted"):
-            event.pop(private, None)
+        for key in ("_retired", "_replaces", "_voted", "_witnesses", "_poll_id"):
+            event.pop(key, None)
         event["version"] = ref(event)
         versions.append(event)
-    return versions, live
+    return versions, live if versions else False
 
 
 def events(jobs, timeline, companies, dates, target, previous, errors):
@@ -207,12 +300,14 @@ def events(jobs, timeline, companies, dates, target, previous, errors):
         if key in invalid:
             continue
         try:
-            history, live = _consolidate(items, timeline)
+            history, live = _consolidate(items, timeline, errors)
+            if not history:
+                continue
             current = history[-1]
             old = prior.get(key)
             if old:
                 check(old["version"] in {h["version"] for h in history}, "EVENT_HISTORY_REWRITTEN")
-            sources = {k for h in items for k in h["article_refs"]}
+            sources = set(current["article_refs"])
             merged += len(sources) - 1
             backfilled += int(current["is_backfill"])
             row = members[current["symbols"][0]]

@@ -382,6 +382,28 @@ class Packets(TestCase):
         self.assertEqual(self.row(key, "13:14")["status"], "superseded")
         self.assertFalse(run(self.f.records("news", clock("13:14")))["trends"])
 
+    def test_reordered_cells_revoke_approval_even_if_text_follows_same_sequence(self):
+        key = self.send("agent1")
+        self.material()
+
+        def table(at, first, second):
+            return self.material(
+                1,
+                at,
+                "<table><tr><th>Q1</th><th>Q2</th></tr>"
+                f"<tr><td>{first}</td><td>{second}</td></tr></table>",
+            )
+
+        original = table("13:05", "10", "")
+        packet = self.row(key, "13:06")["packet"]
+        self.review(packet)
+        self.assertEqual(self.row(key, "13:09")["status"], "delivered")
+        self.assertEqual(table("13:10", "1<b>0</b>", "")["edition"], original["edition"])
+        self.assertEqual(self.row(key, "13:11")["status"], "delivered")
+        self.assertNotEqual(table("13:12", "", "10")["edition"], original["edition"])
+        self.assertEqual(self.row(key, "13:13")["status"], "superseded")
+        self.assertFalse(run(self.f.records("news", clock("13:13")))["trends"])
+
     def test_authorized_direct_origin_does_not_extend_to_all_event_sources(self):
         doc = report("agent3")
         doc["readings"] = readings(2)

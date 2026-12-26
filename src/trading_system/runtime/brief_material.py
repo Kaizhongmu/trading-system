@@ -51,38 +51,181 @@ def read_private(path, *, limit=LIMIT, cutoff=None):
 
 
 class TextProof(HTMLParser):
-    """Gather only local fingerprints. Physical completeness requires independent inspection."""
+    """Static reader. Keep inline text adjacent and preserve empty financial table cells."""
+
+    VOID = set("area base br col embed hr img input link meta param source track wbr".split())
+    BLOCK = set(
+        (
+            "address article aside blockquote body br caption center dd div dl dt fieldset figcaption "
+            "figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table "
+            "thead tbody tfoot tr th td ul"
+        ).split()
+    )
+    # Roles and numeric presentation that can change the meaning with identical text.
+    SEMANTIC = set(
+        "table tr th td del s strike sup sub ruby img video source embed object iframe input".split()
+    )
+    HIDDEN = set("script style noscript template ix:hidden ix:header".split())
 
     def __init__(self):
         super().__init__()
         self.hidden = 0
         self.in_body = False
         self.ended = False
+        self.stack = []
         self.content = []
+        self.styles = []
+        self.style_depth = 0
         self.locations = set()
         self.dates = set()
+        self.complex = False
+        self.layout = []
+
+    @staticmethod
+    def _concealed(tag, params):
+        if (
+            tag in TextProof.HIDDEN
+            or "hidden" in params
+            or tag == "input"
+            and (params.get("type") or "").lower() == "hidden"
+        ):
+            return True
+        style = re.sub(r"/\*.*?\*/", "", params.get("style") or "", flags=re.S).casefold()
+        return bool(
+            re.search(
+                r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|"
+                r"content-visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?)\s*(?:!\s*important)?\s*(?:;|$)",
+                style,
+            )
+        )
+
+    def _boundary(self, tag, params=None):
+        if tag in self.BLOCK:
+            self.content.append(" ")
+        if tag in self.SEMANTIC:
+            if params is None:
+                self.content.append(("end", tag))
+            else:
+                attrs = tuple(
+                    (name, params[name])
+                    for name in (
+                        "src",
+                        "srcset",
+                        "alt",
+                        "title",
+                        "headers",
+                        "scope",
+                        "rowspan",
+                        "colspan",
+                        "value",
+                        "data",
+                    )
+                    if name in params
+                )
+                self.content.append(("start", tag, attrs))
 
     def handle_starttag(self, tag, attrs):
         params = dict(attrs)
-        if tag in ("script", "style", "noscript", "template"):
-            self.hidden += 1
-        if tag == "link" and params.get("rel") == "canonical" and params.get("href"):
-            self.locations.add(params["href"])
+        if tag == "style":
+            self.style_depth += 1
+        if tag == "link":
+            rel = (params.get("rel") or "").casefold().split()
+            if "canonical" in rel and params.get("href"):
+                self.locations.add(params["href"])
+            if "stylesheet" in rel:
+                self.styles.append(params.get("href") or "")
         if tag == "meta" and (params.get("property") or params.get("name")) == "article:published_time":
             self.dates.add(params.get("content"))
         if tag == "body":
+            check(not self.in_body and not self.ended, "HTML_INCOMPLETE")
             self.in_body = True
+        if not self.in_body:
+            return
+        invisible = self._concealed(tag, params)
+        check(len(self.stack) < 512, "HTML_NESTING")
+        self.layout.append(("open", tag, attrs))
+        if tag not in self.VOID:
+            self.stack.append((tag, invisible))
+            self.hidden += int(invisible)
+        if self.hidden or invisible:
+            return
+        self._boundary(tag, params)
+        if tag == "img" and params.get("alt"):
+            self.content.append(params["alt"])
+        if any(
+            name in params
+            for name in ("scale", "sign", "unitref", "decimals", "format", "data-value", "aria-label")
+        ):
+            self.content.append(
+                (
+                    "attribute",
+                    tag,
+                    tuple(
+                        (k, params[k])
+                        for k in sorted(params)
+                        if k
+                        in ("scale", "sign", "unitref", "decimals", "format", "data-value", "aria-label")
+                    ),
+                )
+            )
+        style = params.get("style") or ""
+        if re.search(
+            r"(?:visibility|display|opacity|content|text-decoration|transform|clip|font-size)\s*:",
+            style,
+            re.I,
+        ):
+            self.content.append(("presentation", style))
+        if tag in ("svg", "canvas", "math", "picture"):
+            self.complex = True
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style", "noscript", "template"):
-            self.hidden = max(0, self.hidden - 1)
+        if tag == "style":
+            self.style_depth = max(self.style_depth - 1, 0)
+        if not self.in_body or tag in self.VOID:
+            return
+        self.layout.append(("end", tag))
         if tag == "body":
+            check(not self.hidden, "HTML_INCOMPLETE")
             self.ended = True
             self.in_body = False
+        if not self.hidden:
+            self._boundary(tag)
+        # Optional HTML closers can close a subtree in one step.
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                self.hidden -= sum(hidden for _, hidden in self.stack[i:])
+                del self.stack[i:]
+                break
 
     def handle_data(self, data):
+        if self.style_depth:
+            self.styles.append(data)
         if self.in_body and not self.hidden:
             self.content.append(data)
+
+    def fingerprint(self):
+        check(self.ended and not self.hidden and not self.style_depth, "HTML_INCOMPLETE")
+        # Whitespace collapses only after joining all adjacent inline fragments.
+        parts = []
+        text = []
+        visible = False
+        for part in [*self.content, None]:
+            if type(part) is str:
+                text.append(part)
+                continue
+            normalized = " ".join("".join(text).split())
+            if normalized:
+                parts.append(normalized)
+                visible = True
+            if part:
+                parts.append(part)
+            text = []
+        check(visible, "HTML_INCOMPLETE")
+        if self.complex or self.styles:
+            # No browser or external stylesheet is executed when ingesting. Require
+            # fresh review if a potentially meaningful visual change cannot be resolved.
+            parts.append(("complex_document", ref([self.styles, self.layout])))
+        return digest(canonical(parts)) if len(parts) != 1 else digest(parts[0].encode())
 
 
 def _public(raw, url, published):
@@ -93,15 +236,14 @@ def _public(raw, url, published):
     parser = TextProof()
     parser.feed(raw.decode("utf-8-sig"))
     parser.close()
-    content = " ".join(" ".join(parser.content).split())
-    check(parser.ended and content and not parser.hidden, "HTML_INCOMPLETE")
+    body_hash = parser.fingerprint()
     check(not parser.locations or parser.locations == {url}, "CANONICAL_URL")
-    check(len(parser.dates) <= 1, "PUBLICATION_CONFLICT")
+    check(len({instant(v) for v in parser.dates}) <= 1, "PUBLICATION_CONFLICT")
     if parser.dates:
-        value = next(iter(parser.dates))
+        value = min(parser.dates)
         check(value and (not published or instant(value) == instant(published)), "PUBLICATION_CONFLICT")
         published = value
-    return "html", digest(content.encode()), published
+    return "html", body_hash, published
 
 
 def _edition_fingerprint(channel, proof):

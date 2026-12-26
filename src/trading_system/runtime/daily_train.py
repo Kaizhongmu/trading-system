@@ -306,7 +306,23 @@ def fit(*, settings, at, target, calendar, panel, research, labels, previous):
         if "diagnostic_status" in research:
             row["review"]["diagnostics"] = research["diagnostic_status"]
             row["gaps"].extend(research["diagnostic_status"]["gaps"])
-        row["responses"] = fit_curves(settings, cal, labels, cutoff, config)
+        # Keep the original labels immutable. An unresolved direction/time conflict
+        # is not permission to fit the original attribution in a later cycle.
+        held = {
+            x["event_id"]
+            for x in research.get("event_ledger", [])
+            if (
+                {
+                    "direct_transmission_conflict",
+                    "origin_clock_conflict",
+                    "superseded",
+                    "same_tier_conflict",
+                }
+                & set(x.get("exclusions", []))
+            )
+            and instant(x["available_at"]) <= cutoff
+        }
+        row["responses"] = fit_curves(settings, cal, labels, cutoff, config, held=held)
         row["gaps"].extend(row["responses"]["gaps"])
         row["review"].update(
             response_version=pin(row["responses"]), cohort_version=row["cohort"]["version"]

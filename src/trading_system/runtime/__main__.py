@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -167,23 +169,23 @@ def main():
         return
     if action in ("start", "stop", "restart", "status"):
         url = f"http://127.0.0.1:{port}/"
-        active = contact(port)
-        check(
-            not active or active["workspace"] == digest(str(home.resolve()).encode()),
-            "DIFFERENT_WORKSPACE",
-        )
+        expected = digest(str(home.resolve()).encode())
+        active = contact(port, workspace=expected)
         if action == "status":
             return show(dict(url=url, status=active or "stopped"))
         if action in ("stop", "restart"):
             if active:
-                contact(port, True)
+                contact(port, True, workspace=expected)
                 for _ in range(120):
                     time.sleep(0.1)
                     try:
-                        if not contact(port):
+                        if not contact(port, workspace=expected):
                             break
-                    except (OSError, ConnectionError):
-                        break
+                    except ValueError as err:
+                        if str(err) != "LOCAL_SERVICE_INTERRUPTED":
+                            raise
+                        # The old listener can reset an accepted socket while closing.
+                        # Recheck until it really refuses connections.
                 else:
                     raise ValueError("STOP_TIMEOUT")
                 active = None
@@ -222,7 +224,7 @@ def main():
             for _ in range(150):
                 time.sleep(0.1)
                 check(process.poll() is None, "SEE_PRIVATE_SERVICE_LOG")
-                active = contact(port)
+                active = contact(port, workspace=expected)
                 if active:
                     break
             check(active, "START_TIMEOUT")
@@ -515,5 +517,60 @@ def main():
         book.close()
 
 
+def failure(exc):
+    """Report operator errors without printing a private path, input record or secret."""
+    if isinstance(exc, FileExistsError):
+        code = "NO_OVERWRITE"
+    elif isinstance(exc, FileNotFoundError):
+        code = "FILE_NOT_FOUND"
+    elif isinstance(exc, PermissionError):
+        code = "FILE_ACCESS_DENIED"
+    elif isinstance(exc, BlockingIOError):
+        code = "BUSY"
+    elif isinstance(exc, sqlite3.Error):
+        code = "DATABASE_ERROR"
+    elif isinstance(exc, ValueError) and re.fullmatch(r"[A-Z][A-Z0-9_]{1,80}", str(exc)):
+        code = str(exc)
+    else:
+        code = "IO_ERROR" if isinstance(exc, OSError) else "INVALID_INPUT"
+    guidance = {
+        "LOCAL_SERVICE_ACCESS_DENIED": "当前环境禁止访问本机端口。请在允许访问本机回环地址的终端重试 ./trade status，服务状态未知。",
+        "LOCAL_SERVICE_TIMEOUT": "工作台未及时响应。请检查本机 service.log，稍后重试 ./trade status。",
+        "LOCAL_SERVICE_INTERRUPTED": "本机连接中断，未确认服务状态。请重试 ./trade status。",
+        "DIFFERENT_WORKSPACE": "这个端口对应另一工作目录。请核对 --root 和 --port，保留原实例。",
+        "PORT_OCCUPIED": "端口已被其他程序占用。请通过 --port 指定另一个本机端口。",
+        "PORT": "请使用 1024 到 65535 之间的本机端口。",
+        "CODE_CHANGED_NEW_RUN_REQUIRED": "回放版本已变化。请用封存的代码版本恢复原回放，或用新名称执行 ./trade replay。",
+        "SEALED_OPTIONS_ONLY": "恢复只沿用封存条件。请用 ./trade resume --run 原名称。",
+        "NO_OVERWRITE": "目标已存在。请另取新名称或使用 ./trade resume --run 原名称恢复回放。",
+        "RESTORE_NEW_ROOT_ONLY": "请指定 --location 备份目录和 --root 新的空目录，避免覆盖现有账本。",
+        "OWNER_ONLY_DIRECTORY": "请使用仅当前用户可访问的私有目录，目录权限应为 0700。",
+        "REPOSITORY_IS_PUBLIC": "运行数据必须放在仓库外。请指定私有 --root 目录。",
+        "SELECT_FIRST": "请先在工作台选股并保存，或指定 --symbol、--market 和 --sector。",
+        "SETTINGS_REQUIRED": "请提供 --symbol、--market 和 --sector 或完整的 --config。",
+        "UNKNOWN_RUN": "未找到此回放。请核对 --root 和 --run。",
+        "RUN_NOT_FOUND": "未找到此回放。请核对 --root 和 --run。",
+        "REPORT_MISSING": "未找到完整报告。请核对 --run，检查该回放是否仍待恢复。",
+        "RUN_REQUIRED": "请通过 --run 指定已有回放名称。",
+        "WEIGHTS": "六项权重各为 0 到 100，合计必须为 100。",
+        "TICKER": "请填写目标、市场及行业的有效大写代码。",
+        "BUSY": "工作目录或回放正在使用中。请先检查运行状态。",
+        "FILE_ACCESS_DENIED": "当前用户无权访问指定文件或目录。请检查访问权限。",
+        "FILE_NOT_FOUND": "找不到文件。请核对路径及所在的工作目录。",
+        "DATABASE_ERROR": "账本不可用。请核对工作目录，用 ./trade verify 校验，必要时恢复到新目录。",
+        "START_TIMEOUT": "未确认启动完成。请检查 ./trade status 和私有目录下的 service.log。",
+        "STOP_TIMEOUT": "尚未确认停机。请检查 ./trade status 和私有目录下的 service.log。",
+        "STOP_FAILED": "未收到停机回执。请用 ./trade status 核实当前服务。",
+        "SEE_PRIVATE_SERVICE_LOG": "启动失败。请检查工作目录中的 service.log 及是否已有实例在使用该目录。",
+    }
+    return dict(
+        status="error", code=code, message=guidance.get(code, "操作未完成。请核对参数与输入文件，运行 ./trade --help 查看用法。")
+    )
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, sqlite3.Error, KeyError, TypeError) as exc:
+        print(json.dumps(failure(exc), ensure_ascii=False), file=sys.stderr)
+        raise SystemExit(2)

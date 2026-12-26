@@ -340,6 +340,19 @@ class Responses(unittest.TestCase):
         self.assertIn("NO_IDENTIFIED_CURVE", r["gaps"])
         self.assertEqual(r["curves"][self.group]["group_events"], 1)
 
+    def test_attribution_conflict_preserves_labels_but_cannot_unlock_curve(self):
+        labels = independent(self.args, 15)
+        evidence = labels[0]["event"]
+        self.assertIsNotNone(estimate(self.args, labels)["responses"]["curves"][self.group]["h_on"][0])
+        self.args["research"]["event_ledger"] = [
+            dict(evidence, exclusions=["direct_transmission_conflict"])
+        ]
+        curves = estimate(self.args, labels)["responses"]
+        self.assertEqual(curves["exclusions"]["DISPUTED_EVENT_LINK"], 1)
+        self.assertEqual(curves["mature_sessions"], 14)
+        self.assertIsNone(curves["curves"][self.group]["h_on"][0])
+        self.assertEqual(labels, independent(self.args, 15))
+
     def test_joint_shape_and_shared_scale(self):
         for n in (15, 29, 30):
             rows = independent(self.args, n, joint=True)
