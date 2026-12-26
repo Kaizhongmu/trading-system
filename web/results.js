@@ -241,10 +241,37 @@ function pendingWindow(r){
     default:return ["等待独立标签","等待同一窗口的可比行情和结算凭据。"];
   }
 }
+function closingFacts(r){
+  const c=r.closing,issued=r.status==="mature";
+  const show=box("closing-facts",node("h4",r.symbol+" · "+r.day+"　事后收盘观测"));
+  if(!c){
+    const why={BEFORE_WINDOW_END:"收盘后再核对行情。",DAY_INTERRUPTED:"当日行情或资格中断，未生成收盘观测。",DAILY_CLOSE_MISSING:"尚无当日可核实的收盘行情。"};
+    show.append(p(why[r.close_reason]||"缺少同口径的收盘原件。","note"));
+    return show;
+  }
+  const last=c.days.at(-1),bar=c.inputs[r.day];
+  if(c.symbol!==r.symbol||c.day!==r.day||last?.day!==r.day||!bar||!last.snapshot_ref||
+      bar.snapshot_ref!==last.snapshot_ref||issued&&(c.at!==r.label_cutoff||
+      ["open","close","source","available_at"].some(k=>bar[k]!==r.prices.session[k]))){
+    show.append(p("收盘原件与当前标的或窗口不一致，暂不显示观测。","warn"));
+    return show;
+  }
+  const {basis,source}=marketFacts(c,c.inputs);
+  show.append(p((issued?"与结算使用同一份日线。":"当日没有签发日卡。这些行情仅供事后查阅，不计入预测成绩。")+
+    "行情截至 "+local(c.at)+" ET，未回填当时的输入。","note"),
+    p("跳空 "+bp(last.gap_bps)+"　·　前收到收盘 "+bp(last.return_bps)+"　·　收盘位置 "+pct(last.close_position)+
+      "　·　成交量 "+count(bar.volume)),
+    details("核对两日交易观测与原件",box("",basis,source)));
+  if(issued&&c.inferences?.length)show.append(marketInferences(c));
+  return show;
+}
 function pricingResult(r){
-  if(r.status==="missing"||r.status==="stopped")
-    return box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
+  if(r.status==="missing"||r.status==="stopped"){
+    const blocked=box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
       gaps(r.gaps||[r.reason]),p("只显示该日已落账的结果，缺失时格不重新签发。","note"));
+    if(r.status==="stopped"&&r.slot==null)blocked.append(closingFacts(r));
+    return blocked;
+  }
   const isSlot=r.slot!=null,trip=r.downstream,t=r.training,n=r.next_activation;
   const item=r.points.find(x=>x.target===(isSlot?"six_minutes":"intraday"));
   const [sign,whyPending]=r.status==="mature"?["已核实际值"]:pendingWindow(r);
@@ -265,6 +292,7 @@ function pricingResult(r){
     }
     out.append(p("标签登记于 "+local(r.label_at)+" ET。误差以对数基点计算，正值表示实际值高于预测。","note"));
   }else out.append(p(whyPending+" 缺失和中断均不按零值计分。",!r.reason&&r.window_ended===false?"note":"warn"));
+  if(!isSlot&&r.status==="mature")out.append(closingFacts(r));
   const paired=r.points.filter(x=>x.controls.length);
   if(paired.length)out.append(details("同一窗口的基准与冻结版",box("",...paired.map(z=>box("",node("h4",scoreLabels[z.target]),
     table(cols,[scoreLine("model",z.model,z.actual_bps),...z.controls.map(x=>scoreLine(x.method,x,z.actual_bps))]))))));
@@ -302,8 +330,8 @@ function pricingResult(r){
   }else out.append(p(n?n.day+" 未启用日卡。":"当前范围尚无下一次同配置启用记录。","note"));
   return out;
 }
-function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false}){
-  const heading=slot!=null?"历史时格与六分钟实际值":"历史日卡与实际值";
+function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=false}){
+  const heading=slot!=null?"历史时格与六分钟实际值":stopped?"当日未发卡 · 收盘后核对":"历史日卡与实际值";
   const out=panel(heading,p((run?"隔离回放 · "+run:"本机记录")+"　·　单独查看事后结果，原预测不变。","note"));
   const body=box("block");
   let serial=0;
@@ -326,7 +354,7 @@ function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false}){
   }
   if(choices.length)out.append(stampedSelector("核对交易日",choices.map(d=>[d,symbol+" · "+d]),day,show));
   out.append(body);
-  if(auto)show(day);else body.append(button("查看事后结果与后续模型",()=>show(day)));
+  if(auto)show(day);else body.append(button(stopped?"查看事后收盘行情":"查看事后结果与后续模型",()=>show(day)));
   return out;
 }
 

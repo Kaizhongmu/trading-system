@@ -550,6 +550,8 @@ function daily(d){
   }
   if(mode&&d.activated&&c?.target===d.day){
     out.append(resultBlock({run:mode,symbol:c.symbol,day:d.day}));
+  }else if(mode&&d.active_settings&&!d.activated){
+    out.append(resultBlock({run:mode,symbol:d.active_settings.symbol,day:d.day,stopped:true}));
   }else if(!mode){
     const dates=(d.report?.days||[]).filter(x=>x.symbol===d.selection.symbol&&x.daily).reverse().map(x=>x.day);
     const journal=journalPicker(d.local_history||[],false);

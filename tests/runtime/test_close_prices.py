@@ -39,6 +39,80 @@ def raw_close(engine, when):
 
 
 class ReceivedClose(TestCase):
+    def test_unissued_session_has_post_close_facts_only_after_first_valid_receipt(self):
+        from test_application import FIRST, LAST, SETTINGS
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "fixture"
+            book = Book(root, "fixture")
+            self.addCleanup(book.close)
+            book.select(et(FIRST, "00:00").isoformat(), **SETTINGS)
+            e = Engine(book, FIRST, LAST)
+            stamp = lambda t: et(LAST, t).isoformat()
+
+            def read(t, slot=None):
+                return result.project(book, stamp(t), symbol="AAA", day=LAST, slot=slot)
+
+            def price(day, when, source="fixture", close=11):
+                e.feed.put(
+                    dict(
+                        kind="daily",
+                        fixture=True,
+                        day=day,
+                        symbol="AAA",
+                        source=source,
+                        adjustment="raw",
+                        available_at=stamp(when),
+                        open=10,
+                        high=14,
+                        low=8,
+                        close=close,
+                        volume=100,
+                    )
+                )
+
+            price(FIRST, "16:01", "unrelated", close=8)
+            price(LAST, "16:03", close=12)
+            price(FIRST, "16:04", close=9)
+            price(LAST, "16:05", close=13)
+            e.run(through=stamp("16:06"))
+            self.assertEqual(read("11:45")["close_reason"], "BEFORE_WINDOW_END")
+            self.assertEqual(read("16:02")["close_reason"], "DAILY_CLOSE_MISSING")
+            self.assertNotIn("closing", read("16:06", 0))
+            self.assertNotIn("closing", read("16:02"))
+            current = read("16:03")
+            self.assertEqual(current["status"], "stopped")
+            self.assertNotIn("points", current)
+            self.assertNotIn("prices", current)
+            self.assertEqual(current["closing"], read("16:06")["closing"])
+            row = current["closing"]["days"][-1]
+            self.assertAlmostEqual(row["close_position"], 4 / 6)
+            self.assertAlmostEqual(row["open_position"], 2 / 6)
+            self.assertIsNone(row["return_bps"])
+            self.assertIsNone(row["gap_bps"])
+            self.assertIsNone(row["volume_ratio"])
+            self.assertIsNone(row["ma_distance_sigma"])
+            self.assertEqual(current["closing"]["inputs"][LAST]["close"], 12)
+            self.assertIsNone(book.recorded("daily", LAST, stamp("16:06")))
+            e.feed.put(
+                dict(
+                    kind="minute",
+                    symbol="AAA",
+                    source="notice",
+                    day=LAST,
+                    fixture=True,
+                    start=stamp("11:02"),
+                    end=stamp("11:03"),
+                    available_at=stamp("16:07"),
+                    halt_status="halted",
+                )
+            )
+            self.assertEqual(read("16:08")["close_reason"], "DAY_INTERRUPTED")
+            self.assertNotIn("closing", read("16:08"))
+            self.assertEqual(current, read("16:03"))
+            with self.assertRaisesRegex(ValueError, "WRONG_SELECTION"):
+                result.project(book, stamp("16:06"), symbol="DDD", day=LAST)
+
     def test_partial_execution_selects_its_version_only_at_the_last_matching_close(self):
         from trading_system.runtime import outcomes
         from test_application import FIRST, LAST, SETTINGS, fill
@@ -167,6 +241,7 @@ class ReceivedClose(TestCase):
                         else "DAILY_CLOSE_MISSING",
                     )
                     self.assertIsNone(earlier["prices"])
+                    self.assertIsNone(earlier["closing"])
                     self.assertEqual(earlier["event_results"][0]["reason"], "ADJUSTED_LABEL_MISSING")
                     for t in (arrived, later):
                         data = shown(t)
@@ -174,6 +249,16 @@ class ReceivedClose(TestCase):
                         self.assertEqual(instant(data["label_at"]), arrived)
                         self.assertEqual(data["prices"]["session"]["adjustment"], "adjusted")
                         self.assertEqual(data["prices"]["session"]["close"], 110.9)
+                        closing = data["closing"]
+                        self.assertEqual(closing["at"], data["label_cutoff"])
+                        values = closing["inputs"][day]
+                        self.assertEqual(values["close"], 110.9)
+                        self.assertEqual(values["source"], data["prices"]["session"]["source"])
+                        self.assertEqual(values["previous_close"], data["prices"]["previous"]["close"])
+                        obs = closing["days"][-1]
+                        self.assertEqual(obs["snapshot_ref"], values["snapshot_ref"])
+                        self.assertAlmostEqual(obs["return_bps"], data["points"][2]["actual_bps"])
+                        self.assertAlmostEqual(obs["gap_bps"], data["points"][0]["actual_bps"])
                         self.assertIsNotNone(data["prices"]["previous"])
                         self.assertAlmostEqual(data["points"][1]["actual_bps"], 10000 * log(110.9 / 110))
                         (event,) = data["event_results"]
@@ -219,6 +304,7 @@ class ReceivedClose(TestCase):
                     b, (arrival - timedelta(microseconds=1)).isoformat(), symbol="UNIT", day=day
                 )
                 self.assertEqual(before["reason"], "LABEL_BASIS_MISMATCH")
+                self.assertIsNone(before["closing"])
                 self.assertEqual(before["event_results"][0]["status"], "pending")
                 data = result.project(b, arrival.isoformat(), symbol="UNIT", day=day)
                 self.assertEqual(instant(data["label_at"]), arrival)

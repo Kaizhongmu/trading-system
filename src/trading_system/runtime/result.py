@@ -572,10 +572,31 @@ def _usage(book, row, at, base):
     return dict(first=first, last=last, count=count, stopped=stopped)
 
 
+def _unissued_close(book, row, at):
+    """A missing forecast cannot earn a label. A separate first closing print may still be shown."""
+    from .restrictions import interrupted_day
+    from .research_market import closing_observations
+    from .research_policy import ResearchPolicy
+    from .integrity import price_scope
+
+    symbol, day = row["symbol"], row["day"]
+    feed, session = Feed(book), _session(day)
+    if not session["close_at"] or instant(at) < instant(session["close_at"]):
+        return dict(close_reason="BEFORE_WINDOW_END")
+    if interrupted_day(feed, row, session, at):
+        return dict(close_reason="DAY_INTERRUPTED")
+    price = feed.price(symbol, day, at, scope=row.get("price_scope"))
+    if not price:
+        return dict(close_reason="DAILY_CLOSE_MISSING")
+    cutoff = price["available_at"]
+    prev = feed.price(symbol, session["previous_session"], cutoff, scope=price_scope(price))
+    return dict(closing=closing_observations(feed, symbol, day, cutoff, price, prev, ResearchPolicy()))
+
+
 def _daily(book, row, at, feed, base):
     label = book.recorded("daily", row["day"], at)
     values = defaultdict(list)
-    prices = None
+    prices = closing = None
     from .restrictions import interrupted_day
 
     session = _session(row["day"])
@@ -599,6 +620,16 @@ def _daily(book, row, at, feed, base):
         cutoff = label.get("input_cutoff", label["available_at"])
         prev, actual = feed.daily_pair(row, session["previous_session"], cutoff, label=label)
         prices = dict(previous=_bar(prev) if label["on"] is not None else None, session=_bar(actual))
+        from .research_market import closing_observations
+        from .research_policy import ResearchPolicy
+
+        config = book.read("research", base["research_ref"])["policy"]
+        policy = ResearchPolicy(
+            **{k: config[k] for k in ("sigma_days", "close_tail", "confidence_strength")}
+        )
+        closing = closing_observations(
+            feed, row["symbol"], row["day"], cutoff, actual, prev if prices["previous"] else None, policy
+        )
     points = [
         _forecast(key, _point(row["card"], field), values[key])
         for key, field in (("overnight", "on"), ("intraday", "id"), ("close", "close"))
@@ -613,6 +644,7 @@ def _daily(book, row, at, feed, base):
         label_cutoff=label and label.get("input_cutoff", label["available_at"]),
         source=label and label["source"],
         prices=prices,
+        closing=closing,
         start=session["open_at"],
         end=session["close_at"],
         input_bars=source,
@@ -854,7 +886,8 @@ def project(book, at, *, symbol, day, slot=None):
         )
     check(row["symbol"] == symbol == row["settings"]["symbol"] and row["day"] == day, "WRONG_SELECTION")
     if not row["issued"]:
-        return dict(scope, status="stopped", gaps=row["gaps"])
+        extra = _unissued_close(book, row, at) if slot is None else {}
+        return dict(scope, status="stopped", gaps=row["gaps"], **extra)
     feed = Feed(book)
     base = _base(book, row, at)
     detail = (

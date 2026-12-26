@@ -280,6 +280,46 @@ def observation_inputs(feed, analysis):
     return evidence
 
 
+def closing_observations(feed, symbol, day, cutoff, current, previous, policy):
+    """Post-close facts only. Use first prints in the settlement series, including its exact pair."""
+    from collections import Counter
+    from .clock import calendar
+
+    end = instant(cutoff)
+    dates = {
+        row["session_date"]: row
+        for row in calendar(day, day)
+        if row["session_date"] <= day and row["close_at"] and instant(row["close_at"]) <= end
+    }
+    days = list(dates)[-(max(20, policy.sigma_days) + 2) :]
+    if not days or days[-1] != day or not current:
+        return None
+    scope = price_scope(current)
+    bars = [feed.price(symbol, d, cutoff, scope=scope) for d in days[:-2]]
+    if len(days) > 1:
+        bars.append(previous if previous and price_scope(previous) == scope else None)
+    bars.append(current)
+    panel = {d: {symbol: bar} for d, bar in zip(days, bars) if bar}
+    source = _rows(symbol, days, dates, panel, end, Counter())
+    if not source[-1]:
+        return None
+    pair, inputs = [], {}
+    for i in range(max(0, len(days) - 2), len(days)):
+        evidence = {}
+        row = _observe(i, source, days, dates, policy, detailed=True, inputs=evidence)
+        if row:
+            inputs[days[i]] = evidence
+        pair.append(row or dict(day=days[i], missing_fields=["bar"]))
+    return dict(
+        symbol=symbol,
+        day=day,
+        at=cutoff,
+        days=pair,
+        inputs=inputs,
+        inferences=_structure(pair, policy),
+    )
+
+
 def _changes(bars):
     out = [None] if bars else []
     for left, right in zip(bars, bars[1:]):

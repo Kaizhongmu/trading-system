@@ -203,8 +203,15 @@ function dailyEvidence(r,selection){
   return out;
 }
 
-function marketObservation(row,r){
-  const linked=r.observation_inputs?.[row.symbol]||{};
+function candleText(text){
+  const names={doji_body_ratio:"小实体十字形",long_legged_doji:"长脚十字",spinning_top:"纺锤线",
+    marubozu:"光头光脚线",long_body:"长实体",harami:"孕线",three_white_soldiers:"红三兵",
+    three_black_crows:"三只乌鸦",bullish_engulfing:"看涨吞没",bearish_engulfing:"看跌吞没",
+    hammer:"锤头线",hanging_man:"上吊线",inverted_hammer:"倒锤头线",shooting_star:"流星线",
+    dragonfly_doji:"蜻蜓十字",gravestone_doji:"墓碑十字",morning_star:"启明星",evening_star:"黄昏星"};
+  return text?.split("、").map(k=>names[k]||k).join("、");
+}
+function marketFacts(row,linked){
   const pair=row.days.map(x=>({x,y:linked[x.day]?.snapshot_ref===x.snapshot_ref?linked[x.day]:null}));
   const label=d=>d.x.day;
   const columns=["交易观测",...pair.map(label)];
@@ -214,7 +221,7 @@ function marketObservation(row,r){
     metric("当日涨跌",x=>changeNode(x.return_bps)),metric("跳空",x=>changeNode(x.gap_bps)),
     metric("量比",x=>num(x.volume_ratio)),metric("开盘位置",x=>pct(x.open_position)),
     metric("收盘位置",x=>pct(x.close_position)),metric("盘后涨跌",x=>ret(x.after_hours_bps)),
-    metric("距均线 σ",x=>num(x.ma_distance_sigma)),metric("形态",x=>x.pattern_text)
+    metric("距均线 σ",x=>num(x.ma_distance_sigma)),metric("形态",x=>candleText(x.pattern_text))
   ];
   const basis=box("observation-prices",table(columns,observed));
   const source=box("observation-prices",table(["计算输入",...pair.map(label)],[
@@ -251,12 +258,23 @@ function marketObservation(row,r){
     for(const [time,items] of later)source.append(p(items.join("、")+" 在 "+local(time)+" ET 才可计算。","note"));
   }
   source.append(p("涨跌和跳空均以可比前收为起点，分别算到收盘和开盘。距均线用收盘价减 20 日均价，再除以收盘价和日对数收益标准差。量比使用当日以前的 20 个交易日。","note"));
-  const h=row.history;
-  const why={NO_RECENT_DAY:"缺最近交易日行情",INCOMPLETE_FEATURES:"缺少完整量比、涨跌或跳空，无法匹配",
-    ADJUSTMENT_UNVERIFIED:"缺同版复权序列",INSUFFICIENT_MATURED_RESIDUALS:"成熟的次日残差不足",ZERO_FEATURE_VARIANCE:"历史特征没有足够变化",NO_MATCH:"没有同时满足条件的样本"};
+  return {basis,source};
+}
+
+function marketInferences(row){
   const inference=box("",node("h4","市场推断"));
   if(!row.inferences?.length)inference.append(p("没有可验证的推断。"));
   for(const item of row.inferences||[])inference.append(p(item.text),p((item.basis==="two_closes"?"两日收盘位置":"已核新闻")+" · 置信度 "+pct(item.confidence)+" · 可用 "+local(item.available_at)+" ET","note"));
+  return inference;
+}
+
+function marketObservation(row,r){
+  const linked=r.observation_inputs?.[row.symbol]||{};
+  const {basis,source}=marketFacts(row,linked);
+  const h=row.history;
+  const why={NO_RECENT_DAY:"缺最近交易日行情",INCOMPLETE_FEATURES:"缺少完整量比、涨跌或跳空，无法匹配",
+    ADJUSTMENT_UNVERIFIED:"缺同版复权序列",INSUFFICIENT_MATURED_RESIDUALS:"成熟的次日残差不足",ZERO_FEATURE_VARIANCE:"历史特征没有足够变化",NO_MATCH:"没有同时满足条件的样本"};
+  const inference=marketInferences(row);
   const result=panel(row.symbol+" · 交易观测",p("研究截止 "+local(r.at)+" ET　·　版本 "+short(r.version),"note"),basis,
     details("计算依据与收件时间",source),
     box("cols",inference,box("",node("h4","历史契合 · "+h.sample_count+" 例"),

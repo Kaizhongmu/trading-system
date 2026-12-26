@@ -127,6 +127,38 @@ def check(page, port, width, output):
             round(actual - selected["mu_id"], 6),
             flush=True,
         )
+        closing = view["closing"]
+        last = closing["days"][-1]
+        entry = closing["inputs"][selected["day"]]
+        assert closing["symbol"] == symbol and last["day"] == selected["day"]
+        assert entry["snapshot_ref"] == last["snapshot_ref"] and closing["at"] == view["label_cutoff"]
+        assert entry["open"] == quote["open"] and entry["close"] == quote["close"]
+        assert isclose(last["return_bps"], selected["actual_close"], abs_tol=1e-8)
+        assert isclose(last["gap_bps"] + actual, last["return_bps"], abs_tol=1e-8)
+        facts = page.locator(".closing-facts").first
+        expect(facts).to_contain_text("同一份日线")
+        expect(facts).to_contain_text(f"{last['return_bps']:.2f} bp")
+        facts.locator("summary").first.click()
+        expect(facts).to_contain_text(last["snapshot_ref"][:12])
+        expect(facts).to_contain_text(f"{last['close_position']:.1%}")
+        if i == 0 and output:
+            facts.screenshot(path=output / f"closing-facts-{width}.png")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        unissued = next((x for x in rep["days"] if not x["daily"] and x["session"] != "closed"), None)
+        if unissued:
+            date = unissued["day"]
+            with page.expect_response(lambda r: "/api/desk?run=" in r.url) as navigation:
+                page.locator("#day").select_option(date)
+            assert navigation.value.json()["day"] == date
+            with page.expect_response(lambda r: "/api/result?" in r.url) as prior:
+                page.get_by_role("button", name="查看事后收盘行情").click()
+            stopped = prior.value.json()
+            assert stopped["day"] == date and stopped["status"] == "stopped" and "points" not in stopped
+            assert stopped["closing"]["day"] == date and stopped["closing"]["symbol"] == symbol
+            expect(facts).to_contain_text("不计入预测成绩")
+            expect(facts).to_contain_text(date)
+            assert not page.locator(".outcome").count()
+            print(width, symbol, date, "observation only", stopped["closing"]["at"], flush=True)
         page.locator("#environment").select_option("")
         page.wait_for_function(
             "s=>state?.mode==='local'&&state.selection.symbol===s", arg=data["selection"]["symbol"]
