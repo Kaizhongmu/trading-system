@@ -400,6 +400,79 @@ class Packets(TestCase):
         self.assertEqual(state["status"], "awaiting_review")
         self.assertFalse(run(self.f.records("news", clock("13:10")))["trends"])
 
+    def test_dated_update_enters_new_review_and_preserves_original_publication(self):
+        url = "https://other.example.org/fiction0"
+        published = clock("13:01", "2026-12-23")
+        modified = clock("13:12")
+
+        def article(at, when, n):
+            schema = {
+                "@context": "https://schema.org",
+                "@type": "NewsArticle",
+                "url": url,
+                "datePublished": published,
+                "dateModified": when,
+            }
+            raw = (
+                f'<html><head><link rel="canonical" href="{url}">'
+                f'<meta property="og:url" content="{url}"><meta property="article:published_time" content="{published}">'
+                f'<meta property="article:modified_time" content="{when}">'
+                f'<script type="application/ld+json">{canonical(schema).decode()}</script></head>'
+                f"<body><article>Inventory {when[:10]} now {n} units.</article></body></html>"
+            ).encode()
+            return brief_material.acquire(
+                self.b, self.articles[0], clock=lambda: clock(at), path=write(self.root / "item", raw)
+            )
+
+        def propose(at, day, n):
+            b = report("agent3")
+            b["event"] = []
+            b["readings"][0]["facts"] = [f"Inventory {day} now {n} units"]
+            b["indicator"] = [
+                dict(
+                    sources=[0],
+                    symbol="UNIT",
+                    metric="inventory",
+                    value=n,
+                    unit="units",
+                    observed_on=day,
+                    category="test",
+                    scope="security",
+                    purpose="measurement",
+                    period=None,
+                    sector=None,
+                    subsector=None,
+                    metric_type=None,
+                )
+            ]
+            return self.send("agent3", b, at)
+
+        original = article("13:05", published, 19)
+        before = propose("13:06", published[:10], 19)
+        self.review(self.row(before, "13:07")["packet"])
+        self.assertEqual(self.row(before, "13:09")["status"], "delivered")
+        with self.assertRaisesRegex(ValueError, "SOURCE_MODIFICATION"):
+            article("13:10", modified, 3)
+        latest = article("13:15", modified, 3)
+        self.assertNotEqual(latest["edition"], original["edition"])
+        current = propose("13:16", modified[:10], 3)
+        pending = self.row(current, "13:17")
+        self.assertEqual(pending["status"], "awaiting_review")
+        self.assertEqual(
+            (pending["support"][0]["published"], pending["support"][0]["updated"]), (published, modified)
+        )
+        self.assertFalse(any(x["usable"] for x in run(self.f.records("news", clock("13:17")))["news"]))
+        self.review(pending["packet"], "13:18")
+        self.assertEqual(self.row(current, "13:19")["status"], "delivered")
+        rec = run(self.f.records("news", clock("13:20")))
+        (entry,) = (x for x in rec["news"] if x["usable"])
+        self.assertEqual(
+            (entry["published_at"], entry["updated_at"], entry["body_seen_at"], entry["revision"]),
+            (published, modified, clock("13:15"), 2),
+        )
+        self.assertEqual(entry["facts"], ["Inventory 2026-12-24 now 3 units"])
+        self.assertNotIn("INDICATOR_INVALID", rec["gaps"])
+
     def test_visible_html_and_publication_instant_define_the_edition(self):
         key = self.send("agent1")
         self.material()

@@ -429,6 +429,8 @@ def _pending_detail(draft, latest, originals, at, *, show_value):
             source["superseded"] = current.get("edition", current["id"]) != m.get("edition", m["id"])
             if not source["superseded"]:
                 source.update(received=m["at"], published=m.get("published_at"), edition=m["version_ref"])
+                if m.get("updated_at"):
+                    source["updated"] = m["updated_at"]
         items.append(source)
     detail["support"] = items
     return detail
@@ -545,6 +547,8 @@ def _review_display(rows, drafts, active, closed, at, originals_matched):
                 or article.get("body_sha256") != original["body_sha256"]
                 or article.get("source_url") != original["source_url"]
                 or article.get("published_at") != item["published"]
+                or article.get("updated_at") != item.get("updated")
+                or article.get("updated_at") != original.get("updated_at")
                 or article.get("body_seen_at") != original["body_seen_at"]
                 or not instant(article["first_seen_at"]) <= instant(article["body_seen_at"])
                 or not instant(article["available_at"]) <= instant(packet["at"])

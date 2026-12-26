@@ -103,6 +103,12 @@ def _article(lead, data, summary, material, at, author, editions, created):
         material_ref=material["id"],
         source_version=material["version_ref"],
     )
+    if material.get("updated_at"):
+        check(
+            instant(pub) < instant(material["updated_at"]) <= instant(row["body_seen_at"]),
+            "SOURCE_MODIFICATION",
+        )
+        row["updated_at"] = material["updated_at"]
     _claims(row)
     return row
 

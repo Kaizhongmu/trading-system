@@ -508,10 +508,22 @@ def _checks(company, observations, indicators, *, withdrawn=()):
             observed_on = max(c[0] for c in candidates)
             current = [c for c in candidates if c[0] == observed_on]
             latest = max(c[1] for c in current)
-            meta.update(observed_on=observed_on, available_at=latest.isoformat())
+            # An earlier surviving receipt cannot settle a same-day conflict
+            # until the competing evidence actually ceases to apply.
+            effective = latest
+            if observed_on == last_retired:
+                removals = [x.get("withdrawn_at") for x in retired if x["observed_on"] == observed_on]
+                effective = max([latest, *(instant(t) for t in removals if t)]) if all(removals) else None
+                if effective != latest:
+                    meta["source_available_at"] = latest.isoformat()
+            meta.update(
+                observed_on=observed_on, available_at=effective.isoformat() if effective else None
+            )
             found = {c[2] for c in current}
             refs = sorted({key for c in current for key in c[3]})
-            if len(found) == 1:
+            if effective is None:
+                meta["withdrawn"] = True
+            elif len(found) == 1:
                 value = next(iter(found))
                 state = "triggered" if _COMPARE[rule["op"]](value, rule["threshold"]) else "clear"
             else:

@@ -84,6 +84,40 @@ class StaticEvidence(TestCase):
         with self.assertRaisesRegex(ValueError, "PUBLICATION_CONFLICT"):
             run(dict(story, datePublished=modified), primary + og)
 
+    def test_update_bound_to_exact_published_article_cannot_supply_first_release(self):
+        url = "https://example.org/main"
+        stamp = "2026-12-23T13:01:00-05:00"
+        later = "2026-12-24T13:05:00-05:00"
+        canonical = f'<link rel="canonical" href="{url}">'
+        published = f'<meta property="article:published_time" content="{stamp}">'
+        modified = f'<meta property="article:modified_time" content="{later}">'
+
+        def parse(head, content=""):
+            times = set()
+            raw = ("<html><head>" + head + "</head><body>real text" + content + "</body></html>").encode()
+            return _public(raw, url, None, updates=times)[2], times
+
+        self.assertEqual(parse(canonical + modified), (None, set()))
+        self.assertEqual(parse(published + modified), (stamp, set()))
+        self.assertEqual(parse(canonical + published, modified), (stamp, set()))
+        self.assertEqual(parse(canonical + published + modified), (stamp, {later}))
+        self.assertEqual(
+            parse(canonical + published + modified.replace(later, later[:10])), (stamp, set())
+        )
+        other = (
+            '<article itemscope itemtype="https://schema.org/Article" itemid="'
+            + url
+            + '2">'
+            + (
+                f'<meta itemprop="datePublished" content="{stamp}"><meta itemprop="dateModified" content="{later}"></article>'
+            )
+        )
+        self.assertEqual(parse(canonical + published, other), (stamp, set()))
+        self.assertEqual(parse(canonical + published, other.replace(url + "2", url)), (stamp, {later}))
+        for extra in (modified + modified.replace("13:05", "13:06"), modified.replace("12-24", "12-22")):
+            with self.assertRaisesRegex(ValueError, "MODIFICATION_CONFLICT"):
+                parse(canonical + published + extra)
+
     def test_only_head_page_metadata_can_supply_the_open_graph_clock(self):
         url = "https://example.org/main"
         stamp = "2026-12-24T18:01:02Z"

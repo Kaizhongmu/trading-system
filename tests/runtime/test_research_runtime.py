@@ -8,7 +8,7 @@ import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
-from trading_system.core import canonical, decode
+from trading_system.core import canonical, decode, instant
 from trading_system.news_routes import APPLE, WEB
 from trading_system.runtime import book, research, research_sources as sources
 from trading_system.runtime.research_companies import reweight
@@ -640,6 +640,21 @@ class ResearchTests(TestCase):
         self.assertEqual(task["check"]["state"], "unknown")
         self.assertEqual(task["check"]["evidence_refs"], sorted([ref(z), ref(third)]))
         self.assertIsNone(task["check"]["value"])
+        late = dict(
+            revised,
+            updated_at=clock("17:10"),
+            body_seen_at=clock("17:11"),
+            first_knowable_at=clock("17:12"),
+            available_at=clock("17:15"),
+        )
+        exposed = rows + checked(late)
+        self.assertIn("METRIC_CONFLICT", run(exposed, at=clock("17:14"))["gaps"])
+        settled = run(exposed, at=clock("17:16"))
+        check = next(x for x in settled["observations"] if x["symbol"] == "UNIT")["invalidation"][0]
+        self.assertEqual((check["state"], check["value"]), ("clear", 12))
+        self.assertEqual(instant(check["source_available_at"]), instant(clock("17:00")))
+        self.assertEqual(instant(check["available_at"]), instant(clock("17:15")))
+        self.assertEqual(check["evidence_refs"], [ref(third)])
 
     def test_upcoming_announcement_clock_precedes_receipt_and_ties_withhold(self):
         a, b = article(), article(APPLE)

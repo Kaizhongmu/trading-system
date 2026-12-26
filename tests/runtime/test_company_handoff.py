@@ -280,7 +280,11 @@ def from_reviewed_index(
                 value=66,
                 available_at=lab.clock("13:34"),
             )
-            news_in(engine, lab.checked(notice) + lab.checked(item) + lab.checked(withdrawn))
+            opposite = dict(item, metric="demand", value=12)
+            news_in(
+                engine,
+                lab.checked(notice) + lab.checked(item) + lab.checked(opposite) + lab.checked(withdrawn),
+            )
         add_history(engine)
         service.preview(engine, old, lab.clock("14:01"))
         return engine
@@ -525,6 +529,8 @@ class Rank(TestCase):
                 self.assertIsNone(records[-1]["value"])
                 self.assertEqual(records[-1]["evidence_refs"], [])
                 self.assertEqual(records[0], t["check"])
+                self.assertEqual(instant(records[0]["source_available_at"]), instant(lab.clock("13:24")))
+                self.assertEqual(instant(records[0]["available_at"]), instant(lab.clock("13:39")))
                 point = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
                 self.assertEqual((point["status"], point["card_version"]), ("mature", c["version"]))
                 self.assertEqual(point["basis"]["company"]["score"], 3.15)

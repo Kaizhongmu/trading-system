@@ -79,6 +79,7 @@ class TextProof(HTMLParser):
         self.style_depth = 0
         self.locations = set()
         self.dates = set()
+        self.updates = set()
         self.og_urls = set()
         self.header_closed = False
         self.head_containers = []
@@ -161,15 +162,15 @@ class TextProof(HTMLParser):
             item = self.items[max(self.items)]
             if item is not None:
                 props = set((params.get("itemprop") or "").split())
-                if props & {"datePublished", "mainEntityOfPage", "url"}:
+                if props & {"datePublished", "dateModified", "mainEntityOfPage", "url"}:
                     check(len(params) == len(attrs), "PUBLICATION_CONFLICT")
                 if (
                     "dates" in item
                     and tag == "meta"
-                    and props == {"datePublished"}
+                    and props in ({"datePublished"}, {"dateModified"})
                     and "itemscope" not in params
                 ):
-                    item["dates"].add(params.get("content"))
+                    item["dates" if "datePublished" in props else "updates"].add(params.get("content"))
                 if props & {"mainEntityOfPage", "url"}:
                     targets = {params[k] for k in ("itemid", "content", "href") if k in params}
                     # A WebPage object can have its own nested URL. Keep checking
@@ -194,7 +195,7 @@ class TextProof(HTMLParser):
                 "https://schema.org/BlogPosting",
             )
         ):
-            item = dict(dates=set(), pages=set(), urls=set())
+            item = dict(dates=set(), updates=set(), pages=set(), urls=set())
             if params.get("itemid"):
                 item["pages"].add(params["itemid"])
             self.articles.append(item)
@@ -224,13 +225,13 @@ class TextProof(HTMLParser):
             and ("mainEntityOfPage" not in row or link == url)
             and row.get("@id", url) in (url, url + "#article")
         ):
-            self.linked_dates.append((url, row["datePublished"]))
+            self.linked_dates.append((url, row["datePublished"], row.get("dateModified")))
 
     def publication_dates(self, url):
         # Require the document address AND the article's main-page link.
         values = self.dates.copy() if self.og_urls <= {url} else set()
         if self.locations == {url}:
-            candidates = [t for link, t in self.linked_dates if link == url]
+            candidates = [t for link, t, _ in self.linked_dates if link == url]
             for item in self.articles:
                 if item["pages"] == {url} and item["urls"] <= {url}:
                     candidates.extend(item["dates"])
@@ -240,6 +241,22 @@ class TextProof(HTMLParser):
                 check(type(stamp) is str, "PUBLICATION_CONFLICT")
                 values.add(stamp)
         return values
+
+    def modification_dates(self, url, published):
+        """Only the same identified article may extend its observation window."""
+        if not published or self.og_urls - {url}:
+            return
+        if self.locations == {url} or self.og_urls == {url}:
+            if self.dates:
+                yield from self.updates
+        if self.locations != {url}:
+            return
+        for link, stamp, update in self.linked_dates:
+            if link == url and update is not None and stamp in published:
+                yield update
+        for item in self.articles:
+            if item["pages"] == {url} and item["urls"] <= {url} and item["dates"] & published:
+                yield from item["updates"]
 
     def _head(self, tag, attrs, params):
         """Only direct page metadata, including a page with an implicit head."""
@@ -259,9 +276,13 @@ class TextProof(HTMLParser):
             return False
         if tag == "meta" and not self._concealed(tag, params):
             keys = {v for k, v in attrs if k in ("property", "name")}
-            if keys & {"article:published_time", "og:url"}:
+            if keys & {"article:published_time", "article:modified_time", "og:url"}:
                 check(len(params) == len(attrs) and len(keys) == 1, "PUBLICATION_CONFLICT")
-                targets = self.og_urls if "og:url" in keys else self.dates
+                targets = (
+                    self.og_urls
+                    if "og:url" in keys
+                    else (self.updates if "article:modified_time" in keys else self.dates)
+                )
                 targets.add(params.get("content"))
         return True
 
@@ -442,7 +463,7 @@ def published_time(value):
             raise ValueError("SOURCE_TIMESTAMP") from exc
 
 
-def _public(raw, url, published, *, originals=None):
+def _public(raw, url, published, *, originals=None, updates=None):
     check(type(raw) is bytes and 0 < len(raw) <= LIMIT, "SOURCE_SIZE")
 
     def normalize(stamp):
@@ -461,12 +482,23 @@ def _public(raw, url, published, *, originals=None):
     parser.close()
     body_hash = parser.fingerprint()
     check(not parser.locations or parser.locations == {url}, "CANONICAL_URL")
-    dates = {normalize(t) for t in parser.publication_dates(url)}
+    page_dates = parser.publication_dates(url)
+    dates = {normalize(t) for t in page_dates}
     check(len({instant(v) for v in dates}) <= 1, "PUBLICATION_CONFLICT")
     if dates:
         value = min(dates)
         check(value and (not published or instant(value) == instant(published)), "PUBLICATION_CONFLICT")
         published = value
+        if updates is not None:
+            for stamp in parser.modification_dates(url, page_dates):
+                if type(stamp) is str and re.fullmatch(r"\d{4}-\d\d-\d\d", stamp):
+                    continue
+                updates.add(normalize(stamp))
+            check(
+                len({instant(t) for t in updates}) <= 1
+                and all(instant(t) >= instant(value) for t in updates),
+                "MODIFICATION_CONFLICT",
+            )
     return "html", body_hash, published
 
 
@@ -480,6 +512,8 @@ def _edition_fingerprint(channel, proof):
         proof["body_sha256"],
         instant(when).isoformat() if when else None,
     ]
+    if proof.get("updated_at"):
+        content.append(instant(proof["updated_at"]).isoformat())
     if proof["format"] != "html":
         content.extend(proof.get(k) for k in ("version_ref", "authorization_ref", "completeness_ref"))
     return ref(content)
@@ -557,7 +591,8 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
         else:
             raw = read_private(path, cutoff=started)
         original_times = set()
-        kind, body, when = _public(raw, url, published_at, originals=original_times)
+        updates = set()
+        kind, body, when = _public(raw, url, published_at, originals=original_times, updates=updates)
         data = dict(
             source_url=url,
             body_sha256=body,
@@ -567,6 +602,9 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
             material_ref=digest(canonical([url, digest(raw)])),
             body_seen_at=clock(),
         )
+        if updates and instant(min(updates)) > instant(when):
+            check(instant(min(updates)) <= instant(data["body_seen_at"]), "SOURCE_MODIFICATION")
+            data["updated_at"] = min(updates)
         if original_times:
             data["source_timestamps"] = sorted(original_times)
     at = clock()

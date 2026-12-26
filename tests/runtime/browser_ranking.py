@@ -104,6 +104,8 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                 for line in (
                     "demand < 8 unit",
                     "实测 6 unit",
+                    "保留依据可知 2026/12/24 13:24:00 ET",
+                    "同日撤件后判定 2026/12/24 13:39:00 ET",
                     "公司重评任务",
                     "实测 15 unit",
                     "未触发",

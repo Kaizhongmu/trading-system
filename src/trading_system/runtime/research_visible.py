@@ -146,7 +146,15 @@ def comparisons(companies, *, trial=False):
         by_value.setdefault(value, set()).update(refs)
 
     for row in companies:
-        if not row["symbol"] or row["start"] or row["status"] != ("preview" if trial else "active"):
+        # Older previews may carry only the selected symbol. Until a company
+        # record arrives it cannot participate in comparisons.
+        if (
+            not row.get("symbol")
+            or row.get("start") is not False
+            or row.get("status") != ("preview" if trial else "active")
+            or not row.get("category")
+            or not row.get("detail")
+        ):
             continue
         detail = row["detail"]
         if trial:
@@ -154,13 +162,16 @@ def comparisons(companies, *, trial=False):
             record("rule40", tuple(t["quarters"]), t["unit"], detail["rule40_pct"], t["source_ids"])
             continue
         quarters = detail.get("quarters", [])
-        if len(quarters) == 4:
+        if len(quarters) == 4 and all(
+            q.get("quarter") and q.get("period_end") and q.get("source_ref") and q.get("unit")
+            for q in quarters
+        ):
             periods = tuple(x["quarter"] + " · " + x["period_end"] for x in quarters)
             record(
                 "rule40",
                 periods,
                 quarters[-1]["unit"],
-                detail["financials"].get("rule40"),
+                (detail.get("financials") or {}).get("rule40"),
                 [x["source_ref"] for x in quarters],
             )
         for item in detail.get("claims", {}).get("valuation", []):
@@ -413,6 +424,9 @@ def daily(research, *, symbol):
                     "status",
                 )
             }
+            if r.get("updated_at"):
+                check(instant(r["published_at"]) <= instant(r["updated_at"]) <= observed, "DAILY_REVIEW")
+                item["updated_at"] = r["updated_at"]
             if r["usable"] is True:
                 check(
                     r["status"] == "reviewed"

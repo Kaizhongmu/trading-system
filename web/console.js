@@ -207,7 +207,7 @@ function sources(r,d,actions={}){
     feed.replaceChildren(p("共 "+rows.length+" 条档案 · 仅经复核的正文可以支持研究判断"));
     for(const a of rows){
       const depth=a.evidence_level==="body"?tr(a.coverage)+"正文":tr(a.evidence_level);
-      let node0=details(a.title,view({channel:a.channel,published_at:a.published_at,observed_at:a.observed_at,
+      let node0=details(a.title,view({channel:a.channel,published_at:a.published_at,...(a.updated_at?{原文更新:a.updated_at}:{}),observed_at:a.observed_at,
         首次可知:a.first_knowable_at,本机收件:a.transport_at,核验后可用:a.available_at,读取方式:a.method,
         status:a.status,claim_type:a.claim_type,domains:a.domains,revision:a.revision,来源摘要:a.ref,
         summary:a.usable?a.summary:"仅供核对线索",facts:a.facts,观点归属:a.attributed_opinions}),
@@ -250,10 +250,12 @@ function companies(list,heading,archive){
   container.append(table(["代码","方向","状态","名次","加权分",...dims],list.map(c=>
     [c.symbol||c.detail?.name,c.category,c.start?"start":tr(c.status),c.rank,c.total!=null?num(c.total):
       c.provisional_interval?num(c.provisional_interval.lower)+" – "+num(c.provisional_interval.upper):"—",
-      ...weightKeys.map(k=>c.scores[k])])));
+      ...weightKeys.map(k=>c.scores?.[k])])));
   for(const c of list){
     const comparisons=(archive?state.research?.archive:state.research)?.comparisons?.[c.symbol];
-    const row=archive&&c.detail?.score_evidence?companyEvidence(c,comparisons):reviewedCompany(c,state.research?.assessment_at,state.research?.news,comparisons);
+    const row=!c.detail||!c.scores||!c.weights||!c.contributions?
+      box("block",p("该版仅有部分公司资料。等待完整评估后再显示分项和同业对照。","note")):
+      archive&&c.detail.score_evidence?companyEvidence(c,comparisons):reviewedCompany(c,state.research?.assessment_at,state.research?.news,comparisons);
     const saved=companyDays(state,c.symbol);
     if(saved)row.prepend(saved);
     if(!mode&&c.symbol){
@@ -304,7 +306,7 @@ function briefSupport(x,news,state,related,jump){
     else if(src.topics?.length)summary.append(p("研究领域　"+src.topics.join("、")));
     if(src.superseded)summary.append(p("证据已改版，需要重新核对。","warn"));
     else if(src.received)summary.append(p("原件 "+short(src.edition)+" · 实收 "+local(src.received)+" ET"+
-      (src.published?" · 首发 "+local(src.published)+" ET":" · 缺精确首发时间"),"note"));
+      (src.published?" · 首发 "+local(src.published)+" ET":" · 缺精确首发时间")+(src.updated?" · 原文更新 "+local(src.updated)+" ET":""),"note"));
     const copy=x.status==="awaiting_review"?reviewText(src):null;
     if(copy)summary.append(copy);
     const link=referenceLink(a?.reference);

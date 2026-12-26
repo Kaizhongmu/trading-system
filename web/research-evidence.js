@@ -5,6 +5,7 @@ function reportItem(a){
   const header=a.article_ref?a.article_ref+" · ":"";
   const info=box("block",p([a.publisher,a.channel,tr(a.coverage),a.method].filter(Boolean).join(" · "),"note"),
     p("首次可知 "+local(a.first_knowable_at)+" ET　·　登记 "+local(a.registered_at)+" ET","note"));
+  if(a.updated_at)info.append(p("原文更新 "+local(a.updated_at)+" ET","note"));
   if(a.facts?.length)info.append(node("h4","可核对的报道事实"),view(a.facts));
   if(a.attributed_opinions?.length)info.append(node("h4","原文观点与归属"),
     ...a.attributed_opinions.map(o=>typeof o==="string"?p(o):p(o.speaker+"　"+o.opinion)));
@@ -436,7 +437,8 @@ function checkPanel(row,r,card){
         p(rule.condition+" · 验证期 "+rule.horizon+" 个季度","note"));
       if(x.observed_on)entry.append(p("观测日 "+x.observed_on+(x.value!=null?"　·　实测 "+x.value+" "+rule.unit:"")));
       else if(x.value!=null)entry.append(p("实测 "+x.value+" "+rule.unit));
-      if(x.available_at)entry.append(p("可知 "+local(x.available_at)+" ET","note"));
+      if(x.source_available_at)entry.append(p("保留依据可知 "+local(x.source_available_at)+" ET","note"));
+      if(x.available_at)entry.append(p((x.source_available_at?"同日撤件后判定 ":"可知 ")+local(x.available_at)+" ET","note"));
       if(x.withdrawn)entry.append(p((x.withdrawn_at?"失效 "+local(x.withdrawn_at)+" ET · ":"")+"当期原值已撤下，不使用早期数值。","note"));
       if(item)entry.append(p((item.owner==="Agent2"?"公司重评":"指标补核")+"任务 "+short(item.id)+" · "+item.action));
       else if(x.request_reassessment)entry.append(p("已申请重评，原评分保留。"));

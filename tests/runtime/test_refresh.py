@@ -200,7 +200,10 @@ class Daily(TestCase):
                 dict(symbol="AAA", at=first, selection_ref=bind(CFG), companies=[{"symbol": "AAA"}]),
             ),
         )
-        self.assertEqual(project(self.b, at=first)["research"]["symbol"], "AAA")
+        original = project(self.b, at=first)["research"]
+        self.assertEqual(original["symbol"], "AAA")
+        self.assertEqual(original["companies"], [{"symbol": "AAA"}])
+        self.assertFalse(original["comparisons"])
         self.b.select(AT, **dict(CFG, symbol="EEE"))
         d = project(self.b, at=AT)
         self.assertTrue(d["research"]["updates_pending"])
