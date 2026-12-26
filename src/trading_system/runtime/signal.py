@@ -8,6 +8,7 @@ from ..slots import MINUTE
 from .learn import propose, review_candidates
 from .signal_factors import RULE, bounds, features, pin, scope
 from .signal_kernel import incumbent, predict, verify_model
+from .signal_plan import frozen_plan
 from .signal_training import (
     EMBARGO,
     OOS,
@@ -145,6 +146,11 @@ def train(
         complete_sessions=complete,
         exclusions=failures,
         observations=sum(len(g) for g in rows.values()),
+        warmup_observations=sum(
+            p["row"]["prediction"].get("model_used") == "WARMUP_DRIFT"
+            for group in rows.values()
+            for p in group.values()
+        ),
         seasonal_source="RAW_FEATURES" if observed is not None else "LABELED_ONLY",
         seasonal_duration=duration,
         seasonal_streak=streak,
@@ -213,6 +219,9 @@ def train(
     selected = incumbent(state)
     state["regimes"] = selected.get("regimes", {})
     state["factors"] = selected.get("factors", [])
+    if selected or state["shadow"]:
+        state["warmup_plan"] = frozen_plan(selected, state["shadow"], settings["minutes"])
+        info["warmup_plan"] = state["warmup_plan"]
     state["seasonal_version"] = pin(seasonal)
     state["version"] = pin([state["scope"], options, selected, state["ofi_beta"]])
     retirement.seal(state)

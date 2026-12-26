@@ -73,8 +73,11 @@ def read_records(path):
 
 
 def _reader_card(item):
+    from .integrity import require_environment
+
     if item["importMethod"] != "authorized_apple_news_desktop":
         return None
+    require_environment(item, "local")
     publisher = _MAGAZINE_NAMES.get(item["publisher"].strip().replace("’", "'").casefold())
     if not publisher:
         return None
@@ -257,7 +260,7 @@ def search_records(search, topics=WEB_TOPICS):
     return out
 
 
-def _get(url, agent):
+def _get(url, agent, *, limit=_LIMIT):
     u = _https(url)
     check(
         not u.query and type(agent) is str and agent.strip() and agent.isascii() and agent.isprintable(),
@@ -267,8 +270,8 @@ def _get(url, agent):
         conn.request("GET", u.path or "/", headers={"User-Agent": agent, "Accept-Encoding": "identity"})
         response = conn.getresponse()
         check(response.status == 200, "SOURCE_STATUS")
-        data = response.read(_LIMIT + 1)
-        check(0 < len(data) <= _LIMIT, "SOURCE_SIZE")
+        data = response.read(limit + 1)
+        check(0 < len(data) <= limit, "SOURCE_SIZE")
         return data
 
 

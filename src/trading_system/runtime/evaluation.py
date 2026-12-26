@@ -120,11 +120,11 @@ def _daily(feed, book, row, label, session, values):
     bar = feed.price(row["symbol"], day, label["available_at"])
     old = feed.price(row["symbol"], session["previous_session"], label["available_at"])
     from .integrity import price_scope, scope_ok
-    from .restrictions import crosses, intervals
+    from .restrictions import crosses, trade_spans
 
     check(
         not crosses(
-            intervals(feed, row["symbol"], label["available_at"], row["settings"]["peers"]),
+            trade_spans(feed, row["symbol"], day, label["available_at"], row["settings"]["peers"]),
             instant(session["open_at"]),
             instant(session["close_at"]),
         ),
@@ -233,7 +233,16 @@ def _minute(feed, book, row, label, values):
     controls = {k: ((v, s) if v is not None else None) for k, v in p["controls"].items()}
     controls["unit_gate"] = p["g_equal_one"], s
     f = row.get("frozen")
-    if f and f.get("mean_bps") is not None:
+    if p.get("model_used") == "WARMUP_DRIFT":
+        _same(p["mean_bps"], p["drift"], "AUDIT_WARMUP_DRIFT")
+        check(
+            not p.get("contributions")
+            and p.get("factor_applicable") is False
+            and p["slot"] < p["first_factor_slot"],
+            "AUDIT_WARMUP",
+        )
+        return
+    if f and f.get("mean_bps") is not None and f.get("model_used") != "WARMUP_DRIFT":
         controls["frozen"] = f["mean_bps"], f["sigma_bps"]
     values["six_minutes"].append((y, p["mean_bps"], s, controls))
 
@@ -342,6 +351,8 @@ def _shortfalls(row):
         results.append("原价")
     if row["missing_sources"]:
         results.append(f"缺源 {row['missing_sources']} 格")
+    if row.get("clock_warmup"):
+        results.append(f"开盘纯漂移 {row['clock_warmup']} 格")
     if row["halted_warmup"]:
         results.append(f"停复牌 {row['halted_warmup']} 格")
     if row["checked"] < row["planned"]:
@@ -363,6 +374,7 @@ def render(r, context, plan):
         f"**{c['sessions']} 个交易日中有 {c['daily']} 张可用研究卡，{c['settled']} 张有结果。** "
         f"已检查 {c['checked']} / {c['planned']} 个完整六分钟窗口，停报 {c['no_prediction']} 格，"
         f"错过 {c['missed']} 格，发出 {c['issued']} 格，成熟 {c['labeled']} 格。"
+        f"开盘因子预热的纯漂移 {c.get('clock_warmup',0)} 格，单列且不计因子成绩。"
         "历史回放的实钟连续有效影子日为 0。属初步诊断，无交易指令。",
         "## 可用历史与运行记录",
         f"初始化起点 {w['first'] or '无可用前缀'}。可追溯 {w['eligible_sessions']} 个交易日，"

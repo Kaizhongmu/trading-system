@@ -87,6 +87,40 @@ class Identity(TestCase):
             {"title": "Synthetic materials measured in testing", "fixture": False}, "local"
         )
 
+    def test_no_structured_test_source_can_be_removed_by_reader_projection(self):
+        from trading_system.runtime.research_sources import _reader_card
+        from trading_system.runtime.integrity import require_environment
+
+        item = dict(
+            importMethod="authorized_apple_news_desktop",
+            publisher="Reuters",
+            id="placeholder",
+            originalTitle="公司测试新工具和中文模拟数据",
+            capturedAt=at("11:00"),
+            isTest=False,
+        )
+        self.assertEqual(_reader_card(item)["title"], item["originalTitle"])
+        for flag in (
+            {"method": "fixture"},
+            {"method": "synthetic"},
+            {"isTest": True},
+            {"isFixture": True},
+            {"source": "合成数据"},
+            {"provider": "模拟数据"},
+            {"importMethod": "test"},
+            {"meta": {"isTestData": True}},
+            {"meta": {"sourceRef": "测试样本"}},
+        ):
+            with self.subTest(field=flag):
+                if "importMethod" in flag:
+                    self.assertIsNone(_reader_card(dict(item, **flag)))
+                else:
+                    with self.assertRaisesRegex(ValueError, "MIXED_DATA"):
+                        _reader_card(dict(item, **flag))
+                for mode in ("local", "replay"):
+                    with self.assertRaisesRegex(ValueError, "MIXED_DATA"):
+                        require_environment(dict(kind="news", record=dict(item, **flag)), mode)
+
     def test_wrong_identifier_and_future_adjustment_cannot_enter(self):
         for change in (
             dict(instrument_id="BBB"),
@@ -299,6 +333,51 @@ class Identity(TestCase):
                 outcomes.settle_daily(book, engine.feed, engine.dates, at("13:05")), 0
             ),
         )
+
+    def test_qa20_eligibility_must_survive_compute_through_actual_issue(self):
+        import test_research_runtime as lab
+
+        for i, expiry in enumerate(("09:32:07", "09:32:08.5", "09:32:09.9", "09:32:10.1")):
+            book = self.journal("fixture", "boundary" + str(i))
+            book.select(at("00:00"), **SETTINGS)
+            engine = Engine(book, FIRST, LAST)
+            fill(engine, n=8)
+            article = lab.article(
+                published_at=at("09:02"),
+                first_seen_at=at("09:03"),
+                body_seen_at=at("09:04"),
+                first_knowable_at=at("09:05"),
+                available_at=at("09:06"),
+                symbols=["AAA"],
+            )
+            listing = dict(
+                kind="listing",
+                by="author",
+                status_ref=lab.ref(article),
+                article_refs=[lab.ref(article)],
+                symbol="AAA",
+                status="active",
+                exchange="NYSE",
+                instrument="common",
+                valid_until=at(expiry),
+                available_at=at("09:20"),
+            )
+            for row in [*lab.checked(article), *lab.checked(listing)]:
+                engine.feed.put(
+                    dict(kind="news", available_at=row["available_at"], record=row, fixture=True)
+                )
+            engine.run(through=at("09:30"))
+            slot = next(t for t in engine.tasks(FIRST, SETTINGS) if t.name == "slot")
+            times = iter([slot.when, slot.when + timedelta(seconds=1.9)])
+            engine.clock = lambda: next(times)
+            engine.execute(slot)
+            rec = book.read("slot", FIRST + "/0")
+            blocked = i < 3
+            self.assertEqual("INACTIVE_TARGET" in rec["prediction"]["gaps"], blocked)
+            self.assertEqual(rec["prediction"]["mean_bps"] is None, blocked)
+            self.assertEqual(book.verify()["pending"], int(not blocked))
+            if blocked:
+                self.assertFalse((rec["frozen"] or {}).get("issued_at"))
 
     def test_transport_cannot_rewrite_frozen_assessment(self):
         import test_research_runtime as lab

@@ -168,6 +168,8 @@ def _load(records, end):
                     "TRANSPORT_CLOCK",
                 )
                 row = row["record"]
+            if row.get("method") == "subscription_web" and row.get("topic") == "learning":
+                continue  # cited learning material never counts toward a business coverage target
             if row.get("kind") == "archive_article":
                 item = archive_item(row)
                 archived[item["ref"]] = item

@@ -185,6 +185,57 @@ class Audit(TestCase):
             ),
         )
 
+    def test_rt20_each_observed_tape_interruption_checked_against_actual_exit(self):
+        from trading_system.core import instant
+        from trading_system.runtime import restrictions
+        from trading_system.runtime import daily_shadow
+
+        session = self.engine.dates[FIRST]
+        original = example(FIRST, session, 1)
+        f = dict(original["row"]["features"], cost_bps=original["cost"])
+        tape = dict(original["row"]["execution"], symbol="TEST")
+        issue = f["available_at"]
+        pred = dict(issued_at=issue, mean_bps=2.0, direction="UP", cost_bps=original["cost"])
+        sample = dict(prediction=pred, day=FIRST, slot=0, symbol="TEST", features=f)
+        opening = instant(session["open_at"])
+        asof = (opening + timedelta(minutes=28)).isoformat()
+        # Target ends at 09:38. The execution exits three seconds later.
+        for i, disputed in ((4, True), (8, True), (9, False)):
+            book = Book(self.root / str(i), "fixture")
+            self.addCleanup(book.close)
+            feed = Engine(book, FIRST, LAST).feed
+            feed.put(dict(kind="execution", fixture=True, record=tape, available_at=tape["available_at"]))
+            for offset, status in enumerate(("halted", "resumed")):
+                start = opening + timedelta(minutes=i + offset)
+                end = start + timedelta(minutes=1)
+                feed.put(
+                    dict(
+                        kind="minute",
+                        fixture=True,
+                        day=FIRST,
+                        symbol="TEST",
+                        source="exchange",
+                        start=start.isoformat(),
+                        end=end.isoformat(),
+                        halt_status=status,
+                        available_at=end.isoformat(),
+                    )
+                )
+            self.assertFalse(restrictions.trade_spans(feed, "TEST", FIRST, issue))
+            spans = restrictions.trade_spans(feed, "TEST", FIRST, asof)
+            self.assertEqual(len(spans), 2)
+            audit = ExecutionAudit(book, self.engine.dates, asof)
+            audit.record(sample)
+            self.assertEqual(audit.result()["net_return"] is None, disputed)
+            self.assertEqual(audit.result()["execution"]["completed"], int(not disputed))
+            self.assertEqual(
+                review_io.continuous_execution(tape, instant(issue), instant(session["close_at"]), spans)
+                is None,
+                disputed,
+            )
+            with self.assertRaisesRegex(ValueError, "DAILY_TRADE_INTERRUPTED"):
+                daily_shadow._trade(book, dict(symbol="TEST", cost={}), session, asof, {})
+
     def test_interruption_blocks_label_then_allows_fresh_warmup(self):
         self.b.select(stamp(), **SETTINGS)
         fill(self.engine, n=10)
@@ -225,11 +276,22 @@ class Audit(TestCase):
                 mu_id=3 + (i % 2), sigma_day=1, market_id=0, sigma_yesterday=1, bands={"id": None}
             )
 
-            def pair():
-                self.b.send("daily", d, dict(settings=SETTINGS, card=card, issued=True))
-                self.b.label("daily", d, dict(id=0.0))
-
-            self.b.once("pair/" + d, at, pair)
+            opened = et(d, "09:29").isoformat()
+            card.update(symbol="AAA", target=d, at=opened)
+            self.b.once(
+                "issue/" + d,
+                opened,
+                lambda: self.b.send(
+                    "daily",
+                    d,
+                    dict(settings=SETTINGS, card=card, day=d, symbol="AAA", at=opened, issued=True),
+                ),
+            )
+            self.b.once(
+                "pair/" + d,
+                at,
+                lambda: self.b.label("daily", d, dict(id=0.0, observed_at=at, available_at=at)),
+            )
         monitors = []
         self.b.once(
             "review",
@@ -241,3 +303,58 @@ class Audit(TestCase):
         self.assertIn("T17_zero_return", monitors[0]["PART1"]["alerts"])
         self.assertEqual(monitors[0]["PART2"]["alerts"], [])
         self.assertTrue(guard.outstanding(self.b, stamp(), "AAA", "PART1"))
+
+    def test_rt18_clock_warmup_logged_and_matured_but_not_in_score_or_cost_audit(self):
+        from trading_system.runtime import guard, metrics
+
+        self.b.select(stamp(), **SETTINGS)
+        for slot in range(102):
+            at = (et(FIRST, "09:32") + timedelta(minutes=2 * slot)).isoformat()
+            pred = dict(
+                status="RESEARCH_DRIFT",
+                mean_bps=0.15,
+                sigma_bps=1.5,
+                issued_at=at,
+                drift=0.15,
+                model_used="WARMUP_DRIFT" if slot < 2 else "STUDY",
+                direction="NONE",
+                g_equal_one=0,
+                controls=dict(zero=0, ofi=0.2, market=0.1),
+                gaps=[],
+                cost_bps=1,
+            )
+            frozen = dict(pred, model_used="WARMUP_DRIFT" if slot < 9 else "STUDY")
+            feature = dict(
+                gaps=[], cost_bps=1, digest="fixture", quality=dict(feeds=dict(a={}, b={}, c={}))
+            )
+            record = dict(
+                day=FIRST,
+                symbol="AAA",
+                slot=slot,
+                at=at,
+                end=at,
+                features=feature,
+                prediction=pred,
+                frozen=frozen,
+            )
+            self.b.once("open/" + str(slot), at, lambda: self.b.send("slot", str(slot), record))
+            ready = (et(FIRST, "09:38") + timedelta(minutes=2 * slot)).isoformat()
+            self.b.once(
+                "mature/" + str(slot),
+                ready,
+                lambda: self.b.label("slot", str(slot), dict(actual_bps=0.5)),
+            )
+        result = metrics.report(self.b, FIRST, FIRST, stamp(FIRST, "13:01"))
+        counts = result["counts"]
+        self.assertEqual(counts["planned"], 102)
+        self.assertEqual(counts["labeled"], 102)
+        self.assertEqual(counts["clock_warmup"], 2)
+        self.assertEqual(counts["clock_warmup_labeled"], 2)
+        self.assertEqual(counts["paired_days"], 1)
+        self.assertEqual(result["execution"]["counts"]["planned_warmup"], 2)
+        self.assertEqual(result["six_minutes"]["model"]["n"], 100)
+        self.assertEqual(result["six_minutes"]["paired"]["frozen"]["n"], 93)
+        measure = guard._minute(FIRST, result)
+        self.assertIsNotNone(measure["deltas"]["ofi_only"])
+        result["days"][0]["clock_warmup_labeled"] -= 1
+        self.assertIsNone(guard._minute(FIRST, result)["deltas"]["ofi_only"])

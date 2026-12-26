@@ -133,7 +133,7 @@ function sources(r){
       const depth=a.evidence_level==="body"?tr(a.coverage)+"正文":tr(a.evidence_level);
       let node0=details(a.title,view({channel:a.channel,published_at:a.published_at,observed_at:a.observed_at,
         首次可知:a.first_knowable_at,本机收件:a.transport_at,核验后可用:a.available_at,读取方式:a.method,
-        status:a.status,claim_type:a.claim_type,domains:a.domains,revision:a.revision,
+        status:a.status,claim_type:a.claim_type,domains:a.domains,revision:a.revision,来源摘要:a.ref,
         summary:a.usable?a.summary:"仅供核对线索",facts:a.facts,观点归属:a.attributed_opinions}),
         [a.publisher,a.channel,depth,tr(a.status),local(a.observed_at)].join(" · "));
       const link=referenceLink(a.reference);
@@ -164,6 +164,26 @@ function companies(list,heading,archive){
   }
   return container;
 }
+function pendingResearch(d){
+  const rows=d.briefs?.rows||[],stat=d.briefs?.counts||{},cards=d.financials||[];
+  const names={awaiting_source:"等原件",awaiting_review:"等复核",awaiting_blind_votes:"等盲评",
+    delivered:"已交付",rejected:"已驳回",blocked:"须检查",pending:"待处理"};
+  const entry=panel("研究交接",p("材料按实际收件时间入账。三份独立意见和复核齐全后，事件才进入研究。"));
+  if(d.service?.collect_originals||d.material_receipts?.length)entry.append(
+    details("公开原文收件 · 夜间自动读取"+(d.service?.collect_originals?"已开启":"已关闭"),view(d.material_receipts||[])));
+  if(rows.length){
+    entry.append(p(Object.entries(stat).map(([k,n])=>(names[k]||k)+" "+n).join("　·　")),
+      table(["岗位","研究对象","内容","状态","最近变化"],rows.map(x=>[x.role,x.symbol,tr(x.kind),names[x.status]||x.status,local(x.at)])),
+      details("逐项摘要与缺口",view(rows)));
+  }else entry.append(p("暂无结构化草稿。新闻档案可查来源摘要。"));
+  for(const x of cards){
+    entry.append(details(x.symbol+" · SEC 财季原始测算（"+x.quarters.length+" 季）",box("",
+      p("收件 "+local(x.received_at)+"。仅供复核，尚未成为评分依据。"),
+      table(["财季","营收 USD","经营利润 USD","上年营收 USD","增长率 %"],x.quarters.map(a=>[a.quarter,a.revenue,a.operating_income,a.prior_revenue,num(a.growth_pct)])),
+      gaps(x.gaps),view({版本:x.version,申报原件来源摘要:x.lead_refs,详情:x.quarters}))));
+  }
+  return entry;
+}
 function research(d){
   const r=d.research,q=r.quality||{},archive=r.archive;
   const rows=Object.entries(q.routes||{}).map(([name,x])=>[name,x.observations,x.bodies,x.usable,x.failures]);
@@ -175,7 +195,7 @@ function research(d){
     details("尚待验证的方向（"+(r.trend_leads?.length||0)+"）",view(r.trend_leads||[])));
   screen(box("",title("01　研究范围",d.selection.category||"方向与公司",d.selection.symbol+"　/　同业 "+(d.selection.peers.join(" · ")||"未指定")+"　/　市场 "+d.selection.market+"　/　板块 "+d.selection.sector),
     stats([["关注股票",d.selection.symbol,"基准与同业可编辑"],["本机新闻",r.news?.length??0,"全部可见版本"],["已核依据",q.registered??0,"可用于研判"],["在列公司",(r.companies||[]).filter(x=>x.rank).length,"评分完整且可排名"]]),
-    box("split",box("",left,trends),sources(r)),companies(r.companies,"公司研究与排名"),
+    box("split",box("",left,trends),sources(r)),companies(r.companies,"公司研究与排名"),!mode?pendingResearch(d):p("回放仅读取截至当时已经复核交付的依据。"),
     archive?.companies?.length?companies(archive.companies,"既有公司深研 · 试阅",true):gaps(archive?.gaps),
     panel("复核与补件",details("查看处理清单（"+(r.review?.tasks?.length||0)+"）",view(r.review?.tasks||[])))));
 }
@@ -264,7 +284,7 @@ function live(d){
     out.append(stats([["预测涨跌",ret(model.mean_bps),bp(model.mean_bps)],["上涨概率",pct(model.p_up),"正态分布估计"],["预测 σ",bp(model.sigma_bps),"六分钟尺度"],["往返成本",bp(model.cost_bps),tr(model.status)]]),
       p(note,"callout"),panel("预测分解",p(hm(a.end)+" 至 "+hm(model.horizon_end)+"　·　先验卡 "+short(model.card_version)+"　·　模型 "+short(model.model_version)),
       table(["漂移","门控 g","市场基准","OFI 基准"],[[bp(model.drift),num(model.gate),bp(model.controls.market),bp(model.controls.ofi)]]),
-      Object.keys(model.contributions).length?table(["因子","贡献"],Object.entries(model.contributions).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).map(([k,v])=>[k,bp(v)])):p("尚无通过检验的因子权重，当前只含漂移。"),
+      model.model_used==="WARMUP_DRIFT"?p("首个完整因子格为第 "+(model.first_factor_slot+1)+" 格。等待 "+model.warmup_factors.join("、")+"，目前仅显示日卡漂移，本格不计因子胜负。","note"):Object.keys(model.contributions).length?table(["因子","贡献"],Object.entries(model.contributions).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).map(([k,v])=>[k,bp(v)])):p("尚无通过检验的因子权重，当前只含漂移。"),
       gaps(model.limitations),details("时格因子与质量",view({因子:a.factors,数据质量:a.quality}))));
   }else out.append(panel("当前未发出可用预测",empty(!a?(slot!==""?"这个时格没有签发记录。":"尚未到达有效交易时格。"):model.mean_bps==null?"停报 · "+hm(a.end)+"　"+model.gaps.map(tr).join(" · "):"上一格已经过期。"),
     p("需要个股、市场和板块的同步分钟柱，以及本交易日锁定的先验卡。无数据时不延用上一次的数值。")));

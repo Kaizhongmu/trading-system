@@ -10,6 +10,7 @@ from ..core import check, instant
 from ..costs import cost_display
 from ..slots import HORIZON, MINUTE, Window
 from .signal_factors import REGIMES, _volume, normalize, number, pin, scope, shares, slot_clock
+from .signal_plan import check_warmup, first_slot, frozen_plan, slot_fields
 
 
 @lru_cache(maxsize=16)
@@ -217,14 +218,26 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         )
         active = model.get("active")
         fit = incumbent(model)
+        shadow = model.get("shadow")
+        plan = frozen_plan(fit, shadow, width)
+        check(model.get("warmup_plan", plan) == plan, "MODEL_WARMUP_PLAN")
+        if plan["factors"]:
+            check(fit.get("regimes"), "MODEL_FACTOR_SET")
+            check(not features["quality"]["restart_minute"], "INTERRUPTION")
+        fields = slot_fields(plan, slot)
+        warming = not fields["factor_applicable"]
         duration = features["duration"]
         profile = model["seasonal"].get(str(duration), {})
         raw = features["raw"].copy()
         raw["volume_ratio"] = _volume(profile, slot, raw["volume"])
         win = window(card, slot, end, duration, width)
         news = major_event(event, end)
-        z = normalize(profile, slot, raw, model["factor_pool"])
-        result = estimate(win, card, features["r_sofar_bps"], z, fit, major=news)
+        z = normalize(
+            profile, slot, raw, [k for k in model["factor_pool"] if slot >= first_slot(k, width)]
+        )
+        if warming:
+            check_warmup(features, raw, z, plan, slot)
+        result = estimate(win, card, features["r_sofar_bps"], z, {} if warming else fit, major=news)
         cost = features["cost_bps"]
         receipt = features["quality"]["cost_receipt"]
         if cost is not None and (not receipt or instant(at) >= instant(receipt["valid_until"])):
@@ -244,16 +257,32 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
             extra.append("UNVERIFIED_COST")
         if card.get("q_sigma") is None:
             extra.append("NO_QUANTILE_UNIT_GATE")
-        shadow = model.get("shadow")
+        if warming:
+            extra.append("WARMUP_DRIFT")
         candidate = None
-        if shadow:
+        if shadow and features["quality"]["restart_minute"]:
+            extra.append("SHADOW_INTERRUPTION")
+        elif shadow and not fields["pair_applicable"]:
+            extra.append("SHADOW_WARMUP")
+        elif shadow:
             try:
+                check(not plan["shadow"] or shadow["fit"].get("regimes"), "SHADOW_FACTOR_SET")
                 candidate = estimate(win, card, features["r_sofar_bps"], z, shadow["fit"], major=news)
                 candidate["version"] = shadow["version"]
             except ValueError:
                 extra.append("SHADOW_FACTOR_NOT_READY")
+        if warming:
+            used, status = "WARMUP_DRIFT", "RESEARCH_DRIFT"
+        elif active:
+            used, status = ("VALIDATED" if plan["factors"] else "DRIFT"), "VALIDATED_RESEARCH"
+        elif plan["factors"]:
+            used, status = "STUDY", "RESEARCH_FIT"
+        else:
+            used, status = "DRIFT", "RESEARCH_DRIFT"
         result.update(
-            status="VALIDATED_RESEARCH" if active else ("RESEARCH_FIT" if fit else "RESEARCH_DRIFT"),
+            **fields,
+            model_used=used,
+            status=status,
             day=features["day"],
             slot=slot,
             slot_end=win.end,

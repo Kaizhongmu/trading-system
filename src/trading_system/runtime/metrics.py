@@ -6,7 +6,8 @@ from math import erfc, hypot, sqrt
 from statistics import mean
 
 from ..calibration import log_score
-from ..core import decode, instant
+from ..core import instant
+from . import daily_coverage
 from .clock import calendar, et
 from .daily_data import pin
 from .daily_review import TARGETS, coverage_monitors
@@ -77,58 +78,6 @@ def _point(card, k):
     return card["mu_close"], hypot(card["sigma_day"], card["sigma_on"])
 
 
-def _daily_history(book, begin, last, at):
-    """Read one date range, including the activation task's own initialization flag."""
-    cutoff = instant(at).isoformat(timespec="microseconds")
-    sql = """
-        SELECT m.id, m.body, m.at, y.body, y.at, t.body FROM messages m
-        LEFT JOIN labels y ON y.topic=m.topic AND y.id=m.id AND y.at<=?
-        LEFT JOIN messages t ON t.topic='task' AND t.id=m.job AND t.at<=?
-        WHERE m.topic='daily' AND m.id BETWEEN ? AND ? AND m.at<=? ORDER BY m.id
-    """
-    records, labels, warm = {}, {}, set()
-    for day, raw, sent, outcome, received, task in book.conn.execute(
-        sql, (cutoff, cutoff, begin, last, cutoff)
-    ):
-        row = decode(raw)
-        if row.get("initialization") or (task and decode(task).get("initialization")):
-            warm.add(day)
-        records[day] = row
-        if outcome and row["issued"]:
-            y = decode(outcome)
-            if (
-                instant(sent)
-                <= instant(y["observed_at"])
-                <= instant(y["available_at"])
-                <= instant(received)
-            ):
-                labels[day] = y
-    return records, labels, warm
-
-
-def _coverage_day(session, row, label, selection_ref):
-    day = session["session_date"]
-    hits = {k: None for k, _ in TARGETS}
-    item = dict(day=day, hits=hits)
-    if not row:
-        return dict(item, gap="NO_ACTIVATION")
-    if pin(row["settings"]) != selection_ref:
-        return dict(item, gap="OTHER_SELECTION")
-    if not row["issued"]:
-        return dict(item, gap="NO_ISSUE")
-    card = row["card"]
-    if not (instant(card["at"]) <= instant(row["at"]) < instant(session["open_at"])):
-        return dict(item, gap="ISSUE_CLOCK")
-    if not label:
-        return dict(item, gap="NO_MATURE_LABEL")
-    for key, _ in TARGETS:
-        band = (card["bands"].get(key) or {}).get("90")
-        due = session["open_at" if key == "on" else "close_at"]
-        if band and label[key] is not None and instant(due) <= instant(label["observed_at"]):
-            hits[key] = band[0] <= label[key] <= band[1]
-    return dict(item, evidence=pin([row["at"], card["version"], label]))
-
-
 def _coverage_snapshot(book, closed, records, labels, at):
     """Pin the last closed session's selection, not the latest UI selection."""
     settings = locked = source = None
@@ -151,8 +100,11 @@ def _coverage_snapshot(book, closed, records, labels, at):
                 settings = book.latest("selection", last["open_at"])
                 source = "open" if settings else None
     ref = pin(settings) if settings else None
+    scope = daily_coverage.latest([s["session_date"] for s in closed], records, ref)
     days = [
-        _coverage_day(s, records.get(s["session_date"]), labels.get(s["session_date"]), ref)
+        daily_coverage.matched(
+            s, records.get(s["session_date"]), labels.get(s["session_date"]), ref, scope
+        )
         for s in closed
     ]
     snapshot = dict(
@@ -160,6 +112,7 @@ def _coverage_snapshot(book, closed, records, labels, at):
         last=locked,
         selection_ref=ref,
         selection_source=source,
+        scope=scope,
         trial=thresholds(settings) if settings else None,
         days=days,
     )
@@ -183,7 +136,7 @@ def report(book, first, last, at):
         and instant(s["close_at"]) <= cutoff
     ][-120:]
     begin = min(first, closed[0]["session_date"]) if closed else first
-    daily_records, daily_labels, warm = _daily_history(book, begin, last, at)
+    daily_records, daily_labels, warm = daily_coverage.history(book, begin, last, at)
     if floor:
         warm.update(day for day in sessions if day < floor)
     if getattr(book, "initializing", False) and first == last:
@@ -218,6 +171,8 @@ def report(book, first, last, at):
             gaps=[],
             missing_sources=0,
             halted_warmup=0,
+            clock_warmup=0,
+            clock_warmup_labeled=0,
             reasons=Counter(),
             observed_slots=0,
             minute_controls=Counter(),
@@ -261,8 +216,8 @@ def report(book, first, last, at):
                 baseline=card["baseline_version"],
                 sigma_yesterday=card.get("sigma_yesterday"),
                 status=card["status"],
-                rv_basis=card["rv_basis"],
-                iv_mode=card["iv_mode"],
+                rv_basis=card.get("rv_basis"),
+                iv_mode=card.get("iv_mode"),
                 cutoff=card["at"],
                 window_end=card["window_end"],
                 errors_used=cp["matured_errors"],
@@ -347,14 +302,23 @@ def report(book, first, last, at):
                 line["reasons"].update(pred["gaps"])
                 continue
             line["issued"] += 1
+            if pred.get("model_used") == "WARMUP_DRIFT":
+                line["clock_warmup"] += 1
             if not labeled:
                 line["reasons"]["PENDING_LABEL"] += 1
                 continue
             line["labeled"] += 1
+            if pred.get("model_used") == "WARMUP_DRIFT":
+                line["clock_warmup_labeled"] += 1
+                continue
             sigma = pred["sigma_bps"]
             controls = {k: (v, sigma) for k, v in pred["controls"].items()}
             frozen = r["frozen"]
-            if frozen and frozen.get("mean_bps") is not None:
+            if (
+                frozen
+                and frozen.get("mean_bps") is not None
+                and frozen.get("model_used") != "WARMUP_DRIFT"
+            ):
                 controls["frozen"] = (frozen["mean_bps"], frozen["sigma_bps"])
             controls["unit_gate"] = (pred["g_equal_one"], sigma)
             line["minute_controls"].update(k for k, v in controls.items() if v[0] is not None)
@@ -363,15 +327,21 @@ def report(book, first, last, at):
         k: sum(x[k] for x in rows.values())
         for k in ("planned", "checked", "issued", "labeled", "daily", "settled")
     }
+    stats["clock_warmup"] = sum(x["clock_warmup"] for x in rows.values())
+    stats["clock_warmup_labeled"] = sum(x["clock_warmup_labeled"] for x in rows.values())
     stats["sessions"] = sum(x["session"] != "closed" and x["day"] not in warm for x in rows.values())
     stats["missed"] = stats["planned"] - stats["checked"]
     stats["no_prediction"] = stats["checked"] - stats["issued"]
     for line in rows.values():
         line["observed_complete"] = bool(line["planned"] and line["observed_slots"] == line["planned"])
+        eligible = line["planned"] - line["clock_warmup"]
+        line["comparison_planned"] = eligible
         line["paired_complete"] = bool(
             line["observed_complete"]
+            and eligible > 0
             and line["labeled"] == line["planned"]
-            and all(line["minute_controls"][k] == line["planned"] for k in ("zero", "market", "ofi"))
+            and line["clock_warmup_labeled"] == line["clock_warmup"]
+            and all(line["minute_controls"][k] == eligible for k in ("zero", "market", "ofi"))
         )
     stats.update(
         observed_slots=sum(line["observed_slots"] for line in rows.values()),

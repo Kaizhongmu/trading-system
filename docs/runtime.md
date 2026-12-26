@@ -49,6 +49,8 @@ python3.11 -m venv .venv
 | --- | --- |
 | `--reader` | [双路研究](runtime-research.md)中只读已存七刊题卡，不能证明全文覆盖。前台单篇另见[原文核验](runtime-apple.md)，批量制单、逐件批准、前台核验和断点见[七刊计划](runtime-apple-batch.md)。 |
 | `--fetch-daily` | 对选定代码发起匿名 HTTPS 日线请求，保存原始响应和接收时间。免费源的未复权历史只用于价格诊断。不会补分钟，也不会把旧行情的交易日当成本机收件日。 |
+| `--collect-originals` | [研究交接](runtime-briefs.md)处理当日草稿的获准公开原件，每件尝试一次。`./trade briefs` 查看待核与交付状态。 |
+| `./trade financials` | 从本机已授权的一对原件或获准公开地址生成 [SEC 财季待核材料](runtime-sec.md)。 |
 | `--public-filings` | 仅读本人私有 `sources.json` 核准的 SEC 或发行人索引。一次收件用 `./trade filings`。 |
 | `--subscription` | 明确开启才使用已登录的 ChatGPT 订阅低频检索，可能把关注股票代码发往公共资料检索。检查用 `./trade subscription-status`。额度未知或剩余不超过 5% 时拒绝新批。盘中和回放均不调用。 |
 | `--minute-bridge` | 仅收[独立核准的同步分钟源](runtime-minute.md)，还需每日许可和 `minutes.json`。无源、缺路、迟到均不能发出相应预测。 |

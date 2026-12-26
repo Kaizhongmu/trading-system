@@ -190,7 +190,11 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
             "PREVIOUS_RESEARCH",
         )
     news, evidence, timeline, jobs, quality, errors = register(records, at=at, start=start)
-    metrics = indicators(jobs["indicator"], evidence, errors)
+    metrics = [
+        row
+        for row in indicators(jobs["indicator"], evidence, errors)
+        if row.get("purpose", "measurement") == "measurement"
+    ]
     states = listing_states(settings, jobs, at, errors)
     major = _major_events(settings, jobs, timeline, states, dates, target)
     assessed, trends, leads, companies = _assess(

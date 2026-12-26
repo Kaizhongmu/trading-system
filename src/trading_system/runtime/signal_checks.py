@@ -13,6 +13,7 @@ from ..slots import HORIZON
 from .clock import et
 from .signal_factors import number, pin
 from .signal_kernel import estimate, verified
+from .signal_plan import planned
 from .signal_training import OOS, eligible, fit_model, folds, ofi_fit
 
 CONTROLS = ("zero", "market", "ofi", "without")
@@ -23,31 +24,6 @@ NIGHT = live_settings()["R05"]["night_et"]
 def review_cutoff(day, now):
     """Never use evidence first available after that day's scheduled review."""
     return min(now, et(day, NIGHT))
-
-
-def planned(p, names):
-    """Clock-based warm-up only. An actual missing factor cannot shrink the plan."""
-    from .study_map import CONFIRM
-
-    width = p["row"]["features"]["scope"][3]
-    minimum = width
-    for factor in names:
-        for name in factor.split("_x_"):
-            for period in (2, 6, 12):
-                if name.startswith(f"c{period}_"):
-                    minimum = max(minimum, period)
-            for horizon in (5, 15, 30):
-                if name.startswith(f"momentum_{horizon}m"):
-                    minimum = max(minimum, horizon)
-            if name == "ma10_distance":
-                minimum = max(minimum, 10 * width)
-            if name in CONFIRM:
-                size = CONFIRM[name][0]
-                # D281 uses ATR including the first long candle. One- and
-                # two-bar patterns require a trend ending before the pattern.
-                prior = 13 if size == 3 else 14
-                minimum = max(minimum, 2 * (prior + size + 1) + 1)
-    return (p["slot"] + 1) * width >= minimum
 
 
 def _execution(p, issued, close, as_of):
@@ -174,6 +150,7 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
                 end=dates[-1],
                 train_days=n,
                 observations=len(batch),
+                test_observations=0,
                 fit_at=part["fit_at"].isoformat(),
                 embargoed=part["embargoed"],
                 purged=part["purged"],
@@ -197,6 +174,7 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
                 issued_under_rule(p, allowed, spec["before"]) for p in test
             ):
                 continue
+            trace[-1]["test_observations"] += len(test)
             # No future availability, end-of-day completeness or realized
             # direction is used in the fit, gate selection or baseline.
             pairs = [

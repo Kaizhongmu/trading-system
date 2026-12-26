@@ -11,6 +11,7 @@ from ..calibration import next_error_rate, rank
 from ..core import check, instant
 from ..observations import log_bps
 from ..prior import means
+from . import daily_coverage
 from .daily_data import analysis, checkpoint, har, history, pin, premarket, sessions, verify, versioned
 from .daily_factors import news, profile, regime_scores, volatility_terms, weak
 from .daily_review import review
@@ -19,11 +20,35 @@ from .daily_train import fit
 __all__ = ("fit", "prior", "review")
 
 
-def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar, key, gap_pp=10):
+def _interval(
+    records, center, cutoff, target, overlay, iv_mode, basis, calendar, key, gap_pp=10, scope=None
+):
     """Only actual issued coverage feedback drives ACI. Scalar errors seed ranks."""
     window = overlay["S22"]["window_sessions"]
     rates = {80: Fraction(1, 5), 90: Fraction(1, 10)}
     values, dates, last, feedback = [], [], "", {}
+    evaluated = {}
+    if scope is None:
+        # A direct calibration probe supplies an already selection-filtered stream.
+        anchor = next(
+            (
+                r["coverage_scope"]
+                for r in reversed(records)
+                if type(r) is dict
+                and r["day"] < target
+                and instant(r["available_at"]) <= cutoff
+                and daily_coverage.valid(r.get("coverage_scope"))
+            ),
+            None,
+        )
+        if anchor:
+            scope = dict(
+                anchor,
+                rv_basis=basis,
+                iv_mode=iv_mode,
+                overlay_version=overlay["version"],
+                overlay_ref=pin(overlay),
+            )
     for r in records:
         if type(r) is dict:
             if r["day"] >= target or instant(r["available_at"]) > cutoff:
@@ -37,10 +62,11 @@ def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar
                 check(instant(stamp) <= instant(r["available_at"]), "IMMATURE_ERROR")
             error = _number(r["error"])
             dates.append((len(values), r["day"], r["available_at"]))
-            if r.get("hits") is not None:
+            hits = r.get("hits") or {}
+            if all(str(level) in hits for level in rates):
                 check(len(values) >= window, "EARLY_ACI_FEEDBACK")
                 for level, old in rates.items():
-                    hit = r["hits"][str(level)]
+                    hit = hits[str(level)]
                     check(type(hit) is bool, "ACI_HIT")
                     rates[level], _ = next_error_rate(
                         old,
@@ -49,23 +75,34 @@ def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar
                         gamma=overlay["T14"]["aci_gamma"],
                         window=window,
                     )
-                feedback[r["day"]] = r["hits"]
+                feedback[r["day"]] = hits
+            if (
+                scope
+                and r.get("coverage_ready") is True
+                and r.get("coverage_scope") == scope
+                and type(hits.get("90")) is bool
+            ):
+                evaluated[r["day"]] = hits
         else:
             error = _number(r)
         values.append(abs(error))
     # Only T16 uses a session window. A missing label or unissued band still
     # occupies its trading day. ACI and conformal ranks keep the full history.
-    days = [day for day in calendar if day < target][-window:]
-    recent = [feedback.get(day) for day in days]
+    days = [d for d, session in calendar.items() if d < target and session["open_at"]][-window:]
+    recent = [evaluated.get(day) for day in days]
     mature = [hits for hits in recent if hits is not None]
-    coverage = {str(k): mean(r[str(k)] for r in mature) if mature else None for k in rates}
+    coverage = {}
+    for level in ("80", "90"):
+        observed = [r[level] for r in mature if level in r]
+        coverage[level] = mean(observed) if observed else None
     trial = dict(T16_min_days=60, T16_gap_pp=gap_pp)
     monitor = safety._coverage([(int(r["90"]), 1) if r is not None else None for r in recent], trial)
     report = dict(
         observations=len(values),
         updates=len(feedback),
         window=window,
-        version=pin([key, basis, values, dates, feedback, days, trial]),
+        version=pin([key, basis, values, dates, feedback, days, trial, scope, recent]),
+        scope_ref=pin(scope) if scope else None,
         coverage=coverage,
         coverage_sessions=monitor["sessions"],
         mature_sessions=monitor["mature_sessions"],
@@ -97,6 +134,7 @@ def _bands(errors, row, cutoff, overlay, calendar, gap_pp=10):
             calendar,
             key,
             gap_pp,
+            daily_coverage.identity(row),
         )
         if audit[key]["warning"]:
             row["gaps"].append("T16_COVERAGE_" + key.upper())
@@ -246,6 +284,7 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
         iv_mode=risk["iv_mode"],
         **market_state,
     )
+    row.update(daily_coverage.series(settings, overlay, rv_basis, risk["iv_mode"]))
     row.update(
         _bands(errors, row, cutoff, overlay, cal, settings.get("safety", {}).get("T16_gap_pp", 10))
     )

@@ -579,6 +579,8 @@ def table(history, duration, width, names):
     history consists of date dictionaries indexed by zero-based slot. Gaps
     are kept in place. This is normalize_seasonal batched by common offset.
     """
+    from .signal_plan import first_slot
+
     bucket = RULE["bucket_minutes"]
     count, tail = divmod(duration, bucket)
     check(not tail, "PARTIAL_BUCKET")
@@ -602,6 +604,8 @@ def table(history, duration, width, names):
             means, data = {}, {}
             for group in range(count):
                 slot = group * offsets + offset
+                if slot < first_slot(name, width):
+                    continue
                 sample = [value(day.get(slot, {}), name) for day in history[-window:]]
                 if None in sample:
                     continue

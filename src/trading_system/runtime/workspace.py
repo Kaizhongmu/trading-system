@@ -244,6 +244,10 @@ def intake(feed, settings, at, *, home, archive, fetch=False, reader=False, fili
         delivery["news"].append(official)
         delivery["gaps"].extend(official["gaps"])
     delivery["inbox"] = inbox(feed, home)
+    if feed.book.mode == "local":
+        from .briefs import advance
+
+        delivery["research_queue"] = advance(feed.book, stamp())["counts"]
     delivery["gaps"] = sorted(set(delivery["gaps"]))
     delivery.update(started=at, finished=stamp(), daily_enabled=fetch, reader_enabled=reader)
     feed.book.once("intake/" + at, delivery["finished"], lambda: feed.book.send("intake", at, delivery))

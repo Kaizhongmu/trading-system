@@ -9,6 +9,7 @@ from ..baseline import _number
 from ..core import check, instant
 from ..desk_inputs import settings as run_settings
 from ..trading_clock import calendar_rows
+from . import daily_coverage
 from .clock import SCHEDULE_NOTICE
 from .daily_data import pin
 
@@ -26,12 +27,19 @@ def coverage_monitors(snapshot, at):
         "REVIEW_COVERAGE_VERSION",
     )
     trial, days = snapshot["trial"], snapshot["days"]
+    scope = snapshot["scope"]
+    scope_ref = pin(scope) if scope else None
     safety._trial(trial)
     check(
         len(days) <= 120
         and (days[-1]["day"] if days else None) == snapshot["last"]
         and bool(trial) == bool(snapshot["selection_ref"]),
         "REVIEW_COVERAGE_WINDOW",
+    )
+    check(
+        scope is None
+        or (daily_coverage.valid(scope) and scope["selection_ref"] == snapshot["selection_ref"]),
+        "REVIEW_COVERAGE_SCOPE",
     )
     if days:
         calendar = calendar_rows(
@@ -46,13 +54,27 @@ def coverage_monitors(snapshot, at):
     result = {}
     for key, name in TARGETS:
         hits = [r["hits"][key] for r in days]
-        check(all(v is None or type(v) is bool for v in hits), "REVIEW_COVERAGE_HIT")
+        check(
+            all(
+                v is None
+                or (
+                    type(v) is bool
+                    and scope_ref
+                    and row.get("scope_ref") == scope_ref
+                    and row.get("evidence")
+                    and not row.get("gap")
+                )
+                for row, v in zip(days, hits)
+            ),
+            "REVIEW_COVERAGE_HIT",
+        )
         counts = [None if hit is None else (int(hit), 1) for hit in hits]
         result[name] = dict(
             safety._coverage(counts, trial),
             first=days[0]["day"] if days else None,
             last=snapshot["last"],
             selection_ref=snapshot["selection_ref"],
+            scope_ref=scope_ref,
             gap_pp=trial["T16_gap_pp"] if trial else None,
             source=snapshot["version"],
         )

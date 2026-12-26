@@ -5,7 +5,7 @@
 | 页面状态 | 本次可解释的内容 |
 |---|---|
 | `NO_PREDICTION` | 缺先验、必要分钟、冻结版本、完整收益窗或模型需要的因子。清空旧数值，原因见 `gaps` |
-| `RESEARCH_DRIFT` | 只读 Part 1 剩余漂移和方差，尚无可用的三组系数 |
+| `RESEARCH_DRIFT` | 本格只用 Part 1 剩余漂移和方差。尚无可用系数时为 `DRIFT`，已有模型但尚未到预定适用格时为 `WARMUP_DRIFT` |
 | `RESEARCH_FIT` | 隔离研究估计，尚未通过完整检验 |
 | `VALIDATED_RESEARCH` | 通过该研究账的样本外和实钟影子门槛。仍无生产权限 |
 
@@ -16,6 +16,21 @@
 [signal_factors.py](../src/trading_system/runtime/signal_factors.py) 复用现有蜡烛图几何、精确阈值、Wilder ATR、形态确认、动量及标准化。每个周期按开盘对齐，只取完整 2、6、12 分钟柱。零实体或零幅标缺。单根反转按趋势和新高低限制，未确认保留 0.25，确认须在确认柱之后的下一格才生效。D282 未给黄昏星中间实体比例。独立研究规则 `D282-study-1` 使用 `signal.evening_ratio`，默认 0.25，候选 0.20、0.25、0.35，允许 0.10 至 0.50。取四分之一可要求中间实体明显收窄，调高会增大命中率和假阳性风险。该值待确认，设为其他值时隔离历史，以 `quality.evening_rule` 和 `quality.evening_ratio` 随柱存证。D281 仍固定为 0.30，所有正式参数不变。已有前收时单列隔夜跳空，不从已实现日内收益再扣一次。
 
 每格保留形态连续量、标记、距高低和 VWAP 的位置交互，另算市场与板块残差、10 格均线距离、成交量以及 5、15、30 分钟动量。动量只除以各自过去窗口在冻结先验中的波动尺度。VWAP 缺失不拿收盘价代替。量比用此前同长度 20 日同格均量。连续因子先按相同长度和桶内偏移取 252 日的 1% 与 99% 线性分位缩尾，再取 20 日有限窗、半衰期 10 日的指数权重，以半小时桶常数和一阶 Fourier 平滑，尺度用加权均方根偏差。二值只减 20 日加权比例。短日另算，缺日占位，不顺延填数。
+
+### 开盘暖机与完整日
+
+[开盘计划](../src/trading_system/runtime/signal_plan.py)在模型冻结时按格长、现行因子和影子因子写入 `warmup_plan`。首格编号为 0。动量等到对应分钟数，均线等到第十格。形态要有完整周期，确认形态还要按 [CONFIRM](../src/trading_system/runtime/study_map.py) 满足形态、趋势或 ATR、确认收盘和严格晚于确认的决策时刻。交互项取两个输入较晚的可用时点。交易日内不根据缺值、成败或行情动态改变适用范围。
+
+每次签发保留冻结的 `model_version` 和 `plan_digest`。实际所用方法见 `model_used`，取值为 `DRIFT`、`WARMUP_DRIFT`、`STUDY` 或 `VALIDATED`。只有开盘计划中尚未到时的格可以暂用纯漂移，门控为 1，无因子贡献。三路行情、日卡、已到时因子及交互项已到时的输入仍须齐备。停复牌造成的重新起算、迟到、已到时的标准化缺口都不能借开盘暖机补报。
+
+| 预测字段 | 含义 |
+|---|---|
+| `forecast_factors`、`shadow_factors` | 冻结的现行与影子因子集 |
+| `warmup_factors`、`shadow_warmup_factors` | 当前还未到时的因子 |
+| `first_factor_slot`、`factor_applicable` | 现行模型首个适用格和本格是否已到时 |
+| `first_pair_slot`、`pair_applicable` | 两边共同计划的首格及本格是否已到时。没有影子时沿用现行计划，适用不等于有完整证据 |
+
+两分钟格的常规日有 192 个完整收益窗。五分钟动量从第 3 格参与，适用 190 格。十格均线交互从第 10 格参与，适用 183 格。两者同日对照取共同的 183 格，未到时的影子不影响已经可用的现行预测。所有 192 格都必须按时签发、留档并结算，缺开头或中途任一格均不能算完整日。`training.warmup_observations` 单列留档的暖机数，因子拟合、T15、样本外检验及影子计胜均不使用这些漂移格。实际回执只覆盖共同计划格，计划内缺一个预测或对照就不能计胜。旧账缺失的预测不补写。
 
 盘口可交最后一分钟的 `flow_evidence`。其中 `quotes`、`trades` 各为按序排列的原始 JSON 字符串，`manifests` 按 [flow.choose_flow](../src/trading_system/flow.py) 绑定场所、来源和逐件摘要。包中还需 `instrument_id`、`slot_end`、`available_at` 与 `verified_ref`。逐分钟的 `ofi` 标量不能替代完整的逐事件证据。7 秒时不能用真 OFI，则只认由逐笔成交按 tick rule 算出的 `signed_volume` 与 `signed_method="tick_rule"`。代理和缺失均不能进入仅 OFI 基准。
 

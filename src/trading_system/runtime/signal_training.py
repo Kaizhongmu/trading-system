@@ -22,6 +22,7 @@ from .signal_factors import (
     table,
 )
 from .signal_kernel import branch, drift, major_event, probabilities, verified, window
+from .signal_plan import complete_day, first_slot, planned, verify_issue
 
 # S31-S35, R12 and Q34. A study fit has no effect on these gates.
 TRAIN, TEST, EMBARGO, OOS, RETEST, SHADOW = 252, 10, 1, 60, 5, 10
@@ -169,6 +170,8 @@ def _check_sample(row, session, settings, now):
     check(number(row["actual_bps"]), "NO_LABEL")
     probs = probabilities(card)
     win = window(card, slot, end, f["duration"], width)
+    baseline = drift(win, card["mu_id"], f["r_sofar_bps"])
+    plan = verify_issue(pred, f, width, baseline)
     return dict(
         day=day,
         slot=slot,
@@ -177,6 +180,7 @@ def _check_sample(row, session, settings, now):
         transform_at=transform_at,
         card_digest=f["card_digest"],
         state_digest=pred.get("state_digest"),
+        plan_digest=plan,
         issued=issued,
         card=card,
         win=win,
@@ -185,7 +189,7 @@ def _check_sample(row, session, settings, now):
         # The archive stays read-only. standardize builds detached working
         # values, using only the selected fields when observations are given.
         raw=f["raw"],
-        drift=drift(win, card["mu_id"], f["r_sofar_bps"]),
+        drift=baseline,
         cost=f["cost_bps"],
         market=card["beta_market"] * f["raw"]["market_bps"],
         probs=probs,
@@ -225,6 +229,7 @@ def _group(records, days, settings, at, read_point):
             or len({r["card_digest"] for r in group.values()}) != 1
             or len({r["transform_at"] for r in group.values()}) != 1
             or len({r.get("state_digest") for r in group.values()}) != 1
+            or len({r.get("plan_digest") for r in group.values()}) != 1
         ):
             if group:
                 errors["INCOMPLETE_OR_MIXED_DAY"] += 1
@@ -313,7 +318,9 @@ def standardize(days, rows, width, names, *, fit, history=None):
             if fit and today:
                 prof = table(prefix, minutes, width, names)
                 for slot, p in today.items():
-                    p["z"] = normalize(prof, slot, p["raw"], names)
+                    p["z"] = normalize(
+                        prof, slot, p["raw"], [k for k in names if slot >= first_slot(k, width)]
+                    )
         panel[day] = list(today.values())
         previous.append((close, _ready(source.values()), current))
     profiles = {
@@ -423,9 +430,12 @@ def eligible(panel, dates, names, *, as_of=None):
     return [
         p
         for day in dates
+        if complete_day(panel[day])
         if as_of is None or all(p["ready"] <= as_of for p in panel[day])
         for p in panel[day]
-        if all(k in p.get("z", {}) for k in names)
+        if planned(p, names)
+        and p.get("row", {}).get("prediction", {}).get("model_used") != "WARMUP_DRIFT"
+        and all(k in p.get("z", {}) for k in names)
     ]
 
 

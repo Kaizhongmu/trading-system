@@ -105,7 +105,18 @@ def _backup(book, home, day):
     )
 
 
-def serve(home, port, archive, *, fetch, reader, subscription=False, filings=False, minutes=False):
+def serve(
+    home,
+    port,
+    archive,
+    *,
+    fetch,
+    reader,
+    subscription=False,
+    filings=False,
+    minutes=False,
+    originals=False,
+):
     from .connections import MinutePoll
 
     bridge = MinutePoll(home) if minutes else None
@@ -119,6 +130,7 @@ def serve(home, port, archive, *, fetch, reader, subscription=False, filings=Fal
         reader=reader,
         subscription=subscription,
         public_filings=filings,
+        collect_originals=originals,
         minute_bridge=minutes,
         orders=False,
         production=False,
@@ -156,6 +168,12 @@ def serve(home, port, archive, *, fetch, reader, subscription=False, filings=Fal
         thread.start()
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
+        from .brief_material import NightIntake
+
+        collector = NightIntake() if originals else None
+        from .briefs import Courier
+
+        courier = Courier()
         startup, queue, rebuild = True, [], True
         last_selection = None
         try:
@@ -189,12 +207,16 @@ def serve(home, port, archive, *, fetch, reader, subscription=False, filings=Fal
                         startup, rebuild = False, True
                         last_selection = settings
                     added = inbox(engine.feed, home)
-                    if added and not (
+                    session_open = bool(
                         engine.dates[day.isoformat()]["open_at"]
                         and instant(engine.dates[day.isoformat()]["open_at"])
                         <= current
                         < instant(engine.dates[day.isoformat()]["close_at"])
-                    ):
+                    )
+                    if collector and not session_open and 20 <= current.hour < 23 and not stop.is_set():
+                        collector.tick(book, settings, clock=stamp)
+                    published = courier.tick(book, stamp(), session_open=session_open)
+                    if (added or published) and not session_open:
                         preview(engine, settings, stamp())
                     if rebuild:
                         selected = book.conn.execute(

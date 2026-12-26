@@ -4,6 +4,7 @@ from __future__ import annotations
 from .. import safety
 from ..calibration import log_score
 from ..core import canonical, check, digest, instant
+from . import daily_coverage
 
 # docs/review/04-首批参数表.md. Research defaults only.
 DEFAULTS = dict(
@@ -93,7 +94,7 @@ def slot_holds(book, symbol, at, gaps):
     return sorted({"HOLD_" + r["scope"] for _, r in active})
 
 
-def _daily(day, row, label):
+def _daily(day, row, label, hit):
     delta = dict(zero_return=None, previous_volatility=None, market_beta=None)
     coverage = quality = None
     if row:
@@ -104,9 +105,8 @@ def _daily(day, row, label):
             delta["market_beta"] = ref - log_score(y, c["market_id"], c["sigma_day"])
             if c["sigma_yesterday"]:
                 delta["previous_volatility"] = ref - log_score(y, 0, c["sigma_yesterday"])
-            band = (c["bands"].get("id") or {}).get("90")
-            if band:
-                coverage = [int(band[0] <= y <= band[1]), 1]
+            if hit is not None:
+                coverage = [int(hit), 1]
     return dict(session_date=day, coverage90=coverage, quality=quality, deltas=delta)
 
 
@@ -124,7 +124,13 @@ def _minute(day, review):
             coverage = [round(m["gaussian90"] * m["n"]), m["n"]]
         for name, k in (("zero", "zero_prediction"), ("market", "market_beta"), ("ofi", "ofi_only")):
             pair = review["six_minutes"]["paired"][name]
-            if pair["n"] == line["planned"]:
+            planned = line["planned"]
+            warming = line.get("clock_warmup", 0)
+            if (
+                pair["n"] == planned - warming > 0
+                and line.get("labeled", 0) == planned
+                and line.get("clock_warmup_labeled", 0) == warming
+            ):
                 delta[k] = pair["delta_log_score"]
     return dict(
         session_date=day,
@@ -137,24 +143,34 @@ def _minute(day, review):
 
 def assess(book, settings, dates, at, day):
     trial = thresholds(settings)
+    selection_ref = digest(canonical(settings))
+    records, labels, warm = daily_coverage.history(book, "", day, at)
     rows = {
-        k: (m, y)
-        for matched in (True, False)
-        for k, m, y in book.rows("daily", at, labeled=matched)
-        if m["settings"] == settings and k <= day
+        k: (m, labels.get(k))
+        for k, m in records.items()
+        if digest(canonical(m["settings"])) == selection_ref
     }
     if not rows:
         return {}
     first = min(rows)
     history = {"PART1": [], "PART2": []}
-    for d, session in dates.items():
-        if not first <= d <= day or not session["close_at"] or instant(session["close_at"]) > instant(at):
-            continue
+    closed = [
+        d
+        for d, session in dates.items()
+        if first <= d <= day and session["close_at"] and instant(session["close_at"]) <= instant(at)
+    ]
+    window = closed[-120:] if not getattr(book, "initializing", False) else []
+    scope = daily_coverage.latest([d for d in window if d not in warm], records, selection_ref)
+    eligible = set(window) - warm
+    for d in closed:
         row, label = rows.get(d, (None, None))
         review = book.read("review", d) if row else None
         if review and instant(review["as_of"]) > instant(at):
             review = None
-        history["PART1"].append(_daily(d, row, label))
+        hit = None
+        if d in eligible:
+            hit = daily_coverage.matched(dates[d], row, label, selection_ref, scope)["hits"]["id"]
+        history["PART1"].append(_daily(d, row, label, hit))
         # Exclude only an explicitly unplanned pre-initialization prefix.
         # Once the plan starts, a missing daily or minute row is still a gap.
         if not row or row.get("minute_scheduled", True):
@@ -185,4 +201,6 @@ def assess(book, settings, dates, at, day):
             production=False,
             confirmed=False,
         )
+        if part == "PART1":
+            output[part]["coverage_scope"] = scope
     return output

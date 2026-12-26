@@ -6,8 +6,13 @@ import unittest
 
 from trading_system.core import canonical, decode
 from trading_system.trading_clock import calendar_rows
-from trading_system.runtime import daily
+from trading_system.runtime import daily, daily_coverage
 from trading_system.runtime.book import selection
+from trading_system.run_policy import overlay
+
+
+def coverage_scope(settings):
+    return daily_coverage.series(settings, overlay(), "RV_5MIN", "OFF")
 
 
 def sample(target="2026-12-07", peers=("PD", "PE")):
@@ -614,6 +619,8 @@ class DailyHandoff(unittest.TestCase):
                 available_at=r["close_at"],
                 error=13.0,
                 hits={"80": False, "90": False},
+                coverage_scope=coverage_scope(args["settings"]),
+                coverage_ready=True,
             )
             for r in dates[-60:]
         ]
@@ -643,6 +650,8 @@ class DailyHandoff(unittest.TestCase):
                         available_at=d["close_at"],
                         error=i % 20,
                         hits={"80": False, "90": False} if start <= i < start + 60 else None,
+                        coverage_scope=coverage_scope(args["settings"]),
+                        coverage_ready=True,
                     )
                     for i, d in enumerate(dates)
                 ]
@@ -675,6 +684,8 @@ class DailyHandoff(unittest.TestCase):
                 available_at=d["close_at"],
                 error=10.0,
                 hits={"80": False, "90": False},
+                coverage_scope=coverage_scope(args["settings"]),
+                coverage_ready=True,
             )
             for d in dates[-121::2]
         ]
@@ -745,19 +756,22 @@ class DailyCoverageReview(unittest.TestCase):
         self.last = self.days[-1]["session_date"]
         self.at = self.last + "T18:00:00-05:00"
 
-    def record(self, session, hits, *, settings=None, warm=False, ready=None):
+    def record(self, session, hits, *, settings=None, warm=False, ready=None, fields=None):
         from trading_system.runtime.clock import et
 
         day = session["session_date"]
         issued = et(day, "09:00").isoformat()
         settings = settings or self.settings
-        bands = {key: {"90": [-1.0, 1.0]} if value is not None else None for key, value in hits.items()}
+        bands = {
+            key: {"80": [-0.5, 0.5], "90": [-1.0, 1.0]} if value is not None else None
+            for key, value in hits.items()
+        }
         card_data = dict(
             version=day,
             baseline_version="test",
             status="research",
-            rv_basis="RV_5MIN",
-            iv_mode="OFF",
+            target=day,
+            **coverage_scope(settings),
             at=et(day, "08:30").isoformat(),
             window_end=session["previous_session"],
             mu_close=0.0,
@@ -770,12 +784,14 @@ class DailyCoverageReview(unittest.TestCase):
             market_on=0.0,
             bands=bands,
         )
+        card_data.update(fields or {})
         row = dict(
             day=day,
             symbol="AA",
             settings=settings,
             at=issued,
             issued=True,
+            minute_scheduled=False,
             gaps=[],
             revision="v1",
             card=card_data,
@@ -890,3 +906,89 @@ class DailyCoverageReview(unittest.TestCase):
         self.assertEqual(frozen["part1_coverage"]["days"][-1]["gap"], "NO_ACTIVATION")
         self.assertEqual(frozen["intraday"]["T16"]["mature_sessions"], 60)
         self.assertTrue(frozen["intraday"]["T16"]["would_alert"])
+
+    def _scope_check(self, expected, at=None):
+        from trading_system.core import instant
+        from trading_system.runtime import guard, metrics
+        from trading_system.runtime.daily_data import pin
+        from trading_system.runtime.engine import Engine
+
+        at = at or self.at
+        engine = Engine(self.book, self.days[0]["session_date"], self.last)
+        hist = engine._errors(self.settings, at)
+        target = engine.dates[self.last]["next_session"]
+        result = metrics.report(self.book, self.last, self.last, at)
+        review = daily.review(report=result)
+        alerts = {}
+
+        def assess():
+            alerts.update(guard.assess(self.book, self.settings, engine.dates, at, self.last))
+
+        self.book.once("guard/" + at, at, assess)
+        guarded = alerts["PART1"]
+        would_alert = True if expected >= 60 else None
+        self.assertEqual(guarded["T16"]["mature_sessions"], expected)
+        self.assertIs(guarded["T16"]["would_alert"], would_alert)
+        self.assertEqual("T16_COVERAGE" in guarded["alerts"], bool(would_alert))
+        self.assertEqual(bool(guard.outstanding(self.book, at, "AA", "PART1")), bool(would_alert))
+        self.assertEqual(guarded["coverage_scope"], result["part1_coverage"]["scope"])
+        for key, name in (("on", "overnight"), ("id", "intraday"), ("close", "close")):
+            _, model = daily._interval(
+                hist[key], 0.0, instant(at), target, overlay(), "OFF", "RV_5MIN", engine.dates, key
+            )
+            monitor = result[name]["T16"]
+            self.assertEqual(model["scope_ref"], pin(guarded["coverage_scope"]))
+            self.assertEqual(monitor["scope_ref"], model["scope_ref"])
+            self.assertEqual(monitor["mature_sessions"], expected)
+            self.assertEqual(model["mature_sessions"], expected)
+            self.assertIs(model["warning"], would_alert)
+            self.assertIs(monitor["would_alert"], would_alert)
+            self.assertEqual(review["targets"][name]["T16"], monitor)
+        return model, result
+
+    def _scope_days(self, changed=None, *, warm=0, late=None):
+        for i, session in enumerate(self.days):
+            hit = None if i < 140 else False
+            self.record(
+                session,
+                dict(on=hit, id=hit, close=hit),
+                warm=i < warm,
+                fields=changed if i == 140 else None,
+                ready=late if i == 199 else None,
+            )
+
+    def test_t16_matches_card_report_and_hold_even_with_a_late_label(self):
+        self._scope_days(late=self.at)
+        self._scope_check(59, self.last + "T17:59:59-05:00")
+        self._scope_check(60)
+
+    def test_t16_one_proxy_day_does_not_trip_the_hold(self):
+        self._scope_days({"rv_basis": "RANGE_PROXY"})
+        _, result = self._scope_check(59)
+        day = result["part1_coverage"]["days"][-60]
+        self.assertEqual(day["gap"], "OTHER_INTERVAL_SCOPE")
+        self.assertIsNone(day["hits"]["id"])
+        self.assertEqual(result["intraday"]["T16"]["sessions"], 120)
+
+    def test_t16_one_iv_change_does_not_trip_the_hold(self):
+        self._scope_days({"iv_mode": "ON"})
+        self._scope_check(59)
+
+    def test_t16_overlay_same_version_different_content_does_not_trip_the_hold(self):
+        self._scope_days({"overlay_ref": "1" * 64})
+        self._scope_check(59)
+
+    def test_t16_missing_policy_does_not_trip_the_hold(self):
+        self._scope_days({"overlay_version": None})
+        self._scope_check(59)
+
+    def test_t16_wrong_instrument_does_not_trip_the_hold(self):
+        self._scope_days({"symbol": "ZZ"})
+        self._scope_check(59)
+
+    def test_t16_warm_feedback_updates_aci_but_does_not_trip_the_hold(self):
+        self._scope_days(warm=141)
+        model, result = self._scope_check(59)
+        self.assertEqual(model["observations"], 200)
+        self.assertEqual(model["updates"], 60)
+        self.assertEqual(result["intraday"]["T16"]["sessions"], 59)

@@ -53,6 +53,17 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 
 [T15 消融复检](runtime-retirement.md)、[七刊私有计划](runtime-apple-batch.md)、学习资料升级、跨越停牌的退出和隔离参数分别有 `retirement`、`apple_batch`、`readings` 和 `audit` 测试。前台操作只做匿名协议测试和编译，不作真实阅读凭证。
 
+## 固定提交 baa961b 的复验与补充
+
+| 编号 | 原问题 | 修订与复验 |
+| --- | --- | --- |
+| QA18 | T16 三个入口对口径切换处理不同 | `daily_coverage` 统一有效签发、交易日历、标签时钟与选择、RV、IV、事件叠加口径。`test_daily` 校验一项切换后 60 日降到 59 日 |
+| QA19、QA10 | 内层逐笔原文和读报测试记录可混入 | `integrity` 穿透解析嵌套 JSON、来源清单和驼峰标记。`test_integrity` 与 `test_supplements` 分别核原文、读报 |
+| RT18 | 预先知道的因子预热缺口会让整日训练和影子无法完成 | `signal_plan` 按锁定版本、参数、格宽和交互项算首个适用格。预热输出纯漂移，整日登记和标签仍需齐全，因子分数、成本与冻结比较按共同适用格。`test_signal_plan` 和 `test_audit` 核 192、190、183 格与早收日 |
+| RT19、QA20 | 输入截点有效的交易资格在签发时已过期 | `engine.slot` 再核实际发出时刻，等于失效时间即停，输入截止保持不变。`test_integrity` |
+| RT20 | 仅分钟实录可见的中途停牌未贯穿实际退出时刻 | `restrictions.trade_spans` 合并逐分钟与独立状态证据。事件、日频、盘中训练、成本复算核实到首个可执行退出。`test_audit` |
+| RT21 | 上游只有线索，需手制底层协议才能交接 | 见[研究交接](runtime-briefs.md)。四角色按结构交草稿，原件、复核、盲评和交付分时保存。`test_briefs`、`test_financials`、`test_apple_material`、`test_sec_facts` 验证正反例。自动收取必须明确开启和核准来源，实人署名不由程序生成 |
+
 ## 接线时的新反例
 
 - 分钟生产端同步失败曾留下可读取的决定。现在先同步回读终态，再创建摘要绑定的就绪标记。缺标记不收。已封停报的分钟重启不补收。指数缺量只保留原缺失声明。见 [分钟桥接](runtime-minute.md) 的接收和故障测试。

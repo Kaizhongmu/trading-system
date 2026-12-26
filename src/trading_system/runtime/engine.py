@@ -141,11 +141,25 @@ class Engine:
         )
 
     def _errors(self, settings, at):
+        from . import daily_coverage
+
         errors = dict(on=[], id=[], close=[], sigma=[])
-        for _, row, label in self.b.rows("daily", at, labeled=True):
-            if row["settings"] != settings:
+        selection_ref = bind(settings)
+        rows, labels, warm = daily_coverage.history(self.b, "", date_at(at), at)
+        for day, label in labels.items():
+            row = rows[day]
+            if bind(row["settings"]) != selection_ref:
                 continue
             card = row["card"]
+            current = (
+                day in self.dates
+                and day not in warm
+                and not getattr(self.b, "initializing", False)
+                and (not self.initialization or day >= self.first)
+            )
+            observed = (
+                daily_coverage.observation(self.dates[day], row, label, selection_ref) if current else {}
+            )
             for k, forecast in (
                 ("on", card["mu_on"]),
                 ("id", card["mu_id"]),
@@ -162,7 +176,9 @@ class Engine:
                             available_at=label["available_at"],
                             error=label[k] - forecast,
                             hits=hits,
-                            rv_basis=card["rv_basis"],
+                            rv_basis=card.get("rv_basis"),
+                            coverage_scope=observed.get("scope"),
+                            coverage_ready=observed.get("hits", {}).get(k) is not None,
                         )
                     )
             errors["sigma"].append(
@@ -191,16 +207,17 @@ class Engine:
 
     def _samples(self, settings, at):
         samples, cards = [], {}
-        from .restrictions import intervals
+        from .restrictions import trade_spans
 
         fills = review_io.executions(self.feed, settings["symbol"], at)
-        spans = intervals(self.feed, settings["symbol"], at, settings["peers"])
+        spans = {}
         for _, item, label in self.b.rows("slot", at, labeled=True):
             if item["selection"] != bind(settings):
                 continue
             day = item["day"]
             if day not in cards:
                 cards[day] = self.b.read("daily", day)["card"]
+                spans[day] = trade_spans(self.feed, settings["symbol"], day, at, settings["peers"])
             samples.append(
                 dict(
                     day=day,
@@ -215,7 +232,7 @@ class Engine:
                         fills.get((day, item["slot"])),
                         instant(item["prediction"].get("issued_at") or item["at"]),
                         instant(self.dates[day]["close_at"]),
-                        spans,
+                        spans[day],
                     ),
                 )
             )
@@ -596,6 +613,19 @@ class Engine:
         if (instant(completed) - end).total_seconds() > 10:
             guard.slot_holds(self.b, settings["symbol"], completed, ["LATE_COMPUTE"])
             prediction, frozen = stopped("LATE_COMPUTE"), None
+        elif (
+            not inactive
+            and instant(completed) > instant(at)
+            and restrictions.crosses(
+                restrictions.intervals(self.feed, settings["symbol"], completed, settings["peers"]),
+                instant(at),
+                instant(completed),
+            )
+        ):
+            # No intervening halt or expired eligibility can be bridged by
+            # either revision. End-of-slot features stay frozen at input time.
+            prediction = stopped(*prediction.get("gaps", []), "INACTIVE_TARGET")
+            frozen = None
         else:
             features, prediction = finish_issue(features, prediction, completed)
             if frozen:

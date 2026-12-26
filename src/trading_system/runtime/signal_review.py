@@ -20,11 +20,12 @@ from .signal_checks import (
 )
 from .signal_factors import number, pin
 from .signal_kernel import incumbent, verified
+from .signal_plan import complete_day
 from .signal_training import EMBARGO, OOS, SHADOW, TRAIN, eligible, fit_model
 
 
 def _shadow_day(slot_rows, shadow, close, now):
-    if any(p["ready"] > now for p in slot_rows):
+    if not complete_day(slot_rows) or any(p["ready"] > now for p in slot_rows):
         return None
     pairs, refs = [], []
     expected = set(shadow["fit"].get("factors", [])) | set((shadow["incumbent"] or {}).get("factors", []))
@@ -32,10 +33,21 @@ def _shadow_day(slot_rows, shadow, close, now):
         if not planned(p, expected):
             continue
         pred = p["row"].get("prediction")
-        if not verified(pred):
+        if (
+            not verified(pred)
+            or pred.get("model_used") == "WARMUP_DRIFT"
+            or not pred.get("pair_applicable", True)
+        ):
             return None
         contender = pred.get("shadow")
         issued = instant(pred["issued_at"])
+        if "plan_digest" in pred and (
+            not contender
+            or set(pred["forecast_factors"]) != set((shadow["incumbent"] or {}).get("factors", []))
+            or set(pred["shadow_factors"]) != set(shadow["fit"].get("factors", []))
+            or set(contender.get("contributions", {})) != set(pred["shadow_factors"])
+        ):
+            return None
         if shadow["candidate_id"].startswith(retirement.PREFIX) and (
             not contender
             or not issued_under_rule(p, shadow["control_versions"], shadow["incumbent"]["factors"])
@@ -227,7 +239,8 @@ def _open(state, name, spec, panel, at, results):
     if removal and not retirement.may_open(state, name, results):
         return False
     dates = list(panel)[-TRAIN - EMBARGO : -EMBARGO]
-    batch = eligible(panel, dates, spec["before"] if removal else spec["after"], as_of=instant(at))
+    common = list(dict.fromkeys([*spec["before"], *spec["after"]]))
+    batch = eligible(panel, dates, common, as_of=instant(at))
     if len({p["day"] for p in batch}) < OOS or not state["effective_from"]:
         return False
     fit = fit_model(
@@ -336,7 +349,7 @@ def factor_watch(panel, names, dates, at):
         for day in dates[-SHADOW:]:
             paired = []
             for p in eligible(panel, [day], [], as_of=review_cutoff(day, at)):
-                if not planned(p, [key]):
+                if not planned(p, names):
                     continue
                 pred = p["row"].get("prediction")
                 if (

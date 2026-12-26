@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from ..core import instant
+from ..core import decode, instant
 from .research_companies import listing_states
 from .research_evidence import register, ref
 
@@ -102,6 +102,28 @@ def intervals(feed, symbol, at, peers=()):
             cache.clear()
         cache[key] = result
     return cache[key]
+
+
+def trade_spans(feed, symbol, day, at, peers=()):
+    """Keep explicit interruptions from either channel, at their received time.
+
+    A resumed minute is a discontinuity too. Do not infer a synthetic
+    trade, halt or release in an unobserved interval. Scan the canonical
+    minute versions, including corrections, only for this equity and day.
+    """
+    from .inputs import utc
+
+    found = set(intervals(feed, symbol, at, peers))
+    rows = feed.db.execute(
+        """SELECT data FROM inputs WHERE kind='minute' AND day=? AND symbol=? AND ready<=?
+        AND (instr(data,?) OR instr(data,?) OR instr(data,?))""",
+        (day, symbol, utc(at), b'"halted":true', b'"halt_status":"halted"', b'"halt_status":"resumed"'),
+    )
+    for (raw,) in rows:
+        bar = decode(raw)
+        if bar.get("halted") or bar.get("halt_status") in ("halted", "resumed"):
+            found.add((instant(bar["start"]), instant(bar["end"])))
+    return tuple(sorted(found, key=lambda s: s[0]))
 
 
 def crosses(spans, start, end):

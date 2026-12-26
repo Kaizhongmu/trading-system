@@ -16,6 +16,7 @@ from threading import Thread
 from time import monotonic
 
 from ..core import canonical, check, decode, digest, instant, ET
+from . import brief_schema
 
 # Use the host's declared login and rate-limit methods. Keep the child process
 # independent of environment API keys, remote endpoints and workspace secrets.
@@ -221,7 +222,7 @@ def _task(role, symbol, now, *, weeks=3):
         "不读本地文件，不调用外部应用或命令，不登录，不付费，不联络任何人，不做交易。"
         "返回中文短摘要、至多四条具有无查询串的 https 原网页链接的线索和逐源缺口。"
         "原文未读到或无可靠信息就留空，标注日期不确定性。每条写事实、局限，禁止复制原文。"
-        "不得推荐买卖、给出评分、声称独立核验或补造时间。"
+        "不得推荐买卖、给出最终公司评分、声称独立核验或补造时间。" + brief_schema.instructions(role)
     )
 
 
@@ -274,14 +275,20 @@ def _response(raw, entry):
         output.append(item)
     if not search:
         return dict(overview="", items=[], gaps=["NO_SEARCH_RECEIPT"])
-    return dict(overview=obj["overview"][:2400], items=output, gaps=obj["gaps"][:12])
+    result = dict(overview=obj["overview"][:2400], items=output, gaps=obj["gaps"][:12])
+    if "research" in obj:
+        try:
+            result["research"] = brief_schema.validate(entry["role"], obj["research"], len(output))
+        except (KeyError, TypeError, ValueError):
+            result["gaps"].append("UNSUPPORTED_DRAFT")
+    return result
 
 
 def _invoke(prompt, entry, stop):
     binary, env = client()
     with TemporaryDirectory() as tmp:
         schema = Path(tmp) / "result.schema.json"
-        schema.write_bytes(canonical(SCHEMA))
+        schema.write_bytes(canonical(brief_schema.output_schema(entry["role"], SCHEMA)))
         cmd = [
             binary,
             "exec",
@@ -428,6 +435,21 @@ def run(book, settings, role, *, stop=None):
                 received=entry["finished_at"],
             )
 
+        if output.get("research"):
+            from .briefs import dispatch
+
+            routing = dispatch(
+                book,
+                role,
+                entry["finished_at"],
+                output["research"],
+                [p["article_ref"] for p in pending],
+                output["items"],
+                origin=key,
+                symbol=settings["symbol"],
+            )
+            output["drafts"] = routing["drafts"]
+            output["gaps"].extend(routing["gaps"])
         book.send(
             "research_notes",
             key,
@@ -442,4 +464,8 @@ def run(book, settings, role, *, stop=None):
         )
 
     book.once("response/" + key, entry["finished_at"], finish)
+    if output and output.get("drafts"):
+        from .briefs import advance
+
+        advance(book, entry["finished_at"])
     return entry

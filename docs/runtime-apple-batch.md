@@ -48,6 +48,8 @@
 | `AX_BATCH_LIMIT`、`AX_BATCH_INTERRUPTED`、`AX_BATCH_STOPPED` | 已结束的记录保留。仅为未完部分重新制单、核对和批准。 |
 | `AX_PLAN_USED`、`AX_PLAN_CHANGED`、`AX_PLAN_EXPIRED`、`AX_CHECKPOINT_FAILED` | 核对计划目录的启动记录、结束摘要与本机收件。启动后缺结束摘要表示中断，不能假定未读取或全部完成。 |
 
+确有同版完整原件和本机保存许可时，可逐件按[本机全文核验](runtime-apple-material.md)补充独立证据。批次批准仅准许前台阅读，不授予原文保存、转发或研究准入权限。
+
 ## 验证范围
 
 ```sh

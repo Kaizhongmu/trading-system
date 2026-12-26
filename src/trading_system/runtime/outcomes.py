@@ -9,7 +9,7 @@ from ..core import canonical, check, digest, instant
 from ..observations import log_bps, volume_ratio
 from ..slots import HORIZON, MINUTE
 from .integrity import basis, price_scope, scope_ok
-from .restrictions import crosses, intervals
+from .restrictions import crosses, intervals, trade_spans
 
 
 def bind(record):
@@ -147,7 +147,9 @@ def _event_label(feed, dates, traded, item, origin, at):
     nameset = (symbol, origin["market"], origin["sector"])
     prior = dates[d]["previous_session"]
     if any(
-        crosses(intervals(feed, s, at), instant(dates[prior]["close_at"]), instant(dates[d]["close_at"]))
+        crosses(
+            trade_spans(feed, s, d, at), instant(dates[prior]["close_at"]), instant(dates[d]["close_at"])
+        )
         for s in nameset
     ):
         return None, "EVENT_INTERRUPTED"
@@ -248,7 +250,7 @@ def settle_daily(book, feed, dates, at):
         symbol, day = row["symbol"], row["day"]
         if not row["issued"] or day not in dates or instant(dates[day]["close_at"]) > instant(at):
             continue
-        spans = intervals(feed, symbol, at, row.get("settings", {}).get("peers", ()))
+        spans = trade_spans(feed, symbol, day, at, row.get("settings", {}).get("peers", ()))
         if crosses(spans, instant(dates[day]["open_at"]), instant(dates[day]["close_at"])):
             continue
         bar = feed.price(symbol, day, at)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from ..core import check, instant
+from ..core import check, decode, instant
 
 
 # Inspect structured provenance, not headlines or free-form research statements.
@@ -13,6 +13,9 @@ _FLAGS = {
     "synthetic",
     "is_synthetic",
     "is_test",
+    "is_test_data",
+    "is_simulated",
+    "is_synthetic_data",
     "test_only",
     "mock",
     "simulated",
@@ -36,10 +39,47 @@ _SOURCES = {
     "source_kind",
     "data_mode",
     "provider",
+    "method",
+    "import_method",
+    "capture_method",
+    "venue_scope",
+    "venue",
+    "record_mode",
+    "data_environment",
 }
 _SYNTHETIC = re.compile(
     r"(?:^|[^a-z0-9])(?:fixtures?|synthetic|mock|simulated|test(?:ing)?)(?:$|[^a-z0-9])", re.I
 )
+
+
+def _check_origin(value):
+    check(
+        type(value) is str
+        and not _SYNTHETIC.search(value)
+        and not re.search(r"(?:^|[^\w])(?:合成|测试|夹具|模拟)(?:数据|样本|资料|记录|行情|新闻)?(?:$|[^\w])", value.strip()),
+        "MIXED_DATA",
+    )
+
+
+def _inspect_tape(bundle, stack):
+    """Raw JSON strings and positional venue/source are part of the input too.
+
+    Only decode this protocol, never text quoted in an article. The original
+    bytes stay intact for the independent digest, clock and continuity checks.
+    """
+    for kind, name in (("best_quotes", "quotes"), ("trade", "trades")):
+        manifest = bundle["manifests"].get(kind)
+        if manifest is not None:
+            check(type(manifest) in (list, tuple) and len(manifest) == 3, "FLOW_MANIFEST")
+            _check_origin(manifest[0])
+            _check_origin(manifest[1])
+        tape = bundle.get(name, [])
+        check(type(tape) in (list, tuple), "FLOW_TAPE")
+        for raw in tape:
+            check(type(raw) is str, "FLOW_TAPE")
+            event = decode(raw.encode("utf-8"))
+            check("manifests" not in event and "flow_evidence" not in event, "FLOW_TAPE")
+            stack.append(event)
 
 
 def require_environment(row, mode):
@@ -52,15 +92,14 @@ def require_environment(row, mode):
         if type(value) in (list, tuple):
             stack.extend(value)
         elif type(value) is dict:
+            if type(value.get("manifests")) is dict and any(k in value for k in ("quotes", "trades")):
+                _inspect_tape(value, stack)
             for name, child in value.items():
-                key = str(name).strip().lower().replace("-", "_")
+                key = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name).strip()).lower().replace("-", "_")
                 if key in _FLAGS:
                     check(child is False, "MIXED_DATA")
                 if key in _SOURCES and type(child) is str:
-                    check(
-                        not _SYNTHETIC.search(child) and child.strip() not in ("合成", "测试", "夹具", "模拟"),
-                        "MIXED_DATA",
-                    )
+                    _check_origin(child)
                 if type(child) in (list, tuple, dict):
                     stack.append(child)
 

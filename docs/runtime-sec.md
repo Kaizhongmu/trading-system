@@ -1,0 +1,57 @@
+# Agent 2 的 SEC 财季待核材料
+
+[sec_facts.project](../src/trading_system/runtime/sec_facts.py) 只读总控已收齐并封存的两份 JSON。它把公司财务数字整理成待核材料，不发请求、不改账本、不打分、不签发。两份输入的结构参照 [SEC EDGAR API 说明](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)。财年、财季、申报日与受理时刻的含义可参见 [SEC 财务报表字段说明](https://www.sec.gov/files/data/financial-statements/aqfs.pdf#page=6)。
+
+## 应用收件
+
+```sh
+./trade financials --symbol "$STOCK" --cik "$CIK" --file "$SUBMISSIONS" --file "$COMPANYFACTS"
+./trade financials --symbol "$STOCK" --cik "$CIK" --download
+```
+
+任选一条。第一条只接收两份仓外私有原始实文件，按上述次序排列。第二条只访问已列于私有 `sources.json` 的 CIK，须提供含公开联系信息的合规 User-Agent。不会申请密钥或向发行人转发标识。只支持本机已选公司或同业。代码、CIK 或主体不符会拒收。完整原始响应仅保存在私有 `financial-receipts`，按内容摘要命名。重复接收同版保持第一次时间。
+
+待核结果在「方向与公司 → 研究交接」查看。程序将每份已确认路径的申报文件登记为一条 Web 线索，保留文档网址与材料摘要。公司草稿必须按[研究交接](runtime-briefs.md)引用全部对应申报原件，并经独立复核。齐全时自动投影金额、核验报告期间和一致性，最终由公司模块计算 TTM 与分项。未关联、待核或只收到索引的材料不生成已核评分。线下两档、模拟网络、CLI 与公司投影已在临时账验证，真实连接待验证。
+
+## 调用与时间边界
+
+```python
+from trading_system.runtime.sec_facts import project
+
+pending = project(
+    submissions_bytes,
+    companyfacts_bytes,
+    symbol=symbol,
+    received_at=both_received_at,
+    as_of=review_cutoff,
+)
+```
+
+- `received_at` 由收件方传入，取两件实际收齐的较晚时刻。两项时钟都须带时区。晚于 `as_of` 时返回 `not_received`，不读取原件、不输出其身份或摘要。不能把下载当天的快照回填为历史日当时已知的数据。重演过去必须持有当时真实收件的原件和收件证据。
+- `submissions.filings.recent` 中的申报号、表单、报告期末、申报日和受理时间逐列对齐。申报号须在同一发行人索引内，不能从申报号前缀推定公司。两份 CIK、证券代码、发行人名称或登记曾用名互核。股票类别的点号和连字符等价。公司身份矛盾、重复 JSON 字段、列长错位或同号冲突会拒绝整件。
+- 只采已可见的 10-Q、10-K 和相应 /A 修订。按美东日期核报告期末、受理日、申报日和收件时钟。事实行须与索引申报号、表单及申报日相符。受理时间单列为 `accepted_at`。两份 JSON 不能证明精确首发时刻，`disclosed_at` 保守取收件方已同时看到两份材料的时间，来源标记为 `both_files_observed`。该字段不得作为首发新闻时刻。
+- 同报告期只取截止前最新可核版，保留 `revisions`。修订版缺失的字段不从旧版补齐。若不同申报给出矛盾的财季身份、相同受理时刻有多个版本或事实值冲突，相关财季或字段留缺。无已核财季时返回 `no_quarters`。
+
+## 单季金额、期末余额与同比
+
+使用 `us-gaap` 的 USD 绝对金额，保留定点十进制字符串，不改币种、不自动乘千或百万。按申报焦点 `fy`、`fp` 和 `reportDate` 确定财季，不把自然年 `frame` 作为发行人财年。季度收入等流量必须有起止日期，期末余额只取本期末的时点记录。最近最多四个连续财季按时间正序交接，缺季从断点截开。
+
+| 输出字段 | 允许的来源与计算 |
+|---|---|
+| `revenue` | RevenueFromContractWithCustomerExcludingAssessedTax、Revenues、SalesRevenueNet、RevenueFromContractWithCustomerIncludingAssessedTax。可用候选值有冲突时留缺 |
+| `prior_revenue` | 同一标签及单位。优先采用同件披露的去年同期列，再核历史同期申报。旧期在本次披露之后才修订的版本不能倒填。仅在可比期营收大于零时输出 `growth_pct` |
+| `operating_income`、`gross_profit` | OperatingIncomeLoss、GrossProfit。保留负值 |
+| `cash_from_operations`、`capex` | NetCashProvidedByUsedInOperatingActivities、PaymentsToAcquirePropertyPlantAndEquipment。资本开支只接受流出正向口径，负号异常交复核 |
+| `sbc` | ShareBasedCompensation |
+| `cash` | CashAndCashEquivalentsAtCarryingValue |
+| `debt` | 同件、同期末的 DebtCurrent 加 LongTermDebtNoncurrent。单个分项不能当总债务 |
+
+优先取直接单季值。差分限定在同一申报号、同一标签、同一币种和相同财年起点。半年或九个月累计可减去截至前一季末的累计数。全年可减前三季累计数。若同一版本逐季列出前段，也可减去期间连续且互不重叠的分项。直接值和可核差分冲突时留缺。单季约 13 周，累计期间以 91 天乘季数并容许前后 14 天作为本机筛选边界。上年同期末须相隔 350 至 378 天。这些边界用于兼容非自然年及 53 周财年。过渡期、跨版本差分、只有全年总数或无法核对的比较列均不能据此生成当季值。
+
+## 交接与复核
+
+输出 `quarters` 与 [research_companies._quarters](../src/trading_system/runtime/research_companies.py) 的字段一致。逐季按 `source_ref` 查 `origins`，复核原始两件摘要、修订序列、申报号、文档链接及各个金额的 `method` 和 `components`。分项保存标签、申报焦点、日期、单位、原值和加减方向。`missing`、`unresolved` 和 `gaps` 分别保留缺口原因、未采用的候选数字和整体问题。整个投影有独立内容摘要 `version`。
+
+`pending_review` 只说明有候选财季。每个季度的 `source_ref` 是待核来源组合的摘要，不能直接充作已获批准的文章编号。支持的表单、标准标签和币种有限，未覆盖的公司自定义标签、外币、境外表单和缺少索引的历史申报需独立复核。经现有证据审核后，才可映射真实获准的来源编号并递交公司岗。程序不授予上市资格、生产发布或交易权限。
+
+离线回归使用[匿名合成数据](../tests/runtime/test_sec_facts.py)，不代表已接通 SEC 实时服务或核过真实公司财报。

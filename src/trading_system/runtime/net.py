@@ -8,7 +8,7 @@ from ..core import instant
 from ..fills import _first_pair
 from ..slots import HORIZON
 from .inputs import Feed
-from .restrictions import intervals, crosses
+from .restrictions import trade_spans, crosses
 from .review_io import executions
 from .signal_checks import _execution, review_cutoff
 
@@ -22,6 +22,7 @@ class ExecutionAudit:
         self.sessions = sessions
         self.end = at
         self.fills = {}
+        self.interruptions = {}
         self.counts = Counter()
         self.trades = []
         self.until = None
@@ -30,6 +31,9 @@ class ExecutionAudit:
     def record(self, row):
         p = row["prediction"]
         if p.get("mean_bps") is None:
+            return
+        if p.get("model_used") == "WARMUP_DRIFT":
+            self.counts["planned_warmup"] += 1
             return
         issued = instant(p["issued_at"])
         day, slot, symbol = row["day"], row["slot"], row["symbol"]
@@ -74,7 +78,9 @@ class ExecutionAudit:
             self.gaps["CLOCK"] += 1
             return
         i, j = pair
-        if crosses(intervals(self.feed, symbol, self.end), issued, times[j]):
+        if (symbol, day) not in self.interruptions:
+            self.interruptions[symbol, day] = trade_spans(self.feed, symbol, day, self.end)
+        if crosses(self.interruptions[symbol, day], issued, times[j]):
             self.gaps["TRADING_INTERRUPTION"] += 1
             return
         self.until = times[j]

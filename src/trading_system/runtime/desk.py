@@ -242,6 +242,9 @@ def project(book, *, at, day=None, slot=None, archive=None):
 
     locked_settings = daily["settings"] if daily else settings
     study = daily_shadow.summary(book, locked_settings, at) if locked_settings else None
+    from .briefs import queue
+    from .financials import current as financials
+
     study_card = daily_shadow.research_card(book, locked_settings, day, at) if active else None
     return dict(
         as_of=at,
@@ -285,6 +288,9 @@ def project(book, *, at, day=None, slot=None, archive=None):
         provider_block=book.latest("provider_block", at),
         usage_notes=book.history("usage_note", at, 12),
         notes=book.history("research_notes", at, 4),
+        briefs=queue(book, at),
+        financials=financials(book, at),
+        material_receipts=book.history("material_attempt", at, 16),
         production=False,
         orders=False,
         shadow_days=0,

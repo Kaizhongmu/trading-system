@@ -1,0 +1,585 @@
+"""Synthetic, isolated packets. No genuine opinions, reviewers, network, subscription or market."""
+from __future__ import annotations
+
+from pathlib import Path
+import os
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from trading_system.core import canonical, decode, instant
+from trading_system.runtime import brief_schema, briefs, brief_material, subscription, learn
+from trading_system.runtime.book import Book
+from trading_system.runtime.inputs import Feed
+from trading_system.runtime.research_sources import _lead
+from trading_system.runtime.research_evidence import ref
+from trading_system.runtime.research_companies import _AMOUNTS
+from test_research_runtime import clock, SETTINGS, CAL, run, article, company
+
+
+def write(path, value, at="13:00"):
+    raw = value if type(value) is bytes else canonical(value)
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    ts = instant(clock(at)).timestamp()
+    os.utime(path, (ts, ts))
+    return path
+
+
+def readings(n):
+    return [
+        dict(
+            item=i,
+            translated_title="资料" + str(i),
+            domains=["test"],
+            symbols=["UNIT"],
+            topic="Issuer IR",
+            credibility="official",
+            facts=["fact"],
+            opinions=[],
+        )
+        for i in range(n)
+    ]
+
+
+def report(role):
+    if role == "learning":
+        return dict(
+            paper=[
+                dict(
+                    source=0,
+                    work="Test work",
+                    year=2025,
+                    chapter_or_page="p1",
+                    applicability="Synthetic only",
+                    qualitative=True,
+                    factor="c2_marubozu",
+                )
+            ]
+        )
+    if role == "agent1":
+        return dict(
+            readings=readings(2),
+            trend=[
+                dict(
+                    sources=[0, 1],
+                    category="test",
+                    sector="one",
+                    subsector="two",
+                    logic="three",
+                    demand_scale="four",
+                    expected_window="five",
+                    duration="structural",
+                    topic="technology",
+                    drivers=["driver"],
+                    falsifiers=["counter"],
+                    impact=0.2,
+                    probability=0.3,
+                    confidence=0.4,
+                )
+            ],
+            indicator=[],
+        )
+    if role == "agent2":
+        q = []
+        for item in company([article()])["quarters"]:
+            row = {k: item[k] for k in ("quarter", "period_end", "unit", "disclosed_at")}
+            q.append(dict(row, source=0, **{k: str(item[k]) for k in _AMOUNTS}))
+        batch = dict(
+            sources=[0, 1],
+            symbol="UNIT",
+            name="Synthetic Company",
+            category="test",
+            status="active",
+            exchange="NYSE",
+            instrument="common",
+            status_source=0,
+            liquidity_source=None,
+            valid_until=clock("14:00", "2027-01-03"),
+            basis=[
+                dict(
+                    dimension=k,
+                    stage="repeat_commercial",
+                    reason="check",
+                    sources=[0, 1],
+                    customers=[],
+                    advantage=None,
+                )
+                for k in ("barrier", "maturity", "demand_fit")
+            ],
+            claims=[],
+            invalidations=[],
+            quarters=q,
+        )
+        return dict(readings=readings(2), company=[batch])
+    return dict(
+        readings=readings(1),
+        event=[
+            dict(
+                sources=[0],
+                symbol="UNIT",
+                type="earnings",
+                document_id="synthetic-document",
+                window_ref="window",
+                reason="reported",
+                major=False,
+                transmission=None,
+                expiration=False,
+                same_tier_conflict=False,
+                expectation=None,
+            )
+        ],
+        upcoming=[],
+        indicator=[],
+        related=[],
+        structure=[],
+    )
+
+
+class Packets(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.b = Book(self.root / "mock", "fixture")
+        self.addCleanup(self.b.close)
+        self.f = Feed(self.b)
+        self.b.select(clock("13:00"), **SETTINGS)
+        self.articles = []
+        for n in (0, 1):
+            lead = _lead(
+                "unit" + str(n),
+                "sample" + str(n),
+                "https://example.org/fiction" + str(n),
+                "Issuer IR",
+                clock("13:01"),
+                clock("13:02"),
+            )
+            self.f.put(dict(kind="news", fixture=True, record=lead, available_at=clock("13:03")))
+            self.articles.append(ref(lead))
+
+    def material(self, i=0, when="13:05", body=None):
+        raw = ("<html><body>synthetic " + (body or str(i)) + "</body></html>").encode()
+        path = write(self.root / ("m" + str(i)), raw)
+        return brief_material.acquire(
+            self.b, self.articles[i], clock=lambda: clock(when), path=path, published_at=clock("13:01")
+        )
+
+    def file(self, role, body):
+        return write(
+            self.root / (role + ".json"),
+            dict(
+                mode="fixture",
+                role=role,
+                symbol="UNIT",
+                lead_refs=self.articles,
+                findings=["finding", "other"],
+                research=body,
+            ),
+        )
+
+    def send(self, role, body=None, when="13:04"):
+        return briefs.submit(
+            self.b, role, self.file(role, body or report(role)), clock=lambda: clock(when)
+        )["drafts"][0]
+
+    def row(self, ident, when):
+        board = briefs.advance(self.b, clock(when))
+        return next(x for x in board["rows"] if x["draft"] == ident)
+
+    def review(self, key, when="13:08", **changes):
+        folder = self.b.root / "research-reviews"
+        blank = decode((folder / (key + ".template")).read_bytes())
+        item = dict(
+            blank,
+            reviewer="independent_qa",
+            decision="approved",
+            note="Synthetic check",
+            reviewed_at=clock(when),
+            complete_originals=True,
+            evidence_matches=True,
+        )
+        return write(folder / (key + ".json"), dict(item, **changes), when)
+
+    def vote(self, key, i, **changes):
+        folder = self.b.root / "research-ballots"
+        stem = key + "-" + str(i)
+        blank = decode((folder / (stem + ".template")).read_bytes())
+        data = dict(
+            blank,
+            judge="judge" + str(i),
+            isolation="solo" + str(i),
+            at=clock("13:13"),
+            independent=True,
+            direction=i / 10,
+            intensity=i / 5,
+        )
+        return write(folder / (stem + ".json"), dict(data, **changes), "13:13")
+
+    def test_trend_requires_receipts_real_arrival_and_idempotence(self):
+        key = self.send("agent1")
+        self.assertEqual(self.row(key, "13:05")["status"], "awaiting_source")
+        self.material()
+        self.assertEqual(self.row(key, "13:05")["status"], "awaiting_source")
+        proof = self.material(1)
+        self.assertEqual(proof, self.material(1, "13:06"))
+        packet = self.row(key, "13:07")["packet"]
+        self.assertFalse(run(self.f.records("news", clock("13:07")))["trends"])
+        self.review(packet)
+        result = self.row(key, "13:12")
+        self.assertEqual(result["status"], "delivered", result)
+        self.assertFalse(run(self.f.records("news", clock("13:11")))["trends"])
+        result = run(self.f.records("news", clock("13:12")))
+        self.assertEqual(result["trends"][0]["publisher_count"], 2)
+        self.assertEqual(instant(result["trends"][0]["available_at"]), instant(clock("13:12")))
+        previous = self.b.verify()
+        self.assertEqual(key, self.send("agent1", when="13:13"))
+        self.row(key, "13:14")
+        self.assertEqual(self.b.verify(), previous)
+
+    def test_company_uses_four_independent_quarters_and_reuses_prior_article_receipts(self):
+        key = self.send("agent1")
+        self.material()
+        self.material(1)
+        self.review(self.row(key, "13:06")["packet"])
+        self.row(key, "13:09")
+        key = self.send("agent2", when="13:10")
+        self.review(self.row(key, "13:11")["packet"], "13:12")
+        status = self.row(key, "13:13")
+        self.assertEqual(status["status"], "delivered", status)
+        a = run(self.f.records("news", clock("13:15")))
+        entity = next(r for r in a["companies"] if r["symbol"] == "UNIT")
+        self.assertEqual(len(entity["detail"]["quarters"]), 4)
+        self.assertEqual(entity["scores"]["barrier"], 4)
+        self.assertEqual(entity["status"], "active")
+        self.assertEqual(len(a["trends"]), 1)
+        self.assertEqual(
+            sum(row.get("kind") == "verification" for _, row in self.f.envelopes("news", clock("13:15"))),
+            4,
+        )
+
+    def test_receipt_cannot_be_self_reviewed_changed_or_backdated(self):
+        key = self.send("learning")
+        self.material()
+        packet = self.row(key, "13:07")["packet"]
+        for opts in (
+            dict(reviewer="agent1"),
+            dict(reviewer="learning"),
+            dict(packet="0" * 64),
+            dict(complete_originals=False),
+            dict(reviewed_at=clock("13:04")),
+            dict(reviewed_at=clock("13:14")),
+            dict(mode="local"),
+        ):
+            self.review(packet, **opts)
+            self.assertEqual(self.row(key, "13:10")["status"], "blocked")
+        self.assertFalse(self.f.records("learning", clock("13:10")))
+        self.review(packet, decision="rejected", complete_originals=False)
+        self.assertEqual(self.row(key, "13:12")["status"], "rejected")
+        self.review(packet)
+        self.assertEqual(self.row(key, "13:13")["status"], "rejected")
+
+    def test_paper_has_no_business_vote_and_can_reach_learning(self):
+        key = self.send("learning")
+        self.material()
+        self.review(self.row(key, "13:06")["packet"])
+        self.assertEqual(self.row(key, "13:12")["status"], "delivered")
+        self.assertFalse(self.f.records("learning", clock("13:11")))
+        cards = learn.propose(
+            settings=SETTINGS,
+            previous=None,
+            at=clock("13:13"),
+            calendar=CAL,
+            sources=self.f.records("learning", clock("13:13")),
+        )
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(len(self.f.records("news", clock("13:13"))), 2)
+
+    def test_independent_poll_freeze_and_second_review(self):
+        key = self.send("agent3")
+        self.material()
+        first = self.row(key, "13:06")["packet"]
+        self.review(first)
+        poll = self.row(key, "13:11")["poll"]
+        self.vote(poll, 1)
+        self.vote(poll, 2)
+        self.assertEqual(self.row(key, "13:14")["status"], "awaiting_blind_votes")
+        for bad in (
+            dict(judge="JUDGE2"),
+            dict(isolation="SOLO1"),
+            dict(kind="model"),
+            dict(judge="independent_qa"),
+            dict(at=clock("13:10")),
+            dict(at=clock("13:36")),
+        ):
+            self.vote(poll, 3, **bad)
+            self.assertEqual(self.row(key, "13:15")["status"], "blocked")
+        self.vote(poll, 3)
+        waiting = self.row(key, "13:16")
+        self.assertEqual(waiting["stage"], "poll")
+        self.assertNotEqual(waiting["packet"], first)
+        self.assertFalse(run(self.f.records("news", clock("13:17")))["event_ledger"])
+        self.review(waiting["packet"], "13:17", reviewer="judge1")
+        self.assertEqual(self.row(key, "13:18")["status"], "blocked")
+        self.review(waiting["packet"], "13:19")
+        self.assertEqual(self.row(key, "13:20")["status"], "delivered")
+        self.assertFalse(run(self.f.records("news", clock("13:19")))["event_ledger"])
+        result = run(self.f.records("news", clock("13:20")))
+        self.assertEqual(result["event_ledger"][0]["direction"], 0.2)
+        self.assertAlmostEqual(result["event_ledger"][0]["intensity"], 0.4)
+        self.assertNotIn("judge1", canonical(result).decode())
+
+    def test_new_edition_invalidates_old_pending_packet(self):
+        key = self.send("agent1")
+        self.material()
+        self.material(1)
+        packet = self.row(key, "13:06")["packet"]
+        self.review(packet)
+        self.material(1, "13:09", "replacement")
+        state = self.row(key, "13:10")
+        self.assertNotEqual(state["packet"], packet)
+        self.assertEqual(state["status"], "awaiting_review")
+        self.assertFalse(run(self.f.records("news", clock("13:10")))["trends"])
+
+    def test_schema_and_reference_isolation(self):
+        data = report("agent3")
+        data["event"][0]["ballots"] = [{}]
+        with self.assertRaisesRegex(ValueError, "BRIEF_SCHEMA"):
+            self.send("agent3", data)
+        job = report("agent2")
+        job["company"][0]["status_source"] = -1
+        with self.assertRaisesRegex(ValueError, "BRIEF_REFERENCE"):
+            self.send("agent2", job)
+        with self.assertRaisesRegex(ValueError, "MATERIAL_MODE"):
+            brief_material.acquire(
+                type("Example", (), dict(mode="replay"))(), "x", clock=lambda: clock("13:00")
+            )
+        self.assertFalse(briefs.queue(self.b, clock("23:00"))["rows"])
+
+    def test_four_typed_subscription_routes_and_corrupt_response_ledger(self):
+        from jsonschema import Draft202012Validator
+        from trading_system.runtime import desk
+
+        b = Book(self.root / "isolated", "local")
+        self.addCleanup(b.close)
+        b.select(clock("13:00"), **SETTINGS)
+        result = []
+
+        def invoke(prompt, entry, stop):
+            role = entry["role"]
+            items = [
+                dict(
+                    title="sample" + str(n),
+                    publisher="unit" + str(n),
+                    url="https://example.org/" + str(n),
+                    date=clock("13:01"),
+                    finding="example",
+                    limitation="fixture",
+                )
+                for n in range(2)
+            ]
+            data = dict(overview="sample", items=items, gaps=[], research=report(role))
+            Draft202012Validator(brief_schema.output_schema(role, subscription.SCHEMA)).validate(data)
+            messages = [
+                dict(type="item.completed", item=dict(type="web_search")),
+                dict(
+                    type="item.completed", item=dict(type="agent_message", text=canonical(data).decode())
+                ),
+                dict(
+                    type="turn.completed",
+                    usage=dict(input_tokens=10, output_tokens=7, cached_input_tokens=1),
+                ),
+            ]
+            return subscription._response(b"\n".join(map(canonical, messages)), entry)
+
+        with patch.object(subscription, "preflight"), patch.object(
+            subscription, "_invoke", side_effect=invoke
+        ), patch.object(subscription, "_now", return_value=clock("21:30")):
+            for role in subscription.ROLES:
+                result.append(subscription.run(b, SETTINGS, role))
+        self.assertEqual(len(result), 4)
+        self.assertTrue(all(x["tokens"]["total"] == 17 for x in result))
+        self.assertEqual(len(b.history("usage", clock("21:31"), 10)), 4)
+        board = desk.project(b, at=clock("21:31"))
+        self.assertEqual(board["briefs"]["counts"], {"awaiting_source": 4})
+        self.assertFalse(Feed(b).records("learning", clock("21:31")))
+        self.assertEqual(len(run(Feed(b).records("news", clock("21:31")))["news"]), 6)
+        self.assertTrue(b.verify()["messages"])
+
+    def test_apple_and_web_two_distinct_origins_expired_rights_block_release(self):
+        from test_apple_material import make_material
+
+        folder = self.root / "owner"
+        lead = make_material(folder, at=clock("13:05"), reader=True)
+        self.f.put(dict(kind="news", record=lead, fixture=True, available_at=clock("13:05")))
+        self.articles[0] = ref(lead)
+        proof = brief_material.acquire(self.b, ref(lead), path=folder, clock=lambda: clock("13:06"))
+        self.assertEqual(proof["format"], "apple")
+        self.material(1)
+        body = report("agent1")
+        body["readings"][0]["credibility"] = "media"
+        key = self.send("agent1", body, "13:07")
+        row = self.row(key, "13:08")
+        self.assertEqual(row["status"], "awaiting_review", row)
+        self.review(row["packet"], "13:09")
+        expired = briefs.advance(self.b, clock("13:11", "2026-12-25"))["rows"][0]
+        self.assertEqual(expired["reason"], "APPLE_MATERIAL_EXPIRED")
+        self.assertFalse(self.b.read("research_delivery", key))
+
+    def test_public_material_rejects_opaque_files_mismatched_locations_and_future_observations(self):
+        key = self.articles[0]
+        for data in (
+            b"%PDF-1.3 missing trailer",
+            b"<html><body>x",
+            b'<link rel="canonical" href="https://example.org/wrong"/><body>y</body>',
+            b"<body><script>x</script></body>",
+        ):
+            path = write(self.root / "input", data)
+            with self.assertRaises(ValueError):
+                brief_material.acquire(self.b, key, path=path, clock=lambda: clock("13:07"))
+        with self.assertRaisesRegex(ValueError, "SOURCE_FUTURE"):
+            brief_material.acquire(
+                self.b, key, path=write(self.root / "input", b"x", "13:10"), clock=lambda: clock("13:07")
+            )
+        with self.assertRaisesRegex(ValueError, "OFFLINE_ONLY"):
+            brief_material.acquire(self.b, key, download=True, clock=lambda: clock("13:07"))
+        self.assertFalse(self.b.latest("research_material", clock("13:20")))
+
+    def test_standalone_reading_can_be_reviewed_but_does_not_manufacture_a_signal(self):
+        self.material()
+        key = self.send("agent1", dict(readings=readings(1), trend=[], indicator=[]))
+        state = self.row(key, "13:06")
+        self.assertEqual(state["kind"], "article")
+        self.review(state["packet"])
+        self.assertEqual(self.row(key, "13:09")["status"], "delivered")
+        a = run(self.f.records("news", clock("13:10")))
+        self.assertEqual(len([r for r in a["news"] if r["usable"]]), 1)
+        self.assertFalse(a["event_ledger"] or a["trends"])
+
+    def test_consensus_must_precede_publication_and_match_unit(self):
+        self.material()
+        indicator = dict(
+            sources=[0],
+            purpose="consensus",
+            category="test",
+            symbol="UNIT",
+            metric="test EPS",
+            unit="USD",
+            observed_on="2026-12-24",
+            value=0.55,
+        )
+        key = self.send("agent1", dict(readings=readings(1), trend=[], indicator=[indicator]))
+        self.review(self.row(key, "13:06")["packet"])
+        self.assertEqual(self.row(key, "13:12")["status"], "delivered")
+
+        def make_report(seed, unit, minute):
+            lead = _lead(
+                "unit",
+                "sample" + seed,
+                "https://example.org/item" + seed,
+                "Issuer IR",
+                clock("13:13"),
+                clock("13:15"),
+            )
+            k = ref(lead)
+            self.f.put(dict(kind="news", record=lead, available_at=clock("13:15"), fixture=True))
+            self.articles[0] = k
+            path = write(self.root / seed, f"<body>{seed}</body>".encode())
+            brief_material.acquire(
+                self.b, k, path=path, published_at=clock(minute), clock=lambda: clock("13:16")
+            )
+            doc = report("agent3")
+            doc["event"][0]["expectation"] = dict(
+                expected_metric="test EPS", unit=unit, observed_on="2026-12-24", actual="0.61"
+            )
+            sid = self.send("agent3", doc, "13:17")
+            item = self.row(sid, "13:18")["packet"]
+            return decode((self.b.root / "research-packets" / (item + ".json")).read_bytes())["job"]
+
+        for k, u, t in [("late", "USD", "13:11"), ("equal", "USD", "13:12"), ("units", "EUR", "13:14")]:
+            self.assertEqual(make_report(k, u, t)["surprise"], "no_baseline")
+        compatible = make_report("early", "USD", "13:13")
+        self.assertEqual(compatible["surprise"], "above")
+        self.assertEqual(compatible["comparison"]["expected"], 0.55)
+        self.assertNotIn(compatible["consensus_ref"], compatible["article_refs"])
+
+    def test_related_is_watch_only_and_cannot_revise_core_scores(self):
+        self.material()
+        self.material(1)
+        body = report("agent3")
+        entity = report("agent2")["company"][0]
+        body.update(
+            readings=readings(2),
+            event=[],
+            related=[
+                dict(
+                    entity, symbol="EXTRA", link="supply_chain", transmission="supply", related_to="UNIT"
+                )
+            ],
+        )
+        for r in body["readings"]:
+            r["symbols"].append("EXTRA")
+        watch = self.send("agent3", body)
+        self.review(self.row(watch, "13:06")["packet"])
+        self.assertEqual(self.row(watch, "13:09")["status"], "delivered")
+        related = next(
+            x for x in run(self.f.records("news", clock("13:09")))["companies"] if x["symbol"] == "EXTRA"
+        )
+        self.assertTrue(related["start"])
+        self.assertIsNone(related["rank"])
+        body["related"][0].update(symbol="OTHERA")
+        wrong = self.send("agent3", body, when="13:10")
+        self.assertEqual(self.row(wrong, "13:11")["reason"], "RELATED_SCOPE")
+
+    def test_opt_in_auto_original_obeys_clocks_hosts_and_keeps_approval_separate(self):
+        from trading_system.runtime import research_sources
+
+        b = Book(self.root / "isolated", "local")
+        self.addCleanup(b.close)
+        b.select(clock("13:00"), **SETTINGS)
+        approved = "https://example.org/item"
+        write(
+            self.root / "sources.json",
+            dict(
+                ciks=[],
+                issuers=[
+                    dict(publisher="issuer", url="https://example.org/news", approved_host="example.org")
+                ],
+                agent="No contact transmitted",
+            ),
+        )
+        refs = []
+        for url in (approved, "https://forbidden.example.org/item"):
+            lead = _lead("unit", "example", url, "Issuer IR", clock("13:01"), clock("13:02"))
+            Feed(b).put(dict(kind="news", record=lead, available_at=clock("13:03")))
+            refs.append(ref(lead))
+        p = write(
+            self.root / "draft",
+            dict(
+                mode="local",
+                symbol="UNIT",
+                role="agent1",
+                lead_refs=refs,
+                findings=["one", "two"],
+                research=report("agent1"),
+            ),
+        )
+        briefs.submit(b, "agent1", p, clock=lambda: clock("19:00"))
+        raw = b'<meta property="article:published_time" content="2026-12-24T13:01:00-05:00"><body>original</body>'
+        loader = brief_material.NightIntake()
+        with patch.object(research_sources, "_get", return_value=raw) as get:
+
+            def tick(t):
+                return loader.tick(b, SETTINGS, clock=lambda: clock(t))
+
+            self.assertIsNone(tick("19:59"))
+            hit = tick("20:00")
+            self.assertEqual(hit["status"], "pending_review")
+            get.assert_called_once_with(approved, "LocalResearch/1")
+            self.assertEqual(tick("20:01")["reason"], "SOURCE_HOST_NOT_APPROVED")
+            self.assertIsNone(tick("20:02"))
+            self.assertIsNone(tick("23:00"))
+            self.assertEqual(get.call_count, 1)
+        self.assertFalse(b.latest("research_delivery", clock("23:02")))
+        self.assertEqual(len(b.history("material_attempt", clock("23:03"), 10)), 2)
+        self.assertFalse(b.latest("research_material", clock("20:02"))["approved"])

@@ -49,6 +49,12 @@ def _options():
             "library",
             "subscription-status",
             "research",
+            "brief-schema",
+            "draft",
+            "briefs",
+            "material",
+            "apple-proof",
+            "financials",
             "capture-apple",
             "prepare-apple",
             "batch-apple",
@@ -66,6 +72,7 @@ def _options():
     parser.add_argument(
         "--public-filings", action="store_true", help="从私有 sources.json 读取获准的 SEC 和公司公告地址"
     )
+    parser.add_argument("--collect-originals", action="store_true", help="夜间为本日草稿读取已核准的 SEC 与发行人公开材料")
     parser.add_argument("--minute-bridge", action="store_true", help="从私有 minutes.json 接收已通过核准的分钟流")
     parser.add_argument("--plan", help="私有 apple-plans 目录中的计划名")
     parser.add_argument("--plan-id")
@@ -84,6 +91,10 @@ def _options():
     parser.add_argument("--reader", action="store_true", help="仅读取本机已保存的 Apple News 卡片")
     parser.add_argument("--run", help="回放名称")
     parser.add_argument("--file", type=Path, action="append", default=[])
+    parser.add_argument("--lead", help="新闻档案或研究队列中显示的完整来源摘要")
+    parser.add_argument("--published-at", help="原文精确发布时间，须含时区")
+    parser.add_argument("--download", action="store_true", help="仅从本机已批准的免费公开地址读取")
+    parser.add_argument("--cik", help="本次指定的 SEC CIK")
     parser.add_argument("--symbol")
     parser.add_argument("--market")
     parser.add_argument("--sector")
@@ -127,6 +138,13 @@ def config(args):
 def main():
     os.umask(0o077)
     args = _options()
+    if args.action == "brief-schema":
+        from .brief_schema import report_schema, instructions
+
+        check(args.role, "RESEARCH_ROLE")
+        return show(
+            dict(role=args.role, schema=report_schema(args.role), instructions=instructions(args.role))
+        )
     if args.action == "streak":
         from .streak_view import summarize
 
@@ -144,6 +162,7 @@ def main():
             subscription=args.subscription,
             filings=args.public_filings,
             minutes=args.minute_bridge,
+            originals=args.collect_originals,
         )
         return
     if action in ("start", "stop", "restart", "status"):
@@ -194,6 +213,8 @@ def main():
                 cmd.append("--public-filings")
             if args.minute_bridge:
                 cmd.append("--minute-bridge")
+            if args.collect_originals:
+                cmd.append("--collect-originals")
             with (home / "service.log").open("ab") as log:
                 process = subprocess.Popen(
                     cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True
@@ -287,6 +308,65 @@ def main():
             book.select(stamp(), **choose)
             save(home / "selection.json", canonical(choose), replace=True)
             return show(dict(saved=True, effective="next_preparation"))
+        if action in ("draft", "briefs", "material", "apple-proof", "financials"):
+            from . import brief_material, briefs
+
+            check(not args.run, "LOCAL_ONLY")
+            book.verify()
+            if action == "financials":
+                from .financials import receive, summary
+
+                packet = receive(
+                    book,
+                    symbol=args.symbol,
+                    cik=args.cik,
+                    clock=stamp,
+                    files=args.file,
+                    download=args.download,
+                )
+                return show(dict(financials=summary(packet), research=briefs.advance(book, stamp())))
+            if action == "apple-proof":
+                from .apple_material import prepare
+
+                check(
+                    args.lead and len(args.file) == 1 and args.config and not args.download,
+                    "APPLE_OPTIONS",
+                )
+                at = stamp()
+                raw, _ = brief_material.source(book, args.lead, at)
+                config0 = decode(brief_material.read_private(args.config, limit=65536, cutoff=at))
+                check(
+                    set(config0)
+                    <= set(("published_at", "edition", "entities", "authorized", "fragment_offset"))
+                    and all(k in config0 for k in ("published_at", "edition", "entities", "authorized")),
+                    "APPLE_OPTIONS",
+                )
+                return show(prepare(raw, path=args.file[0], **config0))
+            if action == "material":
+                check(args.lead and len(args.file) == (0 if args.download else 1), "ONE_MATERIAL")
+                proof = brief_material.acquire(
+                    book,
+                    args.lead,
+                    clock=stamp,
+                    path=args.file[0] if args.file else None,
+                    download=args.download,
+                    published_at=args.published_at,
+                )
+                return show(
+                    dict(
+                        material=proof["id"],
+                        lead=proof["lead"],
+                        at=proof["at"],
+                        approved=False,
+                        research=briefs.advance(book, stamp()),
+                    )
+                )
+            if action == "draft":
+                check(len(args.file) == 1 and args.role and not args.download, "DRAFT_OPTIONS")
+                result = briefs.submit(book, args.role, args.file[0], clock=stamp)
+                return show(dict(submission=result, research=briefs.advance(book, stamp())))
+            check(not args.file and not args.download, "BRIEF_OPTIONS")
+            return show(briefs.advance(book, stamp()))
         if action == "filings":
             from .connections import receive_public
 

@@ -87,6 +87,61 @@ class Supplements(TestCase):
             quotes=[r.decode() for r in values],
         )
 
+    def test_qa19_flow_manifest_and_raw_event_provenance_are_checked_before_commit(self):
+        from trading_system.core import decode
+        from trading_system.runtime.integrity import require_environment
+
+        raw = self.quotes()
+        t = raw["available_at"]
+        original = dict(self.stock[3], source="equity", fixture=False)
+        original.pop("bar_hash")
+        path = self.b.root.parent / "delivery.jsonl"
+        for mode in ("local", "replay"):
+            b = Book(self.b.root.parent / mode, mode)
+            self.addCleanup(b.close)
+            feed = Feed(b)
+            for kind, name in (("best_quotes", "quotes"), ("trade", "trades")):
+                for field in ("venue", "source", "venue_scope", "source_ref", "flag", "both"):
+                    with self.subTest(mode=mode, kind=kind, field=field):
+                        venue = "venue-test" if field == "venue" else "venue"
+                        source = "fixture" if field in ("source", "both") else "provider"
+                        events = []
+                        for text in raw["quotes"]:
+                            row = dict(
+                                decode(text.encode()),
+                                kind=kind,
+                                source_ref="fixture" if field in ("source_ref", "both") else "provider",
+                                venue_scope="模拟" if field == "venue_scope" else "venue",
+                            )
+                            if field == "flag":
+                                row["is_synthetic"] = True
+                            events.append(canonical(row))
+                        tape = dict(
+                            verified_ref="archive",
+                            instrument_id=raw["instrument_id"],
+                            slot_end=raw["slot_end"],
+                            available_at=t,
+                            manifests={kind: [venue, source, list(map(digest, events))]},
+                            **{name: [r.decode() for r in events]}
+                        )
+                        supplement = dict(
+                            kind="flow_evidence",
+                            available_at=t,
+                            record=tape,
+                            minute_ref=digest(canonical(original)),
+                        )
+                        for row in (supplement, dict(original, flow_evidence=tape)):
+                            path.write_bytes(canonical(original) + b"\n" + canonical(row) + b"\n")
+                            with self.assertRaisesRegex(ValueError, "MIXED_DATA"):
+                                feed.load(path, received=t)
+                            self.assertEqual(b.verify()["inputs"], 0)
+                            self.assertEqual(b.verify()["imports"], 0)
+            require_environment(dict(flow_evidence=raw), mode)
+            require_environment(dict(title="Test", quotes=["text in a news article"]), mode)
+            with self.assertRaisesRegex(ValueError, "INVALID_JSON"):
+                require_environment(dict(flow_evidence=dict(raw, quotes=["{"])), mode)
+        require_environment(dict(fixture=True, record=tape), "fixture")
+
     def test_same_slot_tape_arrives_after_base_bar(self):
         q = self.quotes()
         self.submit("flow_evidence", 4, q, 7)
