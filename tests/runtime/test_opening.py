@@ -257,3 +257,19 @@ class Opening(TestCase):
                     self.assertEqual(view["day_missing"], [dict(day=MISSING, symbols=["BBB"])])
                     self.assertEqual(view["day_cutoff"], et(SUN, "23:59").isoformat())
                     self.assertFalse(view["day_issued"])
+
+    def test_local_slot_without_activation_never_supplies_the_preopen_trial(self):
+        s = self.begin()
+        s.prepare(late=True)
+        s.preview()
+        trial = s.screen()
+        self.assertGreater(trial["provisional"]["sigma_day"], 0)
+        s.run(MON, "slot", "0")
+        for _ in range(2):
+            r = desk.display(s.home, dict(day=[MON], slot=["0"]), None, lambda: s.now, "local")
+            self.assertIsNone(r["market"])
+            self.assertIsNone(r["provisional"])
+            self.assertIsNone(r["provisional_basis"])
+            self.assertIsNone(r["live"]["prediction"]["mean_bps"])
+            self.assertFalse(r["activated"])
+            self.assertEqual(trial["research"]["version"], r["research"]["version"])

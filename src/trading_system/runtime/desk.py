@@ -180,7 +180,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
                 and candidate["at"] == preview["at"]
                 and candidate["selection"] == bind(settings)
             ):
-                preview_card = candidate.get("card")
+                if slot is None:
+                    preview_card = candidate.get("card")
     visible = {}
     if analysis:
         visible = {
@@ -707,7 +708,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         provider_block=book.latest("provider_block", at),
         usage_notes=book.history("usage_note", at, 12),
         notes=notes,
-        briefs=queue(book, at, lead_refs=lead_refs),
+        briefs=queue(book, at, lead_refs=lead_refs, show_readings=True),
         financials=financials(book, at),
         material_receipts=book.history("material_attempt", at, 16),
         production=False,

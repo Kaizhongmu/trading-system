@@ -102,3 +102,10 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
 .opening-history td:nth-child(6){grid-area:1/2/2/3;text-align:right}
 .opening-history td:is(:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(5),:nth-child(7))::before{content:attr(data-heading);display:block;color:var(--dim);font-size:12px}
 }
+.feed.brief-list:has(>details[open]){max-height:none;overflow:visible}
+.brief-detail,.draft-reading{min-width:0;overflow-wrap:anywhere}
+.draft-reading .cols>div{min-width:0;background:var(--bg);border-left:3px solid var(--teal);padding:12px 16px;margin-top:12px}
+.draft-reading .cols>div+div{border-color:var(--amber)}
+.draft-reading .cols h4{margin:0 0 6px}
+.draft-reading .cols p+p{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+.brief-list>details{scroll-margin:16px 0}

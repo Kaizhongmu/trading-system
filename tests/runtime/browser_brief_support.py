@@ -72,6 +72,7 @@ def check(page, port, width, output):
         panel.wait_for()
         assert panel.locator(":scope > details").count() == len(rows)
         count = 0
+        claims, revisions = {}, []
         for i, row in enumerate(rows):
             if not row.get("support"):
                 continue
@@ -84,6 +85,32 @@ def check(page, port, width, output):
             if row["status"] == "awaiting_review":
                 count += 1
                 expect(detail).to_contain_text(row["packet"][:12])
+                copies = [x for x in row["support"] if x.get("reading")]
+                expect(detail.locator(".draft-reading")).to_have_count(len(copies))
+                for j, src in enumerate(copies):
+                    link = src["reading"]
+                    assert link["usable"] is False
+                    assert link["body_seen"] and link["first_knowable"] and link["submitted"]
+                    block = detail.locator(".draft-reading").nth(j)
+                    expect(block).to_be_visible()
+                    expect(block).to_contain_text("本机最早可知")
+                    expect(block).to_contain_text("待核事实")
+                    expect(block).to_contain_text("原文观点与归属 · 待核")
+                    for fact in link["facts"]:
+                        expect(block).to_contain_text(fact)
+                    for statement in link["opinions"]:
+                        expect(block).to_contain_text(statement["speaker"])
+                        expect(block).to_contain_text(statement["opinion"])
+                    source = detail.locator("a.reference").and_(detail.get_by_role("link")).all()
+                    assert any(a.get_attribute("href") == link["reference"]["url"] for a in source)
+                    assert panel.evaluate("el=>el.scrollHeight<=el.clientHeight+1")
+                    block.locator(".cols p").last.scroll_into_view_if_needed()
+                    expect(block.locator(".cols p").last).to_be_in_viewport()
+                    claims[src["edition"]] = (len(link["facts"]), len(link["opinions"]))
+                    if output and row.get("earlier_topics") and not revisions:
+                        item.screenshot(path=output / f"reading-{width}.png")
+                for past in row.get("earlier_topics", []):
+                    revisions.append((i, past))
                 for source in row["support"]:
                     if source.get("edition"):
                         expect(detail).to_contain_text(source["edition"][:12])
@@ -95,10 +122,28 @@ def check(page, port, width, output):
                     if output and not (output / f"brief-{width}.png").exists():
                         item.screenshot(path=output / f"brief-{width}.png")
             else:
+                assert not any(s.get("reading") for s in row["support"])
+                expect(detail.locator(".draft-reading")).to_have_count(0)
                 assert "待核值" not in detail.inner_text()
                 assert "value" not in row.get("measurement", {})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             item.locator("summary").first.click()
+        indices = {item["draft"]: i for i, item in enumerate(rows)}
+        for i, past in revisions:
+            current = panel.locator(":scope > details").nth(i)
+            original = panel.locator(":scope > details").nth(indices[past])
+            assert rows[indices[past]]["status"] == "blocked"
+            current.locator("summary").first.click()
+            current.get_by_text("查看原稿 " + past[:12], exact=True).click()
+            expect(original.locator("summary").first).to_be_focused()
+            expect(original).to_contain_text("另稿待核")
+            current.locator("summary").first.click()
+            original.get_by_text("查看待核更正稿 " + rows[i]["packet"][:12], exact=True).click()
+            expect(current.locator("summary").first).to_be_focused()
+            expect(current.locator(".draft-reading").first).to_be_visible()
+            current.locator("summary").first.click()
+            original.locator("summary").first.click()
+        print(width, "Web readings", list(claims.values()), "linked drafts", len(revisions), flush=True)
         assert count == summary.get("awaiting_review", 0)
         paper_display(page, d["briefs"]["papers"], width, output, "research")
         print(width, summary, [r["packet"][:12] for r in rows if r.get("packet")], flush=True)

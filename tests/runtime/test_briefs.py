@@ -237,6 +237,45 @@ class Packets(TestCase):
         self.row(key, "13:14")
         self.assertEqual(self.b.verify(), previous)
 
+    def test_draft_readings_show_only_bound_summaries_then_yield_to_reviewed_records(self):
+        jobs = report("agent1")
+        words = dict(speaker="Example issuer", opinion="Outlook conditional")
+        jobs["readings"][0]["opinions"] = [words]
+        jobs["readings"][1]["facts"] = ["second source"]
+        key = self.send("agent1", jobs)
+
+        def current(t):
+            return briefs.queue(self.b, clock(t), show_readings=True)["rows"][0]
+
+        self.assertFalse(any("reading" in src for src in current("13:04")["support"]))
+        self.material()
+        self.row(key, "13:05")
+        self.assertFalse(any("reading" in src for src in current("13:05")["support"]))
+        self.material(1)
+        dry = self.row(key, "13:07")
+        self.assertNotIn("reading", dry["support"][0])
+        start = self.b.verify()
+        item = current("13:07")
+        a, b = (x["reading"] for x in item["support"])
+        self.assertEqual((a["facts"], a["opinions"]), (["fact"], [words]))
+        self.assertEqual((b["facts"], b["opinions"]), (["second source"], []))
+        self.assertEqual(a["reference"]["url"], "https://other.example.org/fiction0")
+        self.assertFalse(a["usable"])
+        self.assertEqual(a["first_seen"], clock("13:02"))
+        self.assertEqual(a["first_knowable"], clock("13:05"))
+        self.assertEqual(a["submitted"], clock("13:07"))
+        self.assertNotIn("synthetic", str(a))
+        self.assertFalse(run(self.f.records("news", clock("13:07")))["trends"])
+        self.assertEqual(self.b.verify(), start)
+        self.review(dry["packet"])
+        self.assertEqual(self.row(key, "13:12")["status"], "delivered")
+        self.assertNotIn("support", current("13:12"))
+        self.assertEqual(current("13:07"), item)
+        prior = run(self.f.records("news", clock("13:11")))
+        admitted = run(self.f.records("news", clock("13:12")))
+        self.assertFalse(prior["trends"])
+        self.assertEqual(admitted["trends"][0]["publisher_count"], 2)
+
     def test_rejected_visible_lead_stays_closed_outside_queue_page(self):
         key = self.send("agent1")
         self.material()
@@ -610,6 +649,9 @@ class Packets(TestCase):
             self.assertEqual(detail["published"], file["published_at"])
             self.assertEqual(detail["edition"], file["version_ref"])
             self.assertFalse(detail["host_in_topics"])
+        shown = briefs.queue(self.b, clock("13:12"), show_readings=True)["rows"]
+        self.assertEqual(shown[0]["earlier_topics"], [original, partial][::-1])
+        self.assertTrue(all(not src.get("reading") for row in shown[1:] for src in row["support"]))
         self.assertEqual(item["measurement"]["value"], 120)
         self.assertFalse(self.b.read("research_delivery", key))
         before = briefs.queue(self.b, clock("13:04"))
@@ -620,6 +662,9 @@ class Packets(TestCase):
         self.assertEqual(stale["reason"], "DRAFT_SOURCE_CHANGED")
         self.assertNotIn("packet", stale)
         self.assertNotIn("measurement", stale)
+        changed = briefs.queue(self.b, clock("13:16"), show_readings=True)["rows"][0]
+        self.assertNotIn("earlier_topics", changed)
+        self.assertNotIn("support", changed)
         self.assertNotEqual(self.row(key, "13:17")["packet"], item["packet"])
         self.b.verify()
 

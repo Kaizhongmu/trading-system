@@ -669,3 +669,17 @@ test("prior status distinguishes a missing issuance field from either issuance d
   assert.match(ctx.lockedGap({...d,day_issued:true}),/当日已启用，当前停报/);
   assert.match(ctx.lockedGap({...d,day_issued:false}),/当日未启用先验卡/);
 });
+
+test("older day responses without a market snapshot drop a same-day trial at New York open",()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(code.slice(code.indexOf("function study("),code.indexOf("function marketBlock(")),ctx);
+  for(const [day,zone,next] of [["2026-06-01","-04:00","2026-06-02"],["2026-12-28","-05:00","2026-12-29"]]){
+    const selection={symbol:"XY"};
+    const old=(t,target=day,active_settings=null)=>ctx.pendingView({day,market:null,selection,active_settings,
+      as_of:day+"T"+t+zone,provisional:{target,symbol:selection.symbol,sigma_day:24}});
+    assert.equal(old("09:29:59").provisional.sigma_day,24);
+    assert.equal(old("09:29:59",day,selection).provisional,null);
+    for(const t of ["09:30:00","09:32:08","16:00:00"])assert.equal(old(t).provisional,null);
+    assert.equal(old("16:05:02",next,selection).provisional.target,next);
+  }
+});

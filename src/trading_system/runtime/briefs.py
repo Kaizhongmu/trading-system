@@ -366,7 +366,103 @@ def _pending_detail(draft, latest, originals, at, *, show_value):
     return detail
 
 
-def queue(book, at, limit=100, *, lead_refs=()):
+def _topic_family(draft):
+    """Same proposal, citations, findings and claims. Only domain labels may differ."""
+    refs = []
+    for item in draft["references"]:
+        reading = item.get("reading") or {}
+        fields = {k: v for k, v in reading.items() if k != "domains"}
+        refs.append(dict(item, reading=fields, reported_date=item.get("reported_date") or None))
+    return ref(
+        [
+            draft["mode"],
+            draft["role"],
+            draft["by"],
+            draft["symbol"],
+            draft["kind"],
+            draft["proposal"],
+            refs,
+        ]
+    )
+
+
+def _review_display(rows, drafts, active, closed, at):
+    """Read submitted summaries from the exact open Web packet, never from the raw body."""
+    from ..news_routes import WEB
+    from .research_evidence import _claims
+    from .research_sources import reference
+
+    older = {}
+    for row in rows:
+        if row.get("reason") == "SUBJECT_MISMATCH" and any(
+            src["host_in_topics"] for src in row.get("support", [])
+        ):
+            older.setdefault(_topic_family(drafts[row["draft"]]), []).append(row)
+    for row in rows:
+        if row["status"] != "awaiting_review" or row.get("stage") != "editorial":
+            continue
+        key = row["draft"]
+        draft = drafts[key]
+        packet = active[key]
+        if packet["role"] != "agent1" or packet["kind"] not in ("article", "indicator", "trend"):
+            continue
+        if not (
+            ref(draft) == key
+            and packet["draft"] == key
+            and packet["stage"] == "editorial"
+            and packet["mode"] == draft["mode"]
+            and packet["production"] is False
+            and packet["orders"] is False
+            and instant(draft["at"]) <= instant(packet["at"]) <= instant(row["at"]) <= instant(at)
+            and len(packet["articles"]) == len(row["support"]) == len(packet["materials"])
+        ):
+            continue
+        for item, article, original in zip(row["support"], packet["articles"], packet["materials"]):
+            if (
+                item["lead"] in closed
+                or original["channel"] != WEB
+                or article["channel"] != WEB
+                or not item.get("edition")
+                or article.get("lead_ref") != item["lead"]
+                or article.get("material_ref") != original["id"]
+                or article.get("source_version") != item["edition"]
+                or article.get("body_sha256") != original["body_sha256"]
+                or article.get("source_url") != original["source_url"]
+                or article.get("published_at") != item["published"]
+                or article.get("body_seen_at") != original["body_seen_at"]
+                or not instant(article["first_seen_at"]) <= instant(article["body_seen_at"])
+                or not instant(article["available_at"]) <= instant(packet["at"])
+            ):
+                continue
+            try:
+                _claims(article)
+            except ERRORS:
+                continue
+            link = reference(article["source_url"])
+            if link:
+                item["reading"] = dict(
+                    reference=link,
+                    publisher=article["publisher"],
+                    title=article["title"],
+                    first_seen=article["first_seen_at"],
+                    body_seen=article["body_seen_at"],
+                    first_knowable=article["first_knowable_at"],
+                    submitted=packet["at"],
+                    facts=article["facts"],
+                    opinions=article["attributed_opinions"],
+                    usable=False,
+                )
+        if older and all(s.get("reading") for s in row["support"]):
+            matches = [
+                prev["draft"]
+                for prev in older.get(_topic_family(draft), [])
+                if instant(prev["created"]) < instant(row["created"])
+            ]
+            if matches:
+                row["earlier_topics"] = matches
+
+
+def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
     states = {r["draft"]: r for _, r, _ in book.rows("research_status", at)}
     completed = {key: x for key, x, _ in book.rows("research_delivery", at)}
     rows = []
@@ -383,10 +479,11 @@ def queue(book, at, limit=100, *, lead_refs=()):
         for _, packet, _ in book.rows("research_packet", at):
             key = packet["draft"]
             if key in pending and ref(packet) == pending[key]:
-                active[key] = [m["id"] for m in packet["materials"]]
+                active[key] = packet
     revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
     counts = Counter()
     assigned = set()
+    view_drafts, closed = {}, set()
     for key, draft, _ in book.rows("research_draft", at, descending=True):
         state = states.get(key, {"at": draft["at"], "state": dict(status="pending")})
         info = state["state"]
@@ -399,7 +496,7 @@ def queue(book, at, limit=100, *, lead_refs=()):
             assigned.update(refs)
         if info["status"] == "awaiting_review":
             proofs = [originals.get(lead, {}) for lead in refs]
-            if active.get(key) != [m.get("id") for m in proofs] or any(
+            if active.get(key, {}).get("materials") != proofs or any(
                 not m
                 or latest[m["channel"], m["source_url"]].get(
                     "edition", latest[m["channel"], m["source_url"]]["id"]
@@ -410,6 +507,11 @@ def queue(book, at, limit=100, *, lead_refs=()):
             ):
                 info = dict(status="blocked", reason="DRAFT_SOURCE_CHANGED")
         counts[info["status"]] += 1
+        if show_readings:
+            if len(rows) < limit:
+                view_drafts[key] = draft
+            if info["status"] in ("rejected", "superseded", "delivered"):
+                closed.update(refs)
         # The page is bounded, but terminal decisions about visible articles
         # must remain in force after unrelated drafts push them off it.
         if len(rows) < limit or not focus.isdisjoint(refs):
@@ -438,6 +540,8 @@ def queue(book, at, limit=100, *, lead_refs=()):
             )
     from .result import paper_citations
 
+    if show_readings and book.mode in ("local", "fixture"):
+        _review_display(rows, view_drafts, active, closed, at)
     papers = pending_papers(book, at, originals, latest, assigned, limit)
     paper_citations(book, papers, at)
     return dict(counts=dict(counts), rows=rows, linked=linked, papers=papers)

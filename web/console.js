@@ -229,25 +229,45 @@ function companies(list,heading,archive){
   }
   return container;
 }
-function briefSupport(x,news,state){
+function reviewText(src){
+  const a=src.reading;
+  if(!a||a.usable!==false||src.superseded||!src.edition)return null;
+  const items=(heading,claims,empty)=>box("",node("h4",heading),...(claims.length?
+    claims.map(s=>p(s)): [p(empty,"note")]));
+  return box("draft-reading block",
+    p("线索首见 "+local(a.first_seen)+" ET　·　正文读取 "+local(a.body_seen)+" ET","note"),
+    p("本机最早可知 "+local(a.first_knowable)+" ET　·　送审 "+local(a.submitted)+" ET","note"),
+    box("cols",items("待核事实",a.facts,"本稿未列事实。"),
+      items("原文观点与归属 · 待核",a.opinions.map(o=>o.speaker+"　"+o.opinion),"本稿未列署名观点。")));
+}
+function briefSupport(x,news,state,related,jump){
   const items=x.support||[],m=x.measurement;
   const note=state+" · "+x.role+" · 当次关注 "+x.symbol+" · "+local(x.at)+" ET";
   if(!items.length)return details(tr(x.kind)+" · "+short(x.draft),view(x),note);
   const focus=m?(m.scope==="category"?m.category:m.symbol+" · "+m.category):null;
-  const original=news.get(items[0].lead);
+  const original=items[0].reading||news.get(items[0].lead);
   const label=m?focus+" · "+m.metric:(original?.publisher||tr(x.kind))+" · "+short(x.draft);
   const summary=box("brief-detail",p(state+" · 仅为研究草稿。未经独立复核，不参与趋势、评分和预测。","note"));
   if(x.reason)summary.append(p(tr(x.reason),"warn"));
+  if(related.length||x.earlier_topics?.length){
+    summary.append(p("原提案、引用、摘要和数值一致，仅研究领域不同。各稿独立保留。","note"));
+    const changes=related.map(next=>button("查看待核更正稿 "+short(next.packet),()=>jump(next.draft)));
+    const past=(x.earlier_topics||[]).map(id=>button("查看原稿 "+short(id),()=>jump(id)));
+    summary.append(box("row block",...changes,...past));
+  }
   if(m)summary.append(p((m.purpose==="consensus"?"事前预期":"观测指标")+" · "+m.observed_on+
     (m.period?" · "+m.period:"")+(x.status==="awaiting_review"?" · 待核值 "+m.value+" "+m.unit:"")));
   for(const src of items){
-    const a=news.get(src.lead);
+    const a=src.reading||news.get(src.lead);
     summary.append(p(a?a.title+" · "+a.publisher:"线索 "+short(src.lead)));
-    if(src.host_in_topics)summary.append(p("行业栏含网址。请核对原文后以业务主题另交更正稿。","warn"));
+    if(src.host_in_topics&&related.length)summary.append(p("原稿行业栏含网址，另稿待核。","warn"));
+    else if(src.host_in_topics)summary.append(p("行业栏含网址。请核对原文后以业务主题另交更正稿。","warn"));
     else if(src.topics?.length)summary.append(p("研究领域　"+src.topics.join("、")));
     if(src.superseded)summary.append(p("证据已改版，需要重新核对。","warn"));
     else if(src.received)summary.append(p("原件 "+short(src.edition)+" · 实收 "+local(src.received)+" ET"+
       (src.published?" · 首发 "+local(src.published)+" ET":" · 缺精确首发时间"),"note"));
+    const copy=x.status==="awaiting_review"?reviewText(src):null;
+    if(copy)summary.append(copy);
     const link=referenceLink(a?.reference);
     if(link)summary.append(link);
   }
@@ -290,9 +310,20 @@ function pendingResearch(d){
   if(d.service?.collect_originals||d.material_receipts?.length)entry.append(
     details("公开原文收件 · 夜间自动读取"+(d.service?.collect_originals?"已开启":"已关闭"),view(d.material_receipts||[])));
   if(rows.length){
+    const elements=new Map(),jump=id=>{
+      const target=elements.get(id);
+      if(!target)return;
+      target.open=true;
+      target.querySelector("summary").focus({preventScroll:true});
+      target.scrollIntoView({block:"start"});
+    };
+    for(const row of rows){
+      const related=rows.filter(v=>v.earlier_topics?.includes(row.draft));
+      elements.set(row.draft,briefSupport(row,news,names[row.status]||row.status,related,jump));
+    }
     entry.append(p(Object.entries(stat).map(([k,n])=>(names[k]||k)+" "+n).join("　·　")),
-      box("feed brief-list",...rows.map(x=>briefSupport(x,news,names[x.status]||x.status))),
-      details("逐项摘要与缺口",view(rows)));
+      box("feed brief-list",...elements.values()),
+      details("逐项摘要与缺口",view(rows.map(row=>({...row,support:row.support?.map(({reading,...info})=>info)})))));
   }else entry.append(p("暂无结构化草稿。新闻档案可查来源摘要。"));
   if(d.briefs?.papers?.length)entry.append(paperHandoff(d.briefs.papers));
   for(const x of cards){
@@ -393,6 +424,17 @@ function study(d){
 // A previous local process can still send a trial after the opening decision.
 function pendingView(d){
   const target=d.market?.next_market;
+  if(!d.market&&d.provisional){
+    const t=Date.parse(d.as_of),day=d.provisional.target;
+    if(Number.isFinite(t)&&typeof day==="string"&&/^\d{4}-\d\d-\d\d$/.test(day)){
+      const et=new Intl.DateTimeFormat("en-CA",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+      const k=Object.fromEntries(et.formatToParts(t).map(p=>[p.type,p.value]));
+      const today=[k.year,k.month,k.day].join("-");
+      if(d.day===today&&d.provisional.symbol===d.selection?.symbol&&
+        (day>today||(day===today&&!d.active_settings&&Number(k.hour)*60+Number(k.minute)<570)))return d;
+    }
+    return {...d,prepared:null,provisional:null,provisional_basis:null,provisional_missing:[],provisional_holds:[]};
+  }
   if(d.market?.phase==="during"||(d.active_settings&&(!target||target===d.day)))
     return {...d,prepared:null,provisional:null,provisional_basis:null,provisional_missing:[],provisional_holds:[]};
   if(target&&d.prepared&&d.prepared.target!==target)d={...d,prepared:null};
@@ -650,10 +692,10 @@ function daily(d){
     if(d.active_settings)out.append(lockedGap(d));
     if(trial)out.append(trial);
     else if(!d.active_settings)out.append(empty("当期先验卡未启用。"+(d.day_gaps?.map(tr).join(" · ")||"等待夜间任务或有效数据。")));
-    const draft=d.provisional;
-    if(!d.market&&draft?.sigma_day)out.append(panel("非定时试算 · "+draft.symbol+" · "+draft.target,
-      table(["日线截至","隔夜预期","日内预期","日内波动"],[[draft.window_end,ret(draft.mu_on),ret(draft.mu_id),bp(draft.sigma_day)]]),gaps(draft.gaps)));
   }
+  const draft=d.provisional;
+  if(!d.market&&draft?.sigma_day)out.append(panel("非定时试算 · "+draft.symbol+" · "+draft.target,
+    table(["日线截至","隔夜预期","日内预期","日内波动"],[[draft.window_end,ret(draft.mu_on),ret(draft.mu_id),bp(draft.sigma_day)]]),gaps(draft.gaps)));
   if(d.market){
     if(d.activated&&d.market.phase==="after"){
       const next=studyPanel(d);
