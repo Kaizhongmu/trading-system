@@ -1,7 +1,7 @@
 """A process-local scheduler. No login item, system task or broker connection."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from http.client import HTTPConnection, HTTPException
 import re
 import signal
@@ -419,6 +419,14 @@ def serve(
                             break
                     while queue and queue[0].when <= now() and not stop.is_set():
                         job = queue[0]
+                        # Intake and other tasks can cross the dispatch instant. Give
+                        # that minute one final poll using the actual clock, without
+                        # reopening a completed or expired slot.
+                        if bridge and job.name in ("slot", "settle") and current < job.when:
+                            observed = now()
+                            if job.when <= observed <= job.when + timedelta(seconds=2):
+                                bridge.tick(engine, observed, settings)
+                                runtime["minute_notice"] = bridge.notice
                         runtime.update(status="working", next=job.when.isoformat(), job=job.name)
                         executing = job
                         engine.execute(job)

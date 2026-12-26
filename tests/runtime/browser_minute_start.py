@@ -39,7 +39,7 @@ def exercise(ports):
                     expect(panel).to_contain_text("逐行三路行情")
                     if latest:
                         expect(panel).to_contain_text("已核 3 路")
-                        expect(panel).to_contain_text("3.000 秒")
+                        expect(panel).to_contain_text("8.000 秒" if before is None else "3.000 秒")
                         result = page.locator(".outcome").first
                         expect(result).to_contain_text(latest["card_version"][:12])
                         if before is None:
@@ -88,7 +88,7 @@ def serve(driver):
     sample.setUp()
     with contextlib.ExitStack() as clean:
         clean.callback(sample.doCleanups)
-        frames = run_clock(sample, STREAM)
+        frames = run_clock(sample, STREAM, cross=True)
         ports = []
         for moment in (END - MINUTE, END + SECOND, END + MINUTE + 8 * SECOND, max(frames)):
             app = desk.server(

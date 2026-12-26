@@ -193,7 +193,13 @@ class MinutePoll:
         if end > instant(session["close_at"]) or end == self.completed:
             self.notice = None
             return
-        if self.last and current - self.last < timedelta(seconds=0.35):
+        # A check just before the decision may still be waiting for the
+        # independent receipt. Sample once across +8 s before the slot runs.
+        if (
+            self.last
+            and current - self.last < timedelta(seconds=0.35)
+            and not self.last < end + timedelta(seconds=8) <= current
+        ):
             return
         key = end.isoformat()
         if engine.b.has("minute_pull/" + key):

@@ -227,3 +227,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT66 | 历史日只有制卡时的市场观测，迟到的收盘原件没有生成可查的交易观测 | 在事后详情按已核标签还原两日输入并复用交易观测计算。未发卡只显示收件事实。test_close_prices 与 browser_company_days 覆盖晚到、改价、不同来源、中断、切换日期与重启 |
 | RT66-A | 未发卡时页面不显示的推断仍可从接口读到。拆股等明确公司行动日的原价可跨日产生伪跳空 | 无卡仅计算事实。保留单日收盘与位置。跨越公司行动的原价停算并提示，同版复权可继续。test_close_prices 覆盖上一日和当日行动、无卡连涨及复权对照 |
 | RT67 | 主文标有带时区的首发，但收件只识别一种格式。行业误填网站，指标无法通过主题检查。排版修订后待审显示可能取错原件 | 核对主页面标识和发布时间，区分业务与网址。待审值绑定实际送审原件。改正文先撤旧件，保留旧拒件和新稿。test_html_proof、test_briefs 与 browser_brief_support |
+| RT68 | 第 7.95 秒仍在等独立收件。第 7.98 秒收齐，轮询间隔或循环内跨时使第 8 秒计算未读入三路 | 跨过派发时刻时以实钟取一次最新闭合分钟。保留十秒时限，发出后到件不更改原判。test_minute_stream、test_desktop_minute 与 browser_minute_start 覆盖两种轮询、跨时、晚件与到期误差 |

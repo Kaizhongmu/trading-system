@@ -48,7 +48,7 @@ def cold_start(name, home):
     return serve.call_args
 
 
-def run_clock(sample, name, *, witness=True, missing=False):
+def run_clock(sample, name, *, witness=True, missing=False, cross=False, late=False):
     """Only source traffic and wall time are supplied here. The service drives every tick."""
     c = sample.c
     home = c.home
@@ -69,6 +69,13 @@ def run_clock(sample, name, *, witness=True, missing=False):
             end = END + i * MINUTE
             sample.append(*sample.lines(end))
             yield end + SECOND
+            if cross and witness and i == 1:
+                # The loop starts before dispatch and crosses it during other work.
+                yield end + 7.95 * SECOND
+                if late:
+                    c.observe(end, verified_at=(end + 8.1 * SECOND).isoformat())
+                    yield end + 8.5 * SECOND
+                continue
             if witness and name != BASIC and not missing:
                 c.observe(end)
             yield end + 3 * SECOND
@@ -99,10 +106,24 @@ def run_clock(sample, name, *, witness=True, missing=False):
         # The fixture uses scheduled timestamps. Real clock mode rejects fixture rows.
         return Engine(book, first, last, shadow=shadow)
 
+    poll = source.base.MinutePoll.tick
+
+    def receive(bridge, engine, current, settings):
+        nonlocal now
+        result = poll(bridge, engine, current, settings)
+        if cross and witness and current == END + MINUTE + 7.95 * SECOND:
+            if not late:
+                c.observe(END + MINUTE, verified_at=(END + MINUTE + 7.98 * SECOND).isoformat())
+            now = END + MINUTE + 8 * SECOND
+            c.m3.now.return_value = now
+        return result
+
     clock = lambda: now
-    with patch.object(service, "now", side_effect=clock), patch.object(
-        workspace, "now", side_effect=clock
-    ), patch.object(service.signal, "signal"), patch.object(
+    with patch.object(source.base.MinutePoll, "tick", receive), patch.object(
+        service, "now", side_effect=clock
+    ), patch.object(workspace, "now", side_effect=clock), patch.object(
+        service.signal, "signal"
+    ), patch.object(
         service, "Book", return_value=c.book
     ), patch.object(
         service, "server", side_effect=server
@@ -184,6 +205,31 @@ class Desktop(TestCase):
         self.assertAlmostEqual(
             point["model"]["error_bps"], point["actual_bps"] - point["model"]["mean_bps"], places=9
         )
+
+    def test_service_crossing_slot_after_last_poll_reads_the_actual_receipt(self):
+        frames = run_clock(self.sample, STREAM, cross=True)
+        moment = END + MINUTE + 8 * SECOND
+        self.assertIsNone(frames[moment]["minute_notice"])
+        receipt = self.c.book.latest("minute_pull", moment.isoformat())
+        self.assertEqual(receipt["producer"]["elapsed_ms"], 8000)
+        self.assertEqual(receipt["rows"], 3)
+        self.assertEqual(self.c.book.verify()["imports"], 8)
+        earlier = project(self.c.book, moment.isoformat(), symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(earlier["status"], "pending")
+        self.assertIsNone(earlier["points"][0]["actual_bps"])
+        final = project(self.c.book, max(frames).isoformat(), symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(final["status"], "mature")
+        self.assertEqual(final["prediction_ref"], earlier["prediction_ref"])
+        self.assertAlmostEqual(final["points"][0]["actual_bps"], 10000 * log(75.14 / 75.02), places=9)
+
+    def test_check_arriving_after_dispatch_cannot_reopen_a_stopped_slot(self):
+        frames = run_clock(self.sample, STREAM, cross=True, late=True)
+        moment = END + MINUTE + 8 * SECOND
+        self.assertEqual(frames[moment]["minute_notice"]["reason_codes"], ["MINUTE_VERIFICATION_PENDING"])
+        self.assertEqual(self.c.book.verify()["imports"], 8)
+        for at in (moment, max(frames)):
+            point = project(self.c.book, at.isoformat(), symbol="AAA", day=DAY, slot=0)
+            self.assertEqual(point["status"], "stopped")
 
     def test_stream_request_without_daily_permission_never_reads_raw_rows(self):
         frames = run_clock(self.sample, STREAM, missing=True)

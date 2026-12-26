@@ -91,6 +91,31 @@ class Stream(TestCase):
         self.reopen()
         self.assertEqual(project(self.c.book, at, symbol="AAA", day=DAY, slot=0), result)
 
+    def test_poll_at_slot_reads_receipt_seen_after_the_throttle_started(self):
+        c = self.c
+        c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
+        base.fill(c.engine, n=0)
+        c.engine.run(through=et(DAY, "09:30").isoformat())
+        self.deliver(END)
+        end = END + MINUTE
+        self.append(*self.lines(end))
+        self.assertIsNone(c.poll(end))
+        self.assertIsNone(c.poll(end, 7.95))
+        c.observe(end, verified_at=(end + 7.98 * SECOND).isoformat())
+        self.assertIsNone(c.poll(end, 7.99))
+        self.assertEqual(c.poller.last, end + 7.95 * SECOND)
+        result = c.poll(end, 8)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["rows"], 3)
+        self.assertEqual(result["producer"]["elapsed_ms"], 8000)
+        self.assertIsNone(c.poll(end, 8.01))
+        at = (end + 8 * SECOND).isoformat()
+        c.engine.run(through=at)
+        point = project(c.book, at, symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(point["status"], "pending")
+        self.assertIsNone(point["points"][0]["actual_bps"])
+        self.assertEqual(c.book.verify()["imports"], 2)
+
     def test_incomplete_line_out_of_order_retry_and_resume(self):
         a, b, c = self.lines()
         self.append(c, c, a, b[:-5])
