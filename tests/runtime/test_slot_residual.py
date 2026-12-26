@@ -96,7 +96,7 @@ def fixture(indices=(0, 1, 3, 4), *, corrupt=False):
                     scope=scope,
                     available_at=available,
                     baseline_hash=bind(["baseline", day]),
-                    mapping_hash=mapping["evidence"],
+                    mapping_hash=bind(["earlier reviewed index mapping", scope]),
                     prior_hash=bind(["card", day]),
                     beta_market=0.25 + (j % 252) / 300,
                     beta_sector=-0.4,
@@ -295,6 +295,7 @@ class Residual(TestCase):
         with self.assertRaisesRegex(ValueError, "R02_RESIDUAL_HISTORY"):
             approved_daily.part2(daily, **bad, at=at, residual_mapping=mapping)
         for column, pin in (
+            ("mapping_hash", mapping["evidence"]),
             ("prior_hash", daily["prior_envelope"]["snapshot_hash"]),
             ("baseline_hash", daily["sources"]["baseline"]["snapshot_hash"]),
         ):
@@ -304,6 +305,16 @@ class Residual(TestCase):
             signed(bad, bad["factor_review"], daily)
             with self.assertRaisesRegex(ValueError, "R02_RESIDUAL_HISTORY"):
                 approved_daily.part2(daily, **bad, at=at, residual_mapping=mapping)
+        # A prior, already knowable mapping can outlive a weekly baseline.
+        older = deepcopy(m)
+        old_review = older["factor_review"]
+        profile = old_review["residual_profile"]
+        existing = profile["basis"]["mapping"]
+        existing["known_at"] = profile["history"][min(profile["history"])]["available_at"]
+        for entry in profile["history"].values():
+            entry["mapping_hash"] = existing["evidence"]
+        signed(older, old_review, daily)
+        self.assertIsNotNone(approved_daily.part2(daily, **older, at=at, residual_mapping=existing))
         row = open_sample(self.b, m, None).activate()
         self.assertTrue(row["issued"])
         self.assertFalse(row["slot_ready"])
@@ -315,6 +326,38 @@ class Residual(TestCase):
         self.assertTrue(s.activate()["slot_ready"])
         test, _ = packet(m, panels, 0)
         result = sf.propose(s, 0, verify=False, precomputed=test)
+        self.assertEqual(result[1]["reason"], "R02_RESIDUAL_HISTORY")
+        self.assertFalse((s.delivery / "0.json").exists())
+        self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["R02_RESIDUAL_HISTORY"])
+
+    def test_history_cannot_reuse_another_symbols_or_dates_original(self):
+        from trading_system.factor_delivery import _history
+
+        m, mapping, panels = fixture(indices=(0,))
+        review = m["factor_review"]
+        history = panels[0][NAME]
+        daily = sf.daily("current")[1]
+        a, b = history[250:252]
+        self.assertNotEqual(a["session_date"], b["session_date"])
+        old = a["sources"]["market"]["sha256"]
+        wrong = b["residual"]["legs"]["equity"]
+        wrong["start_hash"] = old
+        wrong["start"] = a["residual"]["legs"]["market"]["close"]
+        beta = review["residual_profile"]["history"][b["session_date"]]
+        q, u, v = [
+            10000 * (log(leg["close"]) - log(leg["start"])) for leg in b["residual"]["legs"].values()
+        ]
+        b["value"] = q - beta["beta_market"] * u - beta["beta_sector"] * v
+        for batch in (history, history[::-1]):
+            review["history"][NAME]["0"] = bind(batch)
+            with self.assertRaisesRegex(ValueError, "R02_RESIDUAL_HISTORY|R02_TRACE_MIX"):
+                _history(batch, review, NAME, b["series_ref"], 0, {}, daily["clock"]["sessions"])
+        review["history"][NAME]["0"] = bind(history)
+        signed(m, review, daily)
+        s = open_sample(self.b, m, mapping)
+        self.assertTrue(s.activate()["slot_ready"])
+        case, _ = packet(m, panels, 0)
+        result = sf.propose(s, 0, verify=False, precomputed=case)
         self.assertEqual(result[1]["reason"], "R02_RESIDUAL_HISTORY")
         self.assertFalse((s.delivery / "0.json").exists())
         self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["R02_RESIDUAL_HISTORY"])

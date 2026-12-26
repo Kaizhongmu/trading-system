@@ -144,6 +144,11 @@ def validate(review, verified, session, clock):
             "R02_RESIDUAL_HISTORY",
         )
         values = (vintage["beta_market"], vintage["beta_sector"], vintage["mapping_hash"])
+        if vintage["mapping_hash"] == basis["mapping"]["evidence"]:
+            check(
+                instant(basis["mapping"]["known_at"]) <= instant(vintage["available_at"]),
+                "R02_RESIDUAL_HISTORY",
+            )
         if vintage["baseline_hash"] == basis["source"]["snapshot_hash"]:
             check(
                 instant(basis["source"]["effective_from"]) <= instant(vintage["available_at"])
@@ -167,7 +172,7 @@ def _value(legs, market, sector):
     return moves, moves["equity"] - market * moves["market"] - sector * moves["sector"]
 
 
-def historical(point, review, opening):
+def historical(point, review, opening, traces):
     """Prices are part of the witnessed historical panel. Never apply today's β."""
     basis = review["residual_profile"]["history"].get(point["session_date"])
     x = point["residual"]
@@ -184,7 +189,7 @@ def historical(point, review, opening):
         and set(x["legs"]) == set(ROLES),
         "R02_RESIDUAL_HISTORY",
     )
-    for leg in x["legs"].values():
+    for role, leg in x["legs"].items():
         check(
             set(leg) == {"start", "close", "start_hash", "start_kind"}
             and _hash(leg["start_hash"])
@@ -193,6 +198,16 @@ def historical(point, review, opening):
             and _number(leg["close"])
             and leg["start"] > 0
             and leg["close"] > 0,
+            "R02_RESIDUAL_HISTORY",
+        )
+        # An opening price belongs to the bar closing a minute after the
+        # window starts. A previous close belongs to the bar ending at start.
+        origin = at - (1 if leg["start_kind"] == "open" else 2) * MINUTE
+        identity = (role, origin)
+        sha = leg["start_hash"]
+        check(
+            traces.setdefault(sha, identity) == identity
+            and traces.setdefault(("bar", identity), sha) == sha,
             "R02_RESIDUAL_HISTORY",
         )
     check(

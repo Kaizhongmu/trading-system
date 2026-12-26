@@ -327,7 +327,7 @@ def _history(points, review, key, ref, offset, traces, sessions):
         check(set(p) == fields and p["series_ref"] == ref
               and p["slot_minutes"] == 2 and set(p["sources"]) == set(_FEEDS), "R02_POINT")
         if key == slot_residual.NAME:
-            slot_residual.historical(p, review, opens[p["session_date"]])
+            slot_residual.historical(p, review, opens[p["session_date"]], traces)
         if key == slot_volume.NAME and p["value"] is not None and not slot_volume.valid_quantity(p["value"]):
             raise SampleGap("R02_VOLUME_HISTORY")
         end, ready = instant(p["slot_end"]), instant(p["available_at"])
@@ -349,7 +349,8 @@ def _history(points, review, key, ref, offset, traces, sessions):
                               else instant(source["available_at"])) <= ready, "R02_TRACE")
             stamp = (name, end)
             check(traces.setdefault(stamp, source) == source
-                  and traces.setdefault(sha, stamp) == stamp, "R02_TRACE_MIX")
+                  and traces.setdefault(sha, stamp) == stamp
+                  and traces.setdefault(("bar", stamp), sha) == sha, "R02_TRACE_MIX")
             seen.add(sha)
 
 
