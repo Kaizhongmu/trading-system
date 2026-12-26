@@ -62,7 +62,7 @@ class RestoredMinutes:
         return None
 
     def _restore(self, root, fd, end, pin, plan, sessions, ids, at, day):
-        old = bridge._existing(self.feed, ids, pin, day, end)
+        old = bridge._existing(self.feed, ids, pin, day, end, as_of=at)
         first = instant(old[ids[0]]["available_at"])
         check(first <= instant(at), "MINUTE_CLOCK")
         proof = bridge._proof(fd, end, pin, self.feed.book.mode == "fixture", first)

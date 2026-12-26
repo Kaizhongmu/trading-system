@@ -147,6 +147,29 @@ class MinuteBridge(TestCase):
         self.assertEqual(self.pull(END + MINUTE + 3 * SECOND)["rows"], 3)
         self.assertEqual(self.book.verify()["imports"], 2)
 
+    def test_conflict_is_enforced_only_when_the_second_receipt_is_available(self):
+        self.push()
+        cutoff = END + 3 * SECOND
+        later = cutoff + timedelta(microseconds=1)
+        self.feed.put(
+            dict(
+                fixture=True,
+                kind="minute",
+                symbol="A",
+                day=DAY,
+                source="notice",
+                start=(END - MINUTE).isoformat(),
+                end=END.isoformat(),
+                available_at=later.isoformat(),
+                halt_status="halted",
+            )
+        )
+        self.assertEqual(self.pull(cutoff)["rows"], 3)
+        self.assertTrue(self.pull(cutoff)["duplicate"])
+        self.assertEqual(self.pull(later)["reason_codes"], ["MINUTE_CONFLICT"])
+        self.assertEqual(self.rows(later)["A"][-1]["halt_status"], "halted")
+        self.assertEqual(self.book.verify()["inputs"], 4)
+
     def test_no_backfill_no_future_packet_or_directory_scan(self):
         self.push()
         self.push(END + MINUTE)

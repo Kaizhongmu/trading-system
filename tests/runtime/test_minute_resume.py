@@ -186,6 +186,31 @@ class Recovery(TestCase):
                 self.assertNotEqual(rec["forecast"]["kind"], "PREDICTION")
                 self.assertIsNone(approved_view.current(s.e.b, rec["at"], enabled=True).get("live"))
 
+    def test_restart_does_not_use_a_later_interruption_to_reject_an_earlier_issue(self):
+        s = self.shadow()
+        s.deliver(0)
+        at = et(APPROVED_DAY, "09:32:08")
+        later = at + SECOND
+        s.e.feed.put(
+            dict(
+                fixture=True,
+                kind="minute",
+                symbol="AA",
+                day=APPROVED_DAY,
+                source="notice",
+                start=et(APPROVED_DAY, "09:31").isoformat(),
+                end=et(APPROVED_DAY, "09:32").isoformat(),
+                available_at=later.isoformat(),
+                halt_status="halted",
+            )
+        )
+        s.reopen(s.e.b)
+        rec = s.slot(0)
+        self.assertEqual(rec["forecast"]["kind"], "PREDICTION")
+        self.assertIn("live", approved_view.current(s.e.b, at.isoformat(), enabled=True))
+        self.assertNotIn("live", approved_view.current(s.e.b, later.isoformat(), enabled=True))
+        s.e.b.verify()
+
     def test_historical_replay_never_opens_live_m3_documents(self):
         with TemporaryDirectory() as d:
             book = Book(Path(d).resolve() / "replay", "replay")

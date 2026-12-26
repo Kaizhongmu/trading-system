@@ -38,7 +38,7 @@ def _restore(feed, root, fd, src, verifier, plan, sessions, pin, ids, start, ope
     guard = Guard(start["guard"])
     if previous == opening:
         return intake.MinuteReceiver(root, approval_pin=pin, guard=guard)
-    old = bridge._existing(feed, ids, pin, plan["session_date"], previous)
+    old = bridge._existing(feed, ids, pin, plan["session_date"], previous, as_of=at.isoformat())
     check(old, "MINUTE_GAP")
     proof = bridge._proof(fd, previous, pin, start["fixture"], at)
     frozen = _read(fd, bridge._name(previous) + ".capture")
@@ -129,13 +129,16 @@ class Producer:
             try:
                 name = bridge._name(end)
                 day = plan["session_date"]
-                old = bridge._existing(engine.feed, ids, pin, day, end)
+                old = bridge._existing(engine.feed, ids, pin, day, end, as_of=now.isoformat())
                 if not old and latency_status(now - end) != "READY":
                     return report("BLOCKED", "LATE_MINUTE")
                 identity = (day, root, pin, opening_pin, ids)
                 if end > opening + MINUTE:
                     bridge._guard_scope(plan, ids, start["guard"])
-                    check(bridge._existing(engine.feed, ids, pin, day, end - MINUTE), "MINUTE_GAP")
+                    check(
+                        bridge._existing(engine.feed, ids, pin, day, end - MINUTE, as_of=now.isoformat()),
+                        "MINUTE_GAP",
+                    )
                 if not old and (
                     self.identity != identity or (self.receiver._previous or opening) != end - MINUTE
                 ):

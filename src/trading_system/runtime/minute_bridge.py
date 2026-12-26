@@ -237,14 +237,15 @@ def _reference(ids, pin, end):
     return digest(canonical(["minute", ids, pin, end.isoformat()]))
 
 
-def _existing(feed, ids, pin, day, end):
+def _existing(feed, ids, pin, day, end, *, as_of):
+    """Only compare records that were visible to this read, including halt notices."""
     ref = _reference(ids, pin, end)
     seen = feed.db.execute("SELECT kind,count FROM imports WHERE ref=?", (ref,)).fetchone()
     old = {}
     for symbol, sha, raw in feed.db.execute(
         """SELECT symbol,sha,data FROM inputs WHERE kind='minute' AND day=? AND stop=?
-           AND symbol IN (?,?,?)""",
-        (day, utc(end.isoformat()), *ids),
+           AND symbol IN (?,?,?) AND ready<=?""",
+        (day, utc(end.isoformat()), *ids, utc(as_of)),
     ):
         check(symbol not in old and digest(raw) == sha, "MINUTE_CONFLICT")
         old[symbol] = decode(raw)
@@ -292,9 +293,12 @@ def pull(feed, root=None, *, at, settings, approval_pin=None):
                 return report("APPROVED_SOURCE_ONLY")
             end = now.replace(second=0, microsecond=0)
             day = plan["session_date"]
-            old = _existing(feed, ids, approval_pin, day, end)
+            old = _existing(feed, ids, approval_pin, day, end, as_of=now.isoformat())
             if end > opening + MINUTE:
-                check(_existing(feed, ids, approval_pin, day, end - MINUTE), "MINUTE_GAP")
+                check(
+                    _existing(feed, ids, approval_pin, day, end - MINUTE, as_of=now.isoformat()),
+                    "MINUTE_GAP",
+                )
             if not old and latency_status(now - end) != "READY":
                 return report("BLOCKED", "LATE_MINUTE")
             try:
@@ -309,7 +313,7 @@ def pull(feed, root=None, *, at, settings, approval_pin=None):
                 actual = _observed(now, fixture)
                 check(actual >= first_read, "CLOCK_REVERSED")
                 check(intake._approved(fd, root, approval_pin, actual)[0] == plan, "RECHECK")
-                seen = _existing(feed, ids, approval_pin, day, end)
+                seen = _existing(feed, ids, approval_pin, day, end, as_of=actual.isoformat())
                 check(seen == old, "MINUTE_CONFLICT")
                 if old:
                     check(

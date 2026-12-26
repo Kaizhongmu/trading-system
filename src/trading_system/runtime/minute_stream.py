@@ -165,7 +165,7 @@ class Stream:
                         and checkpoint.get("end") == prev.isoformat()
                         and checkpoint.get("status") in ("MINUTE_ONLY", "PARTIAL_MINUTE", "HALTED")
                         and checkpoint.get("stream")
-                        and bridge._existing(engine.feed, ids, pin, day, prev),
+                        and bridge._existing(engine.feed, ids, pin, day, prev, as_of=now.isoformat()),
                         "STREAM_GAP",
                     )
                     prior = checkpoint["stream"]
