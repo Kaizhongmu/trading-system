@@ -719,7 +719,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         usage_notes=book.history("usage_note", at, 12),
         notes=notes,
         briefs=queue(book, at, lead_refs=lead_refs, show_readings=True),
-        financials=financials(book, at),
+        financials=financials(book, at, companies=visible.get("companies") or []),
         material_receipts=book.history("material_attempt", at, 16),
         web_index=search_display(book, at, visible.get("news", []))
         if slot is None and book.mode == "local"

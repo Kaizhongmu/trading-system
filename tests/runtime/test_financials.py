@@ -18,7 +18,7 @@ class FinancialPackets(TestCase):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.home = Path(root.name).resolve()
-        self.b = Book(self.home / "model", "fixture")
+        self.b = Book(self.home / "fixture", "fixture")
         self.addCleanup(self.b.close)
         self.b.select(clock("13:00"), **SETTINGS)
         self.f = Feed(self.b)
@@ -59,7 +59,7 @@ class FinancialPackets(TestCase):
         self.assertEqual(canonical(self.raw[1]), receipt.read_bytes())
         self.assertEqual(receipt.stat().st_mode & 0o077, 0)
 
-    def test_exact_filing_set_populates_only_a_reviewed_company(self):
+    def filing_proposal(self):
         received = financials.receive(self.b, **self.options)
         keys = list(received["lead_refs"].values())
         for i, k in enumerate(keys):
@@ -85,8 +85,32 @@ class FinancialPackets(TestCase):
                     research=data,
                 ),
             )
-            briefs.submit(self.b, "agent2", p, clock=lambda: clock(at))
+            return briefs.submit(self.b, "agent2", p, clock=lambda: clock(at))["drafts"][0]
 
+        return received, data, send
+
+    def new_pair(self, at, *, revenue=120):
+        from copy import deepcopy
+
+        facts = deepcopy(self.raw[1])
+        gaap = facts["facts"]["us-gaap"]
+        final = gaap[samples.REV]["units"]["USD"][-1]
+        final["val"] = revenue
+        gaap[samples.CFO] = {"units": {"USD": [dict(final, val=28)]}}
+        newer = write(self.home / "updated-facts", facts, at)
+        return financials.receive(
+            self.b, **dict(self.options, clock=lambda: clock(at), files=[self.files[0], newer])
+        )
+
+    def reviewer(self):
+        from test_briefs import Packets
+
+        p = Packets()
+        p.b, p.f, p.root = self.b, self.f, self.home
+        return p
+
+    def test_exact_filing_set_populates_only_a_reviewed_company(self):
+        received, data, send = self.filing_proposal()
         send("13:07")
         row = briefs.advance(self.b, clock("13:08"))["rows"][0]
         self.assertEqual(row["status"], "awaiting_review", row)
@@ -125,6 +149,154 @@ class FinancialPackets(TestCase):
         send("13:12")
         check = briefs.advance(self.b, clock("13:13"))["rows"][0]
         self.assertEqual(check["reason"], "SEC_VALUES_DISAGREE")
+
+    def test_later_snapshot_replaces_pending_packet_and_needs_its_own_review(self):
+        from copy import deepcopy
+        from trading_system.runtime.research_companies import _quarters
+        from trading_system.runtime.research_evidence import ref
+        from trading_system.runtime.service import preview
+        from test_company_handoff import Engine, first, day
+
+        old, _, send = self.filing_proposal()
+        p = self.reviewer()
+        key = send("13:07")
+        previous = p.row(key, "13:08")["packet"]
+        p.review(previous, "13:09")
+        new = self.new_pair("13:10")
+        self.assertNotEqual(old["version"], new["version"])
+        self.assertEqual(
+            briefs.queue(self.b, clock("13:10"))["rows"][0]["reason"], "DRAFT_SOURCE_CHANGED"
+        )
+        row = p.row(key, "13:11")
+        self.assertEqual(row["status"], "awaiting_review", row)
+        self.assertNotEqual(previous, row["packet"])
+        packet = decode((self.b.root / "research-packets" / (row["packet"] + ".json")).read_bytes())
+        self.assertEqual(packet["financials"]["id"], new["id"])
+        self.assertFalse(self.b.read("research_delivery", key))
+        self.assertFalse(self.b.read("research_decision", previous))
+        docs = {ref(q): q for q in packet["articles"]}
+        job = dict(packet["job"], available_at=packet["at"])
+        rows, metrics, band = _quarters(job, docs)
+        self.assertEqual((len(rows), metrics["rule40"], band), (4, 40, 3))
+        self.assertEqual(rows[-1]["cash_from_operations"], "28")
+        stamp = rows[-1]["financial_clock"]
+        self.assertEqual(
+            (stamp["original_at"], stamp["received_at"], stamp["basis_at"]),
+            (clock("13:07"), clock("13:10"), clock("13:10")),
+        )
+        self.assertEqual(rows[-1]["disclosed_at"], clock("13:01"))
+        for field, t in (("basis_at", "13:07"), ("received_at", "13:12"), ("original_at", "13:06")):
+            invalid = deepcopy(job)
+            invalid["quarters"][-1]["financial_clock"][field] = clock(t)
+            with self.assertRaisesRegex(ValueError, "QUARTER_CLOCK"):
+                _quarters(invalid, docs)
+        for missing in ("financial_version", "financial_receipt"):
+            invalid = deepcopy(job)
+            del invalid[missing]
+            with self.assertRaisesRegex(ValueError, "QUARTER_CLOCK"):
+                _quarters(invalid, docs)
+        with self.assertRaisesRegex(ValueError, "QUARTER_CLOCK"):
+            _quarters(dict(job, available_at=clock("13:09")), docs)
+        p.review(row["packet"], "13:12")
+        self.assertEqual(p.row(key, "13:13")["status"], "delivered")
+        preview(Engine(self.b, first, day), SETTINGS, clock("13:14"))
+        panel = desk.project(self.b, at=clock("13:15"))
+        (item,) = panel["financials"]
+        self.assertEqual(item["version"], new["version"])
+        (link,) = item["usage"]
+        self.assertTrue(link["profile"] and link["scored"])
+        self.assertEqual((link["packet"], link["rule40_points"]), (row["packet"], 3))
+        self.assertEqual(
+            financials.current(self.b, clock("13:09"), companies=panel["research"]["companies"])[0][
+                "usage"
+            ],
+            [],
+        )
+        self.b.verify()
+
+    def revised_company(self):
+        from test_company_handoff import lab, Engine, first, day, news_in, add_history, service
+
+        engine = Engine(self.b, first, day)
+        a, b = lab.article(), lab.article(lab.APPLE)
+        bundle = lab.checked(a) + lab.checked(b)
+        old, _, send = self.filing_proposal()
+        for i, name in enumerate(lab.NAMES[1:], 1):
+            peer = lab.company([a, b], symbol=name, index=i)
+            for q, source in zip(peer["quarters"], old["quarters"]):
+                q.update(quarter=source["quarter"], period_end=source["period_end"], unit=source["unit"])
+            bundle += lab.checked(peer)
+        news_in(engine, bundle)
+        add_history(engine)
+        key = send("13:07")
+        p = self.reviewer()
+        pending = p.row(key, "13:08")
+        p.review(pending["packet"], "13:09")
+        self.assertEqual(p.row(key, "13:11")["status"], "delivered")
+        service.preview(engine, SETTINGS, clock("13:12"))
+        before = desk.project(self.b, at=clock("13:13"))
+        (record,) = before["financials"]
+        self.assertTrue(record["usage"][0]["scored"])
+        updated = self.new_pair("13:25", revenue=160)
+        queue = briefs.advance(self.b, clock("13:26"))["rows"]
+        (next_row,) = (r for r in queue if r["status"] == "awaiting_review")
+        self.assertEqual([r["status"] for r in queue], ["awaiting_review", "superseded"])
+        self.assertNotEqual(next_row["draft"], key)
+        self.assertEqual(p.row(next_row["draft"], "13:27")["packet"], next_row["packet"])
+        self.assertEqual(p.row(key, "13:27")["replacement"], next_row["draft"])
+        interim = desk.project(self.b, at=clock("13:27"))
+        self.assertEqual(interim["financials"][0]["usage"], [])
+        self.assertEqual(interim["financials"][1]["usage"], record["usage"])
+        self.assertEqual(interim["financials"][0]["version"], updated["version"])
+        p.review(next_row["packet"], "13:28")
+        self.assertEqual(p.row(next_row["draft"], "13:29")["status"], "delivered")
+        service.preview(engine, SETTINGS, clock("13:30"))
+        return engine, before
+
+    def test_approved_snapshot_can_update_current_financials_without_changing_frozen_score(self):
+        from test_company_handoff import et, day, result
+
+        engine, before = self.revised_company()
+        end = et(day, "09:38:08").isoformat()
+        preview = desk.project(self.b, at=clock("13:31"))
+        new, old = preview["financials"]
+        self.assertTrue(new["latest"] and not old["latest"])
+        (fresh,), (prior,) = new["usage"], old["usage"]
+        self.assertEqual(
+            (fresh["profile"], fresh["scored"], prior["profile"], prior["scored"]),
+            (True, False, False, True),
+        )
+        firm = next(c for c in preview["research"]["companies"] if c["symbol"] == "UNIT")
+        self.assertEqual(firm["detail"]["financial_version"], new["version"])
+        self.assertEqual(firm["scores"]["rule40"], 3)
+        self.assertAlmostEqual(firm["detail"]["financials"]["rule40"], 30 + 100 * 96 / 520)
+        self.assertEqual(firm["score_source"], prior["company_version"])
+        self.assertEqual(firm["source_version"], fresh["company_version"])
+        self.assertEqual(firm["score_version"], before["financials"][0]["usage"][0]["score_version"])
+        self.assertEqual(preview["research"]["score"], before["research"]["score"])
+        self.assertEqual(preview["research"]["score"], 3.9)
+        # A saved preview never seeds the scheduled cycle. Its first scheduled
+        # assessment sees the revised and independently approved four quarters.
+        engine.run(through=end)
+        after = desk.project(self.b, at=end)
+        (sheet,) = after["financials"]
+        self.assertEqual(sheet["id"], new["id"])
+        (linked,) = sheet["usage"]
+        self.assertTrue(linked["profile"] and linked["scored"])
+        self.assertEqual(linked["company_version"], fresh["company_version"])
+        self.assertEqual(linked["rule40_points"], 4)
+        point = result.project(self.b, end, symbol="UNIT", day=day, slot=0)
+        self.assertEqual(point["status"], "mature")
+        self.assertEqual(point["card_version"], after["card"]["version"])
+        self.assertEqual(point["basis"]["company"]["score"], 4)
+        self.assertEqual(point["basis"]["company"]["score_version"], linked["score_version"])
+        self.assertEqual(point["basis"]["company"]["score_source"], fresh["company_version"])
+        self.b.verify()
+        reopened = Book(self.b.root, "fixture", readonly=True)
+        try:
+            self.assertEqual(desk.project(reopened, at=end)["financials"], after["financials"])
+        finally:
+            reopened.close()
 
     def test_partial_filing_set_checks_every_claim_before_acceptance(self):
         from trading_system.runtime.research_companies import _AMOUNTS

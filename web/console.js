@@ -368,10 +368,21 @@ function pendingResearch(d){
   }else entry.append(p("暂无结构化草稿。新闻档案可查来源摘要。"));
   if(d.briefs?.papers?.length)entry.append(paperHandoff(d.briefs.papers));
   for(const x of cards){
-    entry.append(details(x.symbol+" · SEC 财季原始测算（"+x.quarters.length+" 季）",box("",
-      p("收件 "+local(x.received_at)+"。仅供复核，尚未成为评分依据。"),
-      table(["财季","营收 USD","经营利润 USD","上年营收 USD","增长率 %"],x.quarters.map(a=>[a.quarter,a.revenue,a.operating_income,a.prior_revenue,num(a.growth_pct)])),
-      gaps(x.gaps),view({版本:x.version,申报原件来源摘要:x.lead_refs,详情:x.quarters}))));
+    const usage=x.usage||[],scored=usage.find(u=>u.scored),profile=usage.find(u=>u.profile);
+    const status=scored?(profile?"当前资料与评分依据":"上期资料 · 评分仍采用"):profile?"本期资料 · 未用于当前评分":"当前未引用";
+    const block=box("filing-usage",
+      p((x.latest===false?"历史快照":"最近快照")+" "+short(x.version)+" · 收齐 "+local(x.received_at)+" ET","note"));
+    if(!usage.length)block.append(p("当前公司资料和评分尚未引用这份快照。申报原件与金额需经独立复核。","note"));
+    for(const u of usage){
+      block.append(p("公司版 "+short(u.company_version)+" · 采用 "+u.quarters.join("、")),
+        p("审件 "+short(u.packet)+" · 复核 "+local(u.reviewed_at)+" ET · 交付 "+local(u.delivered_at)+" ET","note"));
+      if(u.scored)block.append(p("评分版 "+short(u.score_version)+" · Rule of 40 分项 "+u.rule40_points+" 分"));
+      if(u.profile&&!u.scored)block.append(p("公司资料已采用。当前评分未使用本版四季合计。","note"));
+    }
+    block.append(eventTable(["财季","营收 USD","经营利润 USD","上年营收 USD","增长率 %","经营现金流 USD","资本开支 USD"],
+      x.quarters.map(a=>[a.quarter,a.revenue,a.operating_income,a.prior_revenue,num(a.growth_pct),a.cash_from_operations,a.capex])),
+      x.gaps?.length?details("未核齐的财务字段 · "+x.gaps.length+" 项",gaps(x.gaps)):box(""),details("查看申报和采用记录",view({版本:x.version,申报原件来源摘要:x.lead_refs,详情:x.quarters,采用记录:usage})));
+    entry.append(details(x.symbol+" · SEC 财季原始测算（"+x.quarters.length+" 季） · "+status,block));
   }
   return entry;
 }
@@ -1228,7 +1239,7 @@ function frontVersion(d){
   if(page==="log")return JSON.stringify([dayVersion(d),d.briefs?.papers,d.training?.model_ref]);
   if(page!=="research")return dayVersion(d);
   return JSON.stringify([dayVersion(d),d.research?.version,d.research?.updates_pending,
-    d.web_index,d.briefs?.rows,d.briefs?.linked,d.briefs?.papers,d.financials?.map(x=>x.version),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
+    d.web_index,d.briefs?.rows,d.briefs?.linked,d.briefs?.papers,d.financials?.map(x=>[x.version,x.latest,x.usage]),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
 }
 function refreshTrial(now=Date.now()){
   const changed=currentTrial(state?.research,now,lastSeen);

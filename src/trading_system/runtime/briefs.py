@@ -129,6 +129,9 @@ def _renew(book, at):
         return
     head = {(r["channel"], r["source_url"]): r for _, r, _ in book.rows("research_material", at)}
     packets = {ref(p): p for _, p, _ in book.rows("research_packet", at)}
+    from .financials import changed
+
+    sheets = {x["symbol"]: x for _, x, _ in book.rows("financial_review", at)}
     active = None
     for key, ident in bound.items():
         if book.read("research_replacement", key):
@@ -149,8 +152,11 @@ def _renew(book, at):
             consensus_current = bool(
                 prior and (not matched or matched["articles"] == prior["article_refs"])
             )
-        if consensus_current and all(
-            x.get("edition", x["id"]) == y.get("edition", y["id"]) for x, y in zip(used, newest)
+        refreshed = changed(old, sheets) and book.read("research_delivery", key)["status"] == "delivered"
+        if (
+            consensus_current
+            and not refreshed
+            and all(x.get("edition", x["id"]) == y.get("edition", y["id"]) for x, y in zip(used, newest))
         ):
             continue
         draft = book.read("research_draft", key)
@@ -601,6 +607,9 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
     active, closed = {}, set()
     revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
     if pending:
+        from .financials import changed
+
+        sheets = {x["symbol"]: x for _, x, _ in book.rows("financial_review", at)}
         # A final review closes the edition it actually saw. A new edition at the
         # same URL remains independently reviewable, even if the lead is reused.
         decided = {key: record["packet"] for key, record in completed.items()}
@@ -629,14 +638,18 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
             assigned.update(refs)
         if info["status"] == "awaiting_review":
             proofs = [originals.get(lead, {}) for lead in refs]
-            if active.get(key, {}).get("materials") != proofs or any(
-                not m
-                or latest[m["channel"], m["source_url"]].get(
-                    "edition", latest[m["channel"], m["source_url"]]["id"]
+            if (
+                active.get(key, {}).get("materials") != proofs
+                or changed(active[key], sheets)
+                or any(
+                    not m
+                    or latest[m["channel"], m["source_url"]].get(
+                        "edition", latest[m["channel"], m["source_url"]]["id"]
+                    )
+                    != m.get("edition", m["id"])
+                    or (m.get("valid_until") and instant(m["valid_until"]) <= instant(at))
+                    for m in proofs
                 )
-                != m.get("edition", m["id"])
-                or (m.get("valid_until") and instant(m["valid_until"]) <= instant(at))
-                for m in proofs
             ):
                 info = dict(status="blocked", reason="DRAFT_SOURCE_CHANGED")
         counts[info["status"]] += 1

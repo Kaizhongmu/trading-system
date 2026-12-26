@@ -807,3 +807,19 @@ test("history rechecks ignore query time alone, never evidence times or follow-u
   value.training={decision:"RETAIN"};
   assert.notEqual(ctx.journalRevision(value),matured);
 });
+
+test("a failed daily evidence join cannot be called an empty day",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/research-evidence.js"),"utf8");
+  const lines=[],box=()=>({append(){}}),ctx={mode:false,box,p:x=>lines.push(x),panel:box,
+    short:()=>"",local:()=>"",details:box,gaps:box};
+  vm.runInNewContext(source.slice(source.indexOf("function dailyEvidence("),source.indexOf("function candleText(")),ctx);
+  function text(gaps){
+    lines.length=0;
+    ctx.dailyEvidence({daily_news:{symbol:"UNIT",items:[],pending:[],late:[],events:[],gaps}},{});
+    return lines.join(" ");
+  }
+  assert.match(text(["DAILY_EVIDENCE_GAP"]),/未通过核验/);
+  assert.doesNotMatch(text(["DAILY_EVIDENCE_GAP"]),/没有收到|未登记本股事件/);
+  assert.match(text(["RESEARCH_NOT_AVAILABLE"]),/尚无可查/);
+  assert.match(text([]),/没有收到/);
+});

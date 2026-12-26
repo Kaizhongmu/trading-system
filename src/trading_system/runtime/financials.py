@@ -117,6 +117,21 @@ def receive(book, *, symbol, cik, clock, files=(), download=False):
     return book.read("financial_review", key)
 
 
+def changed(packet, latest):
+    """A later snapshot that covers the cited filings needs a fresh review."""
+    if packet.get("kind") != "company":
+        return False
+    row = latest.get(packet["job"].get("symbol"))
+    if (
+        not row
+        or row["id"] == packet["job"].get("financial_receipt")
+        or instant(row["received_at"]) < instant(packet["at"])
+    ):
+        return False
+    links = {x["source_url"] for x in packet["articles"]}
+    return any(x.get("document") in links for x in row["origins"].values())
+
+
 def attach(book, job, documents, at):
     """Attach only a complete, exact set of corresponding filings before review.
 
@@ -162,13 +177,34 @@ def attach(book, job, documents, at):
             <= instant(doc["published_at"])
             <= instant(doc["available_at"])
             <= instant(at)
-            and instant(row["disclosed_at"]) <= instant(doc["available_at"]),
+            and instant(origin["accepted_at"])
+            <= instant(origin["available_at"])
+            == instant(row["disclosed_at"])
+            == instant(packet["received_at"])
+            <= instant(at)
+            and origin["disclosure_basis"] == "both_files_observed",
             "SEC_FILING_CLOCK",
         )
         check(row["quarter"] not in attached, "SEC_DOCUMENT_CONFLICT")
         attached[row["quarter"]] = (key, row, origin)
     if not attached:
         return None
+
+    def bind(raw, expected):
+        origin = latest["origins"][expected["source_ref"]]
+        doc = documents[raw["source_ref"]]
+        raw.update(
+            financial_origin=expected["source_ref"],
+            financial_clock=dict(
+                accepted_at=origin["accepted_at"],
+                published_at=doc["published_at"],
+                original_at=doc["available_at"],
+                received_at=latest["received_at"],
+                basis_at=max(doc["available_at"], latest["received_at"], key=instant),
+            ),
+        )
+        return raw
+
     # Validate the intersection before any completeness decision. Missing a fourth filing
     # must never turn off the checks on the other three.
     by_key = {key: q for key, q, _ in attached.values()}
@@ -193,11 +229,18 @@ def attach(book, job, documents, at):
             instant(doc["published_at"]) <= instant(raw["disclosed_at"]) <= instant(doc["available_at"]),
             "SEC_FILING_CLOCK",
         )
-        raw["financial_origin"] = expected["source_ref"]
+        bind(raw, expected)
     complete = len(attached) == len(latest["quarters"])
     if complete and not declared:
         job["quarters"] = [
-            dict(row, source_ref=attached[row["quarter"]][0], financial_origin=row["source_ref"])
+            bind(
+                dict(
+                    row,
+                    source_ref=attached[row["quarter"]][0],
+                    disclosed_at=documents[attached[row["quarter"]][0]]["published_at"],
+                ),
+                row,
+            )
             for row in latest["quarters"]
         ]
     job.update(financial_receipt=latest["id"], financial_version=latest["version"])
@@ -234,9 +277,102 @@ def summary(packet):
     }
 
 
-def current(book, at):
-    view = {}
-    for _, data, _ in book.rows("financial_review", at, descending=True):
-        if data["symbol"] not in view:
-            view[data["symbol"]] = summary(data)
-    return list(view.values())
+def _usage(book, at, companies, sheets):
+    """Trace the selected profile and the separately frozen score to their delivered packets."""
+    selected = {
+        source: company
+        for company in companies
+        for source in (company.get("source_version"), company.get("score_source"))
+        if source
+    }
+    if not selected:
+        return
+    deliveries = {
+        row["packet"]: row
+        for _, row, _ in book.rows("research_delivery", at)
+        if row["kind"] == "company" and row["status"] == "delivered" and row["subject"] in selected
+    }
+    if not deliveries:
+        return
+    for _, packet, _ in book.rows("research_packet", at, descending=True):
+        binding = packet.get("financials")
+        if not binding or binding["id"] not in sheets:
+            continue
+        packet_id = ref(packet)
+        delivered = deliveries.get(packet_id)
+        if not delivered:
+            continue
+        decision = book.read("research_decision", packet_id)
+        sheet = sheets[binding["id"]]
+        job = packet["job"]
+        source = delivered["subject"]
+        company = selected[source]
+        if not (
+            decision
+            and decision["decision"] == "approved"
+            and decision["packet"] == packet_id
+            and decision["receipt"] == delivered["receipt"]
+            and packet["draft"] == delivered["draft"]
+            and sheet["symbol"] == company.get("symbol") == job["symbol"]
+            and job.get("financial_receipt") == sheet["id"]
+            and job.get("financial_version") == binding["version"] == sheet["version"]
+            and instant(sheet["received_at"])
+            <= instant(packet["at"])
+            <= instant(decision["reviewed_at"])
+            <= instant(delivered["at"])
+            <= instant(at)
+            and source
+            == ref(dict(job, by=packet["by"], available_at=delivered["at"], packet_ref=packet_id))
+        ):
+            continue
+        origins = {x["quarter"]: x["source_ref"] for x in sheet["quarters"]}
+        matched = [
+            x
+            for x in job["quarters"]
+            if x.get("financial_origin") and x["financial_origin"] == origins.get(x["quarter"])
+        ]
+        if not matched:
+            continue
+        detail = company.get("detail") or {}
+        current = source == company.get("source_version") and bool(detail.get("quarters"))
+        scored = (
+            source == company.get("score_source")
+            and bool(company.get("score_version"))
+            and (
+                len(matched) == 4
+                and all(
+                    x.get(k) is not None
+                    for x in matched
+                    for k in ("revenue", "operating_income", "prior_revenue")
+                )
+                and (company.get("scores") or {}).get("rule40") is not None
+            )
+        )
+        if current or scored:
+            yield sheet["id"], dict(
+                profile=current,
+                scored=scored,
+                company_version=source,
+                score_version=company["score_version"] if scored else None,
+                rule40_points=company["scores"]["rule40"] if scored else None,
+                quarters=[q["quarter"] for q in matched],
+                packet=packet_id,
+                reviewed_at=decision["reviewed_at"],
+                delivered_at=delivered["at"],
+            )
+
+
+def current(book, at, *, companies=()):
+    sheets = {key: data for key, data, _ in book.rows("financial_review", at, descending=True)}
+    if not sheets:
+        return []
+    latest = {}
+    for key, data in sheets.items():
+        latest.setdefault(data["symbol"], key)
+    used = {}
+    for key, binding in _usage(book, at, companies, sheets):
+        used.setdefault(key, []).append(binding)
+    return [
+        dict(summary(sheets[key]), latest=key == latest[sheets[key]["symbol"]], usage=used.get(key, []))
+        for key in dict.fromkeys([*latest.values(), *used])
+    ]

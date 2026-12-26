@@ -469,6 +469,30 @@ class DatedDirection(TestCase):
 
 
 class DailyProjection(TestCase):
+    def test_undated_lead_does_not_hide_verified_daily_news(self):
+        from trading_system.runtime.research_sources import _lead
+
+        original = article()
+        pending = _lead(
+            "test",
+            "metadata only",
+            "https://example.invalid/m",
+            "Issuer IR",
+            clock("13:02"),
+            clock("13:03"),
+        )
+        pending.update(symbols=["UNIT"], updated_at=clock("13:01"))
+        before = checked(original) + checked(company([original])) + checked(event([original]))
+        expected = visible.daily(run(before), symbol="UNIT")
+        updated = visible.daily(run(before + [pending]), symbol="UNIT")
+        self.assertEqual(len(updated["items"]), 1)
+        for k in ("items", "events", "gaps", "observations"):
+            self.assertEqual(updated[k], expected[k])
+        (item,) = updated["pending"]
+        self.assertIsNone(item["published_at"])
+        self.assertNotIn("updated_at", item)
+        self.assertNotIn("facts", item)
+
     def test_daily_original_consumption_matches_agent3_and_review(self):
         reviewed = article()
         pending = article(

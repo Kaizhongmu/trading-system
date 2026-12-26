@@ -424,7 +424,7 @@ def daily(research, *, symbol):
                     "status",
                 )
             }
-            if r.get("updated_at"):
+            if r.get("updated_at") and (r.get("published_at") or r["usable"] is True):
                 check(instant(r["published_at"]) <= instant(r["updated_at"]) <= observed, "DAILY_REVIEW")
                 item["updated_at"] = r["updated_at"]
             if r["usable"] is True:

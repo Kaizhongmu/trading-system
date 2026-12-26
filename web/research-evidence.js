@@ -105,7 +105,17 @@ function fiscalPanel(c){
   if(trial){
     out.append(p("四季合计依据　"+trial.source_ids.join(" · ")+"。增速和盈利单独打分还需足够的可比同业。","note"));
   }else{
-    out.append(details("财季来源与披露时间",table(["财季","期末","披露 ET","原件"],list.map(x=>[x.quarter,x.period_end,local(x.disclosed_at),x.source_ref]))));
+    const linked=list.filter(x=>x.financial_clock);
+    if(linked.length){
+      out.append(p("SEC 快照 "+short(detail.financial_version)+" · 收件 "+short(detail.financial_receipt),"note"));
+      out.append(details("申报和财务数据到齐时间 · 美东",box("filing-clocks",
+        p("两份结构化文件收齐和申报正文登记均完成后才可联合核验。公司资料还须等待独立复核与交付。","note"),
+        eventTable(["财季","受理","正文发布","正文登记","两件收齐","联合可知"],linked.map(q=>{
+          const t=q.financial_clock;return [q.quarter,...[t.accepted_at,t.published_at,t.original_at,t.received_at,t.basis_at].map(local)];
+        })),
+        eventTable(["财季","上年营收","经营现金流","资本开支","结构化依据"],linked.map(q=>[q.quarter,q.prior_revenue,q.cash_from_operations,q.capex,short(q.financial_origin)])))));
+    }
+    out.append(details("财季来源与披露时间",box("filing-clocks",eventTable(["财季","期末","披露 ET","原件"],list.map(x=>[x.quarter,x.period_end,local(x.disclosed_at),x.source_ref])))));
   }
   return out;
 }
@@ -302,7 +312,9 @@ function dailyEvidence(r,selection){
   if(d){
     const current=panel(d.symbol+" · 每日新增信息",p(local(d.start)+" 至 "+local(d.at)+" ET　·　研究版本 "+short(d.version),"note"));
     const total=d.items.length+d.pending.length+d.late.length;
-    if(!total)current.append(p(d.gaps.includes("RESEARCH_NOT_AVAILABLE")?"尚无可查的研究窗口。":
+    if(d.gaps.includes("DAILY_EVIDENCE_GAP"))
+      current.append(p("本股当日依据未通过核验，暂时无法判断有无新增消息或事件。核对原件、收件时间和引用后重新计算。","warn"));
+    else if(!total)current.append(p(d.gaps.includes("RESEARCH_NOT_AVAILABLE")?"尚无可查的研究窗口。":
       "这个窗口没有收到与该股票关联的新内容。仅统计已登记的来源。","note"));
     else{
       current.append(p("已核正文 "+d.items.length+"　·　待核 "+d.pending.length+"　·　以前窗口的迟到登记 "+d.late.length));

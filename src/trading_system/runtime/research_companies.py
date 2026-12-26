@@ -103,6 +103,24 @@ def _quarters(job, evidence):
             and stamp <= instant(evidence[raw["source_ref"]]["available_at"]) <= cutoff,
             "QUARTER_CLOCK",
         )
+        proof = raw.get("financial_clock")
+        if proof is not None:
+            document = evidence[raw["source_ref"]]
+            check(
+                job.get("financial_receipt")
+                and job.get("financial_version")
+                and raw.get("financial_origin")
+                and document.get("credibility") == "official"
+                and job["symbol"] in document.get("symbols", [])
+                and proof["published_at"] == document["published_at"]
+                and proof["original_at"] == document["available_at"]
+                and instant(proof["accepted_at"]) <= instant(proof["published_at"]) <= stamp
+                and instant(proof["accepted_at"]) <= instant(proof["received_at"])
+                and max(instant(proof["original_at"]), instant(proof["received_at"]))
+                == instant(proof["basis_at"])
+                <= cutoff,
+                "QUARTER_CLOCK",
+            )
         period = int(fiscal[:4]) * 4 + int(fiscal[-1])
         check(
             latest is None or (period == latest + 1 and output[-1]["period_end"] < raw["period_end"]),
@@ -129,6 +147,17 @@ def _quarters(job, evidence):
                 unit=unit,
                 period_end=raw["period_end"],
                 disclosed_at=raw["disclosed_at"],
+                **(
+                    dict(
+                        financial_origin=raw["financial_origin"],
+                        financial_clock=proof,
+                        cash_from_operations=raw.get("cash_from_operations"),
+                        capex=raw.get("capex"),
+                        prior_revenue=raw.get("prior_revenue"),
+                    )
+                    if proof
+                    else {}
+                ),
                 source_ref=raw["source_ref"],
                 revenue=raw.get("revenue"),
                 operating_income=raw.get("operating_income"),
@@ -467,6 +496,11 @@ def _company(job, evidence, at, selected, *, assess=True):
         instrument=job.get("instrument"),
         claims=claims,
         quarters=quarters,
+        **(
+            dict(financial_receipt=job["financial_receipt"], financial_version=job["financial_version"])
+            if any("financial_clock" in q for q in quarters)
+            else {}
+        ),
         invalidations=rules,
         valid_until=job.get("valid_until"),
         article_refs=job["article_refs"],
