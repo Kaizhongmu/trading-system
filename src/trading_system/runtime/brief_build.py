@@ -247,7 +247,15 @@ def assemble(book, draft, at):
     lookup, head = {}, {}
     for _, material, _ in book.rows("research_material", at):
         if material["mode"] == book.mode:
-            lookup[material["lead"]] = material
+            # A layout-only re-fetch keeps its independent raw receipt, without
+            # changing the byte witness that the original reviewer inspected.
+            prior = lookup.get(material["lead"])
+            if (
+                not prior
+                or material.get("format") != "html"
+                or material.get("edition", material["id"]) != prior.get("edition", prior["id"])
+            ):
+                lookup[material["lead"]] = material
             head[(material["channel"], material["source_url"])] = material
     editions = {}
     feed = Feed(book)
@@ -307,7 +315,13 @@ def assemble(book, draft, at):
             if key in active:
                 evidence[key] = active[key]
         if kind == "event":
-            expectation(job, evidence, indicators(jobs["indicator"], active, Counter()))
+            prior = expectation(job, evidence, indicators(jobs["indicator"], active, Counter()))
+            if prior:
+                packet["consensus_inputs"] = dict(
+                    indicator=prior["ref"],
+                    articles=prior["article_refs"],
+                    reviewed_at=prior["reviewed_at"],
+                )
         if job.get("start"):
             selected = {settings["symbol"], *settings["peers"]}
             check(

@@ -104,4 +104,6 @@ node --check web/console.js
 python3 tests/runtime/browser_check.py --replay
 ```
 
-最后一条须本机已有完整回放和运行中的服务，使用隔离浏览器，在桌面及窄屏检查。测试的行情、回执和模拟调用均不计入实测表现。详见[缺陷和回归](runtime-defects.md)。
+另可用 `PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/browser_scope.py --driver "$PLAYWRIGHT_PYTHON"` 在独立临时测试账上检查公司出处、方向和未上市标杆。指定的 Python 环境须可运行 Playwright 与本机 Chrome。
+
+上方代码块最后一条须本机已有完整回放和运行中的服务，使用隔离浏览器，在桌面及窄屏检查。测试的行情、回执和模拟调用均不计入实测表现。详见[缺陷和回归](runtime-defects.md)。

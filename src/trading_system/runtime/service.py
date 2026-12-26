@@ -50,7 +50,12 @@ def preview(engine, settings, at):
     panel = engine.feed.panel(settings, at, target)
     previous = engine.previous_research(settings, at, preview=True)
     common = dict(settings=settings, target=target, at=at, calendar=engine.calendar, panel=panel)
-    result = analyze(**common, records=engine.feed.records("news", at), previous=previous)
+    result = analyze(
+        **common,
+        records=engine.feed.records("news", at),
+        previous=previous,
+        monitor=lambda symbols: engine.feed.panel(settings, at, target, only=symbols),
+    )
     book = engine.b
     preview_card = None
     # An unscheduled preview never updates a fitted state, comparison or issue.

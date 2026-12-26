@@ -278,7 +278,12 @@ class Engine:
         old = self.previous_research(settings, at)
         common = dict(settings=settings, calendar=self.calendar, at=at, target=target, panel=panel)
         records = self.feed.records("news", at)
-        findings = research.analyze(**common, records=records, previous=old)
+        findings = research.analyze(
+            **common,
+            records=records,
+            previous=old,
+            monitor=lambda symbols: self.feed.panel(settings, at, target, only=symbols),
+        )
         from .daily_diagnostics import supplement
 
         findings = supplement(

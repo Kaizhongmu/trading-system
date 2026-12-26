@@ -12,6 +12,7 @@ from .research_events import event_priors, events, schedules
 from .research_evidence import metric_trends, ref, register, trend_analysis
 from .research_market import indicators, observations
 from .research_policy import ResearchPolicy
+from .research_scope import coverage
 
 
 def _calendar(calendar, target, cutoff):
@@ -176,7 +177,7 @@ def _assess(settings, at, previous, jobs, evidence, metrics, policy, errors, sta
     return assessed, trends, leads, companies
 
 
-def analyze(*, settings, at, target, calendar, panel, records, previous, policy=None):
+def analyze(*, settings, at, target, calendar, panel, records, previous, policy=None, monitor=None):
     """Consume as-of receipts. Only the review-approved research subset reaches daily."""
     cutoff = instant(at)
     dates, start = _calendar(calendar, target, cutoff)
@@ -205,10 +206,27 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
     event_data = events(jobs["event"], timeline, companies, dates, target, previous, errors)
     upcoming = schedules(jobs["upcoming"], companies, target, errors)
     priors = event_priors(jobs["event_prior"], cutoff, errors)
+    roster = coverage(settings, at, evidence, trends, companies, states)
+    # Only the monitoring screen receives extra, previously imported prices.
+    # The daily fit and all official comparisons retain the exact selected basket.
+    extras = {
+        r["symbol"]
+        for r in roster["companies"]
+        if r["origin"] == "research"
+        and r["stage"] in ("incomplete", "ranked", "related")
+        and r["status"] == "active"
+    }
+    monitoring = panel
+    if extras and monitor:
+        additions = monitor(extras)
+        monitoring = {d: dict(items) for d, items in panel.items()}
+        for day, more in additions.items():
+            for sym in extras.intersection(more):
+                monitoring.setdefault(day, {})[sym] = more[sym]
     market = observations(
         settings,
         companies,
-        panel,
+        monitoring,
         dates,
         cutoff,
         event_data["event_ledger"],
@@ -223,6 +241,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
     for row in market:
         row["article_refs"] = [r["ref"] for r in news if r["in_window"] and row["symbol"] in r["symbols"]]
     tasks = _tasks(quality, companies, market, event_data["event_ledger"], errors, trends, symbol)
+    tasks.extend(roster["tasks"])
     gaps = sorted({r["reason"] for r in tasks})
     eligible_score = selected["rank"] is not None
     blocked = _blocked(selected) or bool(errors["EVENT_INPUT_REMOVED"])
@@ -269,6 +288,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         news=news,
         trends=trends,
         trend_leads=leads,
+        universe=roster,
         companies=companies,
         observations=market,
         quality=quality,

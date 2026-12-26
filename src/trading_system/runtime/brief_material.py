@@ -104,6 +104,21 @@ def _public(raw, url, published):
     return "html", digest(content.encode()), published
 
 
+def _edition_fingerprint(channel, proof):
+    """Preserve all byte receipts while comparing the visible HTML and publication clock."""
+    when = proof.get("published_at")
+    content = [
+        channel,
+        proof["source_url"],
+        proof["format"],
+        proof["body_sha256"],
+        instant(when).isoformat() if when else None,
+    ]
+    if proof["format"] != "html":
+        content.extend(proof.get(k) for k in ("version_ref", "authorization_ref", "completeness_ref"))
+    return ref(content)
+
+
 def acquire(book, key, *, clock, path=None, published_at=None, download=False):
     """Bind an authorized artifact to a prior lead. Never approve the content."""
     check(book.mode in ("local", "fixture"), "MATERIAL_MODE")
@@ -207,17 +222,9 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
         )
 
     prior = last_observation()
-    fingerprint = ref(
-        [
-            original["channel"],
-            data["source_url"],
-            data["version_ref"],
-            data["body_sha256"],
-            data.get("published_at"),
-        ]
-    )
+    fingerprint = _edition_fingerprint(original["channel"], data)
     previous_id = prior["id"] if prior else None
-    same = prior and prior.get("fingerprint") == fingerprint
+    same = prior and _edition_fingerprint(prior["channel"], prior) == fingerprint
     if (
         same
         and prior["lead"] == key
@@ -238,7 +245,7 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
             data.get("completeness_ref"),
         ]
     )
-    edition = prior["edition"] if same else ident
+    edition = prior.get("edition", prior["id"]) if same else ident
     material = dict(
         data,
         id=ident,

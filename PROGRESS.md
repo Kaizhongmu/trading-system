@@ -1,5 +1,9 @@
 # 当前进度
 
+## 本地运行与历史评估 · 第六版复验
+
+已修订 148f7e0 的 [RT22、RT26、RT27 补充及 QA24](docs/runtime-defects.md)，增加方向和公司来源清单、未上市标杆分列、已核公司每日行情与原估计组隔离。`PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime -v` 通过 346 项，规则和技能 35 项，另用 `browser_scope.py` 验证两种宽度下的隔离操作。上一版短流程 4 项、连续 14 天历史运行、恢复三份摘要及独立原价复算均通过。保留旧账，下一步绑定本次提交独立验收，再核短流程、回放、实机恢复与评估。真实依赖未因工程验证解除。
+
 ## 本地运行与历史评估 · 第五版复验
 
 修订 73646f3 的 [RT22–27、QA21–23](docs/runtime-defects.md)，覆盖交接主体与版本、部分季报、同源、三人独立性、预期重算、停复牌和三路签发。`PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime -v` 通过 338 项，包括跨周末服务重启。规则和技能通过 35 项。前版同窗口恢复时计划、报告、评估摘要一致，保留原账。下一步绑定本版独立复验，走短集成和新隔离回放，核对恢复与备份。真实分钟、授权全文、实人独立凭据与独立备份实物仍是外部缺口。

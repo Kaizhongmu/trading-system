@@ -15,7 +15,7 @@ from ..events import _TIERS
 from ..intake import disposition, usable_claims
 from ..news_routes import APPLE, WEB, _MAGAZINES, merge_routes
 from .research_archive import archive_display, archive_item
-from .source_rules import subjects, count_origins, principal
+from .source_rules import subjects, count_origins, principal, independent_person
 from .research_sources import WEB_TOPICS, _https, reference
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
@@ -74,7 +74,7 @@ def _verified(row, receipts, arrivals):
         and text(receipt["review_ref"])
         and text(row["by"])
         and text(receipt["reviewer"])
-        and principal(receipt["reviewer"]) != principal(row["by"])
+        and independent_person(receipt["reviewer"]) != principal(row["by"])
         and not row.get("missing_original_clock")
         and instant(receipt["available_at"]) >= instant(row["available_at"]),
         "UNVERIFIED",
@@ -157,7 +157,7 @@ def _load(records, end):
     chains, reviews, receipts, jobs = defaultdict(dict), defaultdict(dict), {}, []
     failures, errors, hash_seen, duplicates = [], Counter(), set(), 0
     archived, arrivals = {}, {}
-    withdrawn = set()
+    notices = []
     for row in records:
         try:
             # Ignore future versions *before* hashing, reading claims, or counting.
@@ -196,7 +196,7 @@ def _load(records, end):
                     and all(re.fullmatch("[0-9a-f]{64}", k) for k in row["retired"]),
                     "INVALID_EDITION_NOTICE",
                 )
-                withdrawn.update((row["channel"], row["article_id"], k) for k in row["retired"])
+                notices.extend((row["channel"], row["article_id"], k, key) for k in row["retired"])
             elif kind == "verification":
                 check(
                     re.fullmatch("[0-9a-f]{64}", row["source_sha256"])
@@ -228,6 +228,10 @@ def _load(records, end):
                 errors["UNKNOWN_KIND"] += 1
         except ERRORS:
             errors["RECORD_INVALID"] += 1
+    withdrawn = {}
+    for channel, article, target, notice in notices:
+        key = (channel, article, target)
+        withdrawn[key] = min(instant(arrivals[notice]), withdrawn.get(key, end))
     ids = Counter(
         r["review_ref"] for rows in reviews.values() for r in rows.values() if text(r.get("review_ref"))
     )
@@ -262,9 +266,17 @@ def register(records, *, at, start):
         records, end
     )
     streams = {APPLE: [], WEB: []}
+    retired = {}
     for (channel, _), chain in sorted(chains.items()):
         try:
             rows = _check_chain(chain)
+            for pos, article in enumerate(rows):
+                ident = ref(article)
+                t = withdrawn.get((channel, article["article_id"], ident))
+                if pos + 1 < len(rows):
+                    t = min(t or end, instant(arrivals[ref(rows[pos + 1])]))
+                if t:
+                    retired[ident] = t
             streams[channel].append(b"\n".join(map(canonical, rows)))
         except ERRORS:
             errors["ARTICLE_CHAIN_INVALID"] += 1
@@ -341,6 +353,11 @@ def register(records, *, at, start):
             news.append(public)
     news.sort(key=lambda r: (instant(r["observed_at"]), r["ref"]), reverse=True)
     ready = defaultdict(list)
+
+    def retired_at(keys):
+        return min((retired[k] for k in keys if k in retired), default=None)
+
+    inactive_priors = []
     for row in jobs:
         try:
             original, reviewed = _verified(row, receipts, arrivals)
@@ -358,9 +375,13 @@ def register(records, *, at, start):
             )
             subjects(row, timeline)
             current = all(key in evidence for key in refs)
-            check(current or row["kind"] == "event", "SUPERSEDED")
+            archived_prior = (
+                not current and row["kind"] == "indicator" and row.get("purpose") == "consensus"
+            )
+            check(current or archived_prior or row["kind"] == "event", "SUPERSEDED")
             effective = max([reviewed, *(timeline[key]["reviewed_at"] for key in refs)], key=instant)
-            ready[row["kind"]].append(
+            destination = inactive_priors if archived_prior else ready[row["kind"]]
+            destination.append(
                 dict(
                     row,
                     source_reviewed_at=original,
@@ -378,11 +399,20 @@ def register(records, *, at, start):
         from .source_rules import check_event_comparison
         from .research_market import indicators
 
-        priors = indicators(ready.get("indicator", []), evidence, Counter())
+        priors = indicators([*ready.get("indicator", []), *inactive_priors], timeline, Counter())
+        priors.sort(key=lambda r: (instant(r["reviewed_at"]), r["ref"]))
         valid = []
         for event in ready["event"]:
             try:
-                check_event_comparison(event, timeline, priors)
+                delivered = instant(event["reviewed_at"])
+                # Reconstruct the active set at the assessment's own receipt.
+                visible = [r for r in priors if not (t := retired_at(r["article_refs"])) or delivered < t]
+                matched = check_event_comparison(event, timeline, visible)
+                support = event["article_refs"] + (matched["article_refs"] if matched else [])
+                retirement = retired_at(support)
+                event["support_retired_at"] = retirement.isoformat() if retirement else None
+                if retirement:
+                    event["current"] = False
                 valid.append(event)
             except ERRORS:
                 errors["EVENT_BASELINE_NOT_VERIFIED"] += 1

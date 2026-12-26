@@ -307,4 +307,14 @@ class FinancialPackets(TestCase):
         self.assertTrue(courier.tick(b, at))
         self.assertEqual(len(Feed(b).records("learning", at)), 1)
         self.assertFalse(courier.tick(b, (clock2 + timedelta(seconds=20)).isoformat()))
+        correction = (clock2 + timedelta(seconds=30)).isoformat()
+        revised = write(self.home / "edited", b"<html><body>revised study</body></html>")
+        brief_material.acquire(
+            b, key, clock=lambda: correction, path=revised, published_at="2025-01-01T00:00:00Z"
+        )
+        # An external client has already processed the withdrawal. No new delivery is necessary.
+        briefs.advance(b, correction)
+        self.assertTrue(courier.tick(b, correction))
+        self.assertFalse(Feed(b).records("learning", correction))
+        self.assertFalse(courier.tick(b, (clock2 + timedelta(seconds=40)).isoformat()))
         self.assertTrue(b.verify()["messages"])

@@ -129,13 +129,29 @@ def _renew(book, at):
         return
     head = {(r["channel"], r["source_url"]): r for _, r, _ in book.rows("research_material", at)}
     packets = {ref(p): p for _, p, _ in book.rows("research_packet", at)}
+    active = None
     for key, ident in bound.items():
         if book.read("research_replacement", key):
             continue
         old = packets[ident]
         used = old["materials"]
         newest = [head[k["channel"], k["source_url"]] for k in used]
-        if all(x.get("edition", x["id"]) == y.get("edition", y["id"]) for x, y in zip(used, newest)):
+        matched = old.get("consensus_inputs")
+        comparison = old["job"].get("comparison")
+        consensus_current = True
+        if comparison:
+            if active is None:
+                _, evidence, _, jobs, _, _ = register(
+                    Feed(book).records("news", at), at=at, start=instant(at) - timedelta(weeks=52)
+                )
+                active = {x["ref"]: x for x in jobs["indicator"]}
+            prior = active.get(comparison["indicator_ref"])
+            consensus_current = bool(
+                prior and (not matched or matched["articles"] == prior["article_refs"])
+            )
+        if consensus_current and all(
+            x.get("edition", x["id"]) == y.get("edition", y["id"]) for x, y in zip(used, newest)
+        ):
             continue
         draft = book.read("research_draft", key)
         # Inherit only the proposal. Its earlier approvals and ballots are not reusable.
@@ -207,6 +223,15 @@ def _commit(book, packet, approved, at):
     subject = None
     if packet["kind"] not in ("event", "article") or packet["stage"] == "poll":
         subject = dict(packet["job"], by=packet["by"], available_at=at, packet_ref=ref(packet))
+        if subject["kind"] == "event":
+            draft = book.read("research_draft", packet["draft"])
+            while draft.get("replaces"):
+                parent = draft["replaces"]
+                previous = book.read("research_delivery", parent)
+                if previous and previous.get("subject"):
+                    subject["replaces_assessment"] = previous["subject"]
+                    break
+                draft = book.read("research_draft", parent)
         pending.extend((subject, _receipt(subject, approved, at)))
     _, active, _, jobs, _, _ = register(raw + pending, at=at, start=start)
     check(all(ref(row) in active for row in packet["articles"]), "INVALID_OR_SUPERSEDED_MATERIAL")
@@ -216,6 +241,7 @@ def _commit(book, packet, approved, at):
         if subject["kind"] == "event":
             from .research_events import _poll
 
+            check(checked["current"], "POLL_SUPERSEDED")
             _poll(checked, [active[k] for k in subject["article_refs"]])
     for row in pending:
         deliver("news", row)
@@ -388,7 +414,7 @@ class Courier:
                             )
                 except OSError:
                     result.append((name, "unavailable"))
-        return row, tuple(sorted(result))
+        return row, tuple(sorted(result)), tuple(Feed(book).marker(at))
 
     def tick(self, book, at, *, session_open=False):
         if session_open or book.mode != "local":
@@ -400,13 +426,17 @@ class Courier:
         signature = self._changes(book, at)
         if signature == self.previous:
             return False
-        before = book.conn.execute(
-            "SELECT coalesce(max(seq),0) FROM messages WHERE topic IN ('research_delivery','financial_review','research_notes')"
-        ).fetchone()[0]
+
+        def visible_state():
+            revision = book.conn.execute(
+                "SELECT coalesce(max(seq),0) FROM messages WHERE topic IN "
+                "('research_delivery','research_replacement','financial_review','research_notes')"
+            ).fetchone()[0]
+            return revision, tuple(Feed(book).marker(at))
+
+        before = visible_state()
         advance(book, at)
-        after = book.conn.execute(
-            "SELECT coalesce(max(seq),0) FROM messages WHERE topic IN ('research_delivery','financial_review','research_notes')"
-        ).fetchone()[0]
+        after = visible_state()
         previous = getattr(self, "marker", before)
         self.previous = signature
         self.marker = after

@@ -110,6 +110,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
                 "diagnostic_status",
                 "trends",
                 "trend_leads",
+                "universe",
                 "companies",
                 "observations",
                 "events",
@@ -126,6 +127,13 @@ def project(book, *, at, day=None, slot=None, archive=None):
             )
         }
         visible["news"] = analysis.get("news", [])
+        if book.mode == "local":
+            visible["updates_pending"] = bool(
+                book.conn.execute(
+                    "SELECT 1 FROM inputs WHERE kind IN ('news','source_gap') AND ready>? AND ready<=? LIMIT 1",
+                    (utc(analysis["at"]), utc(at)),
+                ).fetchone()
+            )
     card = book.read("prior", cp["card"]) if cp and daily and daily["issued"] else None
     active = bool(
         card

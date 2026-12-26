@@ -10,6 +10,7 @@ from ..events import EventKey, _TIERS, _TYPES, direction_group, disagreements
 from ..run_policy import overlay
 from ..sessions import period
 from .book import ticker
+from .source_rules import subjects, blind
 from .research_evidence import ERRORS, number, ref, text
 
 _SURPRISE = ("above", "inline", "below", "no_baseline")
@@ -29,7 +30,6 @@ def _poll(job, articles):
     votes = job["ballots"]
     check(type(votes) is list and len(votes) == 3, "VOTE_COUNT")
     ready = max(instant(r.get("source_reviewed_at", r["reviewed_at"])) for r in articles)
-    from .source_rules import blind
 
     blind(
         votes,
@@ -68,10 +68,7 @@ def _assessment(job, history, dates):
         key=lambda k: (_TIERS.index(history[k]["credibility"]), instant(history[k]["body_seen_at"]), k),
     )
     reports = [history[k] for k in refs]
-    check(
-        any(symbol in r.get("symbols", []) for r in reports) or text(job.get("transmission")),
-        "NO_EVENT_LINK",
-    )
+    subjects(job, history)
     first = min((item["published_at"] for item in reports), key=instant)
     known = min((item["first_knowable_at"] for item in reports), key=instant)
     session, first_day = _public_at(first, dates)
@@ -118,6 +115,9 @@ def _assessment(job, history, dates):
         is_backfill=job.get("is_backfill", False),
         assessment_ref=job["ref"],
         current=job["current"],
+        _retired=job.get("support_retired_at"),
+        _replaces=job.get("replaces_assessment"),
+        _voted=min((v["at"] for v in job["ballots"]), key=instant),
         **_poll(job, reports),
     )
 
@@ -135,8 +135,16 @@ def _consolidate(rows, timeline):
         )
         known = current.get(origin)
         if known and known["source_ref"] == item["source_ref"]:
+            # A previously verified secondary source or consensus was withdrawn.
+            # Reassessment requires an explicit predecessor and fresh ballots.
+            reverified = (
+                known.get("_retired")
+                and item["_replaces"] == known["assessment_ref"]
+                and instant(known["_retired"]) <= instant(item["_voted"])
+            )
             check(
-                (known["direction"], known["intensity"], known["surprise"])
+                reverified
+                or (known["direction"], known["intensity"], known["surprise"])
                 == (item["direction"], item["intensity"], item["surprise"]),
                 "REUSED_EVENT_VERSION",
             )
@@ -166,6 +174,8 @@ def _consolidate(rows, timeline):
         # "current" is a query-time projection. Later article versions must
         # not invalidate the previously issued event's immutable identity.
         live = event.pop("current")
+        for private in ("_retired", "_replaces", "_voted"):
+            event.pop(private, None)
         event["version"] = ref(event)
         versions.append(event)
     return versions, live

@@ -953,6 +953,9 @@ class ReviewRegressions(TestCase):
         for unfit in (
             source + [major],
             source + checked(dict(major, is_backfill=True)),
+            source + checked(major, reviewer="model"),
+            source + checked(major, reviewer="self"),
+            source + checked(major, reviewer="Agent3"),
             source + checked(dict(major, same_tier_conflict=True)),
             source + checked(dict(major, symbol="OTHERA")),
             source + checked(event([a], major=True)),
@@ -1029,6 +1032,49 @@ class ReviewRegressions(TestCase):
         state = run(records + checked(comp))
         self.assertEqual(self.selected(state)["status"], "active")
         self.assertFalse(state["event_ledger"])
+
+    def test_each_event_origin_must_match_without_cross_ticker_time_or_tier_leakage(self):
+        direct = article(APPLE, symbols=["UNIT"])
+        outside = article(symbols=["WRONG"], published_at=clock("12:01"))
+        corpus = checked(direct) + checked(outside) + checked(company([direct], quarters=[], basis={}))
+        control = run(corpus + checked(event([direct])))["event_ledger"][0]
+        self.assertEqual(
+            (control["source_tier"], control["session_type"], control["first_day"]),
+            ("media", "postmarket", TARGET),
+        )
+        for extra in (
+            event([outside]),
+            event([direct, outside]),
+            event([outside, direct], transmission="misc"),
+            event([outside], transmission="misc"),
+            event([direct, outside], type="macro", transmission="misc"),
+        ):
+            self.assertFalse(run(corpus + checked(extra))["event_ledger"])
+        linked = event([outside], type="macro", transmission="Higher rates increase financing costs")
+        self.assertEqual(len(run(corpus + checked(linked))["event_ledger"]), 1)
+
+    def test_reserved_signers_cannot_verify_direct_input(self):
+        a, b = article(), article(APPLE)
+        batch = [a, b, company([a, b]), event([a])]
+        for reviewer in (
+            "model",
+            "self",
+            "learning",
+            "Agent3",
+            "agent_3",
+            "agent-2",
+            "Coordinator",
+            "reVieWeR",
+            "author",
+            "AUTHOR",
+        ):
+            receipts = [piece for row in batch for piece in checked(row, reviewer=reviewer)]
+            result = run(receipts)
+            self.assertEqual(result["evidence_count"], 0, reviewer)
+            self.assertFalse(result["events"])
+        self.assertTrue(
+            run([piece for row in batch for piece in checked(row, reviewer="separate01")])["events"]
+        )
 
     def test_malformed_votes_and_manipulated_consensus_fail_in_both_paths(self):
         from trading_system.runtime.inputs import Feed

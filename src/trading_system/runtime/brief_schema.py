@@ -150,6 +150,7 @@ UPCOMING = obj(
     scheduled_day=S,
     type=choice(*_TYPES, "expiry"),
     schedule_ref=S,
+    transmission=optional(S),
     major=B,
     cancelled=B,
 )
@@ -231,6 +232,7 @@ def instructions(role):
         )
     return common + (
         "已发生与日程分开，保留公告编号和事件窗口，判断直接或传导影响，不能替代三人盲评。"
+        "原件须逐条对应目标公司，传导影响用独立记录，逐份填写 transmission，不能混入直接来源。"
         "expectation 只列已披露的实际值、待比预期指标原名、观察日期与单位。缺项写 null。"
         "structure 只作推断，related 只列名单外强关联公司和传导证据，不能覆盖已选公司的评分。"
     )

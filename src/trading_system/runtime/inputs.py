@@ -355,8 +355,8 @@ class Feed:
             rows.append(record)
         return rows
 
-    def panel(self, settings, at, target):
-        ids = names(settings)
+    def panel(self, settings, at, target, *, only=None):
+        ids = names(settings) if only is None else frozenset(only)
         result = {}
         for day, symbol, data in self.db.execute(
             """

@@ -349,6 +349,52 @@ class Packets(TestCase):
         self.assertEqual(state["status"], "awaiting_review")
         self.assertFalse(run(self.f.records("news", clock("13:10")))["trends"])
 
+    def test_visible_html_and_publication_instant_define_the_edition(self):
+        key = self.send("agent1")
+        self.material()
+        first = self.material(1)
+        packet = self.row(key, "13:06")["packet"]
+
+        def snapshot(t, html, stamp=clock("13:01")):
+            path = write(self.root / "refresh", html.encode())
+            return brief_material.acquire(
+                self.b, self.articles[1], clock=lambda: clock(t), path=path, published_at=stamp
+            )
+
+        head = snapshot(
+            "13:07", "<html><head><script>count=1</script></head><body>synthetic 1</body></html>"
+        )
+        self.assertNotEqual(first["version_ref"], head["version_ref"])
+        self.assertEqual(first["edition"], head["edition"])
+        self.assertEqual(self.row(key, "13:07")["packet"], packet)
+        self.review(packet)
+        self.assertEqual(self.row(key, "13:09")["status"], "delivered")
+        bare = "<html>\n<body>synthetic 1</body>\n</html>"
+        extra = snapshot("13:10", bare)
+        same = snapshot("13:11", bare, "2026-12-24T18:01:00+00:00")
+        self.assertEqual(extra["edition"], first["edition"])
+        self.assertEqual(same["edition"], first["edition"])
+        self.assertEqual(same, extra)
+        self.assertEqual(self.row(key, "13:12")["status"], "delivered")
+        self.assertEqual(len(run(self.f.records("news", clock("13:12")))["trends"]), 1)
+        earlier = snapshot("13:13", bare, clock("13:00"))
+        self.assertNotEqual(earlier["edition"], first["edition"])
+        self.assertEqual(self.row(key, "13:14")["status"], "superseded")
+        self.assertFalse(run(self.f.records("news", clock("13:14")))["trends"])
+
+    def test_authorized_direct_origin_does_not_extend_to_all_event_sources(self):
+        doc = report("agent3")
+        doc["readings"] = readings(2)
+        doc["readings"][0]["credibility"] = "media"
+        doc["readings"][1]["symbols"] = ["WRONG"]
+        doc["event"][0]["sources"] = [0, 1]
+        key = self.send("agent3", doc)
+        self.material()
+        self.material(1)
+        row = self.row(key, "13:06")
+        self.assertEqual(row["reason"], "NO_EVENT_LINK", row)
+        self.assertNotIn("packet", row)
+
     def test_reversion_is_an_edition_and_closes_earlier_pending_work(self):
         key = self.send("agent1")
         self.material()
@@ -672,6 +718,112 @@ class Packets(TestCase):
         self.assertEqual(delivered["status"], "delivered", delivered)
         result = run(self.f.records("news", clock("13:26")))
         self.assertEqual(result["event_ledger"][0]["surprise"], "above")
+
+    def _withdraw_proof(self, delivered):
+        self.material()
+        self.material(1)
+        entries = dict(
+            readings=readings(2),
+            trend=[],
+            indicator=[
+                dict(
+                    sources=[0, 1],
+                    purpose="consensus",
+                    scope="security",
+                    sector=None,
+                    subsector=None,
+                    period=None,
+                    metric_type=None,
+                    category="test",
+                    symbol="UNIT",
+                    metric="EPS",
+                    unit="USD",
+                    observed_on="2026-12-24",
+                    value=0.55,
+                )
+            ],
+        )
+        base = self.send("agent1", entries)
+        self.review(self.row(base, "13:06")["packet"])
+        self.assertEqual(self.row(base, "13:12")["status"], "delivered")
+        lead = _lead(
+            "issuer",
+            "earnings day",
+            "https://example.org/report",
+            "Issuer IR",
+            clock("13:13"),
+            clock("13:15"),
+        )
+        self.f.put(dict(kind="news", record=lead, available_at=clock("13:15"), fixture=True))
+        self.articles[0] = ref(lead)
+        path = write(self.root / "report", b"<body>test filing</body>")
+        brief_material.acquire(
+            self.b, self.articles[0], path=path, published_at=clock("13:13"), clock=lambda: clock("13:16")
+        )
+        doc = report("agent3")
+        doc["event"][0]["expectation"] = dict(
+            expected_metric="EPS", unit="USD", observed_on="2026-12-24", actual="0.61"
+        )
+        sid = self.send("agent3", doc, "13:17")
+        initial = self.row(sid, "13:18")["packet"]
+        frozen = decode((self.b.root / "research-packets" / (initial + ".json")).read_bytes())
+        self.assertEqual(len(frozen["consensus_inputs"]["articles"]), 2)
+        self.assertEqual(frozen["job"]["surprise"], "above")
+        self.review(initial, "13:19")
+        poll = self.row(sid, "13:20")["poll"]
+        previous = None
+        if delivered:
+            for i in (1, 2, 3):
+                self.vote(poll, i, at=clock("13:21"))
+            self.review(self.row(sid, "13:22")["packet"], "13:23")
+            self.assertEqual(self.row(sid, "13:24")["status"], "delivered")
+            previous = run(self.f.records("news", clock("13:24")), at=clock("13:24"))
+            self.assertEqual(previous["event_ledger"][0]["surprise"], "above")
+        # Only the second consensus article changes. The primary and the event have identical bytes.
+        self.material(1, "13:25", "corrected forecast")
+        new = self.send("agent3", doc, "13:26")
+        self.assertNotEqual(sid, new)
+        self.assertEqual(self.row(sid, "13:26")["replacement"], new)
+        self.assertEqual(self.row(base, "13:26")["status"], "superseded")
+        packet = self.row(new, "13:27")
+        self.assertEqual(packet["stage"], "editorial")
+        proposed = decode((self.b.root / "research-packets" / (packet["packet"] + ".json")).read_bytes())
+        self.assertEqual(proposed["job"]["surprise"], "no_baseline")
+        self.assertNotIn("consensus_inputs", proposed)
+        interim = run(self.f.records("news", clock("13:27")), at=clock("13:27"), previous=previous)
+        self.assertFalse(interim["events"])
+        if delivered:
+            self.assertEqual(
+                interim["event_ledger"][0]["version"], previous["event_ledger"][0]["version"]
+            )
+            self.assertIn("superseded", interim["event_ledger"][0]["exclusions"])
+            self.assertNotIn("EVENT_INPUT_REMOVED", interim["gaps"])
+            self.assertNotIn("EVENT_BASELINE_NOT_VERIFIED", interim["gaps"])
+        self.review(packet["packet"], "13:28")
+        replacement = self.row(new, "13:29")
+        self.assertEqual(replacement["status"], "awaiting_blind_votes")
+        self.assertNotEqual(poll, replacement["poll"])
+        for i in (1, 2, 3):
+            self.vote(replacement["poll"], i, at=clock("13:30"), intensity=0.74)
+        self.review(self.row(new, "13:31")["packet"], "13:32")
+        self.assertEqual(self.row(new, "13:33")["status"], "delivered")
+        current = run(self.f.records("news", clock("13:34")), at=clock("13:34"), previous=interim)
+        self.assertEqual(len(current["event_ledger"]), 1, current["gaps"])
+        result = current["event_ledger"][0]
+        self.assertEqual(result["surprise"], "no_baseline")
+        self.assertEqual(result["intensity"], 0.74)
+        self.assertEqual(result["revision"], 2 if delivered else 1)
+        self.assertNotIn("superseded", result["exclusions"])
+        if delivered:
+            self.assertEqual(result["prior_revision_ref"], previous["event_ledger"][0]["version"])
+            old = run(self.f.records("news", clock("13:24")), at=clock("13:24"))
+            self.assertEqual(previous["version"], old["version"])
+
+    def test_consensus_edition_invalidates_a_frozen_poll(self):
+        self._withdraw_proof(False)
+
+    def test_consensus_edition_invalidates_a_delivered_event_without_rewriting_history(self):
+        self._withdraw_proof(True)
 
     def test_related_is_watch_only_and_cannot_revise_core_scores(self):
         self.material()

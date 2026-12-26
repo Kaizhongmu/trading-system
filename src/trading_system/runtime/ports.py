@@ -10,7 +10,9 @@ Minutes: {symbol:[{start,end,open,high,low,close,volume,available_at,source,
 Calendar: list from trading_clock.calendar_rows including future schedule only.
 settings['symbol'] is the selected instrument. kwargs below are mandatory.
 
-research.analyze(*, settings, at, target, calendar, panel, records, previous)
+research.analyze(*, settings, at, target, calendar, panel, records, previous, policy=None, monitor=None)
+    The optional monitor reads local, point-in-time rows for additional reviewed companies.
+    The universe view lists sources and coverage gaps separately from the selected fit cohort.
     records: list of time-filtered source dicts. previous: previous analysis or None.
     Returns dict with news, trends, companies, observations, quality, events, score,
     rank, start. score = weighted total [1,5] or None. Events are current versions:

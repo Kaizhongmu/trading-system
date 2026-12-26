@@ -76,14 +76,33 @@ def subjects(job, evidence):
     """A related sector article may explain context, never replace a security-specific fact."""
     kind = job["kind"]
     symbol = job.get("symbol")
-    if kind not in ("listing", "company", "indicator", "weak", "structure", "upcoming") or symbol is None:
+    if (
+        kind not in ("listing", "company", "indicator", "weak", "structure", "upcoming", "event")
+        or symbol is None
+    ):
         return
     sources = set(job["article_refs"])
 
     def direct(key):
         return key in sources and key in evidence and symbol in evidence[key].get("symbols", [])
 
-    if kind in ("indicator", "weak", "structure", "upcoming"):
+    if kind in ("event", "upcoming"):
+        if all(map(direct, sources)):
+            return
+        # A transmission statement identifies one indirect origin. It cannot authorize
+        # arbitrary unrelated publications to set the timestamp or credibility.
+        explanation = job.get("transmission")
+        check(
+            len(sources) == 1
+            and type(explanation) is str
+            and 0 < len(explanation.strip()) <= 4096
+            and job.get("type") in ("macro", "product", "other")
+            and job.get("surprise", "no_baseline") == "no_baseline"
+            and not job.get("comparison"),
+            "NO_EVENT_LINK",
+        )
+        return
+    if kind in ("indicator", "weak", "structure"):
         if kind == "indicator":
             if symbol == "*" and job.get("purpose") == "measurement" and job.get("scope") == "category":
                 check(all(job["category"] in evidence[k]["domains"] for k in sources), "SUBJECT_MISMATCH")
@@ -94,15 +113,7 @@ def subjects(job, evidence):
                 and all(map(direct, sources)),
                 "SUBJECT_MISMATCH",
             )
-        # A macro calendar may have an explicit transmission mechanism.
-        if (
-            kind == "upcoming"
-            and job.get("type") == "macro"
-            and type(job.get("transmission")) is str
-            and job["transmission"].strip()
-        ):
-            return
-        check(any(map(direct, sources)), "SUBJECT_MISMATCH")
+        check(all(map(direct, sources)), "SUBJECT_MISMATCH")
         if kind == "weak" and job.get("signal_type") == "pead":
             check(direct(job["current_ref"]) and all(map(direct, job["prior_refs"])), "PEAD_SUBJECT")
         return
@@ -139,7 +150,7 @@ def independent_person(value):
     check(type(value) is str and re.fullmatch("[a-zA-Z0-9_.-]{2,64}", value), "INDEPENDENT_REVIEW")
     key = principal(value)
     check(
-        key
+        re.sub(r"[_.-]", "", key)
         not in {
             "agent1",
             "agent2",
@@ -151,6 +162,18 @@ def independent_person(value):
             "system",
             "reviewer",
             "self",
+            "coordinator",
+            "learningagent",
+            "trainingagent",
+            "reviewagent",
+            "communicate",
+            "systemagent",
+            "chatgpt",
+            "codex",
+            "bot",
+            "automatic",
+            "auto",
+            "",
         },
         "INDEPENDENT_REVIEW",
     )
@@ -178,7 +201,7 @@ def expectation(job, evidence, indicators):
     if not item:
         return
     reports = [evidence[k] for k in job["article_refs"]]
-    if not any(job["symbol"] in r.get("symbols", []) for r in reports):
+    if not all(job["symbol"] in r.get("symbols", []) for r in reports):
         job["expectation_gap"] = "EXPECTATION_SUBJECT_MISMATCH"
         return
     first = min(instant(r["published_at"]) for r in reports)
@@ -211,6 +234,7 @@ def expectation(job, evidence, indicators):
             item, expected=prior["value"], indicator_ref=prior["ref"], reviewed_at=prior["reviewed_at"]
         ),
     )
+    return prior
 
 
 def check_event_comparison(row, evidence, indicators):
@@ -221,8 +245,9 @@ def check_event_comparison(row, evidence, indicators):
     item = row["comparison"]
     proposal = {k: item[k] for k in ("expected_metric", "unit", "observed_on", "actual")}
     derived = dict(symbol=row["symbol"], article_refs=row["article_refs"], expectation=proposal)
-    expectation(derived, evidence, indicators)
+    matching = expectation(derived, evidence, indicators)
     check(
         all(derived[k] == row[k] for k in ("surprise", "consensus_ref", "comparison")),
         "EVENT_BASELINE_NOT_VERIFIED",
     )
+    return matching

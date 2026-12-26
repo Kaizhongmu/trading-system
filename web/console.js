@@ -60,6 +60,7 @@ const words={
   NO_APPROVED_MINUTE_SOURCE:"无核准的分钟输入",SUBSCRIPTION_HOLD:"订阅余量触发停派",
   attempts:"尝试次数",started_at:"开始时间",failed_attempts:"失败次数",without_body:"缺少正文",observations:"观察",
   usable:"可用",leads:"线索",bodies:"读到正文",failures:"缺口数",channel:"路径",effective_at:"生效时间",
+  VERIFY_COMPANY_MEMBERSHIP:"待核公司业务方向与资格",delisted:"已退市",invalid:"资料冲突",
   SEARCH_NOT_CONNECTED:"搜索会话未连接",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
 };
 function tr(v){
@@ -159,7 +160,7 @@ function companies(list,heading,archive){
       ...weightKeys.map(k=>c.scores[k])])));
   for(const c of list){
     const row=box("",gaps(c.gaps),view({detail:c.detail,reasons:c.reasons,加权贡献:c.contributions}));
-    if(!mode&&c.symbol)row.append(button("设置为关注股票",()=>setup(c)));
+    if(!mode&&c.symbol&&c.symbol!==state.selection?.symbol)row.append(button("设置为关注股票",()=>setup(c)));
     container.append(details((c.symbol||"标杆")+" · "+(c.detail?.name||c.category||"研究详情"),row));
   }
   return container;
@@ -184,6 +185,33 @@ function pendingResearch(d){
   }
   return entry;
 }
+function coveragePanel(r){
+  const u=r.universe;if(!u)return box("");
+  const original=new Map((r.news||[]).map(x=>[x.ref,x]));
+  const group=panel("方向与公司覆盖",p((u.category||"尚未指定方向")+" · 已排名 "+u.ranked+" 家 · 待核 "+u.tasks.length+" 家 · 未上市标杆 "+u.benchmarks.length+" 家"));
+  group.append(p("范围包括已复核原文提及的公司和手动选择。缺少完整市场名录，覆盖率留空。提及不代表业务归属或交易资格。"));
+  if(u.topics.length)group.append(details("方向清单 · "+u.topics.length+" 个",table(["方向","可查代码","已核趋势","研究设置"],
+    u.topics.map(g=>[g.category,g.mentions,g.trend_refs.length,g.selected?"当前方向":mode?"—":button("选用此方向",()=>setup({category:g.category}))]))));
+  const stages={related:"关联观察",manual:"手动待核",discovered:"原文线索",restricted:"暂不可用",incomplete:"待补分项",ranked:"可排名"};
+  const origins={selected:"关注",peer:"已选同业",research:"研究范围"};
+  const columns=["代码","范围","进展","交易资格","最近复核","出处"];
+  const records=u.companies.map(c=>{
+    const evidence=box("");
+    for(const key of c.article_refs){
+      const doc=original.get(key);
+      if(!doc)continue;
+      evidence.append(details(doc.title,box("",p(doc.publisher+" · "+local(doc.published_at)),p(key,"break"),referenceLink(doc.reference)||p(doc.channel))));
+    }
+    let proof=c.article_refs.length?details(c.article_refs.length+" 条",evidence):"—";
+    const line=[c.symbol,origins[c.origin],stages[c.stage],tr(c.status),local(c.latest_at),proof];
+    if(!mode)line.push(c.origin==="selected"?"当前关注":button("研究此公司",()=>setup(c)));
+    return line;
+  });
+  if(!mode)columns.push("选股设置");
+  if(records.length)group.append(details("核对公司来源 · "+records.length+" 个代码",table(columns,records)));
+  if(u.tasks.length)group.append(details("待核业务方向与资格 · "+u.tasks.length+" 家",view(u.tasks)));
+  return group;
+}
 function research(d){
   const r=d.research,q=r.quality||{},archive=r.archive;
   const rows=Object.entries(q.routes||{}).map(([name,x])=>[name,x.observations,x.bodies,x.usable,x.failures]);
@@ -195,7 +223,9 @@ function research(d){
     details("尚待验证的方向（"+(r.trend_leads?.length||0)+"）",view(r.trend_leads||[])));
   screen(box("",title("01　研究范围",d.selection.category||"方向与公司",d.selection.symbol+"　/　同业 "+(d.selection.peers.join(" · ")||"未指定")+"　/　市场 "+d.selection.market+"　/　板块 "+d.selection.sector),
     stats([["关注股票",d.selection.symbol,"基准与同业可编辑"],["本机新闻",r.news?.length??0,"全部可见版本"],["已核依据",q.registered??0,"可用于研判"],["在列公司",(r.companies||[]).filter(x=>x.rank).length,"评分完整且可排名"]]),
-    box("split",box("",left,trends),sources(r)),companies(r.companies,"公司研究与排名"),!mode?pendingResearch(d):p("回放仅读取截至当时已经复核交付的依据。"),
+    r.at?p((r.updates_pending?"有更新待处理，以下是上一份研究快照。":"")+"研究资料截至 "+local(r.at)+" ET",r.updates_pending?"warn":""):box(""),
+    box("split",box("",left,trends),sources(r)),coveragePanel(r),companies((r.companies||[]).filter(c=>c.symbol),"公司研究与排名"),
+    (r.companies||[]).some(c=>!c.symbol)?companies(r.companies.filter(c=>!c.symbol),"未上市标杆 · 不计排名"):box(""),!mode?pendingResearch(d):p("回放仅读取截至当时已经复核交付的依据。"),
     archive?.companies?.length?companies(archive.companies,"既有公司深研 · 试阅",true):gaps(archive?.gaps),
     panel("复核与补件",details("查看处理清单（"+(r.review?.tasks?.length||0)+"）",view(r.review?.tasks||[])))));
 }
@@ -399,7 +429,7 @@ function setup(company=null){
   if(mode)return;
   const f=$("setup"),s=state.selection||{weights:state.weights};
   const fields={symbol:company?.symbol||s.symbol,market:s.market,sector:s.sector,category:company?.category||s.category,
-    peers:company?.symbol?[...new Set([s.symbol,...(s.peers||[])])].filter(v=>v!==company.symbol).join(", "):s.peers?.join(", "),
+    peers:company?.symbol&&s.peers?.includes(company.symbol)?[...new Set([s.symbol,...s.peers])].filter(v=>v!==company.symbol).join(", "):s.peers?.join(", "),
     minutes:s.minutes||2,weeks:s.weeks||3,cohort:s.daily?.cohort_days||21};
   for(const [k,v] of Object.entries(fields))f.elements[k].value=v??"";
   $("expert").replaceChildren();
@@ -410,7 +440,7 @@ function setup(company=null){
   }
   $("weights").replaceChildren();
   weightKeys.forEach((k,i)=>{const l=node("label",dims[i]),n=node("input");n.name=k;n.value=s.weights[k];n.type="number";n.required=true;n.min=0;n.max=100;n.step="0.01";l.append(n);$("weights").append(l);});
-  const opts=[...(state.research.trends||[]),...(state.research.archive?.companies||[])];
+  const opts=[...(state.research.trends||[]),...(state.research.universe?.topics||[]),...(state.research.archive?.companies||[])];
   $("categories").replaceChildren(...[...new Set(opts.map(v=>v.category).filter(Boolean))].map(v=>new Option(v,v)));
   $("error").textContent="";trial();$("settings").showModal();
 }
