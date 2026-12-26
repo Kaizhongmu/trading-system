@@ -299,6 +299,7 @@ def serve(
                         prior_poll.tick(engine, current, settings)
                     if bridge:
                         bridge.tick(engine, current, settings)
+                        runtime["minute_notice"] = bridge.notice
                     added = inbox(engine.feed, home) if shadow else None
                     if shadow:
                         from .approved_execution import poll

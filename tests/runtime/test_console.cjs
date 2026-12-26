@@ -408,3 +408,32 @@ test("a completed resume leaves the newer saved study first in the date picker",
     selected=null;
   }
 });
+
+test("a running service distinguishes minute source, review, expiry and collection from issue",()=>{
+  const ctx={hm:v=>v,num:(v,p)=>v.toFixed(p)};
+  vm.runInNewContext(code.slice(code.indexOf("function minuteText("),code.indexOf("function minutePanel(")),ctx);
+  const day="2026-11-27",end=day+"T09:31:00-05:00",clock=t=>day+"T"+t+"-05:00";
+  const service={minute_bridge:false},data={service,day,as_of:clock("09:31:01"),market:{phase:"during"}};
+  const text=()=>ctx.minuteText(data).join(" ");
+  assert.match(text(),/收件未开启/);
+  Object.assign(service,{minute_bridge:true,minute_stream:true});
+  assert.match(text(),/尚无当日/);
+  const notice=service.minute_notice={day,status:"PREOPEN",missing:["minutes.json"]};
+  assert.match(text(),/配置缺失.*minutes.json/);
+  Object.assign(notice,{status:"WAITING",end,reason_codes:["MINUTE_VERIFICATION_PENDING"]});
+  assert.match(text(),/待独立核验/);
+  data.as_of=clock("09:31:10");
+  assert.match(text(),/已过截止/);
+  const row=data.minute_pull={end,status:"BLOCKED",reason_codes:["MINUTE_DEADLINE"],waiting_for:notice.reason_codes};
+  assert.match(text(),/独立核验超时/);
+  row.status="NO_APPROVED_MINUTE_SOURCE";
+  assert.match(text(),/未找到可核准/);
+  Object.assign(row,{status:"MINUTE_ONLY",rows:3,as_of:clock("09:31:03"),reason_codes:[],waiting_for:[]});
+  assert.match(text(),/已核 3 路.*3.000 秒.*收件与签发分开.*影子计算未开启/);
+  data.as_of=clock("09:32:10");
+  assert.match(text(),/回执已过期/);
+  data.day="2026-11-30";
+  assert.match(text(),/尚无当日收件/);
+  data.market.phase="closed";
+  assert.match(text(),/休市/);
+});

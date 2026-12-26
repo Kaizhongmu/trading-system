@@ -153,6 +153,27 @@ class MinutePoll:
             self.producer = Producer(home)
         self.completed = None
         self.last = None
+        self.notice = None
+        self.prechecked = None
+
+    def _before_first_close(self, day, current):
+        """Surface missing settings before 09:31. This never approves or opens a stream."""
+        if self.prechecked and timedelta(0) <= current - self.prechecked < timedelta(seconds=15):
+            return
+        self.prechecked = current
+        checks = ["minutes.json"]
+        if self.producer is not None:
+            checks.append("minute-producer.json")
+        missing = []
+        for name in checks:
+            try:
+                if name == "minutes.json":
+                    minute_source(self.home, day)
+                else:
+                    check(day in private_config(self.home, name), "MINUTE_DATE_MISSING")
+            except (ValueError, KeyError, OSError, TypeError, OverflowError, RecursionError):
+                missing.append(name)
+        self.notice = dict(status="PREOPEN", day=day, missing=missing, as_of=current.isoformat())
 
     def tick(self, engine, current, requested):
         from .minute_bridge import pull
@@ -161,15 +182,22 @@ class MinutePoll:
         day = current.date().isoformat()
         session = engine.dates[day]
         if not session["open_at"]:
+            self.notice = self.prechecked = None
             return
         opening = instant(session["open_at"])
         end = current.replace(second=0, microsecond=0)
-        if end <= opening or end > instant(session["close_at"]) or end == self.completed:
+        if end <= opening:
+            self._before_first_close(day, current)
+            return
+        self.prechecked = None
+        if end > instant(session["close_at"]) or end == self.completed:
+            self.notice = None
             return
         if self.last and current - self.last < timedelta(seconds=0.35):
             return
         key = end.isoformat()
         if engine.b.has("minute_pull/" + key):
+            self.notice = None
             self.completed = end
             return
         self.last = current
@@ -193,10 +221,19 @@ class MinutePoll:
                 ofi_mode="MISSING",
             )
         if result["status"] == "WAITING" and current - end < timedelta(seconds=10):
+            self.notice = dict(
+                status="WAITING", day=day, as_of=at, end=key, reason_codes=result["reason_codes"]
+            )
             return
+        self.notice = None
         self.completed = end
         if result["status"] == "WAITING":
-            result = dict(result, status="BLOCKED", reason_codes=["MINUTE_DEADLINE"])
+            result = dict(
+                result,
+                status="BLOCKED",
+                waiting_for=result["reason_codes"],
+                reason_codes=["MINUTE_DEADLINE"],
+            )
         if not engine.b.has("minute_pull/" + key):
             engine.b.once(
                 "minute_pull/" + key, stamp(), lambda: engine.b.send("minute_pull", key, result)

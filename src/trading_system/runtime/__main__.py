@@ -69,6 +69,7 @@ def _options():
     parser.add_argument("--root", type=Path, default=HOME)
     parser.add_argument("--archive", type=Path, default=ARCHIVE)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--require-active", action="store_true", help="所选启动开关未生效时返回失败，不自动替换运行中的实例")
     parser.add_argument("--fetch-daily", action="store_true", help="启用免费匿名日线请求")
     parser.add_argument("--subscription", action="store_true", help="夜间使用已登录的 ChatGPT 订阅研究公开资料，含所选证券代码")
     parser.add_argument(
@@ -263,7 +264,7 @@ def main():
         }
         absent = [key for key, enabled in requested.items() if enabled and not active.get(key)]
         if absent:
-            return show(
+            show(
                 dict(
                     url=url,
                     status=active,
@@ -271,6 +272,9 @@ def main():
                     instructions="原服务仍在运行。核对权限与完整参数后，用 restart 启用所列功能。",
                 )
             )
+            if args.require_active:
+                raise SystemExit(2)
+            return
         return show(dict(url=url, status=active))
     if action == "daily-evidence":
         from .daily_shadow import evidence

@@ -656,6 +656,47 @@ function slotNotice(d,s,model){
   }));
   return region;
 }
+function minuteText(d){
+  const s=d.service||{},v=d.minute_pull,info=s.minute_notice,phase=d.market?.phase;
+  const source=s.minute_stream?"逐行三路行情":s.minute_producer?"三路分文件行情":"独立签收的分钟包";
+  const channel=s.approved_shadow?"已开获准影子计算，发出前另核许可、日卡和逐格凭据。":"仅本机研究，获准影子计算未开启。";
+  if(!s.minute_bridge)return ["自动分钟收件未开启","如已获准使用本机逐行行情，可在停机后用 start-minute-analysis.command 启动。需要当日源许可和独立核验。"];
+  const line=(title,hint)=>[title,source+"。"+hint+" "+channel];
+  if(phase==="closed")return line("休市","下一交易日核对当日配置。");
+  if(info?.day===d.day&&info.status==="PREOPEN"){
+    if(info.missing?.length)return line("当日来源配置缺失或无法核实","请核对 "+info.missing.join("、")+" 的权限、日期及来源。");
+    return line("等待首根闭合分钟柱","已找到当日配置，来源许可及三路原件将在收件时核对。");
+  }
+  const seen=Date.parse(d.as_of);
+  const pending=info?.day===d.day&&info.status==="WAITING"&&Date.parse(info.end)<=seen&&(!v?.end||Date.parse(v.end)<Date.parse(info.end));
+  const row=pending?info:v;
+  const end=Date.parse(row?.end||row?.as_of);
+  const reasons=[...(row?.reason_codes||[]),...(row?.waiting_for||[])];
+  if(!Number.isFinite(end)||end>seen||new Date(end).toISOString().slice(0,10)!==d.day)
+    return line(phase==="after"?"已收盘，今日没有收件回执":"尚无当日收件回执","交易日首根分钟柱闭合后核对当日获准来源。");
+  const stamp="格末 "+hm(row.end||row.as_of)+" ET。";
+  const witness=reasons.some(k=>["MINUTE_VERIFICATION_PENDING","MINUTE_EVIDENCE_PENDING"].includes(k));
+  if(pending&&seen>=end+10000)return line("收件已过截止，等待最终回执",stamp+"不能用上一分钟的回执替代。");
+  if(pending)return line(witness?"待独立核验":"等待完整三路原件",stamp+"格末十秒内仍须收齐并通过核验。");
+  if(row.status==="NO_APPROVED_MINUTE_SOURCE")return line("未找到可核准的分钟源",stamp+"核对当日配置、来源许可与盘前原件。");
+  if(row.status==="MINUTE_ONLY"&&(row.rows===3||row.duplicate)){
+    const lag=(Date.parse(row.as_of)-end)/1000;
+    const stale=phase==="during"&&seen>=end+70000;
+    return line(stale?"最近回执已过期":phase==="after"?"已收盘 · 最近已核收件":"最近已核收件",
+      stamp+(row.duplicate?"已收过，本次未重复入账。":"已核 "+row.rows+" 路"+(lag>=0?"，格末后 "+num(lag,3)+" 秒收到。":""))+
+      (stale?"检查来源和计算进程。":"收件与签发分开。"));
+  }
+  if(reasons.some(k=>["MINUTE_DEADLINE","LATE_MINUTE"].includes(k)))return line(witness?"独立核验超时":"行情收件超时",stamp+"本格不能补签，需核对原件和独立凭据的到达时间。");
+  if(["PARTIAL_MINUTE","HALTED"].includes(row.status))return line("交易中断或部分收件",stamp+"逐股核对停牌和预热状态。");
+  if(reasons.some(k=>["MINUTE_GAP","STREAM_GAP"].includes(k)))return line("分钟行情不连续",stamp+"检查自开盘以来的三路输入，不能用旧行情填补。");
+  return line("本次收件未通过",stamp+"在运行记录核对来源、独立凭据和拒收原因。");
+}
+function minutePanel(d){
+  const [title,help]=minuteText(d);
+  const area=panel("分钟收件 · "+title,p(help,"note"));
+  area.classList.add("minute-receipt");
+  return area;
+}
 function live(d){
   if(d.price_study){
     screen(panel(d.selection.symbol+" · 本次未运行盘中预测",p(priceStudyLine(d.price_study)),
@@ -694,6 +735,7 @@ function live(d){
       model.model_used==="WARMUP_DRIFT"?p("首个完整因子格为第 "+(model.first_factor_slot+1)+" 格。等待 "+model.warmup_factors.join("、")+"，目前仅显示日卡漂移，本格不计因子胜负。","note"):Object.keys(model.contributions).length?table(["因子","贡献"],Object.entries(model.contributions).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).map(([k,v])=>[k,bp(v)])):p("尚无通过检验的因子权重，当前只含漂移。"),
       gaps(model.limitations),factors));
   }else out.append(slotNotice(d,s,model));
+  if(!mode&&typeof d.service?.minute_bridge==="boolean")out.append(minutePanel(d));
   if(d.series.some(x=>x[2]!==null)){
     const canvas=node("canvas"); canvas.setAttribute("aria-label","日内预测轨迹与上下一个标准差"); canvas.setAttribute("role","img");
     out.append(panel(s.symbol+" · "+d.day+" 日内预测记录",p("深线为六分钟预测，浅线为上下一个标准差。缺口保留为空白。"),canvas));requestAnimationFrame(()=>draw(canvas,d.series));
@@ -807,7 +849,7 @@ function logPage(d){
       details("训练与复核记录",view(t)),details("日频候选与前向检验",view(d.daily_study)),
       details("已隔离的候选故障",view(d.study_fault))),
     panel("来源与恢复",p(mode?"回放只读当时可用记录。":"自动匿名日线 "+(s.automatic_daily?"开":"关")+"　·　读取已存读报卡片 "+(s.reader?"开":"关")),
-      mode?p(""):p("分钟流 "+(s.minute_bridge?"开":"关")+"　·　SEC 与公司公告 "+(s.public_filings?"开":"关")),
+      mode?p(""):box("",p("SEC 与公司公告 "+(s.public_filings?"开":"关")),minutePanel(d)),
       gaps(q?.gaps),details("最近分钟接收",view(d.minute_pull)),details("公开公告收件",view(d.filings)),
       details("最近导入",view(d.inbox)),details("最近故障",view(d.fault)),
       details("覆盖与缺失检查",view(d.safety)),
