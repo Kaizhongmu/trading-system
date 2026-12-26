@@ -740,6 +740,25 @@ def _minute(book, row, at, feed, base, slot):
         and instant(p["horizon_end"]) == instant(sample["end"]) + timedelta(minutes=6),
         "SLOT_BINDING",
     )
+    from .signal_training import _check_feature
+    from .signal_kernel import check_transform
+
+    session = _session(row["day"])
+    _, end, available = _check_feature(
+        features, session, row["settings"], instant(sample["input_cutoff"]), closed=False
+    )
+    check(
+        end == instant(sample["end"])
+        and features["slot"] == slot
+        and features["card_digest"] == base["prior_ref"]
+        and available
+        == instant(sample["input_cutoff"])
+        == instant(p.get("input_cutoff", sample["input_cutoff"])),
+        "FEATURE_CUTOFF",
+    )
+    correct_inputs = True
+    if (model.get("shadow") or {}).get("comparison_plan"):
+        correct_inputs = check_transform(p, features, model, isolate_trial=True)
     label = book.recorded("slot", key, at)
     values = defaultdict(list)
     prices = None
@@ -766,6 +785,7 @@ def _minute(book, row, at, feed, base, slot):
         if p["model_used"] == "WARMUP_DRIFT":
             values["six_minutes"] = [(label["actual_bps"], p["mean_bps"], p["sigma_bps"], {})]
     try:
+        check(correct_inputs, "FROZEN_FACTOR_MISMATCH")
         candidate = _shadow_forecast(model, p, label, card=row["card"], features=features)
     except (KeyError, TypeError, ValueError, OverflowError):
         # The comparison never supplants the independently bound primary issue.

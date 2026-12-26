@@ -251,6 +251,43 @@ def finish_issue(features, prediction, at):
     return features, result
 
 
+def transformed(features, model):
+    """Use the exact frozen slot transform for issue, comparison and review."""
+    width, slot = features["scope"][3], features["slot"]
+    restart = features["quality"]["restart_minute"]
+    profile = model["seasonal"].get(str(features["duration"]), {})
+    raw = features["raw"].copy()
+    raw["volume_ratio"] = _volume(profile, slot, raw["volume"])
+    z = normalize(
+        profile, slot, raw, [k for k in model["factor_pool"] if slot >= first_slot(k, width, restart)]
+    )
+    return raw, z
+
+
+def check_transform(pred, features, model, *, isolate_trial=False):
+    check(
+        model
+        and pred["state_digest"] == model["digest"]
+        and pred["model_version"] == model["version"]
+        and pred["seasonal_version"] == model["seasonal_version"]
+        and features["scope"] == model["scope"]
+        and features["transform_at"] == pred["transform_at"] == model["fit_at"],
+        "TRANSFORM_VERSION",
+    )
+    _, expected = transformed(features, model)
+    if expected == pred.get("standardized"):
+        return True
+    # An erroneous trial-only input must never hide a valid issued primary.
+    if isolate_trial and type(pred.get("standardized")) is dict:
+        actual = pred["standardized"]
+        used = set(incumbent(model).get("factors", ()))
+        if model.get("ofi_beta") is not None and features["ofi_mode"] == "TRUE_OFI":
+            used.add("ofi")
+        if all(actual.get(k) == expected.get(k) for k in used):
+            return False
+    raise ValueError("FROZEN_FACTOR_MISMATCH")
+
+
 def predict(*, settings, at, session, slot, features, card, model, event=None):
     """Never republish a previous value, even on failure to load a model."""
     try:
@@ -295,14 +332,9 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         fields = slot_fields(plan, slot)
         warming = not fields["factor_applicable"]
         duration = features["duration"]
-        profile = model["seasonal"].get(str(duration), {})
-        raw = features["raw"].copy()
-        raw["volume_ratio"] = _volume(profile, slot, raw["volume"])
+        raw, z = transformed(features, model)
         win = window(card, slot, end, duration, width)
         news = major_event(event, end)
-        z = normalize(
-            profile, slot, raw, [k for k in model["factor_pool"] if slot >= first_slot(k, width, restart)]
-        )
         if warming:
             check_warmup(features, raw, z, plan, slot)
         result = estimate(win, card, features["r_sofar_bps"], z, {} if warming else fit, major=news)

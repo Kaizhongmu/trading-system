@@ -21,7 +21,7 @@ from .signal_factors import (
     scope,
     table,
 )
-from .signal_kernel import branch, drift, major_event, probabilities, verified, window
+from .signal_kernel import branch, check_transform, drift, major_event, probabilities, verified, window
 from .signal_plan import complete_day, first_slot, planned, verify_issue
 
 # S31-S35, R12 and Q34. A study fit has no effect on these gates.
@@ -80,7 +80,7 @@ def schedule(calendar, at):
     return closed, target
 
 
-def _check_feature(f, session, settings, now):
+def _check_feature(f, session, settings, now, *, closed=True):
     """The shared quote-quality gate is independent of whether a forecast was issued."""
     slot = f["slot"]
     width = settings["minutes"]
@@ -96,7 +96,9 @@ def _check_feature(f, session, settings, now):
         and f["slot_end"] == end.isoformat()
         and f["duration"] == (close - opening) // MINUTE
         and latency_status(available - end) == "READY"
-        and end + HORIZON <= close <= now
+        and end + HORIZON <= close
+        and (not closed or close <= now)
+        and available <= now
         and isinstance(f["card_digest"], str)
         and f["card_digest"]
         and number(f["raw"]["volume"])
@@ -105,7 +107,8 @@ def _check_feature(f, session, settings, now):
         and not {"actual_bps", "prediction", "matured_at"}.intersection(f),
         "SAMPLE_BINDING",
     )
-    check(not f["quality"]["restart_minute"], "INTERRUPTION")
+    if closed:
+        check(not f["quality"]["restart_minute"], "INTERRUPTION")
     if f.get("ofi_mode") == "TRUE_OFI":
         receipt = f["quality"].get("flow_receipt")
         check(
@@ -166,6 +169,11 @@ def _check_sample(row, session, settings, now):
         and instant(session["available_at"]) <= transform_at <= opening,
         "TRANSFORM_CLOCK",
     )
+    if pred.get("comparison_plan"):
+        check(
+            instant(row["input_cutoff"]) == instant(pred["input_cutoff"]) == available, "FEATURE_CUTOFF"
+        )
+        check_transform(pred, f, row.get("transform"))
     major = major_event(pred.get("event"), end)
     check(number(row["actual_bps"]), "NO_LABEL")
     probs = probabilities(card)

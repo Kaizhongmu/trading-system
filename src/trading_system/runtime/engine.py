@@ -220,7 +220,7 @@ class Engine:
                 yield f
 
     def _samples(self, settings, at):
-        samples, cards = [], {}
+        samples, cards, transforms = [], {}, {}
         from .restrictions import trade_spans
 
         fills = review_io.executions(self.feed, settings["symbol"], at)
@@ -230,7 +230,24 @@ class Engine:
                 continue
             day = item["day"]
             if day not in cards:
-                cards[day] = self.b.read("daily", day)["card"]
+                locked = self.b.read("daily", day)
+                cards[day] = locked["card"]
+                ref = (locked.get("checkpoint") or {}).get("model")
+                if ref and item["prediction"].get("comparison_plan"):
+                    frozen = self.b.read("model", ref)
+                    if frozen and bind(frozen) == ref:
+                        transforms[day] = {
+                            k: frozen.get(k)
+                            for k in (
+                                "scope",
+                                "fit_at",
+                                "seasonal_version",
+                                "version",
+                                "digest",
+                                "seasonal",
+                                "factor_pool",
+                            )
+                        }
                 spans[day] = trade_spans(self.feed, settings["symbol"], day, at, settings["peers"])
             samples.append(
                 dict(
@@ -238,6 +255,11 @@ class Engine:
                     slot=item["slot"],
                     features=item["features"],
                     card=cards[day],
+                    **(
+                        {"transform": transforms[day], "input_cutoff": item["input_cutoff"]}
+                        if day in transforms
+                        else {}
+                    ),
                     actual_bps=label["actual_bps"],
                     cost_bps=item["features"]["cost_bps"],
                     matured_at=label["available_at"],

@@ -81,6 +81,34 @@ class IssueDetails(TestCase):
                 with self.assertRaisesRegex(ValueError, "AUDIT_SLOT_CLOCK"):
                     evaluation._minute(e.feed, book, rec, label, defaultdict(list))
                 original_read = book.read
+                for edit in (
+                    dict(day=app.LAST),
+                    dict(slot=2),
+                    dict(slot_end=app.et(day, "09:32").isoformat()),
+                    dict(available_at=settled),
+                ):
+                    mixed = deepcopy(rec)
+                    mixed["features"].update(edit)
+                    mixed["prediction"]["features_digest"] = seal(mixed["features"])["digest"]
+                    seal(mixed["prediction"])
+
+                    def changed(topic, key, *args, **kwargs):
+                        if topic == "slot" and key == day + "/1":
+                            return mixed
+                        return original_read(topic, key, *args, **kwargs)
+
+                    with patch.object(book, "read", changed):
+                        with self.assertRaisesRegex(ValueError, "SAMPLE_BINDING|FEATURE_CUTOFF"):
+                            read(settled)
+                from trading_system.runtime.signal_training import _check_sample
+
+                sample = next(r for r in e._samples(settings, settled) if r["slot"] == 1)
+                close = instant(e.dates[day]["close_at"])
+                _check_sample(sample, e.dates[day], settings, close)
+                sample["prediction"]["standardized"]["c2_doji_body_ratio"] = 1.0
+                seal(sample["prediction"])
+                with self.assertRaisesRegex(ValueError, "FROZEN_FACTOR_MISMATCH"):
+                    _check_sample(sample, e.dates[day], settings, close)
                 for edits in (
                     dict(slot=2),
                     dict(day=app.LAST),
