@@ -18,17 +18,27 @@ from .workspace import configure_ca, private, save
 LIMIT = 48 * 1024 * 1024
 
 
-def _download(book, cik):
+def _download(book, cik, *, symbol, submissions):
     from .connections import _check_filings, private_config
 
     check(book.mode == "local", "OFFLINE_ONLY")
-    ids, _, agent = _check_filings(private_config(book.root.parent, "sources.json"))
+    config = private_config(book.root.parent, "sources.json")
+    ids, _, agent = _check_filings(config)
+    if submissions is not None:
+        # Recheck the operator's mapping immediately before the second request.
+        value = config.get("financials", {}).get(symbol)
+        check(value and _cik(value) == cik, "CIK_SCOPE")
+        check(type(submissions) is bytes and len(submissions) <= LIMIT, "SEC_BYTES")
     check(cik in {_cik(i) for i in ids}, "CIK_SCOPE")
     check(re.search(r"[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}", agent), "SEC_CONTACT_REQUIRED")
     configure_ca()
     root = "https://data.sec.gov/"
     try:
-        sub = sources._get(f"{root}submissions/CIK{cik}.json", agent)
+        sub = (
+            submissions
+            if submissions is not None
+            else sources._get(f"{root}submissions/CIK{cik}.json", agent)
+        )
         sleep(0.25)
         facts = sources._get(f"{root}api/xbrl/companyfacts/CIK{cik}.json", agent, limit=LIMIT)
         return sub, facts
@@ -47,7 +57,7 @@ def _retain(folder, raw):
     check(read_private(path, limit=LIMIT) == raw, "SEC_RECEIPT_CHANGED")
 
 
-def receive(book, *, symbol, cik, clock, files=(), download=False):
+def receive(book, *, symbol, cik, clock, files=(), download=False, submissions=None):
     """Receive only as of now. A new filing snapshot never backdates a previous conclusion."""
     check(book.mode in ("local", "fixture"), "FINANCIAL_MODE")
     start = clock()
@@ -55,8 +65,9 @@ def receive(book, *, symbol, cik, clock, files=(), download=False):
     symbol, cik = ticker(symbol), _cik(cik)
     check(config and symbol in (config["symbol"], *config["peers"]), "FINANCIAL_SCOPE")
     check(len(files) == (0 if download else 2), "SEC_PAIR_REQUIRED")
+    check(download or submissions is None, "SEC_PAIR_REQUIRED")
     if download:
-        pair = _download(book, cik)
+        pair = _download(book, cik, symbol=symbol, submissions=submissions)
     else:
         pair = tuple(read_private(path, limit=LIMIT, cutoff=start) for path in files)
     fixture = book.mode == "fixture"
@@ -77,11 +88,26 @@ def receive(book, *, symbol, cik, clock, files=(), download=False):
         _retain(directory, raw)
     feed = Feed(book)
     leads = {}
+    originals = {}
+    for _, row in feed.envelopes("news", at):
+        if (
+            row.get("method") in ("sec_submissions", "sec_companyfacts")
+            and row.get("publisher") == "SEC"
+            and row.get("credibility") == "official"
+            and row.get("admission") == "lead"
+            and not row.get("is_backfill")
+            and not row.get("archive_only")
+        ):
+            originals.setdefault((row.get("source_url"), row.get("accession")), ref(row))
 
     def record():
         for pin, origin in data["origins"].items():
             url = origin["document"]
             if not url:
+                continue
+            existing = originals.get((url, origin["accession"]))
+            if existing:
+                leads[pin] = existing
                 continue
             lead = sources._lead(
                 "SEC",
@@ -279,6 +305,8 @@ def summary(packet):
 
 def _usage(book, at, companies, sheets):
     """Trace the selected profile and the separately frozen score to their delivered packets."""
+    from .briefs import declared_at
+
     selected = {
         source: company
         for company in companies
@@ -357,6 +385,8 @@ def _usage(book, at, companies, sheets):
                 rule40_points=company["scores"]["rule40"] if scored else None,
                 quarters=[q["quarter"] for q in matched],
                 packet=packet_id,
+                declared_at=declared_at(book, book.read("research_draft", packet["draft"])),
+                packet_at=packet["at"],
                 reviewed_at=decision["reviewed_at"],
                 delivered_at=delivered["at"],
             )

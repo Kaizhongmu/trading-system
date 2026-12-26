@@ -198,6 +198,31 @@ def _receipt(row, approved, at):
     )
 
 
+def declared_at(book, draft):
+    """Rechecking a snapshot cannot create a new company or status declaration."""
+    key = ref(draft)
+    while draft.get("replaces"):
+        old = draft["replaces"]
+        parent = book.read("research_draft", old)
+        edge = book.read("research_replacement", old)
+        check(
+            parent
+            and ref(parent) == old
+            and edge
+            and edge["previous"] == old
+            and edge["replacement"] == key
+            and edge["at"] == draft["at"]
+            and instant(parent["at"]) <= instant(draft["at"])
+            and all(
+                parent[field] == draft[field]
+                for field in ("origin", "mode", "symbol", "proposal", "kind", "by", "role")
+            ),
+            "STATEMENT_CHAIN",
+        )
+        key, draft = old, parent
+    return draft["at"]
+
+
 def _statement_receipt(book, packet, approved, subject, at):
     """Bind the draft and issued packet clocks without changing the subject digest."""
     receipt = _receipt(subject, approved, at)
@@ -213,7 +238,7 @@ def _statement_receipt(book, packet, approved, subject, at):
             <= instant(at),
             "STATEMENT_CLOCK",
         )
-        receipt.update(statement_at=draft["at"], packet_at=packet["at"])
+        receipt.update(statement_at=declared_at(book, draft), packet_at=packet["at"])
     return receipt
 
 
@@ -230,9 +255,9 @@ def legacy_statement_receipts(book, records, at):
         ref(r): r
         for r in records
         if r.get("kind") == "verification"
-        and "statement_at" not in r
         and type(r.get("source_sha256")) is str
         and r["source_sha256"] in subjects
+        and ("statement_at" not in r or subjects[r["source_sha256"]].get("financial_receipt"))
     }
     if not candidates:
         return {}
@@ -259,10 +284,20 @@ def legacy_statement_receipts(book, records, at):
             and instant(delivered["at"]) <= instant(at)
             and row
             == dict(packet["job"], by=packet["by"], available_at=delivered["at"], packet_ref=ident)
-            and receipt == _receipt(row, approved, delivered["at"])
         ):
             continue
-        upgraded[key] = _statement_receipt(book, packet, approved, row, delivered["at"])
+        expected = _receipt(row, approved, delivered["at"])
+        if "statement_at" in receipt:
+            draft = book.read("research_draft", packet["draft"])
+            if not draft or not draft.get("replaces"):
+                continue
+            # The first financial refresh implementation used the reissue
+            # clock. Correct only its exact receipt in this read projection.
+            expected.update(statement_at=draft["at"], packet_at=packet["at"])
+        if receipt == expected:
+            updated = _statement_receipt(book, packet, approved, row, delivered["at"])
+            if updated != receipt:
+                upgraded[key] = updated
     return upgraded
 
 

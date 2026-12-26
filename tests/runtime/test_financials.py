@@ -214,13 +214,13 @@ class FinancialPackets(TestCase):
         )
         self.b.verify()
 
-    def revised_company(self):
+    def initial_company(self):
         from test_company_handoff import lab, Engine, first, day, news_in, add_history, service
 
         engine = Engine(self.b, first, day)
         a, b = lab.article(), lab.article(lab.APPLE)
         bundle = lab.checked(a) + lab.checked(b)
-        old, _, send = self.filing_proposal()
+        old, data, send = self.filing_proposal()
         for i, name in enumerate(lab.NAMES[1:], 1):
             peer = lab.company([a, b], symbol=name, index=i)
             for q, source in zip(peer["quarters"], old["quarters"]):
@@ -237,6 +237,13 @@ class FinancialPackets(TestCase):
         before = desk.project(self.b, at=clock("13:13"))
         (record,) = before["financials"]
         self.assertTrue(record["usage"][0]["scored"])
+        return engine, data, send, key, p, before
+
+    def revised_company(self):
+        from trading_system.runtime import service
+
+        engine, _, _, key, p, before = self.initial_company()
+        record = before["financials"][0]
         updated = self.new_pair("13:25", revenue=160)
         queue = briefs.advance(self.b, clock("13:26"))["rows"]
         (next_row,) = (r for r in queue if r["status"] == "awaiting_review")
@@ -297,6 +304,99 @@ class FinancialPackets(TestCase):
             self.assertEqual(desk.project(reopened, at=end)["financials"], after["financials"])
         finally:
             reopened.close()
+
+    def recheck_older_company(self, scenario):
+        from test_company_handoff import lab, news_in, service, et, day, result
+
+        e, data, send, key, p, _ = self.initial_company()
+        new_key = None
+        if scenario == "listing":
+            older = next(
+                x
+                for x in self.f.records("news", clock("13:12"))
+                if x.get("kind") == "company" and x.get("symbol") == "UNIT"
+            )
+            notice = dict(
+                kind="listing",
+                symbol="UNIT",
+                article_refs=[older["status_ref"]],
+                status_ref=older["status_ref"],
+                status="halted",
+                by="author",
+                available_at=clock("13:15"),
+            )
+            news_in(e, lab.checked(notice, when=clock("13:17")))
+        else:
+            firm = data["company"][0]
+            firm.update(name="Newer firm", status="halted" if scenario == "halt" else "active")
+            if scenario == "profile":
+                firm["basis"][0].update(
+                    stage="multiple_customers_and_advantage", customers=["A", "B"], advantage="broader"
+                )
+            new_key = send("13:14")
+            p.review(p.row(new_key, "13:15")["packet"], "13:16")
+            self.assertEqual(p.row(new_key, "13:17")["status"], "delivered")
+        service.preview(e, SETTINGS, clock("13:18"))
+        self.new_pair("13:25", revenue=160)
+        queue = briefs.advance(self.b, clock("13:26"))["rows"]
+
+        def renewal(k):
+            nxt = next(x["replacement"] for x in queue if x["draft"] == k)
+            return next(x for x in queue if x["draft"] == nxt)
+
+        if scenario == "profile":
+            latest = renewal(new_key)
+            p.review(latest["packet"], "13:27")
+            self.assertEqual(p.row(latest["draft"], "13:28")["status"], "delivered")
+        returned = renewal(key)
+        p.review(returned["packet"], "13:30")
+        if scenario == "listing":
+            # Reproduce the original journal, then read it again under the upgraded consumer.
+            with patch.object(briefs, "declared_at", side_effect=lambda b, d: d["at"]):
+                self.assertEqual(p.row(returned["draft"], "13:31")["status"], "delivered")
+        else:
+            self.assertEqual(p.row(returned["draft"], "13:31")["status"], "delivered")
+        end = et(day, "09:38:08").isoformat()
+        records = self.f.records("news", clock("13:32"))
+        proof = next(
+            x
+            for x in records
+            if x.get("kind") == "verification"
+            and x.get("packet_ref") == returned["packet"]
+            and x.get("statement_at")
+        )
+        self.assertEqual(
+            (proof["statement_at"], proof["packet_at"], proof["available_at"]),
+            (clock("13:07"), clock("13:26"), clock("13:31")),
+        )
+        service.preview(e, SETTINGS, clock("13:32"))
+        e.run(through=end)
+        d = desk.project(self.b, at=end)
+        c = next(x for x in d["research"]["companies"] if x["symbol"] == "UNIT")
+        slot = result.project(self.b, end, symbol="UNIT", day=day, slot=0)
+        if scenario == "profile":
+            self.assertEqual(
+                (c["detail"]["name"], c["scores"]["barrier"], c["total"], c["rank"]),
+                ("Newer firm", 5, 4.25, 2),
+            )
+            self.assertEqual(slot["status"], "mature")
+            self.assertEqual(slot["basis"]["company"]["score"], 4.25)
+            self.assertEqual(d["financials"][0]["usage"][0]["declared_at"], clock("13:14"))
+        else:
+            self.assertEqual(
+                (c["status"], c["rank"], d["card"], slot["status"]), ("halted", None, None, "stopped")
+            )
+            self.assertFalse(d["research"]["review"]["allow_prior"])
+        self.b.verify()
+
+    def test_financial_renewal_cannot_clear_later_listing_stop_in_older_journal(self):
+        self.recheck_older_company("listing")
+
+    def test_earlier_automatic_filing_review_cannot_reactivate_halted_company(self):
+        self.recheck_older_company("halt")
+
+    def test_review_order_does_not_override_newer_company_declaration(self):
+        self.recheck_older_company("profile")
 
     def test_partial_filing_set_checks_every_claim_before_acceptance(self):
         from trading_system.runtime.research_companies import _AMOUNTS
@@ -362,6 +462,141 @@ class FinancialPackets(TestCase):
         self.assertFalse(item["financials"]["complete"])
         self.assertEqual(len(item["financials"]["missing_documents"]), 1)
         self.assertEqual(len(item["job"]["quarters"]), 3)
+
+    def scheduled_company(self, *, fail_night=False):
+        from trading_system.core import instant
+        from datetime import timedelta
+        from unittest.mock import Mock
+        from trading_system.runtime import connections, service, workspace
+        from trading_system.runtime.clock import et
+
+        b = Book(self.home / "local", "local")
+        self.addCleanup(b.close)
+        day = "2026-12-26"
+        cursor = et(day, "07:09:58")
+        timeline = [et(day, t) for t in ("07:10", "07:10:03", "23:50", "23:50:09", "23:50:15")]
+        b.select(cursor.isoformat(), **SETTINGS)
+        cfg = dict(
+            ciks=["7"], issuers=[], agent="Research sample@example.invalid", financials={"UNIT": "7"}
+        )
+        write(self.home / "sources.json", cfg)
+        calls = []
+
+        def server(*a, stopped, notify, **kw):
+            def tick(_):
+                nonlocal cursor
+                if not timeline:
+                    stopped.set()
+                    return
+                cursor = timeline.pop(0)
+
+            notify.wait = tick
+            return Mock()
+
+        def get(url, agent, **kw):
+            nonlocal cursor
+            pair = "companyfacts" in url
+            self.assertEqual(agent, cfg["agent"])
+            self.assertTrue(url.startswith("https://data.sec.gov/"))
+            calls.append((cursor.strftime("%H:%M:%S"), pair))
+            cursor += timedelta(milliseconds=100)
+            if pair and fail_night and cursor.hour == 23:
+                raise OSError("upstream-private-message")
+            return canonical(self.raw[int(pair)])
+
+        def start():
+            with patch.object(workspace, "now", side_effect=lambda: cursor), patch.object(
+                service, "now", side_effect=lambda: cursor
+            ), patch.object(service.signal, "signal"), patch.object(
+                service, "server", side_effect=server
+            ), patch.object(
+                financials, "sleep"
+            ), patch.object(
+                connections.sources, "_now", side_effect=workspace.stamp
+            ), patch.object(
+                connections.sources, "_get", side_effect=get
+            ):
+                service.serve(self.home, 0, self.home / "empty", fetch=False, reader=False, filings=True)
+
+        start()
+        self.assertEqual(
+            calls,
+            [
+                ("07:09:58", False),
+                ("07:10:00", False),
+                ("07:10:00", True),
+                ("23:50:00", False),
+                ("23:50:00", True),
+            ],
+        )
+        start()
+        self.assertEqual(calls[5:], [("23:50:15", False)])
+        end = cursor.isoformat()
+        self.assertFalse(b.latest("fault", end))
+        (record,) = [x for _, x, _ in b.rows("financial_review", end)]
+        self.assertEqual(record["received_at"], et(day, "07:10").replace(microsecond=200000).isoformat())
+        self.assertEqual(len(record["lead_refs"]), 4)
+        self.assertEqual(len(Feed(b).records("news", end)), 8)
+        for key in record["lead_refs"].values():
+            lead, ready = brief_material.source(b, key, end)
+            self.assertEqual(lead["method"], "sec_submissions")
+            self.assertLess(instant(ready), instant(record["received_at"]))
+        morning = desk.project(b, at=et(day, "07:10:03").isoformat())
+        self.assertEqual(morning["financial_intake"][0]["fresh"], True)
+        self.assertEqual(morning["financials"][0]["usage"], [])
+        self.assertEqual(morning["research"]["at"], et(day, "07:10:03").isoformat())
+        after = desk.project(b, at=end)
+        self.assertEqual(after["financials"], morning["financials"])
+        self.assertIsNone(after["research"]["score"])
+        self.assertEqual(sum(1 for t, _, _ in b.rows("task", end) if "/intake/" in t), 2)
+        last = after["financial_intake"][0]
+        if fail_night:
+            self.assertEqual(last["reason"], "SEC_UNAVAILABLE_OR_INVALID")
+            self.assertNotIn("version", last)
+        else:
+            self.assertEqual(last["version"], record["version"])
+            self.assertFalse(last["fresh"])
+        self.assertNotIn("upstream-private-message", canonical(after).decode())
+        self.assertNotIn("sample@example.invalid", canonical(after).decode())
+        b.verify()
+        return cursor
+
+    def test_index_and_statements_share_first_source_and_restart(self):
+        self.scheduled_company()
+
+    def test_failed_second_download_does_not_reissue_morning_snapshot(self):
+        self.scheduled_company(fail_night=True)
+
+    def test_only_authorized_selected_financials_can_request_companyfacts(self):
+        from trading_system.runtime import connections
+
+        cfg = dict(
+            ciks=["7"], issuers=[], agent="Research sample@example.invalid", financials={"UNIT": "7"}
+        )
+        local = Book(self.home / "local", "local")
+        self.addCleanup(local.close)
+        local.select(clock("13:00"), **SETTINGS)
+        feed = Feed(local)
+
+        def deliver(data, when):
+            write(self.home / "sources.json", data)
+            with patch.object(connections, "stamp", return_value=clock(when)), patch.object(
+                connections.sources, "_now", return_value=clock(when)
+            ):
+                return connections.receive_public(feed, self.home, clock(when), scheduled=True)
+
+        with patch.object(connections.sources, "_get", return_value=canonical(self.raw[0])) as get:
+            self.assertIn(
+                "FINANCIAL_CONFIG", deliver(dict(cfg, financials={"UNIT": "9"}), "13:01")["gaps"]
+            )
+            self.assertIn("SEC_CONTACT_REQUIRED", deliver(dict(cfg, agent="No contact"), "13:02")["gaps"])
+            self.assertFalse(get.called)
+            for t, who in [("13:03", {}), ("13:04", {"OUTSIDE": "7"})]:
+                row = deliver(dict(cfg, financials=who), t)
+                self.assertNotIn("financials", row)
+            self.assertEqual(get.call_count, 2)
+            self.assertTrue(all("submissions" in call.args[0] for call in get.call_args_list))
+        self.assertFalse(local.latest("financial_review", clock("13:09")))
 
     def test_no_inferred_cik_or_automatic_external_access(self):
         for kw, code in (

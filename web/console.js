@@ -348,6 +348,20 @@ function pendingResearch(d){
     delivered:"已交付",superseded:"原件已改版",rejected:"已驳回",blocked:"须检查",pending:"待处理"};
   const news=new Map((d.research?.news||[]).map(x=>[x.ref,x]));
   const entry=panel("研究交接",p("材料按实际收件时间入账。三份独立意见和复核齐全后，事件才进入研究。"));
+  if(d.financial_intake?.length){
+    const snapshot=box("filing-refresh",node("h4","SEC 财季 · 最近一次定时收件"));
+    for(const x of d.financial_intake){
+      const failure=x.status==="unavailable"||!x.quarters;
+      const previous=cards.find(a=>a.symbol===x.symbol&&a.quarters?.length);
+      snapshot.append(p(x.symbol+" · "+local(x.finished)+" ET · "+(x.status==="unavailable"?"收件失败":!x.quarters?"无可核财季":
+        x.fresh?"新收 "+x.quarters+" 季":"与已存版本相同"),failure?"warn":""));
+      if(failure){
+        snapshot.append(p((x.reason||"NO_VERIFIED_QUARTERS")+" · "+(previous?"此前快照 "+short(previous.version)+" 于 "+local(previous.received_at)+" ET 收齐。":"未查到此前可用快照。")+
+          "核对获准主体、公开联系标识和两份原件，下一收件周期重试。","note"));
+      }else snapshot.append(p("快照 "+short(x.version)+" · 首次收齐 "+local(x.received_at)+" ET　·　复核和评分采用情况见下方。","note"));
+    }
+    entry.append(snapshot);
+  }
   if(d.service?.collect_originals||d.material_receipts?.length)entry.append(
     details("公开原文收件 · 夜间自动读取"+(d.service?.collect_originals?"已开启":"已关闭"),view(d.material_receipts||[])));
   if(rows.length){
@@ -375,6 +389,7 @@ function pendingResearch(d){
     if(!usage.length)block.append(p("当前公司资料和评分尚未引用这份快照。申报原件与金额需经独立复核。","note"));
     for(const u of usage){
       block.append(p("公司版 "+short(u.company_version)+" · 采用 "+u.quarters.join("、")),
+        p("公司声明 "+local(u.declared_at)+" ET · 送审 "+local(u.packet_at)+" ET","note"),
         p("审件 "+short(u.packet)+" · 复核 "+local(u.reviewed_at)+" ET · 交付 "+local(u.delivered_at)+" ET","note"));
       if(u.scored)block.append(p("评分版 "+short(u.score_version)+" · Rule of 40 分项 "+u.rule40_points+" 分"));
       if(u.profile&&!u.scored)block.append(p("公司资料已采用。当前评分未使用本版四季合计。","note"));
@@ -1239,7 +1254,7 @@ function frontVersion(d){
   if(page==="log")return JSON.stringify([dayVersion(d),d.briefs?.papers,d.training?.model_ref]);
   if(page!=="research")return dayVersion(d);
   return JSON.stringify([dayVersion(d),d.research?.version,d.research?.updates_pending,
-    d.web_index,d.briefs?.rows,d.briefs?.linked,d.briefs?.papers,d.financials?.map(x=>[x.version,x.latest,x.usage]),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
+    d.web_index,d.financial_intake,d.briefs?.rows,d.briefs?.linked,d.briefs?.papers,d.financials?.map(x=>[x.version,x.latest,x.usage]),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
 }
 function refreshTrial(now=Date.now()){
   const changed=currentTrial(state?.research,now,lastSeen);

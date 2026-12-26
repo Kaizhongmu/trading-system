@@ -709,6 +709,14 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         inbox=book.latest("inbox", at),
         minute_pull=book.latest("minute_pull", at),
         filings=book.latest("filings", at),
+        financial_intake=next(
+            (
+                x["financials"]
+                for _, x, _ in book.rows("filings", at, descending=True)
+                if x.get("financials")
+            ),
+            [],
+        ),
         incidents=incidents,
         clearances=clearances,
         safety=book.latest("safety", at),

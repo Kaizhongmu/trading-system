@@ -70,7 +70,7 @@ const batch = await collect(search, topics);
 
 新版入口见[研究草稿与独立复核](runtime-briefs.md)。已补直接入口、明确开启的公开原件收取、[Apple 原件](runtime-apple-material.md)、[SEC 财季](runtime-sec.md)、三人隔离判断、审批后自动转成新闻和学习记录。以下低层字段仍可用于已核存量资料。
 
-在工作目录写入仅本用户可读的 `sources.json`。字段 `agent` 是可公开标识请求人的 HTTP User-Agent，`ciks` 为独立、非零的十进制字符串列表，`issuers` 每项含 `url,approved_host,publisher`。两路合计至多 12 个地址。只填得到许可的发布主机及不含查询参数的公开 HTTPS 地址。不得填密钥或伪造身份。`./trade filings` 收取一次，`--public-filings` 在应用收件周期内调用。已通过两家公开发布方的实连收件，SEC 解析和失败路径已验，尚未实连核验。新收件一律先算线索。
+在工作目录写入仅本用户可读的 `sources.json`。字段 `agent` 是可公开标识请求人的 HTTP User-Agent，`ciks` 为独立、非零的十进制字符串列表，`issuers` 每项含 `url,approved_host,publisher`。两路合计至多 12 个地址。只填得到许可的发布主机及不含查询参数的公开 HTTPS 地址。不得填密钥或伪造身份。`./trade filings` 收取一次，`--public-filings` 在应用收件周期内调用。单独配置 [财季映射](runtime-sec.md) 后，定时收件复用同一份索引，按所选研究范围取第二份结构化材料。已通过两家公开发布方的实连收件，SEC 解析和失败路径已验，尚未实连核验。新收件一律先算线索。
 
 新闻页在可核位置给出来源和时刻。仅经本机格式检查的 HTTPS 链接可点击，不预取页面，不传来路。可点击不能证明正文已审。读报题卡的可变链接不得回填到旧版本。已批准的七刊原文计划见[批次操作](runtime-apple-batch.md)。
 

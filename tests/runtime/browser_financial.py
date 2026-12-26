@@ -6,7 +6,7 @@ import sys
 from threading import Event, Thread
 
 
-def inspect(port, active, output):
+def inspect(port, active, output, intake):
     from playwright.sync_api import sync_playwright, expect
 
     with sync_playwright() as pw:
@@ -19,9 +19,30 @@ def inspect(port, active, output):
                 errors = []
                 page.on("pageerror", lambda exc: errors.append(str(exc)))
                 page.set_default_timeout(12000)
+                if intake:
+                    from datetime import datetime
+
+                    page.clock.set_fixed_time(datetime.fromisoformat(intake))
                 with page.expect_response(lambda r: "/api/desk?" in r.url) as response:
                     page.goto(f"http://127.0.0.1:{port}/#research")
                 data = response.value.json()
+                if intake:
+                    panel = page.locator(".filing-refresh")
+                    expect(panel).to_contain_text("07:10:00 ET")
+                    expect(panel).to_contain_text("23:50:00 ET")
+                    expect(panel).to_contain_text("SEC_UNAVAILABLE_OR_INVALID")
+                    expect(panel).to_contain_text(data["financials"][0]["version"][:12])
+                    expect(page.locator("summary").filter(has_text="UNIT · SEC 财季原始测算")).to_contain_text(
+                        "当前未引用"
+                    )
+                    assert len(data["research"]["news"]) == 8 and not data["financials"][0]["usage"]
+                    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                    assert not errors, errors
+                    if output:
+                        panel.screenshot(path=output / f"scheduled-filing-{width}.png")
+                    print(width, "after restart, morning 4 quarters retained, night missing", flush=True)
+                    page.close()
+                    continue
                 firm = next(x for x in data["research"]["companies"] if x["symbol"] == "UNIT")
                 new = data["financials"][0]
                 assert new["usage"][0]["profile"] and new["usage"][0]["scored"] == active
@@ -66,6 +87,9 @@ def inspect(port, active, output):
                     expect(line).to_contain_text("当前资料与评分依据" if active else "上期资料" if i else "未用于当前评分")
                     line.click()
                     card = line.locator("..").locator(".filing-usage")
+                    expect(card).to_contain_text("公司声明 2026/12/24 13:07:00 ET")
+                    if not i:
+                        expect(card).to_contain_text("送审 2026/12/24 13:26:00 ET")
                     for code in ("packet", "company_version", "score_version"):
                         if usage[code]:
                             expect(card).to_contain_text(usage[code][:12])
@@ -119,15 +143,21 @@ def serve(driver, output):
     case.setUp()
     try:
         engine, _ = case.revised_company()
-        for active in (False, True):
-            now = et(day, "09:38:08") if active else et(lab.DAY, "13:31")
+        for active, intake in ((False, False), (True, False), (False, True)):
+            now = (
+                case.scheduled_company(fail_night=True)
+                if intake
+                else et(day, "09:38:08")
+                if active
+                else et(lab.DAY, "13:31")
+            )
             if active:
                 engine.run(through=now.isoformat())
             web = desk.server(
                 case.home,
                 0,
-                mode="fixture",
-                archive=None,
+                mode="local" if intake else "fixture",
+                archive=case.home / "empty" if intake else None,
                 clock=lambda: now,
                 stopped=Event(),
                 notify=Event(),
@@ -138,6 +168,8 @@ def serve(driver, output):
                 cmd = [driver, "-B", str(Path(__file__).resolve()), "--inspect", str(web.server_port)]
                 if active:
                     cmd.append("--active")
+                if intake:
+                    cmd.extend(["--intake", now.isoformat()])
                 if output:
                     cmd += ["--output", str(output)]
                 subprocess.run(cmd, check=True, timeout=90)
@@ -153,10 +185,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--inspect", type=int)
     parser.add_argument("--active", action="store_true")
+    parser.add_argument("--intake")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.inspect:
-        inspect(args.inspect, args.active, args.output)
+        inspect(args.inspect, args.active, args.output, args.intake)
     else:
         serve(args.driver, args.output)

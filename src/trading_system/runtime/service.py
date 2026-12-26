@@ -265,11 +265,12 @@ def serve(
                 archive=archive,
                 reader=reader,
                 filings=filings,
+                scheduled=True,
                 local_daily=fetch,
             )
             if delivery:
                 preview_pending = preview_pending or any(
-                    row.get("rows", 0)
+                    row.get("rows", 0) or any(x.get("fresh") for x in row.get("financials", []))
                     for lane in ("daily", "inbox", "news")
                     for row in delivery.get(lane, [])
                 )

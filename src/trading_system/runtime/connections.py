@@ -31,7 +31,7 @@ def private_config(home, name):
 
 
 def _check_filings(config):
-    check(set(config) == {"ciks", "issuers", "agent"}, "SOURCE_CONFIG")
+    check(set(config) - {"financials"} == {"ciks", "issuers", "agent"}, "SOURCE_CONFIG")
     ids, feeds, agent = (config[k] for k in ("ciks", "issuers", "agent"))
     check(
         type(agent) is str and agent.isascii() and agent.isprintable() and 1 <= len(agent.strip()) <= 180,
@@ -43,6 +43,19 @@ def _check_filings(config):
         and len(set(map(int, ids))) == len(ids),
         "CIK",
     )
+    if "financials" in config:
+        from .book import ticker
+
+        mapping = config["financials"]
+        check(
+            type(mapping) is dict
+            and len(mapping) <= len(ids)
+            and all(ticker(s) == s and type(v) is str and v in ids for s, v in mapping.items())
+            and len(set(mapping.values())) == len(mapping),
+            "FINANCIAL_CONFIG",
+        )
+        if mapping:
+            check(re.search(r"[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}", agent), "SEC_CONTACT_REQUIRED")
     urls = set()
     for item in feeds:
         check(type(item) is dict and set(item) == {"url", "approved_host", "publisher"}, "ISSUER_CONFIG")
@@ -62,27 +75,78 @@ def _check_filings(config):
     return ids, feeds, agent
 
 
-def public_filings(home):
+def public_filings(home, *, selected=(), snapshots=None):
     """Only dedicated public files specified by the operator. No redirects or paid feeds."""
     try:
-        ids, feeds, agent = _check_filings(private_config(home, "sources.json"))
+        config = private_config(home, "sources.json")
+        ids, feeds, agent = _check_filings(config)
+        targets = {v: s for s, v in config.get("financials", {}).items() if s in selected}
         configure_ca()
-    except (OSError, KeyError, ValueError, TypeError, OverflowError):
-        return [sources.gap(WEB, "SEC / IR", "SOURCE_CONFIG_INVALID")]
+    except (OSError, KeyError, ValueError, TypeError, OverflowError) as exc:
+        reason = (
+            str(exc)
+            if str(exc) in ("SEC_CONTACT_REQUIRED", "FINANCIAL_CONFIG")
+            else "SOURCE_CONFIG_INVALID"
+        )
+        return [sources.gap(WEB, "SEC / IR", reason)]
     rows = []
     for i, cik in enumerate(ids):
         if i:
             sleep(0.25)
-        rows.extend(sources.sec_records(cik, agent=agent))
+        if snapshots is not None and cik in targets:
+            entry = dict(symbol=targets[cik], cik=cik)
+            snapshots.append(entry)
+            rows.extend(sources.sec_records(cik, agent=agent, snapshot=entry))
+        else:
+            rows.extend(sources.sec_records(cik, agent=agent))
     for item in feeds:
         # Contact details supplied to SEC are never forwarded to issuers.
         rows.extend(sources.issuer_records(**item, agent="LocalResearch/1"))
     return rows
 
 
-def receive_public(feed, home, at):
+def _financial_snapshots(book, snapshots, rejected):
+    """Observe both clocks. Failed pairs leave public headlines and previous approvals intact."""
+    from .financials import receive
+
+    results = []
+    for row in snapshots:
+        start = stamp()
+        try:
+            check(row.get("submissions"), "SEC_SUBMISSIONS_MISSING")
+            packet = receive(
+                book,
+                symbol=row["symbol"],
+                cik=row["cik"],
+                clock=stamp,
+                download=True,
+                submissions=row["submissions"],
+            )
+            data = dict(
+                version=packet["version"],
+                quarters=len(packet["quarters"]),
+                received_at=packet["received_at"],
+                status=packet["status"],
+                fresh=instant(start) <= instant(packet["received_at"]),
+            )
+            if not packet["quarters"]:
+                rejected.append("NO_VERIFIED_QUARTERS")
+        except (OSError, ValueError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
+            code = str(exc)
+            if not re.fullmatch(r"(?:SEC_|FINANCIAL_|CIK_|CONFIG_|OWNER_ONLY_)[A-Z0-9_]{1,60}", code):
+                code = "SEC_SNAPSHOT_UNAVAILABLE"
+            data = dict(status="unavailable", reason=code)
+            rejected.append(code)
+        results.append(dict(data, symbol=row["symbol"], started=start, finished=stamp()))
+    return results
+
+
+def receive_public(feed, home, at, *, scheduled=False):
     """Preserve the first observation of each lead. Store repeated failures separately."""
-    rows = public_filings(home)
+    selection = feed.book.latest("selection", at) if scheduled and feed.book.mode == "local" else None
+    selected = {selection["symbol"], *selection["peers"]} if selection else set()
+    snapshots = []
+    rows = public_filings(home, selected=selected, snapshots=snapshots)
     finished = stamp()
     seen = {
         (r.get("channel"), r["article_id"], r["revision"])
@@ -101,7 +165,11 @@ def receive_public(feed, home, at):
         fresh.append(r)
     ref = digest(canonical(rows))
     n = feed.news(fresh, ref=ref, received=finished) if fresh else 0
+    paired = _financial_snapshots(feed.book, snapshots, rejected) if snapshots else []
+    if paired:
+        finished = stamp()
     result = dict(
+        **(dict(financials=paired) if paired else {}),
         route="public_filings",
         ref=ref,
         started=at,

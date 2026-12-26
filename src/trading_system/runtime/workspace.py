@@ -224,7 +224,17 @@ def inbox(feed, home):
 
 
 def intake(
-    feed, settings, at, *, home, archive, fetch=False, reader=False, filings=False, local_daily=False
+    feed,
+    settings,
+    at,
+    *,
+    home,
+    archive,
+    fetch=False,
+    reader=False,
+    filings=False,
+    local_daily=False,
+    scheduled=False,
 ):
     """Collect only enabled sources. All failures retain an actual observation time."""
     if not settings:
@@ -249,7 +259,7 @@ def intake(
     if filings:
         from .connections import receive_public
 
-        official = receive_public(feed, home, at)
+        official = receive_public(feed, home, at, scheduled=scheduled)
         delivery["news"].append(official)
         delivery["gaps"].extend(official["gaps"])
     delivery["inbox"] = inbox(feed, home)

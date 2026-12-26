@@ -273,7 +273,7 @@ def _get(url, agent, *, limit=_LIMIT):
         return data
 
 
-def sec_records(cik, *, agent, limit=10):
+def sec_records(cik, *, agent, limit=10, snapshot=None):
     """One explicit free SEC submissions GET. Acceptance != publication or body."""
     check(
         type(cik) is str
@@ -321,6 +321,8 @@ def sec_records(cik, *, agent, limit=10):
                     acceptance_text=recent["acceptanceDateTime"][i],
                 )
             )
+        if rows and snapshot is not None:
+            snapshot["submissions"] = data
         return rows or [gap(WEB, "SEC", "NO_FILINGS", started_at=start)]
     except (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError):
         return [gap(WEB, "SEC", "SEC_UNAVAILABLE_OR_INVALID", started_at=start)]

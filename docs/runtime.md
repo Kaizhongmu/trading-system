@@ -88,7 +88,7 @@ python3.11 -m venv .venv
 | `--fetch-daily` | 对选定代码发起匿名 HTTPS 日线请求，保存原始响应和接收时间。免费源的未复权历史只用于价格诊断。不会补分钟，也不会把旧行情的交易日当成本机收件日。 |
 | `--collect-originals` | [研究交接](runtime-briefs.md)处理当日草稿的获准公开原件，每件尝试一次。`./trade briefs` 查看待核与交付状态。 |
 | `./trade financials` | 从本机已授权的一对原件或获准公开地址生成 [SEC 财季待核材料](runtime-sec.md)。 |
-| `--public-filings` | 仅读本人私有 `sources.json` 核准的 SEC 或发行人索引。一次收件用 `./trade filings`。 |
+| `--public-filings` | 仅读本人私有 `sources.json` 核准的 SEC 或发行人索引。另有 `financials` 授权时按[财季收件](runtime-sec.md)定时取对应公司数据。单次索引用 `./trade filings`。 |
 | `--subscription` | 明确开启才使用已登录的 ChatGPT 订阅低频检索，可能把关注股票代码发往公共资料检索。检查用 `./trade subscription-status`。额度未知或剩余不超过 5% 时拒绝新批。盘中和回放均不调用。 |
 | `--prior-producer` | 用[独立原件](runtime-prior-producer.md)在盘前生成待复核日卡。不会代替审核。 |
 | `--minute-stream` | 自动读取[三路逐行原件](runtime-minute-stream.md)。已分文件的源用 [`--minute-producer`](runtime-minute-producer.md)。 |
