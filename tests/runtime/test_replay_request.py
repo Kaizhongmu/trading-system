@@ -123,6 +123,23 @@ class Request(TestCase):
         self.assertTrue((folder / "evaluation.md").is_file())
         view = self.request("/api/desk?run=" + task["run"])
         self.assertEqual(view["selection"]["symbol"], "EEE")
+        self.assertEqual(view["studies"], [dict(run=task["run"], symbol="EEE", last=self.body["last"])])
+        key = view["study_key"]
+        self.assertRegex(key, "^[0-9a-f]{24}$")
+        bookmark = self.request("/api/desk?study=" + key + "&day=2026-11-27")
+        self.assertEqual(bookmark["run"], task["run"])
+        self.assertEqual(bookmark["selection"], view["selection"])
+        self.assertEqual(bookmark["day"], "2026-11-27")
+        self.assertIsNone(bookmark["report"])
+        for query in (
+            "study=" + key + "&run=" + task["run"],
+            "study=invalid",
+            "study=" + "a" * 24,
+            "study=" + key + "&day=2026-11-13",
+            "run=" + task["run"] + "&day=2026-11-13",
+            "study=" + key + "&study=" + key,
+        ):
+            self.request("/api/desk?" + query, status=400)
         self.assertEqual(len(view["days"]), 14)
         self.assertEqual(view["report"]["live_shadow_days"], 0)
         self.assertFalse(view["report"]["production"])

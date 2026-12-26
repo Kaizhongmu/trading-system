@@ -115,6 +115,7 @@ function gaps(items){return p([...new Set(items||[])].map(tr).join(" · ")||"未
 function button(str,fn){const n=node("button",str);n.type="button";n.addEventListener("click",fn);return n;}
 let state=null,mode="",day="",slot="",page="",epoch=0,reading=0,lastSeen=0,filter="",lane="",metric="intraday";
 let expiryTimer,updateTimer;
+let openingStudy=studyLocation(location.search);
 const body=$("body");
 function message(txt=""){$("notice").textContent=txt;$("notice").hidden=!txt;}
 function screen(s){body.replaceChildren(s);}
@@ -775,7 +776,7 @@ function dayFresh(d,now){
 function dayVersion(d){
   const a=d?.approved;
   return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
-    d?.prepared,d?.market,d?.prior_drafts,d?.study_card,d?.daily_refresh?.at,d?.research?.at,
+    d?.prepared,d?.market,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.at,d?.research?.at,
     d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.[0]?.labeled],
     (k,v)=>k==="as_of"?undefined:v);
 }
@@ -872,7 +873,54 @@ $("refresh").onclick=async()=>{
     trackRefresh(await post("/api/refresh",{}),"");
   }catch{$("refresh").disabled=false;message("本机服务不可用。")}
 };
+// Only the verified response can activate a named study. The URL carries a local
+// lookup key and historical cursor, with no company identifiers or credentials.
+function studyLocation(search){
+  const q=new URLSearchParams(search);
+  if(!q.has("study"))return null;
+  if([...q.keys()].some(k=>!["study","day","slot"].includes(k)||q.getAll(k).length!==1))return {key:"invalid"};
+  const key=q.get("study"), day=q.get("day")||"", slot=q.get("slot")||"";
+  if(!/^[0-9a-f]{24}$/.test(key)||q.has("day")&&!/^\d{4}-\d\d-\d\d$/.test(day)||
+    q.has("slot")&&(!day||!/^(0|[1-9]\d{0,2})$/.test(slot)))return {key:"invalid"};
+  return {key,day,slot};
+}
+function latestStudies(entries){
+  // Inventory order breaks ties on the same end date, newest saved first.
+  const picked=new Map();
+  for(const item of entries||[]){
+    if(!picked.has(item.symbol)||item.last>picked.get(item.symbol).last)picked.set(item.symbol,item);
+  }
+  return [...picked.values()].sort((a,b)=>a.symbol.localeCompare(b.symbol));
+}
+function syncStudyAddress(d){
+  const url=new URL(location.href);
+  if(!d.study_key&&!url.searchParams.has("study"))return;
+  url.search="";
+  if(d.study_key){
+    url.searchParams.set("study",d.study_key);
+    if(day||page!=="report")url.searchParams.set("day",day||d.day);
+    if(slot!==""&&page==="live")url.searchParams.set("slot",slot);
+  }
+  history.replaceState({desk:true},"",url.href);
+}
+function studySelect(d){
+  const choice=$("studySymbol"),list=latestStudies(d.studies);
+  choice.hidden=!list.length;
+  if(!list.length)return;
+  selectOptions(choice,[["","按股票查回放"],...list.map(x=>[x.symbol,"最新 · "+x.symbol])],
+    list.find(x=>x.run===mode)?.symbol||"");
+  choice.onchange=()=>{
+    const item=list.find(x=>x.symbol===choice.value);
+    if(!item)return;
+    const span=(Date.parse(item.last)-Date.parse(day))/86400000;
+    mode=item.run;day=span>=0&&span<14?day:item.last;filter="";lane="";
+    if(page!=="report"&&page!=="day"&&page!=="live")location.hash="day";
+    switchView();
+  };
+}
 function switchView(){
+  openingStudy=null;
+  $("studySymbol").hidden=true;
   clearTimeout(expiryTimer);
   screen(empty("正在读取所选日期和版本…"));
   $("health").textContent="重新核验"; $("time").textContent="—";
@@ -891,7 +939,9 @@ function render(){
   $("health").textContent=tr(d.service.status)||"已连接";
   $("mode").textContent=page==="report"?"隔离回放":tr(d.mode);
   $("time").textContent=local(page==="report"&&d.report?d.report.as_of:d.as_of)+" ET";
-  const runs=(d.runs||[]).map(run=>[run,"回放 · "+run]);
+  studySelect(d);
+  const titles=new Map((d.studies||[]).map(x=>[x.run,x.symbol+" · "+x.last+" · "+x.run.slice(-6)]));
+  const runs=(d.runs||[]).map(run=>[run,titles.get(run)||"回放 · "+run]);
   const noDefault=page==="report"&&!d.report&&runs.length>0;
   const opts=page!=="report"?[["","本机研究"],...runs]:noDefault?[["","选择已保存的回放"],...runs]:runs;
   selectOptions($("environment"),opts,mode||(page==="report"?d.report?.run:""));
@@ -946,7 +996,11 @@ async function reload(quietDay=false){
   }
   let id=++epoch,params=new URLSearchParams();
   reading=id;
-  if(mode)params.set("run",mode);
+  const opening=openingStudy;
+  if(opening){
+    params.set("study",opening.key);
+    day=opening.day||"";slot=location.hash==="#live"?opening.slot||"":"";
+  }else if(mode)params.set("run",mode);
   if(location.hash!=="#report"){
     if(day)params.set("day",day);
     if(slot!=="")params.set("slot",slot);
@@ -954,6 +1008,12 @@ async function reload(quietDay=false){
   try{
     let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(10000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
+    if(opening){
+      if(d.study_key!==opening.key||!d.run||d.mode!=="replay"||
+        day&&(!d.study_range||d.study_range[0]>day||d.study_range[1]<day))throw Error("study");
+      mode=d.run;openingStudy=null;filter="";lane="";
+    }
+    if(mode&&(d.mode!=="replay"||d.run!==mode))throw Error("run");
     if(!mode&&location.hash==="#report"){
       await soleStudy(d);
       if(id!==epoch)return;
@@ -967,19 +1027,24 @@ async function reload(quietDay=false){
     const unchanged=quietDay===true&&["day","research"].includes(page)&&state&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&frontVersion(state)===frontVersion(d);
     state=d;refreshTrial();if($("settings").open)trial();
     if(unchanged)return;
-    message();render();
+    message();render();syncStudyAddress(d);
   }catch(err){
     if(id!==epoch)return;
     resetPast();forgetPoint();$("refresh").disabled=false;
     if(state)currentTrial(state.research,0,1);
     $("categories").replaceChildren();$("trial").replaceChildren();
     $("health").textContent="读取失败";
-    screen(box("",empty(mode?"该回放暂时未能核验，请检查运行目录或选择另一份回放。":"暂时无法显示已核记录。请检查本机服务后重新读取。"),
-      button("回到本机研究",()=>{mode="";day="";slot="";location.hash="log";reload()})));
+    screen(box("",empty(mode||openingStudy?"该回放暂时未能核验，请检查运行目录或选择另一份回放。":"暂时无法显示已核记录。请检查本机服务后重新读取。"),
+      button("回到本机研究",()=>{openingStudy=null;mode="";day="";slot="";location.hash="log";reload()})));
     console.warn("desk",err.name);
-    retryDay(id,5000);
+    if(!openingStudy)retryDay(id,5000);
   }finally{if(id===reading)reading=0;}
 }
+window.addEventListener("popstate",e=>{
+  if(!e.state?.desk)return;
+  openingStudy=studyLocation(location.search);mode="";day="";slot="";
+  reload();
+});
 window.addEventListener("hashchange",()=>{slot="";reload()});
 window.addEventListener("pageshow",e=>{if(e.persisted){refreshTrial();resetPast();forgetPoint();screen(empty("正在重新核验资料…"));reload();}});
 document.addEventListener("visibilitychange",()=>{if(checkClock())return;if(!document.hidden&&!mode&&page==="research"&&!reading&&!$("settings").open)reload(true);else if(!document.hidden&&!mode&&["live","day"].includes(page)){resetPast();forgetPoint();screen(empty("正在重新核验时段和版本…"));reload();}});

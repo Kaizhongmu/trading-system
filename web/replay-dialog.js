@@ -76,7 +76,7 @@ function replayDialog(d,openResult){
       timer=setTimeout(()=>poll(false),1600);
     }else if(job.status==="done"){
       lastRun(null);
-      progress.textContent="最近完成　"+prefix+(job.daily?job.observed?"当日日卡已结算":"已有日卡，等待实际值":"当日没有可用日卡")+
+      progress.textContent="最近完成　"+prefix+(job.daily?job.observed?"当日日卡已结算":job.interrupted?"日卡已保留，窗口中断未计分":"已有日卡，等待实际值":"当日没有可用日卡")+
           (job.daily_only?"。本次只研究日线。":"，盘中发出 "+job.issued+" 格。");
       actions.append(button(job.daily?"查看当日日卡":"查看当日缺项",()=>navigate(job,"day")));
       if(!job.daily_only)actions.append(button("查看盘中时格",()=>navigate(job,"live")));

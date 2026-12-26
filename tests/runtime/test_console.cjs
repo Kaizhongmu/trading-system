@@ -214,3 +214,33 @@ test("a sole list study is opened by verified name only when there is no default
   assert.equal(invalid.report,undefined);
   assert.equal(invalid.report_error,"REPORT_UNVERIFIED");
 });
+
+test("bookmarks use local identifiers and the latest closed stock range",()=>{
+  const ctx=vm.createContext({URLSearchParams});
+  vm.runInContext(code.slice(code.indexOf("function studyLocation("),code.indexOf("function syncStudyAddress(")),ctx);
+  const key="a".repeat(24),read=ctx.studyLocation;
+  assert.equal(read("?no=parameters"),null);
+  assert.equal(read("?study="+key+"&day=2026-11-27&slot=0").slot,"0");
+  for(const tail of ["&day=x","&slot=0","&day=2026-11-27&slot=-1","&study="+key,"&run=else","&day="])
+    assert.equal(read("?study="+key+tail).key,"invalid");
+  const one={symbol:"Y",last:"2026-11-25",run:"a"},two={symbol:"X",last:"2026-11-27",run:"b"};
+  const rows=ctx.latestStudies([one,two,{...two,run:"older"},{...one,last:"2026-11-27",run:"c"}]);
+  assert.equal(rows[0].run,"b");assert.equal(rows[1].run,"c");
+});
+
+test("completed interrupted day is distinguished from an outstanding outcome",async()=>{
+  const js=require("node:fs").readFileSync(require.resolve("../../web/replay-dialog.js"),"utf8");
+  const nodes=new Map();
+  const $=id=>{if(!nodes.has(id))nodes.set(id,{showModal(){},replaceChildren(){},append(){}});return nodes.get(id)};
+  const project={status:"done",symbol:"AAA",first:"2026-11-14",last:"2026-11-27",run:"a",
+      daily_only:true,daily:true,observed:false,interrupted:true};
+  const ctx=vm.createContext({$,clearTimeout,AbortSignal,button:label=>label,selectOptions(){},
+    fetch:async()=>({ok:true,json:async()=>({task:project,latest:project.last})})});
+  vm.runInContext(js,ctx);
+  const run=async()=>{ctx.replayDialog({replay_available:true,service:{workspace:"test"}},()=>{});await flush();return $("replayProgress").textContent};
+  assert.match(await run(),/中断未计分/);
+  project.interrupted=false;
+  assert.match(await run(),/等待实际值/);
+  project.observed=true;
+  assert.match(await run(),/已结算/);
+});

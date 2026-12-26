@@ -176,3 +176,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT49-A | 日线只用价格后，指定同业的禁用状态被过滤 | 保留否决证据，按原时点核对全组。周估计、后续复用和开盘启用分别检查，未赶上 v1 的名单保留原缺项。见 `test_price_universe`、`test_approved_shadow` |
 | QA38 | 只有一份名单回放且无首页默认，重启后评估页称尚无回放 | 单份按名称核实，多份提示选取，无默认时保留选择入口。见 `test_console.cjs` |
 | QA39 | 排除分钟价格时也丢掉停复牌，当日错误计分 | 单传原始状态、时间和来源摘要，按同一中断区间阻断标签。日卡保留，报告和页面说明未计分。见 `test_price_universe` |
+| RT50 | 多只股票须辨认运行名，刷新丢失所选日卡，且中断日的完成框误报等待 | 按代码选最近结束的同股历史，按运行摘要定位，核对所选日期范围、标的、封存与版本。结束时分列窗口中断。见 `browser_studies.py`、`test_replay_request`、`test_console.cjs` |

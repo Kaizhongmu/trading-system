@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
-from ..core import ET, canonical, check, decode, instant
+from ..core import ET, canonical, check, decode, digest, instant
 from .book import Book, WEIGHTS, selection
 
 # Bind core and the shadow reader together at launch. An old listener must
@@ -496,8 +496,36 @@ def _run_names(home, selected):
     return [key for _, _, key in sorted(found, reverse=True)]
 
 
+def study_key(name):
+    """An opaque bookmark for a local run, not an authorization token."""
+    return digest(name.encode("utf-8"))[:24]
+
+
+def study_index(names):
+    """Navigation hints only. Never use directory names as prices or evidence."""
+    items = []
+    for run in names:
+        match = re.fullmatch(r"study-([0-9]{8})-([A-Z][A-Z0-9.-]{0,9})-[a-f0-9]{16}", run)
+        if not match:
+            continue
+        try:
+            stamp = match[1]
+            end = date(int(stamp[:4]), int(stamp[4:6]), int(stamp[6:])).isoformat()
+        except ValueError:
+            continue
+        items.append(dict(run=run, symbol=match[2], last=end))
+    return items
+
+
 def display(home, params, archive, clock, mode, *, approved=False):
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
+    inventory = _run_names(home, None)
+    if "study" in params:
+        key = params["study"][0]
+        check(not run and re.fullmatch(r"[0-9a-f]{24}", key), "STUDY_KEY")
+        matches = [name for name in inventory if study_key(name) == key]
+        check(len(matches) == 1, "UNKNOWN_REPLAY")
+        run = matches[0]
     report_error = None
     try:
         summary = read_report(home, run)
@@ -507,6 +535,7 @@ def display(home, params, archive, clock, mode, *, approved=False):
         summary, report_error = None, "REPORT_UNVERIFIED"
     if run:
         check(summary and run == summary["run"], "UNKNOWN_REPLAY")
+        check(not day or summary["first"] <= day <= summary["last"], "RUN_DATES")
         folder, mode = child(home / "replays", run), "replay"
         at = summary["as_of"]
     else:
@@ -524,7 +553,22 @@ def display(home, params, archive, clock, mode, *, approved=False):
         value["report"] = None if day or slot is not None else summary
         if run:
             value["price_study"] = (summary.get("initialization") or {}).get("price_study")
-        value["runs"] = _run_names(home, summary["run"] if summary else None)
+        selected = summary["run"] if summary else None
+        value["runs"] = sorted(inventory, key=lambda name: name != selected)
+        value["studies"] = study_index(inventory)
+        if run:
+            value["run"] = run
+            value["study_key"] = study_key(run)
+            value["days"] = [r["day"] for r in reversed(summary["days"])]
+            value["study_range"] = [summary["first"], summary["last"]]
+            hint = next((item for item in value["studies"] if item["run"] == run), None)
+            if hint:
+                check(
+                    value["selection"]
+                    and hint["symbol"] == value["selection"]["symbol"]
+                    and hint["last"] == summary["last"],
+                    "STUDY_IDENTITY",
+                )
         value["report_error"] = report_error
         if mode != "replay" and not day and slot is None:
             from .result import navigation
@@ -640,7 +684,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         url.query, max_num_fields=4, keep_blank_values=True, strict_parsing=True
                     )
                     check(
-                        set(params) <= {"run", "day", "slot"}
+                        set(params) <= {"run", "study", "day", "slot"}
                         and all(len(v) == 1 and v[0].strip() for v in params.values()),
                         "DESK_QUERY",
                     )

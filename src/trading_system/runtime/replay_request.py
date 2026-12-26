@@ -102,6 +102,7 @@ class ReplayRequest:
                 daily=bool(target["daily"]),
                 issued=target["issued"],
                 observed=target.get("actual_id") is not None,
+                interrupted="DAY_INTERRUPTED" in target["gaps"],
             )
         except Exception as exc:
             # A failed request must leave the real-time loop running. Expose
