@@ -17,6 +17,23 @@ function scoreLine(name,point,actual){
   return [scoreLabels[name]||tr(name),bp(point.mean_bps),pct(point.p_up,2),bp(point.sigma_bps),
     bp(actual),bp(point.error_bps),actual==null||!point.available?"—":hitText(point.hit),num(point.log_score,5)];
 }
+function eventTable(head,rows){
+  const result=table(head,rows);
+  for(const cell of result.querySelectorAll("td"))cell.dataset.heading=head[cell.cellIndex];
+  return result;
+}
+function eventCalculation(row){
+  const e=row.evidence;
+  const start=row.partial?"首笔成交":"开盘";
+  const intro=p(start+" "+local(e.start)+" ET　至收盘 "+local(e.end)+" ET。"+
+    (row.partial?"首笔成交回执于 "+local(e.trade_received)+" ET 收到，隔夜不计。":""));
+  const rows=e.legs.map((b,i)=>[["个股","市场","板块"][i]+" · "+b.symbol,money(b.start_price),money(b.close),
+    bp(b.move_bps),num(b.coefficient,4),bp(b.contribution_bps)]);
+  return details("D+"+row.k+" · "+row.day+"　核对日内残差 "+bp(row.id_bps),box("event-calculation",
+    intro,eventTable(["角色与代码",start,"收盘","变动","系数","计入残差"],rows),
+    p("三项贡献之和为日内残差。系数已含扣减符号，按未舍入数值核算。事前系数截止 "+local(row.beta_cutoff)+" ET。","note"),
+    eventTable(["代码","价格来源","复权版","收盘行情收件 ET"],e.legs.map(b=>[b.symbol,b.source,b.version,local(b.received)]))));
+}
 const expandedEvents=new Set();
 function eventWindows(events,windows,area="day"){
   const out=box("event-windows");
@@ -34,10 +51,11 @@ function eventWindows(events,windows,area="day"){
       p("方向 "+num(event.direction,3)+" · 强度 "+num(event.intensity,2)+" · "+event.reason),
       p("首次可知 "+local(event.first_known_at)+" ET　·　可用 "+local(event.available_at)+" ET　·　事件 "+short(event.event_id),"note"));
     if(event.direction_group==="neutral")item.append(p("中性事件保留实际反应，不为收益预测增加方向分。","callout"));
-    item.append(table(["交易日序号","日期","状态","隔夜残差","日内残差","量比","跳空","登记时间 ET"],rows.map(x=>[
+    item.append(eventTable(["交易日序号","日期","状态","隔夜残差","日内残差","量比","跳空","登记时间 ET"],rows.map(x=>[
       "D+"+x.k,x.day||"—",x.status==="mature"?(x.partial?"盘中起算":"已成熟"):progress[x.reason]||tr(x.reason),
       bp(x.on_bps),bp(x.id_bps),num(x.volume_ratio),x.gap==null?"—":x.gap?"是":"否",local(x.label_at)])),
       p("残差扣除事前估计的市场与板块影响。各行是单日变化，不能据此断定因果。","note"),
+      ...rows.filter(x=>x.status==="mature"&&x.evidence?.legs?.length===3).map(eventCalculation),
       details("事件依据与窗口来源",view({事件:event,逐日反馈:rows})));
     const section=details(head,item);
     const key=JSON.stringify([area,event.symbol,event.event_id,event.version]);

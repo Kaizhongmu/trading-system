@@ -74,6 +74,14 @@ const words={
 function tr(v){
   if(Object.hasOwn(words,v))return words[v];
   if(typeof v==="string"&&v.startsWith("MISSING_DAILY_SESSION:"))return "缺 "+v.split(":")[1]+" 日线";
+  const issue=typeof v==="string"&&/^(SYMBOL|MARKET|SECTOR)_(MINUTE_BASIS|MINUTE_LATE|MISSING_OR_DUPLICATE_MINUTE|HALTED_OR_WARMUP|HALT_STATUS|OPEN_UNAVAILABLE|STALE)$/.exec(v);
+  if(issue){
+    const leg={SYMBOL:"个股",MARKET:"市场",SECTOR:"板块"}[issue[1]];
+    const why={MINUTE_BASIS:"分钟来源或价格口径不一致，需核对连续的同版原件",MINUTE_LATE:"分钟行情迟到，已过格不补发",
+      MISSING_OR_DUPLICATE_MINUTE:"分钟柱缺失或重复，需核对从开盘起的完整记录",HALTED_OR_WARMUP:"中断或复牌预热，需重新积累完整时格",
+      HALT_STATUS:"交易状态中断，需核对停复牌凭据",OPEN_UNAVAILABLE:"缺有效开盘价，当日不能恢复",STALE:"分钟行情已过期，需同步最新闭合柱"};
+    return leg+why[issue[2]];
+  }
   if(typeof v==="string"&&v.startsWith("HOLD_"))return v.slice(5)+" 停报";
   return v;
 }

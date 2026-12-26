@@ -151,6 +151,13 @@ def crosses(spans, start, end):
     return any(a <= end and (b is None or b > start) for a, b in spans)
 
 
+def window_interrupted(feed, symbol, day, at, start, end, peers=()):
+    """A halt in a later minute starting exactly at the target end is outside it."""
+    if crosses(intervals(feed, symbol, at, peers), start, end):
+        return True
+    return any(a < end and b > start for a, b in _minute_spans(feed, symbol, day, at))
+
+
 def interrupted_day(feed, row, session, at):
     spans = trade_spans(feed, row["symbol"], row["day"], at, row["settings"]["peers"])
     return crosses(spans, instant(session["open_at"]), instant(session["close_at"]))

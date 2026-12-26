@@ -19,7 +19,8 @@ def exercise(port):
             date = page.get_by_label("本机研究时格交易日", exact=True)
             slot = page.get_by_label("本机研究时格时间", exact=True)
             out = page.locator(".outcome")
-            expect(out).to_contain_text("等待独立标签")
+            expect(out).to_contain_text("窗口尚未结束")
+            expect(out).to_contain_text("09:38:00")
             expect(out).to_contain_text("往返成本不可核，不提供方向建议")
             with page.expect_response(
                 lambda r: "/api/result?" in r.url and "2026-11-27" in r.url
@@ -62,13 +63,22 @@ def exercise(port):
 
 
 def serve(driver):
-    from test_application import Integration, fill, et, LAST
+    from test_application import Integration, fill, et, FIRST, LAST
+    from datetime import timedelta
 
     fixture = Integration()
     fixture.setUp()
     try:
         fixture.select()
         fill(fixture.engine)
+        last = et(FIRST, "09:38")
+        for symbol in ("AAA", "BBB", "CCC"):
+            bar = fixture.engine.feed.price(
+                symbol, FIRST, (last + timedelta(seconds=2)).isoformat(), end=last.isoformat()
+            )
+            fixture.engine.feed.put(
+                dict(bar, source="another-source", available_at=(last + timedelta(seconds=3)).isoformat())
+            )
         fixture.now = et(LAST, "09:32:08")
         fixture.engine.run(through=fixture.now.isoformat())
         before = fixture.b.verify()

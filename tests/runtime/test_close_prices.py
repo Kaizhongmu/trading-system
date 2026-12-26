@@ -39,6 +39,103 @@ def raw_close(engine, when):
 
 
 class ReceivedClose(TestCase):
+    def test_partial_execution_selects_its_version_only_at_the_last_matching_close(self):
+        from trading_system.runtime import outcomes
+        from test_application import FIRST, LAST, SETTINGS, fill
+
+        with TemporaryDirectory() as tmp:
+            book = Book(Path(tmp).resolve() / "fixture", "fixture")
+            self.addCleanup(book.close)
+
+            def stamp(t):
+                return et(FIRST, t).isoformat()
+
+            book.select(stamp("00:00"), **SETTINGS)
+            e = Engine(book, FIRST, LAST)
+            fill(e, n=8)
+            event = dict(
+                available_at=stamp("09:31"),
+                first_published_at=stamp("09:30"),
+                symbols=["AAA"],
+                event_id="late-price",
+                first_day=FIRST,
+            )
+            e.run(through=stamp("09:30:59"))
+            book.once(
+                "register",
+                event["available_at"],
+                lambda: outcomes.register_events(
+                    book, e.feed, SETTINGS, e.dates, [event], event["available_at"]
+                ),
+            )
+            key, origin, _ = next(book.rows("event_origin", stamp("09:31")))
+            trade = dict(
+                at=stamp("09:31:01"),
+                available_at=stamp("09:31:02"),
+                event_id=event["event_id"],
+                symbols=["AAA", "BBB", "CCC"],
+                adjusted=[70.0, 72.0, 74.0],
+                verified_ref="receipt",
+                first_executable=True,
+                adjustment="adjusted",
+                adjustment_version="fixture-2",
+                interruptions=[],
+            )
+            for t in ("13:11:13.123456", "13:11:14"):
+                e.feed.put(dict(kind="event_trade", fixture=True, available_at=stamp(t), record=trade))
+            previous = e.dates[FIRST]["previous_session"]
+            expected = []
+            for s in trade["symbols"]:
+                for d in (previous, FIRST):
+                    row = e.feed.price(s, d, stamp("13:01"))
+                    matched = dict(
+                        row,
+                        available_at=stamp("13:12:45" if s == "CCC" and d == FIRST else "13:12:04"),
+                        adjustment_version="fixture-2",
+                        close=row["close"] + 0.03,
+                    )
+                    e.feed.put(matched)
+                    if d == FIRST:
+                        expected.append(matched["close"])
+            trades = [d for d, s in e.dates.items() if s["open_at"]]
+            item = book.read("event_window", key + "/0")
+            before = stamp("13:12:44.999999")
+            e.run(through=before)
+            self.assertIsNone(book.recorded("event_window", key + "/0", before))
+            self.assertEqual(
+                outcomes._event_label(e.feed, e.dates, trades, item, origin, before)[1],
+                "ADJUSTED_LABEL_MISSING",
+            )
+            at = stamp("13:12:45")
+            e.run(through=at)
+            actual = book.recorded("event_window", key + "/0", at)
+            parts = {}
+            label, gap = outcomes._event_label(e.feed, e.dates, trades, item, origin, at, evidence=parts)
+            self.assertIsNone(gap)
+            self.assertEqual(actual, label)
+            self.assertEqual(instant(actual["available_at"]), instant(at))
+            self.assertIsNone(actual["on_bps"])
+            self.assertEqual([v["version"] for v in parts["legs"]], ["fixture-2"] * 3)
+            self.assertEqual(instant(parts["trade_received"]), instant(stamp("13:11:13.123456")))
+            y, m, s = [10000 * log(end / start) for start, end in zip(trade["adjusted"], expected)]
+            self.assertAlmostEqual(
+                actual["id_bps"], y - origin["beta"]["market"] * m - origin["beta"]["sector"] * s
+            )
+            e.feed.put(
+                dict(
+                    kind="event_trade",
+                    fixture=True,
+                    available_at=stamp("13:13"),
+                    record=dict(trade, verified_ref="second"),
+                )
+            )
+            self.assertEqual(
+                outcomes._event_label(e.feed, e.dates, trades, item, origin, stamp("13:13"))[1],
+                "PARTIAL_TRADE_MISSING",
+            )
+            self.assertEqual(book.recorded("event_window", key + "/0", stamp("13:13")), actual)
+            book.verify()
+
     def test_first_compatible_prices_survive_raw_refreshes_and_revisions(self):
         day = case.day
         arrived = et(day, "16:17:43.321")

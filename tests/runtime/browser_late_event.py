@@ -39,9 +39,33 @@ def inspect(port, output):
             expect(first).to_be_visible(timeout=12500)
             expect(first).to_contain_text("-301.94 bp")
             expect(first).to_contain_text("10:18:01")
+            legs = row["evidence"]["legs"]
+            assert [x["version"] for x in legs] == ["version-B"] * 3
+            from math import log, isclose
+
+            rebuilt = sum(10000 * log(b["close"] / b["start_price"]) * b["coefficient"] for b in legs)
+            assert isclose(rebuilt, row["id_bps"], abs_tol=1e-9)
+            detail = page.locator(".event-windows").filter(has=page.locator(".event-calculation")).last
+            detail.locator("summary").filter(has_text="核对日内残差").first.click()
+            evidence = detail.locator(".event-calculation").first
+            expect(evidence).to_be_visible()
+            for expected in ("version-B", "12:19:00", "10:18:01", "个股 · UNIT", "市场 · MKT", "板块 · SECT"):
+                expect(evidence).to_contain_text(expected)
+            assert evidence.locator(".scroll").evaluate_all(
+                "xs=>xs.every(x=>x.scrollWidth<=x.clientWidth)"
+            )
+            if width < 620:
+                titles = (
+                    evidence.locator("tbody tr")
+                    .first.locator("td")
+                    .evaluate_all(
+                        """xs=>xs.slice(1).map(el=>getComputedStyle(el,'::before').content.replaceAll('"',''))"""
+                    )
+                )
+                assert titles == ["首笔成交", "收盘", "变动", "系数", "计入残差"], titles
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             if output:
-                first.scroll_into_view_if_needed()
+                evidence.scroll_into_view_if_needed()
                 page.screenshot(path=output / f"late-event-{width}.png")
             print(width, "event only", row["day"], row["label_at"], row["id_bps"], "same open window")
         assert not errors, errors
@@ -67,6 +91,12 @@ def run(driver, output):
         book.select(clock("17:00"), **case.new)
         case.scheduled(e, case.new)
         now = et(case.day, "10:18:00")
+        # The verified execution uses the later series. The old pair remains available.
+        version_at = et(case.day, "10:16:45").isoformat()
+        for symbol in ("UNIT", "MKT", "SECT"):
+            for target in (lab.DAY, e.dates[lab.DAY]["previous_session"]):
+                bar = e.feed.price(symbol, target, version_at)
+                e.feed.put(dict(bar, available_at=version_at, adjustment_version="version-B"))
         e.run(through=now.isoformat())
         before = desk.project(book, at=now.isoformat())["research"]
         (event,) = before["events"]
@@ -97,7 +127,7 @@ def run(driver, output):
                 verified_ref="first-verified",
                 first_executable=True,
                 adjustment="adjusted",
-                adjustment_version="fixture",
+                adjustment_version="version-B",
                 interruptions=[],
             )
             received = (now + timedelta(seconds=1)).isoformat()

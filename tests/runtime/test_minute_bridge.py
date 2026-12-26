@@ -287,6 +287,9 @@ class MinuteBridge(TestCase):
         )
         self.assertEqual(record["gaps"], [])
         self.assertEqual(record["raw"]["volume"], 2)
+        last = self.feed.price("S", DAY, at.isoformat(), end=end.isoformat())
+        self.assertEqual(last["halt_status"], "not_applicable")
+        self.assertEqual(last["price_basis"], "index_points")
         self.assertEqual(record["ofi_mode"], "MISSING")
 
     def profile(self):

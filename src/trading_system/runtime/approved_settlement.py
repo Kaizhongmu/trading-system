@@ -214,8 +214,12 @@ def minute_label(feed, row, rec, at):
     for role, symbol in zip(("equity", "market", "sector"), names(row["settings"])):
         base = rec["anchors"][role]
         check(base == source.anchor(_bar(feed, row, symbol, start, rec["input_cutoff"])), "SHADOW_ANCHOR")
-        spans = restrictions.trade_spans(feed, symbol, row["day"], at, row["settings"]["peers"])
-        check(not restrictions.crosses(spans, start, stop), "SHADOW_WINDOW_INTERRUPTION")
+        check(
+            not restrictions.window_interrupted(
+                feed, symbol, row["day"], at, start, stop, row["settings"]["peers"]
+            ),
+            "SHADOW_WINDOW_INTERRUPTION",
+        )
         bars = [_bar(feed, row, symbol, start + i * MINUTE, at) for i in range(1, 7)]
         check(all(_basis(base, b) for b in bars), "SHADOW_LABEL_BASIS")
         prices[role] = source.anchor(bars[-1])

@@ -131,6 +131,37 @@ class ShadowTests(TestCase):
         self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["HOLD_PART2"])
         self.assertTrue(guard.outstanding(self.b, et(DAY, "09:35").isoformat(), "AA", "PART2"))
 
+    def test_no_halt_flag_required_for_an_approved_index_label(self):
+        from copy import deepcopy
+        from trading_system.core import digest, decode
+        from approved_slot_fixture import original
+
+        s = self.start()
+        s.deliver(0)
+        issued = s.slot(0)
+        self.assertEqual(issued["forecast"]["kind"], "PREDICTION")
+        model, signal, values = original(3, False)
+        values = deepcopy(values)
+        for role in ("market", "sector"):
+            for item in values["delivery"]["minutes"][role][2:]:
+                bar = decode(item["raw"].encode())
+                bar["halt_status"] = "not_applicable"
+                raw = canonical(bar)
+                item.update(raw=raw.decode(), sha256=digest(raw))
+        s.deliver(3, review=False, source=(model, signal, values))
+        self.assertEqual(self.query("09:38", 0)["settlement_gaps"], ["WAITING_FOR_SETTLEMENT"])
+        self.assertIn("NO_SLOT_REVIEW", s.slot(3)["forecast"]["reason_codes"])
+        outcome = self.query("09:38:08", 0)
+        self.assertEqual(outcome["status"], "mature")
+        self.assertEqual(outcome["issue"]["forecast"], issued["forecast"])
+        for role, actual in (
+            ("equity", 58.651194524),
+            ("market", -23.557136925),
+            ("sector", 11.757790890),
+        ):
+            self.assertAlmostEqual(outcome["label"]["realized"][role], actual)
+        self.assertEqual(self.b.verify()["labels"], 1)
+
     def test_due_gap_is_not_pending_or_a_label(self):
         s = self.start()
         s.deliver(0)

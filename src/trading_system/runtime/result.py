@@ -500,7 +500,10 @@ def event_results(book, feed, settings, target, at, decisions):
             continue
         observed = label.get("input_cutoff", label["available_at"]) if label else at
         check(close <= instant(observed) <= instant(at), "EVENT_TARGET_CLOCK")
-        value, gap = _event_label(feed, dates, trading_days, item, origin, observed)
+        evidence = {}
+        value, gap = _event_label(
+            feed, dates, trading_days, item, origin, observed, evidence=evidence if label else None
+        )
         if not label:
             results.append(dict(info, status="pending", reason=gap or "PENDING_EVENT_RECEIPT"))
             continue
@@ -531,6 +534,7 @@ def event_results(book, feed, settings, target, at, decisions):
                 sector_beta=origin["beta"]["sector"],
                 beta_cutoff=origin["beta"]["cutoff"],
                 first_trade_ref=label["first_trade_ref"],
+                evidence=evidence,
             )
         )
     return results

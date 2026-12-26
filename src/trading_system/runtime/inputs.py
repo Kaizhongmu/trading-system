@@ -154,6 +154,48 @@ def validate_bar(row):
     return symbol, key
 
 
+def _minute_series(by_stop):
+    """Project a single trading series without splicing competing feeds or losing a halt."""
+    from .restrictions import interrupted
+
+    if all(len(records) == 1 for records in by_stop.values()):
+        return [records[0] for records in by_stop.values()]
+    common, conflicts, notices, choices = None, set(), {}, {}
+    for stop, versions in by_stop.items():
+        lanes, seen = {}, set()
+        for item in versions:
+            if interrupted(item):
+                notices[stop] = item
+                break
+            # Only the identical upstream print, including its source timestamp,
+            # can be retransmitted without resetting the clock of a real correction.
+            if len(versions) > 1 and item.get("upstream_at"):
+                original = canonical({k: v for k, v in item.items() if k != "available_at"})
+                if original in seen:
+                    continue
+                seen.add(original)
+            lanes[canonical(price_scope(item))] = item
+        if stop not in notices:
+            choices[stop] = lanes
+            if len(lanes) > 1:
+                conflicts.add(stop)
+            common = set(lanes) if common is None else common.intersection(lanes)
+    # One complete prefix is identifiable only across uninterrupted trading
+    # minutes. A second full feed or ambiguous source across a reset must stop.
+    series = next(iter(common)) if common and len(common) == 1 and not notices else None
+    rows = []
+    for stop in by_stop:
+        if stop in notices:
+            rows.append(notices[stop])
+        elif series is not None:
+            rows.append(choices[stop][series])
+        elif stop in conflicts:
+            rows.append(dict(by_stop[stop][-1], series_conflict=True))
+        else:
+            rows.append(next(iter(choices[stop].values())))
+    return rows
+
+
 class Feed:
     """Only this adapter can see the archive. Jobs query a time-bounded projection."""
 
@@ -426,17 +468,20 @@ class Feed:
             AND stop<=? ORDER BY stop,ready""",
             (day, utc(at), utc(end)),
         ):
-            # Prices are revised, but an observed discontinuity is permanent
-            # for that minute. Keep its first transport clock on retransmission.
-            if symbol in result and not interrupted(result[symbol].get(stop, {})):
-                result[symbol][stop] = decode(data)
-        minutes = {k: list(v.values()) for k, v in result.items()}
+            if symbol in result:
+                result[symbol].setdefault(stop, []).append(decode(data))
+        minutes = {k: _minute_series(v) for k, v in result.items()}
         apply_to_minutes(self, settings, at, minutes)
         # Only supplement the actual final minute used in this decision.
         # Never rewrite the base candle, even if a later receipt conflicts.
         stock = settings["symbol"]
-        latest = result[stock].get(utc(end))
-        if latest is not None and not interrupted(latest):
+        latest = minutes[stock][-1] if minutes[stock] else None
+        if (
+            latest is not None
+            and instant(latest["end"]) == instant(end)
+            and not interrupted(latest)
+            and not latest.get("series_conflict")
+        ):
             self._supplement(latest, at)
         return minutes
 
@@ -517,7 +562,10 @@ class Feed:
             if (
                 not scope_ok(row, symbol, day)
                 or row.get("halted")
-                or row.get("halt_status", "trading") != "trading"
+                or (
+                    row.get("halt_status", "trading") != "trading"
+                    and not (end and is_index_bar(row) and row.get("halt_status") == "not_applicable")
+                )
             ):
                 return []
             seen.append(row)

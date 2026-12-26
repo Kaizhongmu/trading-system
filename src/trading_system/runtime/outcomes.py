@@ -9,7 +9,7 @@ from ..core import canonical, check, digest, instant
 from ..observations import log_bps, volume_ratio
 from ..slots import HORIZON, MINUTE
 from .integrity import basis, price_scope, scope_ok
-from .restrictions import crosses, intervals, trade_spans
+from .restrictions import crosses, trade_spans, window_interrupted
 
 
 def bind(record):
@@ -151,11 +151,15 @@ def register_events(book, feed, settings, dates, events, at):
             history.append(event)
 
 
-def _event_pair(feed, symbol, previous, day, at):
+def _event_pair(feed, symbol, previous, day, at, version=None):
     """First two observable adjusted prints with the same identity and version."""
     first = {}
     for row in feed.prices(symbol, previous, at):
-        if _observable(row, symbol, previous) and row.get("adjustment") == "adjusted":
+        if (
+            _observable(row, symbol, previous)
+            and row.get("adjustment") == "adjusted"
+            and (version is None or row.get("adjustment_version") == version)
+        ):
             first.setdefault(canonical(price_scope(row)), row)
     pairs = []
     for row in feed.prices(symbol, day, at):
@@ -167,7 +171,7 @@ def _event_pair(feed, symbol, previous, day, at):
     )
 
 
-def _event_label(feed, dates, traded, item, origin, at):
+def _event_label(feed, dates, traded, item, origin, at, *, evidence=None):
     symbol, event, beta = origin["symbol"], origin["event"], origin["beta"]
     d, k = item["day"], item["k"]
     if not beta:
@@ -181,7 +185,23 @@ def _event_label(feed, dates, traded, item, origin, at):
         for s in nameset
     ):
         return None, "EVENT_INTERRUPTED"
-    pair = [_event_pair(feed, s, prior, d, at) for s in nameset]
+    available = instant(event["available_at"])
+    partial = k == 0 and available >= instant(dates[d]["open_at"])
+    trades = None
+    if partial:
+        # The reviewed first execution fixes the adjusted series for all three legs.
+        receipts = {}
+        for received, record in feed.envelopes("event_trade", at):
+            if record["event_id"] == event["event_id"] and record["symbols"] == list(nameset):
+                receipts.setdefault(bind(record), (received, record))
+        if len(receipts) == 1:
+            trade_received, candidate = next(iter(receipts.values()))
+            if available < instant(candidate["at"]) < instant(dates[d]["close_at"]) and instant(
+                candidate["at"]
+            ) <= instant(candidate["available_at"]) <= instant(at):
+                trades = candidate
+    version = trades["adjustment_version"] if trades else None
+    pair = [_event_pair(feed, s, prior, d, at, version) for s in nameset]
     if not all(
         _observable(a, s, prior) and _observable(b, s, d) and _adjusted(a, b)
         for s, (a, b) in zip(nameset, pair)
@@ -194,27 +214,42 @@ def _event_label(feed, dates, traded, item, origin, at):
         return changes[0] - beta["market"] * changes[1] - beta["sector"] * changes[2]
 
     on = residual([log_bps(a["close"], b["open"]) for a, b in pair])
-    available = instant(event["available_at"])
-    partial = k == 0 and available >= instant(dates[d]["open_at"])
     if partial:
         on = None
-        # A completed bar is not evidence for the first eligible execution.
-        receipts = [
-            r
-            for r in feed.records("event_trade", at)
-            if r["event_id"] == event["event_id"] and r["symbols"] == list(nameset)
-        ]
-        trades = receipts[0] if len(receipts) == 1 else None
-        if (
-            not trades
-            or any(trades["adjustment_version"] != p["adjustment_version"] for p in prices)
-            or not available < instant(trades["at"]) < instant(dates[d]["close_at"])
-            or not instant(trades["at"]) <= instant(trades["available_at"]) <= instant(at)
-        ):
+        if not trades or any(version != p["adjustment_version"] for p in prices):
             return None, "PARTIAL_TRADE_MISSING"
         begin = trades["adjusted"]
         check(len(begin) == 3, "PARTIAL_TRADE_COUNT")
-    intraday = residual([log_bps(a, b["close"]) for a, b in zip(begin, prices)])
+    changes = [log_bps(a, b["close"]) for a, b in zip(begin, prices)]
+    intraday = residual(changes)
+    if evidence is not None:
+        # Project the exact inputs verified at the label cutoff. This is a view,
+        # not another copy of the stored outcome or of the full execution receipt.
+        evidence.update(
+            start=trades["at"] if partial else dates[d]["open_at"],
+            end=dates[d]["close_at"],
+            trade_received=trade_received if partial else None,
+            legs=[
+                dict(
+                    symbol=s,
+                    source=b["source"],
+                    version=b["adjustment_version"],
+                    previous_close=a["close"],
+                    previous_day=prior,
+                    previous_received=a["available_at"],
+                    opening=b["open"],
+                    start_price=p,
+                    close=b["close"],
+                    received=b["available_at"],
+                    move_bps=move,
+                    coefficient=weight,
+                    contribution_bps=move * weight,
+                )
+                for s, (a, b), p, move, weight in zip(
+                    nameset, pair, begin, changes, [1.0, -beta["market"], -beta["sector"]]
+                )
+            ],
+        )
     prior_days = traded[: traded.index(d)][-20:]
     volumes = [
         (feed.price(symbol, day, at, scope=price_scope(prices[0])) or {}).get("volume")
@@ -334,7 +369,7 @@ def minute_targets(feed, sample, peers, at, *, legacy=False):
     t = instant(sample["end"])
     if instant(at) < t + HORIZON:
         return None, "BEFORE_WINDOW_END"
-    if crosses(intervals(feed, symbol, at, peers), t, t + HORIZON):
+    if window_interrupted(feed, symbol, day, at, t, t + HORIZON, peers):
         return None, "WINDOW_INTERRUPTED"
     reference = sample["features"]["quality"]["feeds"]["symbol"]
     scope = [reference["source"], *reference["basis"]]

@@ -85,6 +85,11 @@ class Interruption(TestCase):
         self.assertFalse(self.book.latest("incident", at))
         labels = {k for k, _, _ in self.book.rows("slot", at, labeled=True)}
         self.assertNotIn(FIRST + "/0", labels)
+        from trading_system.runtime.result import project
+
+        crossed = project(self.book, at, symbol="AAA", day=FIRST, slot=0)
+        self.assertEqual(crossed["reason"], "WINDOW_INTERRUPTED")
+        self.assertIsNone(crossed["prices"])
         self.assertIn(FIRST + "/3", labels)
 
     def test_label_uses_the_issued_series_and_never_a_faster_unrelated_print(self):
@@ -122,6 +127,83 @@ class Interruption(TestCase):
         self.assertAlmostEqual(settled["points"][0]["actual_bps"], expected)
         self.assertAlmostEqual(self.book.recorded("slot", key, self.at(8, 8))["actual_bps"], expected)
         self.book.verify()
+
+    def test_single_competing_vendor_cannot_break_the_three_confirmed_prefixes(self):
+        from trading_system.runtime.result import project
+
+        for symbol, lag in [("AAA", 1), ("AAA", 3), ("BBB", 3), ("CCC", 3), ("AAA", 11)]:
+            with self.subTest(symbol=symbol, lag=lag):
+                self.start(symbol + str(lag))
+                bar = self.original(symbol, 8)
+                self.feed.put(
+                    dict(
+                        bar,
+                        source="alternate",
+                        open=90,
+                        close=91,
+                        low=89,
+                        high=92,
+                        available_at=self.at(8, lag),
+                    )
+                )
+                self.engine.run(through=self.at(16, 8))
+                self.assertEqual(
+                    sum(self.slot(i)["prediction"]["mean_bps"] is not None for i in range(8)), 8
+                )
+                for i in (0, 3):
+                    data = project(self.book, self.at(16, 8), symbol="AAA", day=FIRST, slot=i)
+                    self.assertEqual(data["status"], "mature")
+                    self.assertTrue(all(x["source"] == "fixture" for x in data["input_bars"]))
+                    self.assertEqual(data["prices"]["last"]["source"], "fixture")
+                self.assertFalse(self.book.latest("incident", self.at(16, 8)))
+                self.book.verify()
+
+    def test_two_complete_unbound_vendor_feeds_refuse_ambiguous_selection(self):
+        self.start()
+        for n in (1, 2):
+            self.feed.put(dict(self.original("BBB", n), source="another", available_at=self.at(n, 3)))
+        self.engine.run(through=self.at(2, 8))
+        self.assertIn("MARKET_MINUTE_BASIS", self.slot(0)["prediction"]["gaps"])
+        self.assertIn("HOLD_ALL", self.slot(0)["prediction"]["gaps"])
+        self.assertIsNone(self.slot(0)["prediction"]["mean_bps"])
+
+    def test_only_a_true_upstream_duplicate_keeps_the_first_receipt(self):
+        from unittest.mock import patch
+        from trading_system.runtime.inputs import Feed
+
+        for different in (False, True):
+
+            def mark(adapter, row, **kwargs):
+                if row["kind"] == "minute":
+                    row = dict(row, upstream_at=row["available_at"])
+                return put(adapter, row, **kwargs)
+
+            put = Feed.put
+            with patch.object(Feed, "put", mark):
+                self.start("change" if different else "repeat")
+            self.engine.run(through=self.at(8, 8))
+            original = self.original("AAA", 8)
+            new = dict(original, available_at=self.at(8, 11))
+            if different:
+                new["close"] -= 0.001
+            self.feed.put(new)
+            self.engine.run(through=self.at(16, 8))
+            slots = [self.slot(i)["prediction"] for i in range(8)]
+            self.assertEqual(sum(s["mean_bps"] is not None for s in slots), 4 if different else 8)
+            self.assertEqual("SYMBOL_MINUTE_LATE" in slots[-1]["gaps"], different)
+            visible = self.feed.minutes(SETTINGS, self.at(16, 8), FIRST, self.at(16))["AAA"][7]
+            self.assertEqual(visible, new if different else original)
+            self.book.verify()
+
+    def test_stop_after_target_end_does_not_cancel_the_closed_window(self):
+        from trading_system.runtime import outcomes
+
+        self.start()
+        self.engine.run(through=self.at(2, 8))
+        self.interrupt("AAA", 9)
+        points, reason = outcomes.minute_targets(self.feed, self.slot(0), SETTINGS["peers"], self.at(11))
+        self.assertIsNone(reason)
+        self.assertEqual(len(points), 6)
 
     def test_open_cannot_be_replaced_and_indices_stop_globally(self):
         self.start()

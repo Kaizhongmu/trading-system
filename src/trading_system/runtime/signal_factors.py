@@ -131,6 +131,7 @@ def _minutes(rows, symbol, opening, end, at, width, equity):
     day = opening.astimezone(ET).date().isoformat()
     for i, row in enumerate(rows):
         begin, finish, stale, deadline = plan[i]
+        check(not row.get("series_conflict"), "MINUTE_BASIS")
         check(_clock(row["start"]) == begin and _clock(row["end"]) == finish, "MINUTE_ORDER")
         known = _clock(row["available_at"])
         check(finish <= known <= at, "MINUTE_NOT_KNOWN")
