@@ -350,6 +350,82 @@ class ResearchTests(TestCase):
         self.assertIsNone(unit["scores"]["rule40"])
         self.assertIn("fiscal_evidence_invalid", unit["gaps"])
 
+    def test_partial_ratings_are_independent_of_the_financial_sheet(self):
+        a, b = article(), article(APPLE)
+        records = checked(a) + checked(b)
+
+        def read(**data):
+            item = dict(field="analyst", kind="third_party", source_ref=ref(b), text="fixture", **data)
+            return run(records + checked(company([a, b], claims=[item])))
+
+        for dist, avg, missing in (({"test": 2}, None, "average_target"), ({}, 19.5, "distribution")):
+            r = read(distribution=dist, average_target=avg, as_of=DAY)
+            c = next(x for x in r["companies"] if x["symbol"] == "UNIT")
+            self.assertEqual(len(c["detail"]["quarters"]), 4)
+            (item,) = c["detail"]["claims"]["analyst"]
+            self.assertEqual((item["distribution"], item["average_target"]), (dist, avg))
+            self.assertIn("analyst." + missing, c["gaps"])
+        r = read(distribution={"single": 1}, average_target=22)
+        c = next(x for x in r["companies"] if x["symbol"] == "UNIT")
+        (item,) = c["detail"]["claims"]["analyst"]
+        self.assertIn("analyst.average_target", c["gaps"])
+        self.assertIn("analyst.distribution", c["gaps"])
+        self.assertEqual(item["single_rating"], "single")
+        self.assertIsNone(item["average_target"])
+        for claim in (
+            dict(distribution={"one": -2}),
+            dict(distribution={"bad": True}),
+            dict(distribution={"a": 3, " A ": 2}),
+            dict(distribution={"a": 3}, average_target=-1),
+            dict(distribution={"a": 3}, as_of=TARGET),
+        ):
+            self.assertEqual(read(**claim)["quality"]["errors"]["COMPANY_INVALID"], 1)
+
+    def test_multiples_compare_unique_same_day_peers_and_never_revise_scores(self):
+        from trading_system.runtime.research_visible import comparisons
+
+        a, b = article(), article(APPLE)
+        rows = checked(a) + checked(b)
+        base = dict(
+            field="valuation",
+            kind="fact",
+            source_ref=ref(a),
+            text="snapshot",
+            ps=4,
+            pe=12,
+            peg=2,
+            as_of=DAY,
+            valuation_basis="TTM / EPS growth 3Y",
+        )
+        variations = [
+            [base],
+            [dict(base, ps=2, pe=-3), dict(base, ps=2, pe=-3, source_ref=ref(b))],
+            [dict(base, ps=5, pe=7), dict(base, ps=9, pe=7, source_ref=ref(b))],
+            [dict(base, as_of=DAY[:-2] + "23")],
+            [dict(base, valuation_basis="Forward")],
+            [dict(base, as_of=None)],
+        ]
+        for i, (sym, claims) in enumerate(zip(NAMES, variations), 1):
+            rows += checked(company([a, b], symbol=sym, index=i, claims=claims))
+        result = run(rows)["companies"]
+        saved = deepcopy(result)
+        selected = {r["metric"]: r for r in comparisons(result)["UNIT"]}
+        self.assertEqual(result, saved)
+        self.assertEqual(selected["ps"]["median"], 2)
+        self.assertEqual(selected["ps"]["difference"], 2)
+        self.assertEqual(len(selected["ps"]["peers"]), 1)
+        self.assertEqual(len(selected["ps"]["peers"][0]["sources"]), 2)
+        self.assertEqual(selected["pe"]["median"], 7)
+        self.assertEqual(selected["peg"]["equal"], 2)
+        self.assertEqual(len(selected["rule40"]["peers"]), 5)
+        _, two, three, four, five, six = sorted(result, key=lambda c: NAMES.index(c["symbol"]))
+        two["status"] = "halted"
+        three["start"] = True
+        four["detail"]["quarters"][-1]["period_end"] = "2026-09-29"
+        five["category"] = "separate"
+        six["detail"]["quarters"][-1]["unit"] = "another unit"
+        self.assertFalse(comparisons(result))
+
     def test_start_benchmark_and_halt(self):
         a, b = article(symbols=NAMES + ["EXTRA"]), article(APPLE, symbols=NAMES + ["EXTRA"])
         base = checked(a) + checked(b)

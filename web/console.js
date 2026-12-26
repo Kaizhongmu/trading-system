@@ -28,6 +28,8 @@ const words={
   MARKET_HALT_STATUS:"市场指数出现交易中断",SECTOR_HALT_STATUS:"板块指数出现交易中断",SYMBOL_HALTED_OR_WARMUP:"个股停牌或复牌后预热",
   ready:"已就绪",working:"运行中",refresh:"正在读取",starting:"启动中",fault:"待排查",select:"待选股",
   degraded:"部分资料缺失",blocked:"已拦截",fixture:"隔离测试",local:"本机研究",replay:"隔离回放",
+  "analyst.distribution":"缺同口径评级分布","analyst.average_target":"缺平均目标价",analyst:"分析师资料",
+  "valuation.ps":"缺 P/S","valuation.pe":"缺 P/E","valuation.peg":"缺 PEG",valuation:"估值",
   active:"在列",preview:"仅预览",unverified:"待核实",unlisted:"未上市",halted:"停牌",expired:"过期",
   lead:"标题或线索",pending:"待复核",reviewed:"已核实",superseded:"旧版本",headline:"标题",body:"正文",
   full:"完整",partial:"部分",complete:"完整",title_or_snippet:"标题或导语",opinion:"观点",fact:"事实",
@@ -249,7 +251,8 @@ function companies(list,heading,archive){
       c.provisional_interval?num(c.provisional_interval.lower)+" – "+num(c.provisional_interval.upper):"—",
       ...weightKeys.map(k=>c.scores[k])])));
   for(const c of list){
-    const row=archive&&c.detail?.score_evidence?companyEvidence(c):reviewedCompany(c,state.research?.assessment_at,state.research?.news);
+    const comparisons=(archive?state.research?.archive:state.research)?.comparisons?.[c.symbol];
+    const row=archive&&c.detail?.score_evidence?companyEvidence(c,comparisons):reviewedCompany(c,state.research?.assessment_at,state.research?.news,comparisons);
     const saved=companyDays(state,c.symbol);
     if(saved)row.prepend(saved);
     if(!mode&&c.symbol){

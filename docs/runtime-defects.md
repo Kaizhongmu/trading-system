@@ -279,3 +279,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT79-G | 断版会移除整条报道链，已生效的停牌随旧稿晚审而消失 | 仅按原时点已核原件重建中断。错版不进正文，另有可靠复牌才解禁。test_company_handoff 覆盖主股、同业、未审跳版以及独立复牌 |
 | RT80 | 默认桌面入口可能复用没开日线和读报的实例 | 三个入口一致核对所需来源，缺项保留原实例，返回状态 2。test_desktop_minute 覆盖初启、单缺、双缺及兼容已开启的分钟权限 |
 | RT81 | 盘中每次轮询都从页面移除已展开的评分与原件。手动更新等候响应时，旧轮询可能提前重读历史材料 | 不变的内容保留位置，仍重新读取本机和影子历史。遇到核验失败、时效边界、选择变化或标签成熟则更新。browser_live_poll、browser_shadow、browser_ranking 和 test_console.cjs 覆盖时钟、失败撤件、恢复、跨页查询以及手动更新 |
+| RT82 | 一条评级缺目标价导致整份财务被拒收，已核估值和同类对照只能在原字段查 | 评级和目标价逐项留缺，单条不作共识，已核统计与四季结果保留。同类别、同日同口径正倍数及相同财季单列比较，不反写评分。test_research_runtime、test_company_handoff、browser_ranking、browser_research |

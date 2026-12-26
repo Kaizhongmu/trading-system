@@ -108,7 +108,54 @@ function fiscalPanel(c){
   }
   return out;
 }
-function reviewedCompany(c,assessedAt,news=[]){
+function peerPanel(c,comparisons,trial){
+  const out=box("company-peers block",node("h4","同业对照 · "+c.category));
+  out.append(p(trial?"试阅按相同财季标签和金额单位对照，期末日期未单独核齐。仅作描述，不补分、不排名。":
+    "按这份快照中同方向、在列的核心公司对照。财季与期末须相同，估值倍数须为正，观察日和口径须相同。对照不改变已核评分。","note"));
+  const label={rule40:"Rule of 40",pe:"P/E",ps:"P/S",peg:"PEG"};
+  if(!comparisons?.length)out.append(p("这份资料中没有同口径的可比公司。","note"));
+  for(const x of comparisons||[]){
+    const fiscal=x.metric==="rule40",unit=fiscal?" 个百分点":" 倍";
+    const scope=(fiscal?x.period.join("、"):x.period)+" · "+x.basis;
+    const line=box("peer-comparison",p(label[x.metric]+"　"+num(x.value)+unit+" · 同业中位数 "+num(x.median)+
+      " · 相差 "+(x.difference>0?"+":"")+num(x.difference)+unit),
+      p(scope,"note"),p("可比 "+x.peers.length+" 家　·　低于本股 "+x.below+" 家　·　相同 "+x.equal+" 家　·　高于本股 "+x.above+" 家","note"));
+    line.append(details("核对 "+label[x.metric]+" 的数值与原件",table(["代码","原值","来源编号"],
+      [{symbol:c.symbol,...x},...x.peers].map(v=>[v.symbol,num(v.value,4),v.sources.map(s=>trial?s:short(s)).join(" · ")]))));
+    out.append(line);
+  }
+  return out;
+}
+function claimDetails(card,field,v,news){
+  if(v.note)card.append(p(v.note,"note"));
+  if(field==="guidance"&&v.unit)card.append(p("指引 "+(v.expected??"—")+" · 实际 "+(v.actual??"—")+" · 偏差 "+num(v.deviation)+" · "+v.unit));
+  if(v.plan)card.append(p({"10b5-1":"10b5-1 计划内",outside_plan:"计划外",unknown:"计划未核实"}[v.plan]));
+  if(v.quarter_end)card.append(p("持仓截至 "+v.quarter_end));
+  if(field==="analyst"||field==="valuation"){
+    card.classList.add("claim-"+field);
+    card.append(p((v.as_of?"观察日 "+v.as_of:"观察日期未披露")+(v.source_updated_at?" · 原件更新 "+local(v.source_updated_at)+" ET":""),"note"));
+  }
+  if(field==="analyst"){
+    const entries=Object.entries(v.distribution||{}),total=entries.reduce((n,[,k])=>n+k,0);
+    const single=v.single_rating||(total===1&&entries.find(([,n])=>n===1)?.[0]);
+    if(single)card.append(p("单条评级 "+single+"，不能代表整体分布。"));
+    if(total>1)card.append(table(["评级","数量","占比"],entries.map(([key,n])=>[key,n,pct(n/total,1)])));
+    else card.append(p("缺同口径评级分布","note"));
+    card.append(p(single||v.average_target==null?"缺平均目标价":"平均目标价 "+String(v.average_target)+" "+(v.unit||"（币种未核）")));
+  }
+  if(field==="valuation"){
+    card.append(table(["P/S","P/E","PEG"],[[v.ps,v.pe,v.peg]]));
+    card.append(p(v.valuation_basis?"估值口径 "+v.valuation_basis:"估值口径未明确","note"));
+    if(!v.as_of||!v.valuation_basis)card.append(p("缺观察日或口径，不作估值横比。","note"));
+  }
+  for(const [key,source] of [[v.source_ref,"核对引用原件"],[v.estimate_ref,"核对事前预期"]]){
+    if(!key)continue;
+    const original=news.find(x=>x.ref===key);
+    if(original)card.append(details(source+" · "+short(key),reportItem(original)));
+    else card.append(p("快照中缺少原件 "+short(key),"note"));
+  }
+}
+function reviewedCompany(c,assessedAt,news=[],comparisons=[]){
   const a=c.detail||{};
   const main=box("block");
   if(c.status_at){
@@ -145,6 +192,7 @@ function reviewedCompany(c,assessedAt,news=[]){
     });
     main.append(table(["分项","评分","权重","贡献","依据"],rows));
     if(a.quarters?.length)main.append(details((versionMatched(c)?"核对公司财季":"最新财季 · 尚未重评")+" · "+a.quarters.length+" 季",fiscalPanel(c)));
+    if(a.financials?.rule40!=null||a.claims?.valuation?.length)main.append(peerPanel(c,comparisons,false));
     const fields={conclusion:"结论",product_route:"产品与技术路线",barriers:"技术壁垒",incumbent_comparison:"存量市场比较",native_comparison:"新技术竞争力",
       failure_conditions:"失效条件",guidance:"指引与实绩",valuation:"估值",analyst:"分析师观点",holdings_13f:"机构持仓",bull_case:"看多理由",bear_case:"看空理由",insiders:"内部人交易",risks:"风险"};
     for(const [kind,label] of [["fact","可核事实"],["issuer","公司说法"],["third_party","第三方观点"]]){
@@ -153,9 +201,7 @@ function reviewedCompany(c,assessedAt,news=[]){
         if(v.kind!==kind)continue;
         const card=box("block",node("h4",title+(v.impact_rank?" · "+v.impact_rank:"")),p(v.text),
           p("原件 "+short(v.source_ref)+" · "+local(v.source_date)+" ET","note"));
-        if(v.note)card.append(p(v.note,"note"));
-        if(v.unit)card.append(p("指引 "+(v.expected??"—")+" · 实际 "+(v.actual??"—")+" · 偏差 "+num(v.deviation)+" · "+v.unit));
-        if(v.plan)card.append(p({"10b5-1":"10b5-1 计划内",outside_plan:"计划外",unknown:"计划未核实"}[v.plan]));
+        claimDetails(card,field,v,news);
         lines.push(card);
       }
       if(lines.length)main.append(details(label+" · "+lines.length+" 项",box("",...lines)));
@@ -165,7 +211,7 @@ function reviewedCompany(c,assessedAt,news=[]){
   main.append(gaps(c.gaps),details("完整分项与来源",view({本期资料:c.source_version,评分依据:c.score_source,评分版本:c.score_version,detail:c.detail,reasons:c.reasons,加权贡献:c.contributions})));
   return main;
 }
-function companyEvidence(c){
+function companyEvidence(c,comparisons=[]){
   const detail=c.detail;
   const rows=weightKeys.map((key,i)=>{
     const z=detail.score_evidence[key];
@@ -175,7 +221,7 @@ function companyEvidence(c){
   const out=box("block",p("研究登记 "+local(detail.available_at)+" ET　·　原稿发布时点未独立核定。","note"),
      table(["分项","评分","权重","贡献","依据","原件","原件核对 ET"],rows),
      p("Rule of 40　"+detail.rule40_inputs.formula+"　·　"+num(detail.rule40_pct)+" 个百分点"),
-     details("核对四个财季",detail.rule40_inputs.periods?fiscalPanel(c):view(detail.rule40_inputs)));
+     details("核对四个财季",detail.rule40_inputs.periods?fiscalPanel(c):view(detail.rule40_inputs)),peerPanel(c,comparisons,true));
   for(const [k,name] of [["facts","可核事实"],["management","管理层观点"],["assessment","研究判断"],["risks","主要风险"],["watch","后续核对"]]){
     const list=detail[k]||[];
     if(list.length)out.append(details(name+" · "+list.length+" 项",box("",...list.map((item,i)=>

@@ -94,6 +94,42 @@ def exercise(page, port, width, where, leads):
         assert ("上年仅有四季营收合计" in fiscal.inner_text()) == (data["prior_detail"] == "total_only")
         expect(fiscal).to_contain_text(f"{firm['detail']['rule40_pct']:.2f} 个百分点")
         expect(fiscal).to_contain_text(f"贡献 {firm['contributions']['rule40']:.4f} 分")
+        from decimal import Decimal
+        from statistics import median
+
+        def score(row):
+            raw = row["detail"]["rule40_inputs"]["total"]
+            sales = Decimal(raw["revenue"])
+            growth = sales / Decimal(raw["prior_revenue"]) - 1
+            return 100 * (growth + Decimal(raw["operating_income"]) / sales)
+
+        peers = [
+            x
+            for x in firms
+            if x["symbol"] != firm["symbol"]
+            and x["category"] == firm["category"]
+            and x["detail"]["rule40_inputs"]["quarters"] == data["quarters"]
+            and x["detail"]["rule40_inputs"]["unit"] == data["unit"]
+        ]
+        group = record.locator(".company-peers")
+        expect(group).to_contain_text("试阅")
+        assert firm["rank"] is None and firm["total"] is None
+        if peers:
+            difference = score(firm) - median(score(other) for other in peers)
+            (found,) = r["archive"]["comparisons"][firm["symbol"]]
+            assert abs(float(difference) - found["difference"]) < 1e-8
+            expect(group).to_contain_text(f"相差 {difference:+.2f} 个百分点" if difference else "相差 0.00 个百分点")
+            group.locator("summary").first.click()
+            for row in [firm, *peers]:
+                line = group.locator("tbody tr").filter(has_text=row["symbol"])
+                expect(line).to_contain_text(f"{score(row):.4f}")
+                for source in row["detail"]["rule40_inputs"]["source_ids"]:
+                    expect(line).to_contain_text(source)
+            if where and firm == firms[0]:
+                group.screenshot(path=where / f"trial-peers-{width}.png")
+            print(width, "comparison", len(peers), f"{difference:+.4f}", flush=True)
+        else:
+            expect(group).to_contain_text("没有同口径")
         if where and firm == firms[0]:
             fiscal.screenshot(path=where / f"quarters-{width}.png")
         summary.click()

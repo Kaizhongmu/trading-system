@@ -126,6 +126,82 @@ def _amounts(basis, company):
     )
 
 
+def comparisons(companies, *, trial=False):
+    """Describe peers from one dated snapshot without touching frozen scores.
+
+    Older trial records only have quarter labels. Current filings must also
+    match each period end. A multiple requires an explicit observation date
+    and a matching stated methodology. Each peer gets one vote per metric.
+    """
+    from collections import defaultdict
+    from statistics import median
+
+    values = defaultdict(lambda: defaultdict(dict))
+
+    def record(metric, period, basis, value, refs):
+        if value is None:
+            return
+        key = (row["category"], metric, period, basis)
+        by_value = values[key][row["symbol"]]
+        by_value.setdefault(value, set()).update(refs)
+
+    for row in companies:
+        if not row["symbol"] or row["start"] or row["status"] != ("preview" if trial else "active"):
+            continue
+        detail = row["detail"]
+        if trial:
+            t = detail["rule40_inputs"]
+            record("rule40", tuple(t["quarters"]), t["unit"], detail["rule40_pct"], t["source_ids"])
+            continue
+        quarters = detail.get("quarters", [])
+        if len(quarters) == 4:
+            periods = tuple(x["quarter"] + " · " + x["period_end"] for x in quarters)
+            record(
+                "rule40",
+                periods,
+                quarters[-1]["unit"],
+                detail["financials"].get("rule40"),
+                [x["source_ref"] for x in quarters],
+            )
+        for item in detail.get("claims", {}).get("valuation", []):
+            if not (item.get("as_of") and item.get("valuation_basis")):
+                continue
+            for key in ("ps", "pe", "peg"):
+                record(key, item["as_of"], item["valuation_basis"], item.get(key), [item["source_ref"]])
+
+    results = defaultdict(list)
+    for (_, metric, period, basis), group in sorted(values.items()):
+        eligible = {}
+        for symbol, observations in sorted(group.items()):
+            if len(observations) == 1:
+                ((value, refs),) = observations.items()
+                if metric == "rule40" or value > 0:
+                    eligible[symbol] = dict(symbol=symbol, value=value, sources=sorted(refs))
+        for symbol, item in eligible.items():
+            peers = [p for s, p in eligible.items() if s != symbol]
+            if not peers:
+                continue
+            x = item["value"]
+            sample = [p["value"] for p in peers]
+            mid = median(sample)
+            results[symbol].append(
+                dict(
+                    metric=metric,
+                    period=list(period) if metric == "rule40" else period,
+                    basis=basis,
+                    value=x,
+                    sources=item["sources"],
+                    median=mid,
+                    difference=x - mid,
+                    below=sum(v < x for v in sample),
+                    equal=sum(v == x for v in sample),
+                    above=sum(v > x for v in sample),
+                    peers=peers,
+                )
+            )
+    return dict(results)
+
+
 def _trial(folder, watch, stamp):
     # The existing adapter verifies the approved pair of originals per
     # issuer, their ledgers and the full desktop packet, then recalculates T01.
@@ -185,7 +261,7 @@ def preview(root, *, at, weights=None):
             return dict(empty, gaps=["CANDIDATE_EXPIRED_OR_FUTURE"])
         rows = reweight(trial["companies"], WEIGHTS if weights is None else weights)
         check(all(r["rank"] is r["total"] is None for r in rows), "PREVIEW_ONLY")
-        return dict(trial, at=at, companies=rows)
+        return dict(trial, at=at, companies=rows, comparisons=comparisons(rows, trial=True))
     except _FAIL:
         return dict(empty, gaps=["CANDIDATE_OR_EVIDENCE_INVALID"])
 

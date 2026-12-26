@@ -31,6 +31,23 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                 assert initial["assessment_at"][11:16] == "13:09"
                 assert initial["score_at"][11:16] == "14:01" and firm["score_at"] == initial["score_at"]
                 expect(item).to_contain_text("14:01:00 ET")
+                peers = item.locator(".company-peers")
+                expect(peers).to_contain_text("同业中位数 6.00 · 相差 -3.00 倍")
+                expect(peers).to_contain_text("可比 5 家")
+                item.locator("summary").filter(has_text="第三方观点 · 2 项").click()
+                rating = item.locator(".claim-analyst")
+                expect(rating).to_contain_text("缺平均目标价")
+                expect(rating).to_contain_text("62.5%")
+                expect(rating).to_contain_text("观察日 2026-12-24")
+                assert "指引" not in rating.inner_text()
+                valuation = item.locator(".claim-valuation")
+                expect(valuation).to_contain_text("TTM / EPS growth 3Y")
+                assert valuation.locator("tbody td").all_text_contents() == ["3", "11", "1.1"]
+                rating.locator("summary").filter(has_text="核对引用原件").first.click()
+                expect(rating).to_contain_text("Earnings release UNIT")
+                if output:
+                    peers.screenshot(path=output / f"company-peers-{width}.png")
+                    rating.screenshot(path=output / f"company-rating-{width}.png")
                 reading = page.locator(".direction-reading").first
                 reading.locator("..").locator(":scope > summary").click()
                 for text in ("预期窗口 five", "失效条件", "counter", "13:09:00 ET", "Earnings release UNIT"):
@@ -236,7 +253,7 @@ def serve(driver, output, settle, neutral, on_receipt):
             e = (
                 prepared(root, amplitude=settle, neutral=neutral)
                 if settle or neutral
-                else from_reviewed_index(root)
+                else from_reviewed_index(root, comparisons=True)
             )
             arrived = Event()
             now = et(lab.DAY, "17:00")

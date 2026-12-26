@@ -174,16 +174,43 @@ def _profile(job, evidence):
                 "IMPACT_RANK",
             )
             row["impact_rank"] = n
+        if field in ("analyst", "valuation"):
+            day = claim.get("as_of")
+            if day is not None:
+                published = instant(source.get("updated_at") or observed).astimezone(ET).date()
+                on = date.fromisoformat(day)
+                check(on.isoformat() == day and on <= published, "CLAIM_DATE")
+                row["as_of"] = day
+            if source.get("updated_at"):
+                row["source_updated_at"] = source["updated_at"]
         if field == "analyst":
             dist = claim["distribution"]
             check(
                 type(dist) is dict
-                and dist
-                and all(text(k) and type(x) is int and x >= 0 for k, x in dist.items()),
+                and all(text(k) and type(x) is int and 0 <= x <= 10**9 for k, x in dist.items())
+                and len({k.strip().casefold() for k in dist}) == len(dist),
                 "ANALYST",
             )
-            row.update(distribution=dist, average_target=number(claim["average_target"], 0, 1e12))
+            count = sum(dist.values())
+            average = claim.get("average_target")
+            unit = claim.get("unit")
+            if average is not None:
+                number(average, 0, 1e12)
+                check(unit is None or text(unit), "TARGET_UNIT")
+            # One rating is an observation, not a distribution or a consensus.
+            # A separately reported aggregate can stand without rating counts.
+            if count == 1:
+                row["single_rating"] = next(k for k in dist if dist[k])
+            row.update(
+                distribution=dist if count > 1 else {}, average_target=average if count != 1 else None
+            )
+            if unit and row["average_target"] is not None:
+                row["unit"] = unit
         if field == "valuation":
+            basis = claim.get("valuation_basis")
+            if basis is not None:
+                check(text(basis), "VALUATION_BASIS")
+                row["valuation_basis"] = basis
             row.update(
                 {k: None if claim.get(k) is None else number(claim[k], -1e12, 1e12) for k in _VALUATION}
             )
@@ -214,6 +241,10 @@ def _profile(job, evidence):
         for k in _FIELDS
         if not fields[k] or (k in ("bull_case", "bear_case", "risks") and len(fields[k]) < 3)
     ]
+    for section, keys in (("analyst", ("distribution", "average_target")), ("valuation", _VALUATION)):
+        for k in keys:
+            if fields[section] and not any(v[k] is not None and v[k] != {} for v in fields[section]):
+                gaps.append(section + "." + k)
     return dict(fields), gaps
 
 

@@ -602,11 +602,12 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
             visible = {"archive": visible["archive"]} if "archive" in visible else {}
             visible["updates_pending"] = True
     if visible.get("at") and visible.get("symbol"):
-        from .research_visible import daily as daily_news, event_status
+        from .research_visible import daily as daily_news, event_status, comparisons
 
         visible["daily_news"] = daily_news(visible, symbol=visible["symbol"])
         if slot is None:
             visible["event_status"] = event_status(analysis, card)
+            visible["comparisons"] = comparisons(visible.get("companies") or [])
         if slot is None and visible.get("observations"):
             from .research_market import observation_inputs
 

@@ -78,7 +78,7 @@ def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_unt
     service.preview(engine, old, lab.clock("14:01"))
 
 
-def from_reviewed_index(root, *, conflict=False, late_profile=False, halted=False):
+def from_reviewed_index(root, *, conflict=False, late_profile=False, halted=False, comparisons=False):
     """Supply public headlines, then independent offline originals and fixture reviews."""
     from test_briefs import Packets, report, write
     from test_search_index import reply
@@ -144,6 +144,45 @@ def from_reviewed_index(root, *, conflict=False, late_profile=False, halted=Fals
                 )
             for item in row["quarters"]:
                 item.update(revenue=str(100 + 10 * i), operating_income=str(2 * i))
+            if comparisons:
+                empty = dict(
+                    source=1,
+                    kind="third_party",
+                    text="Synthetic market observation",
+                    plan=None,
+                    quarter_end=None,
+                    ps=None,
+                    pe=None,
+                    peg=None,
+                    impact_rank=None,
+                    distribution=[],
+                    average_target=None,
+                    estimate=None,
+                    expected=None,
+                    actual=None,
+                    unit=None,
+                )
+                row["claims"] = [
+                    dict(
+                        empty,
+                        field="analyst",
+                        distribution=[dict(rating="positive", count=5), dict(rating="neutral", count=3)],
+                        average_target=None if i == 1 else 18.7,
+                        unit="USD",
+                        as_of=lab.DAY,
+                        valuation_basis=None,
+                    ),
+                    dict(
+                        empty,
+                        field="valuation",
+                        ps=2 + i,
+                        pe=10 + i,
+                        peg=1 + i / 10,
+                        as_of=lab.DAY,
+                        valuation_basis="TTM / EPS growth 3Y",
+                    ),
+                    dict(empty, field="holdings_13f", quarter_end="2026-09-30", kind="fact"),
+                ]
             pending.append(p.send("agent2", body, when="13:10"))
         p.articles = pairs["UNIT"]
         event = p.send("agent3", when="13:10")
@@ -366,6 +405,34 @@ def listing_cycle(root, *, target="UNIT", resume=False, broken=False):
 
 
 class Rank(TestCase):
+    def test_partial_analyst_keeps_score_and_equivalent_dated_peers_reach_mature_slot(self):
+        with TemporaryDirectory() as folder:
+            e = from_reviewed_index(Path(folder), comparisons=True)
+            end = et(day, "09:38:08").isoformat()
+            try:
+                e.run(through=end)
+                point = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
+                d = desk.project(e.b, at=end)
+                panel = d["research"]
+                company = next(r for r in panel["companies"] if r["symbol"] == "UNIT")
+                self.assertEqual(len(company["detail"]["quarters"]), 4)
+                self.assertEqual((panel["score"], panel["rank"]), (3.15, 6))
+                self.assertIn("analyst.average_target", company["gaps"])
+                self.assertNotIn("analyst.distribution", company["gaps"])
+                (rating,) = company["detail"]["claims"]["analyst"]
+                self.assertEqual(rating["distribution"], {"positive": 5, "neutral": 3})
+                self.assertIsNone(rating["average_target"])
+                by_key = {x["metric"]: x for x in panel["comparisons"]["UNIT"]}
+                self.assertEqual(set(by_key), {"rule40", "ps", "pe", "peg"})
+                self.assertEqual((by_key["ps"]["median"], by_key["ps"]["difference"]), (6, -3))
+                self.assertEqual(len(by_key["pe"]["peers"]), 5)
+                self.assertEqual(point["status"], "mature")
+                self.assertEqual(point["basis"]["company"]["score"], 3.15)
+                self.assertEqual(d["card"]["version"], point["card_version"])
+                e.b.verify()
+            finally:
+                e.b.close()
+
     def test_old_empty_packet_approved_after_accepted_financials(self):
         from trading_system.runtime import briefs, restrictions
 

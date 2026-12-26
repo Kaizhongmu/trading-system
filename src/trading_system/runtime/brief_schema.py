@@ -93,6 +93,9 @@ CLAIM = obj(
     actual=optional(S),
     unit=optional(S),
 )
+# Older signed submissions omitted observation and methodology. Their source
+# edition remains visible, but cannot supply a valuation comparison date.
+CLAIM = dict(anyOf=[obj(**CLAIM["properties"], as_of=optional(S), valuation_basis=optional(S)), CLAIM])
 CHECK = obj(
     source=I,
     metric=S,
@@ -240,6 +243,9 @@ def instructions(role):
         return common + (
             "不编造上市资格及有效期，未上市标杆不写证券代码。财报只填独立单季同单位金额的十进制定点字符串，"
             "不得直接用累计值，资本开支用正数。经营、估值、持仓及风险都注明资料编号。由代码计算最终分数。"
+            "分析师与估值按原件填观察日 as_of（YYYY-MM-DD），不明留空。估值的 valuation_basis 须含计算口径和期间，"
+            "PEG 还须含增长率期间，口径不同分行填写。评级按原分组与人数逐项登记，单项评级不推成共识。"
+            "average_target 仅用原件明列的平均目标价，unit 标明币种，缺评级或目标价时分别留空。"
         )
     return common + (
         "已发生与日程分开，保留公告编号和事件窗口，判断直接或传导影响，不能替代三人盲评。"
