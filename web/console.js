@@ -377,7 +377,8 @@ function priceTable(m){
 }
 function study(d){
   if(!d.market)return null;
-  const expected=d.market.phase==="during"?d.day:d.market.next_market;
+  d=pendingView(d);
+  const expected=d.market.next_market;
   const pending=d.prepared?.target===expected?d.prepared:null;
   const draft=d.provisional;
   const usable=c=>c?.sigma_day>0&&c.symbol===d.selection.symbol&&c.target===expected;
@@ -389,7 +390,18 @@ function study(d){
     return {card:pending.card,label:pending.revision==="friday"?"周五预估":pending.revision==="initial"?"周末初估":pending.revision==="v2"?"盘前修订候选 v2":"待启用版本 "+pending.revision};
   return usable(draft)?{card:draft,label:"非定时试算"}:null;
 }
+// A previous local process can still send a trial after the opening decision.
+function pendingView(d){
+  const target=d.market?.next_market;
+  if(d.market?.phase==="during"||(d.active_settings&&(!target||target===d.day)))
+    return {...d,prepared:null,provisional:null,provisional_basis:null,provisional_missing:[],provisional_holds:[]};
+  if(target&&d.prepared&&d.prepared.target!==target)d={...d,prepared:null};
+  if(target&&d.provisional&&d.provisional.target!==target)
+    return {...d,provisional:null,provisional_basis:null,provisional_missing:[],provisional_holds:[]};
+  return d;
+}
 function marketBlock(d,expanded=false){
+  d=pendingView(d);
   const m=d.market;if(!m||mode)return box("");
   const x=m.instruments[0],a=study(d),part=a?.card,up=x.state==="current";
   const group=panel("最近收盘 · "+m.last_close,box("row",pill(marketPhase[m.phase]),p("日线已到 "+m.complete+" / "+m.instruments.length+"　·　下次开盘 "+m.next_market,"note")));
@@ -442,6 +454,7 @@ function noOpening(){
   return p("当前服务未提供盘前选版记录，无法确认采用 v1 还是 v2。请核对服务版本，或等开盘前启用记录。","warn");
 }
 function studyPanel(d){
+  d=pendingView(d);
   const trial=study(d),scheduled=d.prepared;
   const unavailable=scheduled&&!scheduled.card&&!scheduled.fallback;
   const missing=()=>box("",gaps([...(scheduled.holds||[]),...(scheduled.gaps||[])]),
@@ -607,6 +620,7 @@ function research(d){
     panel("复核与补件",details("查看处理清单（"+(r.review?.tasks?.length||0)+"）",view(r.review?.tasks||[])))));
 }
 function daily(d){
+  d=pendingView(d);
   const r=d.research,c=d.card,s=d.active_settings||d.selection;
   const pending=study(d);
   const locked=d.active_settings&&!pending&&!d.prepared;

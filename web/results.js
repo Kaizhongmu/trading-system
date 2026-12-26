@@ -129,7 +129,9 @@ function lockedGap(d){
   const cfg=d.active_settings,symbol=cfg?.symbol;
   if(d.activated||!symbol)return box("");
   const changed=JSON.stringify(cfg)!==JSON.stringify(d.selection);
-  return box("locked-gap",p(d.day+" · "+symbol+" · "+(d.day_issued?"当日已启用，当前停报":"当日未启用先验卡"),"warn"),
+  const state=d.day_issued===true?"当日已启用，当前停报":d.day_issued===false?"当日未启用先验卡":
+    "当前无可用日卡，旧服务未提供当日启用记录";
+  return box("locked-gap",p(d.day+" · "+symbol+" · "+state,"warn"),
     p("当日锁定 "+symbol+" · 市场 "+cfg.market+" · 板块 "+cfg.sector+
       (changed?"。当前选择 "+d.selection.symbol+"，两组设置分开计算。":""),"note"),
     missingDaily(d.day_missing,d.day_cutoff),

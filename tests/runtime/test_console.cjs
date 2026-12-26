@@ -629,3 +629,43 @@ test("v2 from an older running service without its opening record never becomes 
     assert.equal(ctx.study(d).card.mu_id,-4);
   }
 });
+
+test("older trial stops on a refused or missed opening, with no leftover estimates or gaps",()=>{
+  const ctx=vm.createContext({});
+  for(const [a,b] of [["function study(","function marketBlock("],["function noOpening(","let pastPanel="]]){
+    vm.runInContext(code.slice(code.indexOf(a),code.indexOf(b)),ctx);
+  }
+  const cfg={symbol:"XYZ"}, day="2026-10-26", tomorrow="2026-10-27";
+  const trial={target:day,symbol:"XYZ",sigma_day:25,version:"trial",gaps:["old"]};
+  const early={selection:cfg,day,market:{next_market:day,phase:"before"},provisional:trial,
+    provisional_missing:[{day:"2026-10-23",symbols:["BBB"]}],provisional_basis:{id:1},provisional_holds:["old"]};
+  assert.equal(ctx.study(early).card,trial);
+  const locked={...early,active_settings:cfg};
+  for(const d of [locked,{...locked,market:null},{...early,market:{phase:"during",next_market:tomorrow}},
+    {...locked,market:{phase:"during",next_market:tomorrow}},{...locked,market:{phase:"after",next_market:tomorrow}}]){
+    assert.equal(ctx.study(d),null);
+    assert.equal(ctx.studyPanel(d),null);
+    const cleaned=ctx.pendingView(d);
+    assert.equal(cleaned.provisional,null);
+    assert.equal(cleaned.provisional_basis,null);
+    assert.equal(cleaned.provisional_holds.length,0);
+    assert.equal(cleaned.provisional_missing.length,0);
+  }
+  const next={...locked,market:{phase:"after",next_market:tomorrow},provisional:{...trial,target:tomorrow}};
+  assert.equal(ctx.study(next).card.target,tomorrow);
+  assert.equal(locked.provisional,trial);
+});
+
+test("prior status distinguishes a missing issuance field from either issuance decision",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx=vm.createContext({box:(...items)=>items.join(" "),p:x=>x,missingDaily:()=>""});
+  vm.runInContext(src.slice(src.indexOf("function lockedGap("),src.indexOf("function dailyTerms(")),ctx);
+  const cfg={symbol:"XYZ",market:"BBB",sector:"CCC"};
+  const d={active_settings:cfg,selection:cfg,day:"2026-10-26"};
+  for(const data of [d,{...d,day_issued:null}]){
+    assert.match(ctx.lockedGap(data),/XYZ · 当前无可用日卡，旧服务未提供当日启用记录/);
+    assert.doesNotMatch(ctx.lockedGap(data),/已启用|未启用/);
+  }
+  assert.match(ctx.lockedGap({...d,day_issued:true}),/当日已启用，当前停报/);
+  assert.match(ctx.lockedGap({...d,day_issued:false}),/当日未启用先验卡/);
+});
