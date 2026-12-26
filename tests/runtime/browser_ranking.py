@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 
-def exercise(port, width, output, settle):
+def exercise(port, width, output, settle, neutral):
     from playwright.sync_api import sync_playwright, expect
 
     with sync_playwright() as client:
@@ -86,13 +86,29 @@ def exercise(port, width, output, settle):
                 for value in (
                     "第 1 / 6 名",
                     "精度倍率 1.2000",
-                    ("冷启动衰减" if settle else "缺少获准幅度"),
+                    ("中性" if neutral else "冷启动衰减" if settle else "缺少获准幅度"),
                     "同业 OTHERA",
                     "技术壁垒",
                     "100.00%",
                 ):
                     expect(area).to_contain_text(value)
-                for expected in ("0.90 bp", "23.76 bp", "391.37 bp", "已成熟") if settle else ("尚未收盘",):
+                if neutral:
+                    assert daily["basis"]["events"] == []
+                    assert len(daily["event_windows"]) == 6
+                    area.locator(".event-windows summary").first.click()
+                    labels = area.locator(".event-followup")
+                    expect(labels).to_contain_text("中性事件保留实际反应")
+                    expect(labels).to_contain_text("2027-01-12")
+                    assert labels.locator("tbody tr").count() == 6
+                    if settle:
+                        expect(labels).to_contain_text("23.76 bp")
+                    if output:
+                        labels.scroll_into_view_if_needed()
+                        page.screenshot(path=str(output / f"neutral{context}{width}.png"))
+                expected_close = ("23.76 bp", "391.37 bp", "已成熟")
+                if not neutral:
+                    expected_close += ("0.90 bp",)
+                for expected in expected_close if settle else ("尚未收盘",):
                     expect(area).to_contain_text(expected)
                 if settle and context == "day":
                     expect(view).to_contain_text("398 毫秒后登记")
@@ -115,13 +131,13 @@ def exercise(port, width, output, settle):
             chrome.close()
 
 
-def serve(driver, output, settle):
+def serve(driver, output, settle, neutral):
     from test_company_handoff import prepared, scheduled, day, lab, et, desk, close_and_settle
 
     for width in (1360, 390):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
-            e = prepared(root, amplitude=settle)
+            e = prepared(root, amplitude=settle, neutral=neutral)
             arrived = Event()
             now = et(lab.DAY, "17:00")
             status = dict(status="ready", refreshed_at=lab.clock("14:01"))
@@ -147,6 +163,8 @@ def serve(driver, output, settle):
             ]
             if settle:
                 cmd += ["--settle"]
+            if neutral:
+                cmd += ["--neutral"]
             if output:
                 cmd += ["--output", str(output)]
             child = subprocess.Popen(cmd)
@@ -176,10 +194,11 @@ if __name__ == "__main__":
     parser.add_argument("--inspect", type=int)
     parser.add_argument("--width", type=int)
     parser.add_argument("--settle", action="store_true")
+    parser.add_argument("--neutral", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.inspect:
-        exercise(args.inspect, args.width, args.output, args.settle)
+        exercise(args.inspect, args.width, args.output, args.settle, args.neutral)
     else:
-        serve(args.driver, args.output, args.settle)
+        serve(args.driver, args.output, args.settle, args.neutral)

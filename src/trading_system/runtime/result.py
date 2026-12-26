@@ -234,6 +234,9 @@ def _research_basis(book, row, baseline):
                 sources=event["article_refs"],
             )
         )
+    tracked = event_references(current["events"], row["symbol"])
+    for item in tracked:
+        refs.update(item["sources"])
     titles = [
         {k: x.get(k) for k in ("ref", "title", "channel", "publisher", "first_seen_at", "reviewed_at")}
         for x in current["news"]
@@ -252,6 +255,7 @@ def _research_basis(book, row, baseline):
         },
         precision=baseline["precision"],
         events=effects,
+        tracked_events=tracked,
         titles=titles,
         article_count=len(current["news"]),
         registered=current["quality"]["registered"],
@@ -296,31 +300,99 @@ def _base(book, row, at):
     )
 
 
-def _event_results(book, feed, row, at, decisions):
-    """Join only a registered residual for the locked event, benchmark pair and trading day."""
+def event_references(events, symbol):
+    """Retain all admitted observations, including zero return exposure."""
+    from ..events import direction_group
+    from .outcomes import bind
+
+    refs = []
+    for event in events:
+        if symbol not in event["symbols"]:
+            continue
+        check(
+            not event.get("is_backfill")
+            and not event.get("review_reasons")
+            and event.get("current", True),
+            "EVENT_NOT_ADMITTED",
+        )
+        refs.append(
+            dict(
+                event_id=event["event_id"],
+                version=bind(event),
+                symbol=symbol,
+                kind=event["type"],
+                first_day=event["first_day"],
+                first_known_at=event["first_known_at"],
+                available_at=event["available_at"],
+                direction=event["direction"],
+                direction_group=direction_group(event["direction"]),
+                intensity=event["intensity"],
+                source_tier=event["source_tier"],
+                surprise=event["surprise"],
+                reason=event["reason"],
+                sources=event["article_refs"],
+            )
+        )
+    return refs
+
+
+def _visible(book, topic, key, at):
+    item = book.conn.execute(
+        "SELECT body FROM messages WHERE topic=? AND id=? AND at<=?", (topic, key, utc(at))
+    ).fetchone()
+    return decode(item[0]) if item else None
+
+
+EVENT_DAYS = (0, 1, 2, 3, 5, 10)
+
+
+def event_results(book, feed, settings, target, at, decisions):
+    """Reproduce each independently registered event day using only visible labels."""
     from .clock import calendar
     from .outcomes import _event_label, bind
 
     if not decisions:
         return []
-    day, symbol = row["day"], row["symbol"]
-    dates = {s["session_date"]: s for s in calendar(day, day)}
+    dates = {s["session_date"]: s for s in calendar(target, target)}
     trading_days = [d for d, s in dates.items() if s["open_at"]]
-    close = instant(dates[day]["close_at"])
+    index = {d: i for i, d in enumerate(trading_days)}
     results = []
-    for e in decisions:
+    windows = []
+    for entry in decisions:
+        check(instant(entry["available_at"]) <= instant(at), "EVENT_FROM_FUTURE")
+        start = index[entry["first_day"]]
+        offset = index[target] - start
+        check(0 <= offset <= 10, "EVENT_AGE")
+        for k in sorted({*EVENT_DAYS, offset}):
+            if start + k >= len(trading_days):
+                results.append(
+                    dict(
+                        symbol=entry["symbol"],
+                        event_id=entry["event_id"],
+                        version=entry["version"],
+                        k=k,
+                        day=None,
+                        status="unavailable",
+                        reason="CALENDAR_RANGE",
+                    )
+                )
+                continue
+            windows.append((dict(entry, k=k), trading_days[start + k]))
+    for e, day in windows:
+        close = instant(dates[day]["close_at"])
+        symbol = e["symbol"]
         origin_key = bind([symbol, e["event_id"]])
         key = origin_key + "/" + str(e["k"])
-        item = book.read("event_window", key)
-        origin = book.read("event_origin", origin_key)
-        info = dict(event_id=e["event_id"], version=e["version"], k=e["k"], day=day)
+        item = _visible(book, "event_window", key, at)
+        origin = _visible(book, "event_origin", origin_key, at)
+        info = dict(symbol=symbol, event_id=e["event_id"], version=e["version"], k=e["k"], day=day)
         if not item or not origin:
             results.append(dict(info, status="unavailable", reason="MISSING_EVENT_WINDOW"))
             continue
         if (
             bind(origin["event"]) != e["version"]
             or origin["symbol"] != symbol
-            or any(origin[k] != row["settings"][k] for k in ("market", "sector"))
+            or any(origin[k] != settings[k] for k in ("market", "sector"))
         ):
             results.append(dict(info, status="unavailable", reason="DIFFERENT_EVENT_EDITION"))
             continue
@@ -533,8 +605,15 @@ def project(book, at, *, symbol, day, slot=None):
     detail = (
         _daily(book, row, at, feed, base) if slot is None else _minute(book, row, at, feed, base, slot)
     )
-    observations = _event_results(book, feed, row, at, base["basis"]["events"])
-    return dict(scope, **base, **detail, event_results=observations)
+    tracks = event_results(book, feed, row["settings"], day, at, base["basis"]["tracked_events"])
+    observations = [x for x in tracks if x["day"] == day]
+    return dict(
+        scope,
+        **base,
+        **detail,
+        event_results=observations,
+        event_windows=[x for x in tracks if x["k"] in EVENT_DAYS],
+    )
 
 
 def navigation(book, at, *, approved=False):

@@ -1,5 +1,7 @@
 "use strict";
 
+let latestReplaySubmission=0;
+
 // This dialog never submits a selection or causes a market-data request.
 function replayDialog(d,openResult){
   if(!d?.replay_available)return;
@@ -95,12 +97,16 @@ function replayDialog(d,openResult){
   async function submit(body){
     if(!active)return;
     clearTimeout(timer);
-    const id=++request;
+    const id=++request, submission=++latestReplaySubmission;
     lock(true); actions.replaceChildren();progress.textContent="正在提交隔离回放…";
     try{
       const response=await fetch("/api/replay",{method:"POST",headers:{"Content-Type":"application/json","X-Desk-Token":d.token},
         body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
       const data=await response.json();
+      if(submission!==latestReplaySubmission)return;
+      // Closing the dialog must not discard a still-running server receipt.
+      // Never let a late response replace a more recent submission.
+      if(response.status===202&&["running","evaluating"].includes(data.status))lastRun(data.run);
       if(!active||id!==request)return;
       if(response.status!==202){failure(data.error);return;}
       show(data);

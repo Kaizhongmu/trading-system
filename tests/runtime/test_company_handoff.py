@@ -28,13 +28,15 @@ new = selection(
 )
 
 
-def populate(engine, *, missing=False, amplitude=False):
+def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_until=None):
     a, b = lab.article(), lab.article(lab.APPLE)
     data = lab.checked(a) + lab.checked(b)
     for j, symbol in enumerate(lab.NAMES, 1):
         if missing and j == 6:
             continue
         job = lab.company([a, b], symbol=symbol, index=j)
+        if valid_until:
+            job["valid_until"] = valid_until
         if j == 1:
             job["basis"]["barrier"].update(
                 stage="multiple_customers_and_advantage",
@@ -42,7 +44,11 @@ def populate(engine, *, missing=False, amplitude=False):
                 advantage="test",
             )
         data += lab.checked(job)
-    data += lab.checked(lab.event([a]))
+    event = lab.event([a])
+    if neutral:
+        for vote in event["ballots"]:
+            vote["direction"] = 0.05
+    data += lab.checked(event)
     if amplitude:
         data += lab.checked(
             dict(
@@ -99,10 +105,10 @@ def populate(engine, *, missing=False, amplitude=False):
     service.preview(engine, old, lab.clock("14:01"))
 
 
-def prepared(root, *, missing=False, amplitude=False):
+def prepared(root, *, missing=False, amplitude=False, neutral=False, valid_until=None):
     b = Book(root / "fixture", "fixture")
     e = Engine(b, first, day)
-    populate(e, missing=missing, amplitude=amplitude)
+    populate(e, missing=missing, amplitude=amplitude, neutral=neutral, valid_until=valid_until)
     return e
 
 
@@ -113,16 +119,16 @@ def scheduled(e, settings):
     return preview
 
 
-def add_closes(e, available=None):
+def add_closes(e, available=None, *, session=day, offset=0):
     b = e.b
     with b.transaction():
         for j, symbol in enumerate(("UNIT", "MKT", "SECT", *lab.NAMES[1:])):
-            p = 110 + j
+            p = 110 + j + offset * 0.2
             e.feed.put(
                 dict(
                     kind="daily",
                     fixture=True,
-                    day=day,
+                    day=session,
                     symbol=symbol,
                     open=p,
                     close=p + 0.9 - 0.1 * j,
@@ -130,7 +136,7 @@ def add_closes(e, available=None):
                     low=p - 0.2,
                     volume=1480,
                     source="fixture",
-                    available_at=available or et(day, "16:00:10").isoformat(),
+                    available_at=available or et(session, "16:00:10").isoformat(),
                     adjustment="adjusted",
                     adjustment_version="fixture",
                 )
@@ -460,3 +466,103 @@ class Rank(TestCase):
                     b.verify()
                 finally:
                     b.close()
+
+    def test_neutral_event_matures_on_six_trading_dates_without_a_direction_increment(self):
+        end = "2027-01-12"
+        with TemporaryDirectory() as folder:
+            e = prepared(
+                Path(folder).resolve(),
+                amplitude=True,
+                neutral=True,
+                valid_until=lab.clock("14:00", "2027-01-18"),
+            )
+            b = e.b
+            try:
+                b.select(lab.clock("17:00"), **new)
+                initial = scheduled(e, new)
+                self.assertEqual(initial["research"]["events"][0]["direction"], 0.05)
+                e = Engine(b, first, end)
+                dates = [d for d, s in e.dates.items() if day <= d <= end and s["open_at"]]
+                for i, d in enumerate(dates):
+                    add_closes(e, session=d, offset=i)
+                before = et(day, "09:38:08").isoformat()
+                early = result.project(b, before, symbol="UNIT", day=day)
+                ref = early["card_version"]
+                self.assertEqual(early["basis"]["events"], [])
+                self.assertEqual(early["basis"]["tracked_events"][0]["direction_group"], "neutral")
+                self.assertTrue(
+                    all(x["status"] == "pending" and "id_bps" not in x for x in early["event_windows"])
+                )
+                e.run(through=et(end, "16:01:00").isoformat())
+                report = result.project(b, et(end, "16:01:01").isoformat(), symbol="UNIT", day=day)
+                self.assertEqual(ref, report["card_version"])
+                self.assertEqual(report["basis"], early["basis"])
+                self.assertEqual(result.project(b, before, symbol="UNIT", day=day), early)
+                stages = report["event_windows"]
+                self.assertEqual([x["k"] for x in stages], [0, 1, 2, 3, 5, 10])
+                self.assertEqual(
+                    [x["day"] for x in stages],
+                    ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-05", "2027-01-12"],
+                )
+                for x in stages:
+                    self.assertEqual(x["status"], "mature", x)
+                    baseline = 110 + x["k"] * 0.2
+                    changes = [log((baseline + j + 0.9 - 0.1 * j) / (baseline + j)) for j in range(3)]
+                    y = 10000 * (
+                        changes[0] - x["market_beta"] * changes[1] - x["sector_beta"] * changes[2]
+                    )
+                    self.assertAlmostEqual(x["id_bps"], y)
+                    self.assertGreaterEqual(instant(x["label_at"]), instant(x["input_cutoff"]))
+                midday = et("2027-01-05", "12:00").isoformat()
+                earlier = result.project(b, midday, symbol="UNIT", day=day, slot=0)
+                self.assertEqual(
+                    [x["status"] for x in earlier["event_windows"]], ["mature"] * 4 + ["pending"] * 2
+                )
+                self.assertEqual(len(list(b.rows("event_origin", midday))), 1)
+                self.assertEqual(len(list(b.rows("event_window", midday, labeled=True))), 5)
+                check = desk.project(b, at=midday, day=day)["research"]["event_tracking"]
+                self.assertEqual([x["status"] for x in check["windows"]], ["mature"] + ["pending"] * 5)
+                b.verify()
+            finally:
+                b.close()
+
+    def test_expiry_blocks_future_labels_and_a_newly_selected_symbol_gets_existing_event(self):
+        from trading_system.runtime import outcomes
+
+        with TemporaryDirectory() as folder:
+            e = prepared(Path(folder).resolve(), neutral=True)
+            b = e.b
+            try:
+                at = lab.clock("14:02")
+                original = desk.project(b, at=at)["research"]["events"]
+                self.assertEqual(len(original), 1)
+                alternate = selection("OTHERA", "MKT", "SECT")
+                b.once(
+                    "other-list",
+                    at,
+                    lambda: outcomes.register_events(b, e.feed, alternate, e.dates, original, at),
+                )
+                self.assertEqual(len(list(b.rows("event", at))), 1)
+                self.assertEqual(len(list(b.rows("event_origin", at))), 0)
+                b.select(lab.clock("17:00"), **new)
+                scheduled(e, new)
+                later = "2027-01-12"
+                dates = [d for d, s in e.dates.items() if day <= d <= later and s["open_at"]]
+                for i, d in enumerate(dates):
+                    add_closes(e, session=d, offset=i)
+                now = et(later, "16:01").isoformat()
+                b.once("outcomes", now, lambda: e.settle(now))
+                entry = result.project(b, now, symbol="UNIT", day=day)
+                self.assertEqual(len(list(b.rows("event", now))), 1)
+                self.assertEqual(len(list(b.rows("event_origin", now))), 1)
+                self.assertEqual(len(list(b.rows("event_window", now))), 11)
+                self.assertEqual(len(list(b.rows("event_window", now, labeled=True))), 4)
+                for point in entry["event_windows"]:
+                    if point["k"] <= 3:
+                        self.assertEqual(point["status"], "mature")
+                    else:
+                        self.assertEqual(point["reason"], "EVENT_INTERRUPTED")
+                        self.assertNotIn("id_bps", point)
+                b.verify()
+            finally:
+                b.close()

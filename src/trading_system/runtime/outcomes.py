@@ -118,9 +118,11 @@ def register_events(book, feed, settings, dates, events, at):
     for event in sorted(events, key=lambda e: instant(e["available_at"])):
         check(instant(event["available_at"]) <= instant(at), "FUTURE_EVENT")
         version = bind(event)
-        if book.read("event", version):
-            continue
-        book.send("event", version, event)
+        first_receipt = not book.read("event", version)
+        if first_receipt:
+            book.send("event", version, event)
+        # An earlier list may have seen the news before this symbol was
+        # selected. The event is global, its outcome windows are per symbol.
         first = event["first_day"]
         if first not in traded:
             continue
@@ -145,7 +147,8 @@ def register_events(book, feed, settings, dates, events, at):
             i = traded.index(first)
             for k, day in enumerate(traded[i : i + 11]):
                 book.send("event_window", origin + "/" + str(k), dict(origin=origin, day=day, k=k))
-        history.append(event)
+        if first_receipt:
+            history.append(event)
 
 
 def _event_label(feed, dates, traded, item, origin, at):

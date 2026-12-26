@@ -17,6 +17,31 @@ function scoreLine(name,point,actual){
   return [scoreLabels[name]||tr(name),bp(point.mean_bps),pct(point.p_up,2),bp(point.sigma_bps),
     bp(actual),bp(point.error_bps),actual==null||!point.available?"—":hitText(point.hit),num(point.log_score,5)];
 }
+function eventWindows(events,windows){
+  const out=box("event-windows");
+  const progress={
+    BEFORE_CLOSE:"尚未收盘",DIFFERENT_EVENT_EDITION:"事件或基准已换版",MISSING_EVENT_WINDOW:"尚无匹配窗口",
+    NO_PRE_EVENT_BETA:"缺事前市场或板块系数",PENDING_EVENT_RECEIPT:"待登记",ADJUSTED_LABEL_MISSING:"缺同口径复权行情",
+    PARTIAL_TRADE_MISSING:"缺首笔合格成交",EVENT_INTERRUPTED:"窗口中断",CALENDAR_RANGE:"超出已核日历"
+  };
+  for(const event of events){
+    const rows=windows.filter(x=>x.symbol===event.symbol&&x.event_id===event.event_id&&x.version===event.version).sort((a,b)=>a.k-b.k);
+    const name=({earnings:"财报",macro:"宏观",expiry:"到期"})[event.kind]||tr(event.kind);
+    const direction=({positive:"正向",negative:"负向",neutral:"中性"})[event.direction_group];
+    const head=event.symbol+" · "+name+" · "+event.first_day+"　"+direction+"　已成熟 "+rows.filter(x=>x.status==="mature").length+" / "+rows.length;
+    const item=box("event-followup",
+      p("方向 "+num(event.direction,3)+" · 强度 "+num(event.intensity,2)+" · "+event.reason),
+      p("首次可知 "+local(event.first_known_at)+" ET　·　可用 "+local(event.available_at)+" ET　·　事件 "+short(event.event_id),"note"));
+    if(event.direction_group==="neutral")item.append(p("中性事件保留实际反应，不为收益预测增加方向分。","callout"));
+    item.append(table(["交易日序号","日期","状态","隔夜残差","日内残差","量比","跳空","登记时间 ET"],rows.map(x=>[
+      "D+"+x.k,x.day||"—",x.status==="mature"?(x.partial?"盘中起算":"已成熟"):progress[x.reason]||tr(x.reason),
+      bp(x.on_bps),bp(x.id_bps),num(x.volume_ratio),x.gap==null?"—":x.gap?"是":"否",local(x.label_at)])),
+      p("残差扣除事前估计的市场与板块影响。各行是单日变化，不能据此断定因果。","note"),
+      details("事件依据与窗口来源",view({事件:event,逐日反馈:rows})));
+    out.append(details(head,item));
+  }
+  return out;
+}
 function linkedResearch(r){
   const basis=r.basis,firm=basis.company,fit=basis.fitted_company,cohort=basis.cohort,w=basis.coefficient_inputs;
   const score=x=>x.score==null?"暂无完整排名":num(x.score)+" 分 · 第 "+x.rank+" / "+x.ranked+" 名";
@@ -60,6 +85,9 @@ function linkedResearch(r){
         bp(v.on_bps),bp(v.id_bps),num(v.volume_ratio),v.gap==null?"—":v.gap?"是":"否",local(v.label_at)])),
       details("事件窗口、事前系数与标签来源",view(r.event_results)));
   }
+  if(basis.tracked_events?.length&&r.event_windows?.length)chosen.append(
+    node("h4","事件后续 · 第 0、1、2、3、5、10 个交易日"),
+    eventWindows(basis.tracked_events,r.event_windows));
   if(basis.titles.length)chosen.append(table(["证据","渠道","来源","标题","首次收件 ET"],basis.titles.map(x=>
     [short(x.ref),x.channel,x.publisher,x.title,local(x.first_seen_at)])));
   chosen.append(details("查看研究版本、证据引用和估计细节",view({评估:firm,估计时评分:fit,估计研究:basis.fitted_research,精度:w,

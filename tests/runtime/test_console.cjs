@@ -158,3 +158,28 @@ test("an unverified outcome is never the default when a verified slot is availab
   select("2");
   assert.equal(selected,2);
 });
+
+test("the receipt survives closing before acknowledgement without superseding a newer run",async()=>{
+  const script=require("node:fs").readFileSync(require.resolve("../../web/replay-dialog.js"),"utf8");
+  const nodes=new Map(),pending=[],book=new Map();
+  const stub=()=>({children:[],showModal(){},close(){this.onclose()},append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v}});
+  const $=id=>{if(!nodes.has(id))nodes.set(id,stub());return nodes.get(id)};
+  const options={version:"fixed",settings:{symbol:"AAA",peers:["DDD"],market:"BBB",sector:"CCC",minutes:2},latest:"2026-11-27"};
+  const state={replay_available:true,token:"test",service:{workspace:"test"},runs:[]};
+  const ctx=vm.createContext({$,clearTimeout,setTimeout:()=>{},AbortSignal,button:label=>label,selectOptions:(el,choices,value)=>el.value=value,
+    sessionStorage:{setItem:(k,v)=>book.set(k,v),getItem:k=>book.get(k),removeItem:k=>book.delete(k)},
+    fetch:async(url,opts)=>opts.method==="POST"?new Promise(resolve=>pending.push(run=>resolve({status:202,json:async()=>({status:"running",run})}))):{ok:true,json:async()=>options}});
+  vm.runInContext(script,ctx);
+  const flush=()=>new Promise(done=>setImmediate(done));
+  async function send(){
+    ctx.replayDialog(state,()=>{});await flush();
+    $("replayForm").onsubmit({preventDefault(){}});$("closeReplay").onclick();
+  }
+  await send();pending[0]("first");await flush();
+  ctx.replayDialog(state,()=>{});await flush();
+  assert.deepEqual($("replayActions").children,["继续上次回放"]);
+  $("closeReplay").onclick();
+  await send();await send();
+  pending[2]("new");await flush();pending[1]("older");await flush();
+  assert.deepEqual([...book.values()],["new"]);
+});

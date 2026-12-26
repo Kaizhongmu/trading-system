@@ -97,3 +97,11 @@ PYTHONPATH=.:src:tests/runtime .venv/bin/python -B -m unittest test_company_hand
 PYTHONPATH=.:src:tests/runtime .venv/bin/python -B tests/runtime/browser_ranking.py --driver "$DRIVER"
 PYTHONPATH=.:src:tests/runtime .venv/bin/python -B tests/runtime/browser_ranking.py --driver "$DRIVER" --settle
 ```
+
+## 逐条事件的市场反应
+
+「每日跟踪」的「事件跟踪」仅显示当时已核准且属于当前组的观察。日卡和六分钟复盘中展开「当日公司评分与先验依据」，再点事件可核对同一版在第 0、1、2、3、5、10 个交易日的隔夜及日内残差、量比、跳空、标签登记时刻与原件依据。每行对应单个交易日。中性事件可有真实反应，方向暴露仍为零。不会依据后续市场反应改写方向。
+
+当日视角读到当天截止。单独的事后复盘读到所选运行的实际结算截止。事件换版、基准变动、无独立凭证或不合格时不提供该项残差。已收的中性公告在首次加入该股票研究范围后仍可建立窗口，不重复登记同一公告。原始标签与预测分开保存。
+
+可在隔离环境执行 `PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/browser_ranking.py --settle --neutral --driver "$DRIVER"` 核验日卡、时格与刷新结果。`DRIVER` 为安装了 Playwright 的 Python。

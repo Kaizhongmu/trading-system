@@ -16,3 +16,13 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
 .pickers{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:18px}.pick{display:inline-flex;flex-direction:column;margin-top:9px;gap:4px;max-width:100%}.pick select{width:100%;min-width:112px}.outcome .row h4{margin:0}.outcome .row{margin-bottom:10px}.outcome .stats{margin-bottom:12px} @media(max-width:620px){.pickers{gap:6px 12px}.pick select{min-width:80px}.outcome h4{font-size:15px}}
 .lead-note{margin:14px 0;padding:14px 16px;background:#f5f8f7;border-left:3px solid #b4964b;overflow-wrap:anywhere}.lead-note p{margin:10px 0 0;line-height:1.65}
 #replayDialog{width:min(560px,94%)}#replayDialog h2{font-size:22px;margin:0}#replayDialog .inputs{grid-template-columns:1fr 1.25fr}#replayDialog .wide{grid-column:span 1}#replayScope{margin:0 0 14px;line-height:1.6}#replayProgress{margin:18px 0 10px;padding-top:14px;border-top:1px solid var(--line);overflow-wrap:anywhere;line-height:1.65}#replayProgress:empty{display:none}#replayActions button{color:var(--teal);border-color:#aecac2}@media(max-width:510px){#replayDialog .inputs{grid-template-columns:minmax(0,1fr)}#replayDialog h2{font-size:18px}#replayActions button{font-size:13px;padding:5px 8px}}
+.event-followup p{overflow-wrap:anywhere}.event-windows summary{line-height:1.6}
+@media(max-width:620px){
+.event-followup>.scroll>table,.event-followup>.scroll>table>tbody{display:block}
+.event-followup>.scroll>table>thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+.event-followup>.scroll>table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 12px;padding:13px 0;border-bottom:1px solid var(--line)}
+.event-followup>.scroll>table>tbody>tr>td{padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+.event-followup td:first-child{color:var(--teal);font-weight:650}.event-followup td:nth-child(2){text-align:right}.event-followup td:nth-child(3),.event-followup td:nth-child(8){grid-column:span 2;color:var(--dim)}
+.event-followup td:nth-child(n+4)::before{display:block;font-size:12px;color:var(--dim)}
+.event-followup td:nth-child(4)::before{content:"隔夜残差"}.event-followup td:nth-child(5)::before{content:"日内残差"}.event-followup td:nth-child(6)::before{content:"量比"}.event-followup td:nth-child(7)::before{content:"跳空"}.event-followup td:nth-child(8)::before{content:"登记时间 ET"}
+}

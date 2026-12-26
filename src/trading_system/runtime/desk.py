@@ -357,6 +357,35 @@ def project(book, *, at, day=None, slot=None, archive=None):
         from .research_visible import daily as daily_news
 
         visible["daily_news"] = daily_news(visible, symbol=visible["symbol"])
+        if (
+            slot is None
+            and visible.get("events")
+            and visible.get("review", {}).get("allow_prior")
+            and settings
+        ):
+            from .result import event_references, event_results, EVENT_DAYS
+            from .outcomes import bind
+
+            selection_at_issue = (
+                cp["settings"]
+                if cp and analysis.get("selection_ref") == bind(cp["settings"])
+                else settings
+            )
+            if analysis.get("selection_ref") == bind(selection_at_issue):
+                events = [
+                    v
+                    for symbol in (selection_at_issue["symbol"], *selection_at_issue["peers"])
+                    for v in event_references(visible["events"], symbol)
+                ]
+                windows = event_results(
+                    book, Feed(book), selection_at_issue, visible["target"], at, events
+                )
+                visible["event_tracking"] = dict(
+                    events=events,
+                    windows=[x for x in windows if x["k"] in EVENT_DAYS],
+                    market=selection_at_issue["market"],
+                    sector=selection_at_issue["sector"],
+                )
     if settings and archive and book.mode == "local" and day == date_at(wall) and slot is None:
         from .research_visible import history
 

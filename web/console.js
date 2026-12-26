@@ -521,6 +521,9 @@ function daily(d){
         box("",node("h4","历史契合 · "+row.history.sample_count+" 例"),view(row.history))),
       details("事件、预定事项与论点失效条件",view({新闻:row.news,将发生:row.upcoming,失效条件:row.invalidation})),gaps(row.gaps)));
   }
+  if(r.event_tracking?.events.length)out.append(panel("事件跟踪 · 按交易日",
+    p("使用本页截止时已登记的标签。市场 "+r.event_tracking.market+" · 板块 "+r.event_tracking.sector+"。","note"),
+    eventWindows(r.event_tracking.events,r.event_tracking.windows)));
   out.append(panel("事件库变更",r.event_delta?.length?view(r.event_delta):empty("本轮没有可核验的增量。"),details("复核工作单",view(r.review?.tasks||[]))));
   screen(out);
 }
