@@ -87,6 +87,42 @@ class Interruption(TestCase):
         self.assertNotIn(FIRST + "/0", labels)
         self.assertIn(FIRST + "/3", labels)
 
+    def test_label_uses_the_issued_series_and_never_a_faster_unrelated_print(self):
+        from math import log
+        from trading_system.runtime.result import project
+
+        self.start()
+        original = self.original("AAA", 8)
+        other = dict(
+            original,
+            source="another-series",
+            open=88,
+            high=89,
+            low=87,
+            close=88,
+            available_at=self.at(8, 1),
+        )
+        self.feed.put(other)
+        self.engine.run(through=self.at(8, 8))
+        key = FIRST + "/0"
+
+        def view(at):
+            return project(self.book, at, symbol="AAA", day=FIRST, slot=0)
+
+        self.assertIsNone(view(self.at(7))["reason"])
+        self.assertFalse(view(self.at(7))["window_ended"])
+        self.assertTrue(view(self.at(8))["window_ended"])
+        self.assertEqual(view(self.at(8))["reason"], "MINUTE_WINDOW_GAP")
+        self.assertEqual(view(self.at(8, 1))["reason"], "LABEL_BASIS_MISMATCH")
+        settled = view(self.at(8, 8))
+        self.assertIsNone(settled["reason"])
+        self.assertEqual(settled["prices"]["last"]["source"], original["source"])
+        self.assertEqual(settled["prices"]["last"]["close"], original["close"])
+        expected = 10000 * log(original["close"] / self.slot(0)["features"]["close"])
+        self.assertAlmostEqual(settled["points"][0]["actual_bps"], expected)
+        self.assertAlmostEqual(self.book.recorded("slot", key, self.at(8, 8))["actual_bps"], expected)
+        self.book.verify()
+
     def test_open_cannot_be_replaced_and_indices_stop_globally(self):
         self.start()
         self.interrupt("AAA", 1, flag=dict(halted=True))

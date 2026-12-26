@@ -17,7 +17,8 @@ function scoreLine(name,point,actual){
   return [scoreLabels[name]||tr(name),bp(point.mean_bps),pct(point.p_up,2),bp(point.sigma_bps),
     bp(actual),bp(point.error_bps),actual==null||!point.available?"—":hitText(point.hit),num(point.log_score,5)];
 }
-function eventWindows(events,windows){
+const expandedEvents=new Set();
+function eventWindows(events,windows,area="day"){
   const out=box("event-windows");
   const progress={
     BEFORE_CLOSE:"尚未收盘",DIFFERENT_EVENT_EDITION:"事件或基准已换版",MISSING_EVENT_WINDOW:"尚无匹配窗口",
@@ -38,7 +39,13 @@ function eventWindows(events,windows){
       bp(x.on_bps),bp(x.id_bps),num(x.volume_ratio),x.gap==null?"—":x.gap?"是":"否",local(x.label_at)])),
       p("残差扣除事前估计的市场与板块影响。各行是单日变化，不能据此断定因果。","note"),
       details("事件依据与窗口来源",view({事件:event,逐日反馈:rows})));
-    out.append(details(head,item));
+    const section=details(head,item);
+    const key=JSON.stringify([area,event.symbol,event.event_id,event.version]);
+    section.open=expandedEvents.has(key);
+    section.addEventListener("toggle",()=>{
+      if(section.isConnected)section.open?expandedEvents.add(key):expandedEvents.delete(key);
+    });
+    out.append(section);
   }
   return out;
 }
@@ -87,7 +94,7 @@ function linkedResearch(r){
   }
   if(basis.tracked_events?.length&&r.event_windows?.length)chosen.append(
     node("h4","事件后续 · 第 0、1、2、3、5、10 个交易日"),
-    eventWindows(basis.tracked_events,r.event_windows));
+    eventWindows(basis.tracked_events,r.event_windows,["result",r.day,r.card_version,r.slot]));
   if(basis.titles.length)chosen.append(table(["证据","渠道","来源","标题","首次收件 ET"],basis.titles.map(x=>
     [short(x.ref),x.channel,x.publisher,x.title,local(x.first_seen_at)])));
   chosen.append(details("查看研究版本、证据引用和估计细节",view({评估:firm,估计时评分:fit,估计研究:basis.fitted_research,精度:w,
@@ -174,13 +181,26 @@ function issueDetails(r,model){
   if(parts.length)span.append(table(["因子","贡献"],parts.slice(0,5).map(([k,v])=>[candidateName(k),bp(v)])));
   return span;
 }
+function pendingWindow(r){
+  const end=local(r.end)+" ET";
+  switch(!r.reason&&r.window_ended===false?"BEFORE_WINDOW_END":r.reason){
+    case "DAY_INTERRUPTED":return ["窗口中断 · 未计分",tr(r.reason)];
+    case "WINDOW_INTERRUPTED":return ["窗口中断 · 未计分","六分钟窗口内存在停牌或资格中断，已保留当时预测。"];
+    case "BEFORE_WINDOW_END":return ["窗口尚未结束","目标窗口至 "+end+"，结束后再核对同一标的的实际行情。"];
+    case "DAILY_CLOSE_MISSING":return ["缺收盘行情","窗口已于 "+end+" 结束。收到 "+r.symbol+" 当日日线后自动核对。"];
+    case "MINUTE_WINDOW_GAP":return ["缺分钟行情","窗口已于 "+end+" 结束。需补齐 "+r.symbol+" 同一窗口的六根已闭合分钟柱。"];
+    case "LABEL_BASIS_MISMATCH":return ["行情口径不符","已有行情与签发时的来源或价格口径不一致。收到同来源、同口径的价格后再核算。"];
+    case "WAITING_FOR_SETTLEMENT":return ["待结算","可比行情已到，等待结算任务登记独立标签。"];
+    default:return ["等待独立标签","等待同一窗口的可比行情和结算凭据。"];
+  }
+}
 function pricingResult(r){
   if(r.status==="missing"||r.status==="stopped")
     return box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
       gaps(r.gaps||[r.reason]),p("只显示该日已落账的结果，缺失时格不重新签发。","note"));
   const isSlot=r.slot!=null,trip=r.downstream,t=r.training,n=r.next_activation;
   const item=r.points.find(x=>x.target===(isSlot?"six_minutes":"intraday"));
-  const sign=r.status==="mature"?"已核实际值":r.reason==="DAY_INTERRUPTED"?"窗口中断 · 未计分":"等待独立标签";
+  const [sign,whyPending]=r.status==="mature"?["已核实际值"]:pendingWindow(r);
   const name=r.symbol+"　"+r.day+(isSlot?"　"+hm(r.start)+" – "+hm(r.end):"　"+r.revision);
   const out=box("outcome",box("row",node("h4",name),pill(sign,r.status!=="mature")));
   out.append(stats([[isSlot?"六分钟估计":"日内估计",ret(item.model.mean_bps),bp(item.model.mean_bps)],
@@ -197,8 +217,7 @@ function pricingResult(r){
       out.append(p("结算行情截至 "+local(r.label_cutoff)+" ET，标签在 "+(Date.parse(r.label_at)-Date.parse(r.label_cutoff))+" 毫秒后登记。","note"));
     }
     out.append(p("标签登记于 "+local(r.label_at)+" ET。误差以对数基点计算，正值表示实际值高于预测。","note"));
-  }else if(r.reason==="DAY_INTERRUPTED")out.append(p(tr(r.reason),"warn"));
-  else out.append(p("等待目标窗口结束及可比的独立行情到达。缺失和中断均不按零值计分。","note"));
+  }else out.append(p(whyPending+" 缺失和中断均不按零值计分。",!r.reason&&r.window_ended===false?"note":"warn"));
   const paired=r.points.filter(x=>x.controls.length);
   if(paired.length)out.append(details("同一窗口的基准与冻结版",box("",...paired.map(z=>box("",node("h4",scoreLabels[z.target]),
     table(cols,[scoreLine("model",z.model,z.actual_bps),...z.controls.map(x=>scoreLine(x.method,x,z.actual_bps))]))))));

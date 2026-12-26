@@ -830,4 +830,15 @@ class Engine:
         """Only label existing issues after the evaluation window. No fitting or inference."""
         check(self.b.mode != "local" and instant(as_of) >= et(self.last, "23:59:45"), "EARLY_FINAL")
         job = "outcome/" + utc(as_of)
+        if self.b.has(job):
+            return
+        # A receipt after the simulated deployment can mature a target, but it
+        # must never schedule another preparation, training or issue.
+        tail = self.b.conn.execute(
+            "SELECT DISTINCT ready FROM inputs WHERE kind IN ('daily','event_trade') "
+            "AND ready>? AND ready<=? ORDER BY ready",
+            (utc(et(self.last, "23:59:59").isoformat()), utc(as_of)),
+        ).fetchall()
+        for (ready,) in tail:
+            self.settle_received(instant(ready).astimezone(ET).isoformat())
         self.b.once(job, as_of, lambda: self.b.send("settlement", job, self.settle(as_of)))

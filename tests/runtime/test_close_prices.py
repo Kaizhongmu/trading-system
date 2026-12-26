@@ -19,7 +19,129 @@ import test_company_handoff as case
 from test_refresh import CFG
 
 
+def raw_close(engine, when):
+    engine.feed.put(
+        dict(
+            kind="daily",
+            fixture=True,
+            symbol="UNIT",
+            day=case.day,
+            open=90.0,
+            high=92.0,
+            low=88.0,
+            close=89.0,
+            volume=780,
+            source="fixture_raw",
+            adjustment="raw",
+            available_at=when.isoformat(),
+        )
+    )
+
+
 class ReceivedClose(TestCase):
+    def test_first_compatible_prices_survive_raw_refreshes_and_revisions(self):
+        day = case.day
+        arrived = et(day, "16:17:43.321")
+        later = et(day, "23:59:30")
+        for raw_clock in ("16:00:17.100", "16:35:19.555"):
+            with self.subTest(raw_clock=raw_clock), TemporaryDirectory() as temp:
+                e = case.prepared(Path(temp).resolve(), amplitude=True)
+                b = e.b
+                try:
+                    b.select(case.lab.clock("17:00"), **case.new)
+                    case.scheduled(e, case.new)
+                    raw_close(e, et(day, raw_clock))
+                    case.add_closes(e, available=arrived.isoformat())
+                    # The revised print can enter tomorrow's inputs, never today's target.
+                    case.add_closes(e, available=et(day, "17:40").isoformat(), offset=1)
+                    e.run(through=later.isoformat())
+
+                    def shown(t):
+                        return result.project(b, t.isoformat(), symbol="UNIT", day=day)
+
+                    self.assertIsNone(shown(et(day, "09:42"))["reason"])
+                    self.assertFalse(shown(et(day, "09:42"))["window_ended"])
+                    earlier = shown(arrived - timedelta(microseconds=1))
+                    self.assertEqual(earlier["status"], "pending")
+                    self.assertEqual(
+                        earlier["reason"],
+                        "LABEL_BASIS_MISMATCH"
+                        if raw_clock.startswith("16:00")
+                        else "DAILY_CLOSE_MISSING",
+                    )
+                    self.assertIsNone(earlier["prices"])
+                    self.assertEqual(earlier["event_results"][0]["reason"], "ADJUSTED_LABEL_MISSING")
+                    for t in (arrived, later):
+                        data = shown(t)
+                        self.assertEqual(data["status"], "mature")
+                        self.assertEqual(instant(data["label_at"]), arrived)
+                        self.assertEqual(data["prices"]["session"]["adjustment"], "adjusted")
+                        self.assertEqual(data["prices"]["session"]["close"], 110.9)
+                        self.assertIsNotNone(data["prices"]["previous"])
+                        self.assertAlmostEqual(data["points"][1]["actual_bps"], 10000 * log(110.9 / 110))
+                        (event,) = data["event_results"]
+                        self.assertEqual(instant(event["label_at"]), arrived)
+                        self.assertAlmostEqual(event["id_bps"], 23.7613985979)
+                    self.assertEqual(shown(later)["training"]["errors_used"], 1)
+                    step = b.latest("checkpoint", later.isoformat())
+                    self.assertTrue(step["eligible"])
+                    self.assertEqual(step["target"], "2026-12-29")
+                    selected = e.feed.panel(case.new, et(day, "16:36").isoformat(), step["target"])
+                    self.assertEqual(selected[day]["UNIT"]["adjustment"], "adjusted")
+                    self.assertAlmostEqual(
+                        e.feed.panel(case.new, later.isoformat(), step["target"])[day]["UNIT"]["close"],
+                        111.1,
+                    )
+                    self.assertTrue(
+                        any(
+                            v["adjustment"] == "raw"
+                            for v in e.feed.prices("UNIT", day, later.isoformat())
+                        )
+                    )
+                    b.verify()
+                finally:
+                    b.close()
+
+    def test_last_session_receipts_after_deployment_are_separate_from_final_clock(self):
+        day = case.day
+        arrival = et("2026-12-29", "07:13:41.123")
+        as_of = et("2026-12-29", "11:00")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            e = case.prepared(root, amplitude=True)
+            b = e.b
+            try:
+                b.select(case.lab.clock("17:00"), **case.new)
+                case.scheduled(e, case.new)
+                raw_close(e, et(day, "23:59:59.120"))
+                case.add_closes(e, available=arrival.isoformat())
+                e.run(through=et(day, "23:59:59").isoformat())
+                checkpoint = b.latest("checkpoint", as_of.isoformat())
+                e.finish(as_of.isoformat())
+                before = result.project(
+                    b, (arrival - timedelta(microseconds=1)).isoformat(), symbol="UNIT", day=day
+                )
+                self.assertEqual(before["reason"], "LABEL_BASIS_MISMATCH")
+                self.assertEqual(before["event_results"][0]["status"], "pending")
+                data = result.project(b, arrival.isoformat(), symbol="UNIT", day=day)
+                self.assertEqual(instant(data["label_at"]), arrival)
+                self.assertEqual(instant(data["event_results"][0]["label_at"]), arrival)
+                self.assertFalse(data["training"]["label_known"])
+                self.assertIsNone(b.read("daily", "2026-12-29"))
+                self.assertEqual(checkpoint, b.latest("checkpoint", as_of.isoformat()))
+                verified = b.verify()
+            finally:
+                b.close()
+            b = Book(root / "fixture", "fixture")
+            try:
+                resumed = Engine(b, case.first, day)
+                resumed.run()
+                resumed.finish(as_of.isoformat())
+                self.assertEqual(b.verify(), verified)
+                self.assertEqual(result.project(b, arrival.isoformat(), symbol="UNIT", day=day), data)
+            finally:
+                b.close()
+
     def test_day_and_event_appear_at_receipt_and_survive_resume(self):
         day = case.day
         arrived = et(day, "16:17:43.321")

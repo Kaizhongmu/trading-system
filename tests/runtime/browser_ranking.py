@@ -116,6 +116,8 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                     expect(area).to_contain_text(expected)
                 if settle and context == "day":
                     if on_receipt:
+                        assert daily["prices"]["session"]["adjustment"] == "adjusted"
+                        assert daily["prices"]["session"]["close"] == 110.9
                         expect(view).to_contain_text("16:17:43")
                         assert "16:17:43.321" in daily["label_at"] and daily["training"] is None
                     else:
@@ -189,7 +191,10 @@ def serve(driver, output, settle, neutral, on_receipt):
                 if on_receipt:
                     from test_company_handoff import add_closes
 
+                    from test_close_prices import raw_close
+
                     cutoff = et(day, "16:17:43.321")
+                    raw_close(e, et(day, "16:00:17.100"))
                     add_closes(e, available=cutoff.isoformat())
                     e.run(through=cutoff.isoformat())
                     now = cutoff

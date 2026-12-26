@@ -10,7 +10,7 @@ from .. import market_feed
 from ..core import ET, canonical, check, decode, digest, instant
 from ..trading_clock import calendar_rows
 from .book import ticker
-from .integrity import require_environment, scope_ok
+from .integrity import price_scope, require_environment, scope_ok
 
 
 def utc(at):
@@ -387,7 +387,18 @@ class Feed:
             (target, target, utc(at)),
         ):
             if symbol in ids:
-                result.setdefault(day, {})[symbol] = decode(data)
+                # An automatic raw-price refresh is a separate diagnostic series.
+                # It must not evict an already available adjusted research bar.
+                group = result.setdefault(day, {})
+                older = group.get(symbol, {})
+                current = decode(data)
+                if (
+                    current.get("adjustment") == "raw"
+                    and older.get("adjustment") == "adjusted"
+                    and older.get("adjustment_version")
+                ):
+                    continue
+                group[symbol] = current
         for day, symbol, data in self.db.execute(
             """
             SELECT day,symbol,data FROM inputs WHERE kind='pre' AND day<? AND ready<=?
@@ -492,15 +503,15 @@ class Feed:
                 count[kind] = count.get(kind, 0) + 1
         return count
 
-    def price(self, symbol, day, at, *, end=None):
-        """First observable outcome only. A later revision never overwrites a label."""
+    def prices(self, symbol, day, at, *, end=None):
+        """All series at this cutoff. Invalid identity or a halt vetoes the entire observation."""
         rows = self.db.execute(
             """
             SELECT data FROM inputs WHERE kind=? AND symbol=? AND day=? AND ready<=?
             AND stop=? ORDER BY ready""",
             ("minute" if end else "daily", symbol, day, utc(at), utc(end) if end else ""),
         )
-        first = None
+        seen = []
         for (data,) in rows:
             row = decode(data)
             if (
@@ -508,10 +519,37 @@ class Feed:
                 or row.get("halted")
                 or row.get("halt_status", "trading") != "trading"
             ):
-                return None
-            if first is None:
-                first = row
-        return first
+                return []
+            seen.append(row)
+        return seen
+
+    def price(self, symbol, day, at, *, end=None, scope=None, match=None):
+        """First print in the requested series. Later revisions cannot replace a label."""
+        for row in self.prices(symbol, day, at, end=end):
+            if (scope is None or price_scope(row) == scope) and (match is None or match(row)):
+                return row
+        return None
+
+    def daily_pair(self, row, previous_day, at, *, label=None):
+        """Use the source and adjustment frozen at activation for both legs."""
+        symbol = row["symbol"]
+        scope = row.get("price_scope")
+        price = self.price(symbol, row["day"], at, scope=scope)
+        previous = self.price(symbol, previous_day, at, scope=scope)
+        if (
+            label
+            and scope
+            and price
+            and label.get("on") is None
+            and label.get("close") is None
+            and digest(canonical([previous, price])) != label["source"]
+        ):
+            # Older intraday-only receipts included the mismatched previous print
+            # in their digest. It cannot supply either overnight or close return.
+            old = self.price(symbol, previous_day, at)
+            if old and price_scope(old) != scope and digest(canonical([old, price])) == label["source"]:
+                previous = old
+        return previous, price
 
     def fingerprint(self):
         return digest(canonical([x[0] for x in self.db.execute("SELECT sha FROM inputs ORDER BY sha")]))

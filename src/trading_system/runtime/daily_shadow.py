@@ -725,8 +725,7 @@ def _proof(book, settings, day, at, state):
     symbol = settings["symbol"]
     feed = Feed(book)
     cutoff = outcome.get("input_cutoff", outcome["available_at"])
-    price = feed.price(symbol, day, cutoff)
-    prev = feed.price(symbol, session["previous_session"], cutoff)
+    prev, price = feed.daily_pair(stable, session["previous_session"], cutoff, label=outcome)
     check(
         outcomes._observable(price, symbol, day)
         and outcome["source"] == pin([prev, price])

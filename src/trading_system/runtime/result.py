@@ -20,11 +20,6 @@ def _label(book, topic, key, at):
     return book.recorded(topic, key, at)
 
 
-def _source(feed, symbol, day, at, end=None):
-    b = feed.price(symbol, day, at, end=end)
-    return _bar(b)
-
-
 def _bar(b):
     if not b:
         return None
@@ -571,20 +566,26 @@ def _daily(book, row, at, feed, base):
     from .restrictions import interrupted_day
 
     session = _session(row["day"])
-    interruption = not label and interrupted_day(feed, row, session, at)
+    reason = None
+    if not label:
+        if interrupted_day(feed, row, session, at):
+            reason = "DAY_INTERRUPTED"
+        elif instant(at) < instant(session["close_at"]):
+            reason = "BEFORE_WINDOW_END"
+        elif not feed.price(row["symbol"], row["day"], at):
+            reason = "DAILY_CLOSE_MISSING"
+        elif not feed.price(row["symbol"], row["day"], at, scope=row.get("price_scope")):
+            reason = "LABEL_BASIS_MISMATCH"
+        else:
+            reason = "WAITING_FOR_SETTLEMENT"
     if label:
         evaluation._daily(feed, book, row, label, session, values)
         for tag, key in (("intraday", "id"), ("overnight", "on"), ("close", "close")):
             if values[tag]:
                 values[tag][0] = (label[key], *values[tag][0][1:])
         cutoff = label.get("input_cutoff", label["available_at"])
-        actual = _source(feed, row["symbol"], row["day"], cutoff)
-        prev = (
-            _source(feed, row["symbol"], session["previous_session"], cutoff)
-            if label["on"] is not None
-            else None
-        )
-        prices = dict(previous=prev, session=actual)
+        prev, actual = feed.daily_pair(row, session["previous_session"], cutoff, label=label)
+        prices = dict(previous=_bar(prev) if label["on"] is not None else None, session=_bar(actual))
     points = [
         _forecast(key, _point(row["card"], field), values[key])
         for key, field in (("overnight", "on"), ("intraday", "id"), ("close", "close"))
@@ -593,7 +594,7 @@ def _daily(book, row, at, feed, base):
     source = [_bar(panel.get(base["window_end"], {}).get(symbol)) for symbol in names(row["settings"])]
     return dict(
         status="mature" if label else "pending",
-        reason="DAY_INTERRUPTED" if interruption else None,
+        reason=None if reason == "BEFORE_WINDOW_END" else reason,
         points=points,
         label_at=label and label["available_at"],
         label_cutoff=label and label.get("input_cutoff", label["available_at"]),
@@ -759,7 +760,15 @@ def _minute(book, row, at, feed, base, slot):
     correct_inputs = True
     if (model.get("shadow") or {}).get("comparison_plan"):
         correct_inputs = check_transform(p, features, model, isolate_trial=True)
+    from .integrity import BASIS_FIELDS
+    from .outcomes import minute_targets
+
     label = book.recorded("slot", key, at)
+    through = label.get("input_cutoff", label["available_at"]) if label else at
+    legacy = label is not None and len(features["quality"]["feeds"]["symbol"]["basis"]) < len(
+        BASIS_FIELDS
+    )
+    bars, gap = minute_targets(feed, sample, row["settings"]["peers"], through, legacy=legacy)
     values = defaultdict(list)
     prices = None
     if label:
@@ -770,16 +779,8 @@ def _minute(book, row, at, feed, base, slot):
             evaluation._primary_minute(feed, book, sample, label, values)
         else:
             evaluation._minute(feed, book, sample, label, values)
-        prices = dict(
-            base=features["close"],
-            last=_source(
-                feed,
-                row["symbol"],
-                row["day"],
-                label.get("input_cutoff", label["available_at"]),
-                p["horizon_end"],
-            ),
-        )
+        check(bars and not gap, "SLOT_PRICE_WINDOW")
+        prices = dict(base=features["close"], last=_bar(bars[-1]))
         if values["six_minutes"]:
             values["six_minutes"][0] = (label["actual_bps"], *values["six_minutes"][0][1:])
         if p["model_used"] == "WARMUP_DRIFT":
@@ -798,6 +799,7 @@ def _minute(book, row, at, feed, base, slot):
     ]
     return dict(
         status="mature" if label else "pending",
+        reason=None if label or gap == "BEFORE_WINDOW_END" else (gap or "WAITING_FOR_SETTLEMENT"),
         label_at=label and label["available_at"],
         label_cutoff=label and label.get("input_cutoff", label["available_at"]),
         start=sample["end"],
@@ -851,6 +853,7 @@ def project(book, at, *, symbol, day, slot=None):
         scope,
         **base,
         **detail,
+        window_ended=instant(at) >= instant(detail["end"]) if detail.get("end") else None,
         minute_scheduled=row.get("minute_scheduled", True),
         event_results=observations,
         event_windows=[x for x in tracks if x["k"] in EVENT_DAYS],

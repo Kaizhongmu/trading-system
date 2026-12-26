@@ -147,6 +147,31 @@ test("completion of a price refresh and an older date settling each refresh the 
   assert.notEqual(received,ctx.dayVersion(data));
 });
 
+test("late event-only receipts refresh an open day and its historical selection",()=>{
+  const ctx=vm.createContext({page:"day"});
+  vm.runInContext(code.slice(code.indexOf("function dayVersion("),code.indexOf("function refreshTrial(")),ctx);
+  const row={day:"2026-11-30",reason:"PARTIAL_TRADE_MISSING",status:"pending"};
+  const data={day:"2026-12-01",counts:{},research:{event_tracking:{windows:[row]}}};
+  const before=ctx.frontVersion(data);
+  Object.assign(row,{status:"mature",reason:null,label_at:"2026-12-01T10:18:01-05:00"});
+  const mature=ctx.frontVersion(data);
+  assert.notEqual(before,mature);
+  data.counts.settlement=1;
+  assert.notEqual(mature,ctx.frontVersion(data));
+});
+
+test("a closed target never says its window is still open",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx=vm.createContext({local:x=>x,tr:x=>x});
+  vm.runInContext(source.slice(source.indexOf("function pendingWindow("),source.indexOf("function pricingResult(")),ctx);
+  const name=reason=>ctx.pendingWindow({reason,symbol:"UNIT",end:"13:00"})[0];
+  assert.equal(ctx.pendingWindow({reason:null,window_ended:false,end:"13:00"})[0],"窗口尚未结束");
+  assert.equal(name("DAILY_CLOSE_MISSING"),"缺收盘行情");
+  assert.equal(name("MINUTE_WINDOW_GAP"),"缺分钟行情");
+  assert.equal(name("LABEL_BASIS_MISMATCH"),"行情口径不符");
+  assert.equal(name("WAITING_FOR_SETTLEMENT"),"待结算");
+});
+
 test("an unverified outcome is never the default when a verified slot is available",()=>{
   const results=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
   let selected=null,select=null,choices;

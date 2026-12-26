@@ -189,8 +189,24 @@ def _points(book, feed, settings, day, session, issued, label, at, forecasts, ga
         gaps["NO_EFFECTIVE_SCORES"] += 1
         return [], len(eligible)
 
+    def quote_units(row):
+        return [row.get(k) for k in ("source", "adjustment_version", "currency", "price_basis")]
+
     def quote(symbol):
-        row = feed.price(symbol, day, at)
+        if symbol == settings["symbol"]:
+            row = feed.price(
+                symbol,
+                day,
+                label.get("input_cutoff", label["available_at"]),
+                scope=issued.get("price_scope"),
+            )
+        else:
+            row = feed.price(
+                symbol,
+                day,
+                at,
+                match=lambda r: r.get("adjustment") == "adjusted" and quote_units(r) == basis,
+            )
         check(
             _observable(row, symbol, day)
             and row.get("adjustment") == "adjusted"
@@ -198,8 +214,7 @@ def _points(book, feed, settings, day, session, issued, label, at, forecasts, ga
             and close <= _clock(row["available_at"]) <= _clock(at),
             "MONITOR_PRICE",
         )
-        basis = [row.get(k) for k in ("source", "adjustment_version", "currency", "price_basis")]
-        return log_bps(row["open"], row["close"]), basis, pin(row)
+        return log_bps(row["open"], row["close"]), quote_units(row), pin(row)
 
     stock, basis, stock_ref = quote(settings["symbol"])
     check(stock == _number(label["id"]) and label["basis"] == "adjusted", "MONITOR_LABEL")

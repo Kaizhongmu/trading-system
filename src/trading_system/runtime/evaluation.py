@@ -118,8 +118,7 @@ def _daily(feed, book, row, label, session, values):
             "AUDIT_FROZEN_CARD",
         )
     day = row["day"]
-    bar = feed.price(row["symbol"], day, cutoff)
-    old = feed.price(row["symbol"], session["previous_session"], cutoff)
+    old, bar = feed.daily_pair(row, session["previous_session"], cutoff, label=label)
     from .integrity import price_scope, scope_ok
     from .restrictions import crosses, trade_spans
 
@@ -197,28 +196,16 @@ def _primary_minute(feed, book, row, label, values):
         and p["card_version"] == book.read("daily", row["day"])["card"]["version"],
         "AUDIT_FEATURE",
     )
-    bars = [
-        feed.price(row["symbol"], row["day"], cutoff, end=(t + timedelta(minutes=n)).isoformat())
-        for n in range(1, 7)
-    ]
-    from .integrity import basis, scope_ok
-    from .restrictions import crosses, intervals
+    from .integrity import BASIS_FIELDS, basis, scope_ok
+    from .outcomes import minute_targets
 
-    check(
-        not crosses(
-            intervals(
-                feed,
-                row["symbol"],
-                cutoff,
-                book.read("daily", row["day"])["settings"]["peers"],
-            ),
-            t,
-            t + timedelta(minutes=6),
-        ),
-        "AUDIT_MINUTE_HALT",
-    )
+    peers = book.read("daily", row["day"])["settings"]["peers"]
+    legacy = len(z["quality"]["feeds"]["symbol"]["basis"]) < len(BASIS_FIELDS)
+    bars, reason = minute_targets(feed, row, peers, cutoff, legacy=legacy)
+    check(reason != "WINDOW_INTERRUPTED", "AUDIT_MINUTE_HALT")
+    check(reason != "LABEL_BASIS_MISMATCH", "AUDIT_SLOT_SCOPE")
     reference = z["quality"]["feeds"]["symbol"]
-    check(all(bars) and label["source"] == digest(canonical(bars)), "AUDIT_MINUTE_LABEL")
+    check(bars and label["source"] == digest(canonical(bars)), "AUDIT_MINUTE_LABEL")
     check(
         all(
             scope_ok(b, row["symbol"], row["day"])

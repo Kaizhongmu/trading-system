@@ -151,6 +151,22 @@ def register_events(book, feed, settings, dates, events, at):
             history.append(event)
 
 
+def _event_pair(feed, symbol, previous, day, at):
+    """First two observable adjusted prints with the same identity and version."""
+    first = {}
+    for row in feed.prices(symbol, previous, at):
+        if _observable(row, symbol, previous) and row.get("adjustment") == "adjusted":
+            first.setdefault(canonical(price_scope(row)), row)
+    pairs = []
+    for row in feed.prices(symbol, day, at):
+        old = first.get(canonical(price_scope(row)))
+        if old and _observable(row, symbol, day) and _adjusted(old, row):
+            pairs.append((old, row))
+    return min(
+        pairs, key=lambda pair: max(instant(r["available_at"]) for r in pair), default=(None, None)
+    )
+
+
 def _event_label(feed, dates, traded, item, origin, at):
     symbol, event, beta = origin["symbol"], origin["event"], origin["beta"]
     d, k = item["day"], item["k"]
@@ -165,7 +181,7 @@ def _event_label(feed, dates, traded, item, origin, at):
         for s in nameset
     ):
         return None, "EVENT_INTERRUPTED"
-    pair = [(feed.price(s, prior, at), feed.price(s, d, at)) for s in nameset]
+    pair = [_event_pair(feed, s, prior, d, at) for s in nameset]
     if not all(
         _observable(a, s, prior) and _observable(b, s, d) and _adjusted(a, b)
         for s, (a, b) in zip(nameset, pair)
@@ -200,7 +216,10 @@ def _event_label(feed, dates, traded, item, origin, at):
         check(len(begin) == 3, "PARTIAL_TRADE_COUNT")
     intraday = residual([log_bps(a, b["close"]) for a, b in zip(begin, prices)])
     prior_days = traded[: traded.index(d)][-20:]
-    volumes = [(feed.price(symbol, day, at) or {}).get("volume") for day in prior_days]
+    volumes = [
+        (feed.price(symbol, day, at, scope=price_scope(prices[0])) or {}).get("volume")
+        for day in prior_days
+    ]
     ratio = volume_ratio(prices[0]["volume"], volumes)
     yesterday, today = pair[0]
     gap = not yesterday["low"] <= today["open"] <= yesterday["high"]
@@ -265,13 +284,12 @@ def settle_daily(book, feed, dates, at):
         spans = trade_spans(feed, symbol, day, at, row.get("settings", {}).get("peers", ()))
         if crosses(spans, instant(dates[day]["open_at"]), instant(dates[day]["close_at"])):
             continue
-        bar = feed.price(symbol, day, at)
+        prev_day = dates[day]["previous_session"]
+        prev, bar = feed.daily_pair(row, prev_day, at)
         if not _observable(bar, symbol, day) or (
             "price_scope" in row and price_scope(bar) != row["price_scope"]
         ):
             continue
-        prev_day = dates[day]["previous_session"]
-        prev = feed.price(symbol, prev_day, at)
         same = (
             _observable(prev, symbol, prev_day)
             and prev_day in dates
@@ -310,6 +328,40 @@ def settle_daily(book, feed, dates, at):
     return n
 
 
+def minute_targets(feed, sample, peers, at, *, legacy=False):
+    """The six original prints, from the source frozen at issue, or the first gap."""
+    symbol, day = sample["symbol"], sample["day"]
+    t = instant(sample["end"])
+    if instant(at) < t + HORIZON:
+        return None, "BEFORE_WINDOW_END"
+    if crosses(intervals(feed, symbol, at, peers), t, t + HORIZON):
+        return None, "WINDOW_INTERRUPTED"
+    reference = sample["features"]["quality"]["feeds"]["symbol"]
+    scope = [reference["source"], *reference["basis"]]
+    bars = []
+    for j in range(1, 7):
+        end = t + j * MINUTE
+        row = feed.price(symbol, day, at, end=end.isoformat(), scope=None if legacy else scope)
+        if row is None:
+            if not legacy and feed.price(symbol, day, at, end=end.isoformat()):
+                return None, "LABEL_BASIS_MISMATCH"
+            return None, "MINUTE_WINDOW_GAP"
+        if (
+            not _observable(row, symbol, day)
+            or instant(row["end"]) != end
+            or instant(row["start"]) != end - MINUTE
+        ):
+            return None, "MINUTE_WINDOW_GAP"
+        actual = list(basis(row))
+        if (
+            row["source"] != reference["source"]
+            or (actual[: len(reference["basis"])] if legacy else actual) != reference["basis"]
+        ):
+            return None, "LABEL_BASIS_MISMATCH"
+        bars.append(row)
+    return bars, None
+
+
 def settle_minutes(book, feed, at, *, day=None):
     n = 0
     # Intraday work is bounded to the pending six minutes via a pending index.
@@ -324,20 +376,13 @@ def settle_minutes(book, feed, at, *, day=None):
     for key, d, symbol, start, base in book.conn.execute(query, params).fetchall():
         t = instant(start)
         locked = book.read("daily", d) or {}
-        if crosses(
-            intervals(feed, symbol, at, locked.get("settings", {}).get("peers", ())), t, t + HORIZON
-        ):
-            continue
-        bars = [feed.price(symbol, d, at, end=(t + j * MINUTE).isoformat()) for j in range(1, 7)]
-        if any(
-            not _observable(x, symbol, d)
-            or instant(x["end"]) != t + j * MINUTE
-            or instant(x["start"]) != t + (j - 1) * MINUTE
-            for j, x in enumerate(bars, 1)
-        ):
-            continue
-        reference = book.read("slot", key)["features"]["quality"]["feeds"]["symbol"]
-        if any(x["source"] != reference["source"] or list(basis(x)) != reference["basis"] for x in bars):
+        sample = book.read("slot", key)
+        check(
+            sample["symbol"] == symbol and sample["day"] == d and instant(sample["end"]) == t,
+            "PENDING_TARGET",
+        )
+        bars, reason = minute_targets(feed, sample, locked.get("settings", {}).get("peers", ()), at)
+        if reason:
             continue
         _record(
             book,
