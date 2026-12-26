@@ -296,6 +296,11 @@ def _listing(job, at, selected):
         status_at=job["reviewed_at"],
         status_ref=job["status_ref"],
         status_version=job["ref"],
+        **(
+            dict(status_declared_at=job["statement_at"])
+            if job.get("statement_at") and job["statement_at"] != job["reviewed_at"]
+            else {}
+        ),
     )
 
 
@@ -304,8 +309,10 @@ def listing_clock(job, timeline):
     # it describes. Publication/edition and statement clocks resolve order.
     source = job.get("status_ref")
     item = timeline.get(source, {}) if isinstance(source, str) else {}
-    declared = instant(job["available_at"])
+    declared = instant(job["statement_at"])
     publication = item.get("updated_at") or item.get("published_at")
+    if not publication and not job["current"]:
+        publication = job.get("retired_origin")
     return (instant(publication) if publication else declared, declared)
 
 
@@ -574,7 +581,7 @@ def company_analysis(settings, jobs, evidence, at, errors, *, states, pins):
             key = symbol or ("benchmark", job["name"])
             # Reviews set the admissible time. A late review of an earlier
             # disclosure cannot replace the more recent company profile.
-            if key not in latest or instant(job["available_at"]) >= instant(latest[key]["available_at"]):
+            if key not in latest or instant(job["statement_at"]) >= instant(latest[key]["statement_at"]):
                 latest[key] = job
             by_version[job["ref"]] = job
         except ERRORS:

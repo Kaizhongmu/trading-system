@@ -78,7 +78,7 @@ def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_unt
     service.preview(engine, old, lab.clock("14:01"))
 
 
-def from_reviewed_index(root, *, conflict=False):
+def from_reviewed_index(root, *, conflict=False, late_profile=False, halted=False):
     """Supply public headlines, then independent offline originals and fixture reviews."""
     from test_briefs import Packets, report, write
     from test_search_index import reply
@@ -113,8 +113,15 @@ def from_reviewed_index(root, *, conflict=False):
                 p.material(i, "13:05", body=s + " " + str(i))
         p.articles = pairs["UNIT"]
         trend = p.send("agent1", when="13:06")
+        if late_profile:
+            blank = report("agent2")
+            blank["company"][0].update(quarters=[], basis=[], name="Synthetic firm UNIT")
+            incomplete = p.send("agent2", blank, when="13:06")
         p.review(p.row(trend, "13:07")["packet"], "13:08")
         assert p.row(trend, "13:09")["status"] == "delivered"
+        if late_profile:
+            original = p.row(incomplete, "13:09")
+            assert original["status"] == "awaiting_review"
         service.preview(engine, old, lab.clock("13:09"))
         seed = engine.previous_research(old, lab.clock("13:09"), preview=True)
         assert seed["score"] is None and seed["evidence_count"] == 2
@@ -128,6 +135,8 @@ def from_reviewed_index(root, *, conflict=False):
             row["name"] = "Synthetic firm " + s
             row["symbol"] = s
             if s == "UNIT":
+                if halted:
+                    row["status"] = "halted"
                 row["basis"][0].update(
                     stage="multiple_customers_and_advantage",
                     customers=["test A", "test B"],
@@ -149,6 +158,10 @@ def from_reviewed_index(root, *, conflict=False):
         assert second["stage"] == "poll"
         p.review(second["packet"], "13:16")
         assert p.row(event, "13:17")["status"] == "delivered"
+        if late_profile:
+            assert original["packet"] == p.row(incomplete, "13:17")["packet"]
+            p.review(original["packet"], "13:18")
+            assert p.row(incomplete, "13:19")["status"] == "delivered"
         add_history(engine)
         service.preview(engine, old, lab.clock("14:01"))
         return engine
@@ -265,7 +278,7 @@ def news_in(e, rows):
             e.feed.put(dict(fixture=True, kind="news", available_at=item["available_at"], record=item))
 
 
-def listing_cycle(root, *, target="UNIT", resume=False):
+def listing_cycle(root, *, target="UNIT", resume=False, broken=False):
     """An old issuer profile receives approval after a different, newer halt."""
     e = Engine(Book(root / "fixture", "fixture"), first, day)
     a, b = lab.article(), lab.article(lab.APPLE)
@@ -306,8 +319,28 @@ def listing_cycle(root, *, target="UNIT", resume=False):
         available_at=lab.clock("15:53"),
         body_sha256=lab.ref("amendment"),
     )
-    rows += lab.checked(notice) + lab.checked(hold) + lab.checked(amended)
+    rows += lab.checked(notice) + lab.checked(hold)
+    if broken:
+        missing = dict(amended, revision=3)
+        rows += lab.checked(missing) if target == "UNIT" else [missing]
+    else:
+        rows += lab.checked(amended)
     if resume:
+        if broken:
+            amended = lab.article(
+                source_url="https://example.invalid/release",
+                locator="release",
+                article_id="release",
+                title="Synthetic release",
+                body_sha256=lab.ref("resumed"),
+                published_at=lab.clock("16:00"),
+                first_seen_at=lab.clock("16:01"),
+                body_seen_at=lab.clock("16:02"),
+                first_knowable_at=lab.clock("16:03"),
+                available_at=lab.clock("16:04"),
+                symbols=[target],
+            )
+            rows += lab.checked(amended)
         release = dict(
             hold,
             status="active",
@@ -333,6 +366,87 @@ def listing_cycle(root, *, target="UNIT", resume=False):
 
 
 class Rank(TestCase):
+    def test_old_empty_packet_approved_after_accepted_financials(self):
+        from trading_system.runtime import briefs, restrictions
+
+        for halted in (False, True):
+            with self.subTest(halted=halted), TemporaryDirectory() as folder:
+                root = Path(folder)
+                e = from_reviewed_index(root, late_profile=True, halted=halted)
+                end = et(day, "09:38:08").isoformat()
+                try:
+                    rows = e.feed.records("news", lab.clock("14:01"))
+                    legacy = [
+                        {k: v for k, v in r.items() if k not in ("statement_at", "packet_at")}
+                        for r in rows
+                    ]
+                    receipts = briefs.legacy_statement_receipts(e.b, legacy, lab.clock("14:01"))
+                    self.assertEqual(len(receipts), 7)
+                    self.assertEqual([receipts.get(lab.ref(r), r) for r in legacy], rows)
+                    self.assertEqual(
+                        briefs.legacy_statement_receipts(e.b, legacy, lab.clock("13:05")), {}
+                    )
+                    for when in ("13:13", "13:19", "14:01"):
+                        out = lab.run(rows, at=lab.clock(when))
+                        firm = next(r for r in out["companies"] if r["symbol"] == "UNIT")
+                        self.assertEqual(firm["status"], "halted" if halted else "active")
+                        self.assertEqual(firm["status_declared_at"], lab.clock("13:10"))
+                        self.assertEqual(firm["status_at"], lab.clock("13:13"))
+                        self.assertEqual(len(firm["detail"]["quarters"]), 4)
+                        self.assertEqual(
+                            (out["score"], out["rank"]), (None, None) if halted else (3.15, 6)
+                        )
+                    e.run(through=end)
+                    point = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
+                    d = desk.project(e.b, at=end)
+                    if halted:
+                        self.assertEqual(point["status"], "stopped")
+                        self.assertIn(
+                            (instant(lab.clock("13:13")), None),
+                            restrictions.intervals(e.feed, "UNIT", end),
+                        )
+                        self.assertIsNone(d["card"])
+                    else:
+                        self.assertEqual(point["status"], "mature")
+                        self.assertEqual(point["basis"]["company"]["score"], 3.15)
+                        self.assertEqual(d["card"]["version"], point["card_version"])
+                    e.b.verify()
+                finally:
+                    e.b.close()
+
+    def test_broken_edition_chain_never_releases_a_prior_interruption(self):
+        from trading_system.runtime.restrictions import intervals
+
+        for target in ("UNIT", lab.NAMES[-1]):
+            for release in (False, True):
+                with self.subTest(symbol=target, resume=release), TemporaryDirectory() as folder:
+                    e = listing_cycle(Path(folder), target=target, resume=release, broken=True)
+                    end = et(day, "09:38:08").isoformat()
+                    try:
+                        before = desk.project(e.b, at=lab.clock("16:10"))["research"]
+                        firm = next(r for r in before["companies"] if r["symbol"] == target)
+                        self.assertEqual(firm["status"], "halted")
+                        self.assertEqual(firm["status_at"], lab.clock("15:05"))
+                        self.assertTrue(firm["awaiting_resumption"])
+                        self.assertEqual(before["quality"]["errors"]["ARTICLE_CHAIN_INVALID"], 1)
+                        self.assertIsNone(before["rank"])
+                        self.assertIn(
+                            (
+                                instant(lab.clock("15:05")),
+                                instant(lab.clock("16:11")) if release else None,
+                            ),
+                            intervals(e.feed, target, end),
+                        )
+                        point = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
+                        self.assertEqual(point["status"], "mature" if release else "stopped")
+                        if release:
+                            self.assertEqual(point["basis"]["company"]["score"], 2.9)
+                        else:
+                            self.assertIsNone(desk.project(e.b, at=end)["card"])
+                        e.b.verify()
+                    finally:
+                        e.b.close()
+
     def test_status_only_profile_then_saturday_first_financials_survive_restart(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

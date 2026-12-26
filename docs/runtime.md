@@ -1,9 +1,9 @@
 # 本机投资研究工作台
 
-已有虚拟环境的 Mac 双击[启动分析工作台](../desktop/start-analysis.command)即可启动计算进程并打开浏览器。重复打开复用同一进程，保留它原有的权限与设置。终端也可从仓库顶层执行下面两行。
+已有虚拟环境的 Mac 双击[启动分析工作台](../desktop/start-analysis.command)即可启动计算进程并打开浏览器。重复打开会核实读报和日线是否都已开启。若旧进程缺少任何一项，入口会列出未启用的功能并退出，保留原进程及其权限。若只需默认研究模式，可在没有运行中任务时执行 `./trade restart --reader --fetch-daily --require-active`。已启用其他功能的工作台需保留原有授权参数。终端也可从仓库顶层执行下面两行。
 
 ```sh
-./trade start --reader --fetch-daily
+./trade start --reader --fetch-daily --require-active
 ./trade status
 ```
 
@@ -54,7 +54,7 @@ python3.11 -m venv .venv
 
 ```sh
 ./trade stop
-./trade start --reader --fetch-daily
+./trade start --reader --fetch-daily --require-active
 ./trade restart --reader --fetch-daily
 ./trade verify
 ./trade streak

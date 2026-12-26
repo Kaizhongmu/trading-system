@@ -192,6 +192,70 @@ def _receipt(row, approved, at):
     )
 
 
+def _statement_receipt(book, packet, approved, subject, at):
+    """Bind the draft and issued packet clocks without changing the subject digest."""
+    receipt = _receipt(subject, approved, at)
+    if subject["kind"] in ("company", "listing"):
+        draft = book.read("research_draft", packet["draft"])
+        check(
+            draft
+            and ref(draft) == packet["draft"]
+            and approved["packet"] == ref(packet)
+            and instant(draft["at"])
+            <= instant(packet["at"])
+            <= instant(approved["reviewed_at"])
+            <= instant(at),
+            "STATEMENT_CLOCK",
+        )
+        receipt.update(statement_at=draft["at"], packet_at=packet["at"])
+    return receipt
+
+
+def legacy_statement_receipts(book, records, at):
+    """Recover clocks only from an exact packet, decision and original delivery."""
+    subjects = {
+        ref(r): r for r in records if r.get("kind") in ("company", "listing") and r.get("packet_ref")
+    }
+    if not subjects:
+        return {}
+    candidates = {
+        ref(r): r
+        for r in records
+        if r.get("kind") == "verification"
+        and "statement_at" not in r
+        and type(r.get("source_sha256")) is str
+        and r["source_sha256"] in subjects
+    }
+    if not candidates:
+        return {}
+    packets = {
+        ref(p): p for _, p, _ in book.rows("research_packet", at) if p["kind"] in ("company", "listing")
+    }
+    upgraded = {}
+    for key, receipt in candidates.items():
+        row = subjects[receipt["source_sha256"]]
+        ident = row["packet_ref"]
+        packet = packets.get(ident) if isinstance(ident, str) else None
+        if not packet:
+            continue
+        delivered = book.read("research_delivery", packet["draft"])
+        approved = book.read("research_decision", ident)
+        if not (
+            approved
+            and delivered
+            and approved["decision"] == "approved"
+            and delivered["packet"] == ident
+            and delivered["subject"] == ref(row)
+            and instant(delivered["at"]) <= instant(at)
+            and row
+            == dict(packet["job"], by=packet["by"], available_at=delivered["at"], packet_ref=ident)
+            and receipt == _receipt(row, approved, delivered["at"])
+        ):
+            continue
+        upgraded[key] = _statement_receipt(book, packet, approved, row, delivered["at"])
+    return upgraded
+
+
 def _commit(book, packet, approved, at):
     """Validate the exact prospective receipt graph, then commit it in one transaction."""
     feed = Feed(book)
@@ -232,7 +296,7 @@ def _commit(book, packet, approved, at):
                     subject["replaces_assessment"] = previous["subject"]
                     break
                 draft = book.read("research_draft", parent)
-        pending.extend((subject, _receipt(subject, approved, at)))
+        pending.extend((subject, _statement_receipt(book, packet, approved, subject, at)))
     _, active, _, jobs, _, _ = register(raw + pending, at=at, start=start)
     check(all(ref(row) in active for row in packet["articles"]), "INVALID_OR_SUPERSEDED_MATERIAL")
     if subject:

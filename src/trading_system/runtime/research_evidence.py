@@ -256,13 +256,45 @@ def _load(records, end):
         archive_display(list(archived.values())),
         arrivals,
         withdrawn,
+        reviews,
     )
 
 
-def register(records, *, at, start):
+def _previous_stop(row, records, start, end, arrivals, reviews, chains):
+    """Recover only an earlier accepted interruption. Never re-admit a broken source."""
+    refs = row["article_refs"]
+    check(type(refs) is list and refs and all(type(k) is str for k in refs), "STOP_REFS")
+    keys = {ref(row), *refs}
+    # A later gap, damaged edition or conflicting review can invalidate the
+    # entire chain today. Reapply all receipt rules when it was first usable.
+    earliest = max(
+        max(instant(arrivals[k]), min(instant(arrivals[key]) for key in reviews[k])) for k in keys
+    )
+    attempts = {earliest}
+    for chain in chains.values():
+        if keys.intersection(chain):
+            # A preceding edition could itself have arrived out of order.
+            attempts.update(instant(arrivals[k]) for k in chain if instant(arrivals[k]) > earliest)
+    for t in sorted(attempts):
+        if t >= end:
+            break
+        _, _, origin, verified, _, _ = register(
+            records, at=t.isoformat(), start=start, _recover_stops=False
+        )
+        match = next((x for x in verified[row["kind"]] if x["ref"] == ref(row)), None)
+        if match:
+            source = origin[match["status_ref"]]
+            return dict(
+                match, current=False, retired_origin=source.get("updated_at") or source["published_at"]
+            )
+    return None
+
+
+def register(records, *, at, start, _recover_stops=True):
     """Reconstruct the as-of edition graph before addressing references."""
     end = instant(at)
-    chains, receipts, jobs, failures, errors, duplicates, archived, arrivals, withdrawn = _load(
+    records = tuple(records)
+    chains, receipts, jobs, failures, errors, duplicates, archived, arrivals, withdrawn, reviews = _load(
         records, end
     )
     streams = {APPLE: [], WEB: []}
@@ -374,6 +406,18 @@ def register(records, *, at, start):
                 "SUBJECT_RECEIPTS",
             )
             subjects(row, timeline)
+            statement = row["available_at"]
+            if row["kind"] in ("company", "listing") and row.get("packet_ref"):
+                receipt = receipts[ref(row)]
+                check(
+                    row["packet_ref"] == receipt.get("packet_ref")
+                    and instant(receipt["statement_at"])
+                    <= instant(receipt["packet_at"])
+                    <= instant(receipt["checked_at"])
+                    <= instant(row["available_at"]),
+                    "STATEMENT_CLOCK",
+                )
+                statement = receipt["statement_at"]
             current = all(key in evidence for key in refs)
             archived_prior = (
                 not current and row["kind"] == "indicator" and row.get("purpose") == "consensus"
@@ -398,6 +442,7 @@ def register(records, *, at, start):
             destination.append(
                 dict(
                     row,
+                    **(dict(statement_at=statement) if row["kind"] in ("company", "listing") else {}),
                     source_reviewed_at=original,
                     reviewed_at=effective,
                     current=current,
@@ -407,6 +452,18 @@ def register(records, *, at, start):
             )
         except ERRORS:
             errors["NOT_REVIEWED_" + row["kind"].upper()] += 1
+            if (
+                _recover_stops
+                and row.get("kind") in ("company", "listing")
+                and row.get("symbol")
+                and row.get("status") in ("halted", "delisted", "unlisted", "expired")
+            ):
+                try:
+                    accepted = _previous_stop(row, records, start, end, arrivals, reviews, chains)
+                except ERRORS:
+                    accepted = None
+                if accepted:
+                    ready["retired_stops"].append(accepted)
     for tasks in ready.values():
         tasks.sort(key=lambda r: (instant(r["reviewed_at"]), r["ref"]))
     if ready.get("event"):

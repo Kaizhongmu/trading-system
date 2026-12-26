@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from ..core import decode, instant
-from .research_companies import listing_states
+from .research_companies import listing_clock, listing_states
 from .research_evidence import register, ref
 
 
@@ -76,7 +76,7 @@ def _history(materials, symbol, peers):
             ),
             {},
         )
-        submitted = instant(evidence.get("source_reviewed_at", state["status_at"]))
+        submitted = listing_clock(evidence, timeline) if evidence else (now, now)
         if state["status"] != "active" or state["start"]:
             held = held or now
             if last:

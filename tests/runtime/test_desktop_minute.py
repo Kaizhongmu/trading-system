@@ -183,6 +183,32 @@ class Desktop(TestCase):
             {"fetch", "reader", "stream", "features", "drafts", "approved_shadow"},
         )
 
+    def test_basic_desktop_requires_daily_and_reader_without_altering_a_running_worker(self):
+        for missing in ({"reader", "automatic_daily"}, {"reader"}, {"automatic_daily"}, set()):
+            ready = {key: key not in missing for key in ("reader", "automatic_daily", "minute_stream")}
+            with self.subTest(missing=missing), patch.object(
+                cli, "contact", return_value=ready
+            ) as call, patch.object(cli, "show") as report, patch.object(
+                cli.subprocess, "Popen"
+            ) as process, patch.object(
+                sys, "argv", command(BASIC) + ["--root", str(self.c.home)]
+            ):
+                if missing:
+                    with self.assertRaises(SystemExit) as failed:
+                        cli.main()
+                    self.assertEqual(failed.exception.code, 2)
+                    self.assertEqual(set(report.call_args.args[0]["inactive"]), missing)
+                else:
+                    cli.main()
+                    self.assertNotIn("inactive", report.call_args.args[0])
+                    self.assertTrue(report.call_args.args[0]["status"]["minute_stream"])
+                process.assert_not_called()
+                self.assertEqual(call.call_count, 1)
+                self.assertTrue(call.call_args.kwargs["ready"])
+        self.assertEqual(
+            {k for k, v in cold_start(BASIC, self.c.home).kwargs.items() if v}, {"fetch", "reader"}
+        )
+
     def test_default_stays_off_despite_complete_input_files(self):
         frames = run_clock(self.sample, BASIC)
         self.assertFalse(frames[max(frames)]["minute_bridge"])

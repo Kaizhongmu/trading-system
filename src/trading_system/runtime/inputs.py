@@ -457,12 +457,22 @@ class Feed:
             ).fetchone()
         )
 
-    def envelopes(self, kind, at):
+    def _envelopes(self, kind, at):
         rows = self.db.execute(
             "SELECT ready,data FROM inputs WHERE kind IN (?,?) AND ready<=? ORDER BY ready,sha",
             (kind, "source_gap" if kind == "news" else kind, utc(at)),
         )
         return [(ready, decode(data)["record"]) for ready, data in rows]
+
+    def envelopes(self, kind, at):
+        rows = self._envelopes(kind, at)
+        if kind == "news" and self.book.mode in ("local", "fixture"):
+            from .briefs import legacy_statement_receipts
+
+            clocks = legacy_statement_receipts(self.book, [r for _, r in rows], at)
+            if clocks:
+                return [(ready, clocks.get(digest(canonical(row)), row)) for ready, row in rows]
+        return rows
 
     def records(self, kind, at):
         rows = []
@@ -627,6 +637,10 @@ class Feed:
         if not local.conn.in_transaction:
             local.conn.execute("BEGIN")
         local.verify()
+        from .briefs import legacy_statement_receipts
+
+        old = Feed(local)._envelopes("news", at)
+        clocks = legacy_statement_receipts(local, [r for _, r in old], at)
         count = {}
         with self.book.transaction():
             for kind, symbol, data in local.conn.execute(
@@ -640,6 +654,11 @@ class Feed:
                     continue
                 item = decode(data)
                 sha = digest(data)
+                if kind == "news" and clocks:
+                    recovered = clocks.get(digest(canonical(item["record"])))
+                    if recovered:
+                        item = dict(item, record=recovered)
+                        sha = digest(canonical(item))
                 if daily_only and kind == "minute":
                     from .restrictions import interrupted
 

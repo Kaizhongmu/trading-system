@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 
 from ..core import ET, check, instant
 from ..trading_clock import calendar_rows
+from .book import WEIGHTS
 from .research_companies import company_analysis, listing_states
 from .research_events import event_priors, events, schedules
 from .research_evidence import metric_trends, ref, register, trend_analysis
@@ -148,7 +149,24 @@ def intraday_flag(*, settings, at, calendar, records, include_events=False):
 def _first_assessments(old):
     """Recover per-source clocks once when continuing a pre-upgrade cycle."""
     if "assessment_inputs" in old:
-        return deepcopy(old["assessment_inputs"])
+        cycle = deepcopy(old["assessment_inputs"])
+        # A revised original can disappear from today's usable evidence.
+        # Only the verified original, empty score sheet can prove an old
+        # status-only lock redundant. A missing sheet does not suffice.
+        for row in old.get("companies", ()):
+            key = row["symbol"] or "@" + ref(["benchmark", row["detail"]["name"]])
+            pin = cycle["profiles"].get(key)
+            if (
+                pin
+                and set(pin) == {"at", "source"}
+                and pin["source"] == row.get("source_version") == row.get("score_source")
+                and row.get("scores") == dict.fromkeys(WEIGHTS)
+                and row.get("reasons") == {}
+                and row.get("score_version") == ref([pin["source"], row["scores"], {}])
+                and row.get("detail", {}).get("financials") == {}
+            ):
+                del cycle["profiles"][key]
+        return cycle
     first = old.get("assessment_at")
     profiles = {}
     for row in old.get("companies", []):

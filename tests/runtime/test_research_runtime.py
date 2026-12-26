@@ -1012,6 +1012,62 @@ class ReviewRegressions(TestCase):
         self.assertEqual(self.selected(current)["score_version"], self.selected(early)["score_version"])
         self.assertIsNone(current["rank"])
 
+    def test_legacy_empty_sheet_after_article_revision_needs_proof_before_releasing(self):
+        a, b = article(), article(APPLE)
+        updated = dict(
+            a,
+            revision=2,
+            updated_at=clock("13:40"),
+            body_seen_at=clock("13:41"),
+            body_sha256=ref("updated body"),
+            first_knowable_at=clock("13:42"),
+            available_at=clock("13:43"),
+        )
+        empty = company([a, b], basis={}, quarters=[])
+        start = checked(a) + checked(b) + checked(empty)
+        old = run(start, at=clock("13:30"))
+        old.pop("version")
+        row = self.selected(old)
+        row["score_source"] = ref(empty)
+        row["score_version"] = ref([ref(empty), row["scores"], row["reasons"]])
+        old["assessment_inputs"] = dict(
+            profiles={"UNIT": dict(at=old["at"], source=ref(empty))}, trends={}
+        )
+        ready = start + checked(updated)
+        for i, s in enumerate(NAMES, 1):
+            ready += checked(
+                company([updated, b], symbol=s, index=i, available_at=clock("13:52")), when=clock("14:00")
+            )
+        prior = dict(old, version=ref(old))
+        frozen = deepcopy(prior)
+        out = run(ready, at=clock("14:01"), previous=prior)
+        self.assertEqual((out["score"], out["rank"]), (2.9, 6))
+        self.assertEqual(out["score_at"], out["at"])
+        self.assertEqual(prior, frozen)
+        for change in ("no_receipt", "other_source", "metric_only", "peer_support"):
+            with self.subTest(change=change):
+                protected = deepcopy(old)
+                first_row = self.selected(protected)
+                if change == "no_receipt":
+                    first_row["score_version"] = None
+                elif change == "other_source":
+                    first_row["source_version"] = ref("another company file")
+                elif change == "metric_only":
+                    first_row["detail"]["financials"] = {"growth": 0.0}
+                else:
+                    protected["assessment_inputs"]["profiles"]["UNIT"]["growth"] = dict(
+                        at=old["at"], peers=[ref("peer")]
+                    )
+                rejected = run(ready, at=clock("14:01"), previous=dict(protected, version=ref(protected)))
+                self.assertIsNone(rejected["score"])
+                self.assertIsNone(rejected["rank"])
+        partial = company([a, b], quarters=[])
+        notes = checked(a) + checked(b) + checked(partial)
+        scored = run(notes, at=clock("13:30"))
+        after = run(notes + ready[len(start) :], at=clock("14:01"), previous=scored)
+        self.assertIsNone(after["score"])
+        self.assertEqual(after["assessment_inputs"]["profiles"]["UNIT"]["source"], ref(partial))
+
     def test_rt07_frozen_assessment_always_refreshes_trading_state(self):
         a, b = article(), article(APPLE)
         source = checked(a) + checked(b)

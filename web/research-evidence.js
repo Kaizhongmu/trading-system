@@ -114,7 +114,9 @@ function reviewedCompany(c,assessedAt,news=[]){
   if(c.status_at){
     const origin=news.find(x=>x.ref===c.status_ref);
     const line=box("listing-state",p("交易状态 · "+tr(c.status)+" · 核定 "+local(c.status_at)+" ET"));
-    if(c.awaiting_resumption)line.append(p("原停牌或退市依据已换版，尚无合格的恢复交易确认。","warn"));
+    if(c.status_declared_at)line.append(p("声明形成 "+local(c.status_declared_at)+" ET。核定前不生效。","note"));
+    if(c.awaiting_resumption)line.append(p("原停牌或退市依据已换版或失去连续性，尚无合格的恢复交易确认。","warn"));
+    if(c.awaiting_resumption&&!origin)line.append(p("原始记录 "+short(c.status_ref)+" · 当前版本不完整，保留已生效的交易限制。","note"));
     if(origin)line.append(p("状态原件发布 "+local(origin.updated_at||origin.published_at)+" ET · "+short(c.status_ref),"note"),
       details("核对交易状态来源",reportItem(origin)));
     if(c.status!=="active")line.append(p("当前不参与有效排名。恢复交易或资格更新须由独立复核的有效原件确认。","note"));
