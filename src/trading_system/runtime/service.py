@@ -462,7 +462,15 @@ def serve(
                                 runtime["minute_notice"] = bridge.notice
                         runtime.update(status="working", next=job.when.isoformat(), job=job.name)
                         executing = job
-                        engine.execute(job)
+                        scope = {}
+                        if job.name == "intake":
+                            from .connections import financial_scope
+
+                            planned = book.latest("selection", job.when.isoformat())
+                            scope = dict(
+                                financial_scope=financial_scope(home, planned) if filings else []
+                            )
+                        engine.execute(job, **scope)
                         if job.name == "end":
                             _backup(book, home, job.target)
                         queue.pop(0)
@@ -496,7 +504,9 @@ def serve(
                                 lambda: book.send(
                                     "task",
                                     bad.key,
-                                    dict(fault, status="FAULT", target=bad.target, part=bad.part),
+                                    dict(
+                                        fault, status="FAULT", target=bad.target, part=bad.part, **scope
+                                    ),
                                 ),
                             )
                     else:

@@ -181,7 +181,7 @@ class Engine:
             settings = base["settings"]
         return guard.recover(self.b, self.feed, at, settings["symbol"])
 
-    def execute(self, task):
+    def execute(self, task, *, financial_scope=None):
         if self.b.has(task.key):
             return False
         actual = self.clock() if self.clock else task.when
@@ -204,6 +204,8 @@ class Engine:
                 self.receive_clearances(at, settings)
             if late:
                 result = dict(status="MISSED", reason="DEADLINE", planned=task.when.isoformat())
+                if task.name == "intake" and financial_scope is not None:
+                    result["financial_scope"] = financial_scope
                 if task.name == "slot":
                     scoped = self.b.read("daily", task.target)
                     guard.slot_holds(

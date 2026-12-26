@@ -46,7 +46,9 @@ def channels(home, day, pin, fixture, opening, context, root):
     except OSError:
         raise ValueError("PRODUCER_PROFILE_MISSING_OR_UNSAFE") from None
     check(
-        type(profile) is dict and profile.keys() == {"exports", "verification", "opening_pin"},
+        type(profile) is dict
+        and profile.keys() - {"layout"} == {"exports", "verification", "opening_pin"}
+        and profile.get("layout", "combined") in ("combined", "by_symbol"),
         "PRODUCER_PROFILE",
     )
     try:
@@ -73,7 +75,7 @@ def channels(home, day, pin, fixture, opening, context, root):
         and instant(start["verified_at"]) < opening,
         "PRODUCER_OPENING",
     )
-    return src, proof, profile["opening_pin"], start
+    return src, proof, profile["opening_pin"], start, profile.get("layout", "combined")
 
 
 def _packet(raw, key, plan, pin, session, end, fixture, received, generated):

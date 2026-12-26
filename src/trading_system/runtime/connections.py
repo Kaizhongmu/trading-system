@@ -75,6 +75,22 @@ def _check_filings(config):
     return ids, feeds, agent
 
 
+def financial_scope(home, selection):
+    """Scope a missed attempt without inferring yesterday's consent or fetching data."""
+    if not selection:
+        return []
+    try:
+        config = private_config(home, "sources.json")
+        _check_filings(config)
+    except (OSError, KeyError, ValueError, TypeError, OverflowError):
+        return [dict(symbol=selection["symbol"], scope="selection_only")]
+    return [
+        dict(symbol=s, scope="selected_and_configured")
+        for s in (selection["symbol"], *selection["peers"])
+        if s in config.get("financials", {})
+    ]
+
+
 def public_filings(home, *, selected=(), snapshots=None):
     """Only dedicated public files specified by the operator. No redirects or paid feeds."""
     try:
@@ -266,6 +282,7 @@ class MinutePoll:
     def __init__(self, home, *, producer=False, stream=False):
         self.home = home
         self.producer = None
+        self.stream = stream
         if stream:
             from .minute_stream import Stream
 
@@ -330,9 +347,12 @@ class MinutePoll:
                 check(instant(plan["valid_until"]) > opening + timedelta(minutes=1), "MINUTE_EXPIRY")
                 if self.producer is not None:
                     notice.update(stage="opening")
-                    _, _, _, start = channels(
+                    _, _, _, start, layout = channels(
                         self.home, day, pin, engine.b.mode == "fixture", opening, context, root
                     )
+                    check(self.stream or layout == "combined", "STREAM_REQUIRED")
+                    if self.stream:
+                        notice.update(layout=layout)
                     check(
                         instant(plan["approved_at"]) <= instant(start["verified_at"]) <= now,
                         "PRODUCER_OPENING",
@@ -406,6 +426,7 @@ class MinutePoll:
                 as_of=result["as_of"],
                 end=key,
                 reason_codes=result["reason_codes"],
+                **{k: result[k] for k in ("waiting_roles", "layout") if k in result},
             )
             return
         last_wait, self.notice = self.notice, None

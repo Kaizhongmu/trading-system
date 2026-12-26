@@ -49,11 +49,21 @@ def cold_start(name, home):
 
 
 def run_clock(
-    sample, name, *, witness=True, missing=False, cross=False, late=False, recover_opening=False
+    sample,
+    name,
+    *,
+    witness=True,
+    missing=False,
+    cross=False,
+    late=False,
+    recover_opening=False,
+    separate=False
 ):
     """Only source traffic and wall time are supplied here. The service drives every tick."""
     c = sample.c
     home = c.home
+    if separate:
+        sample.separate()
     invocation = cold_start(name, home)
     if missing:
         (home / "minutes.json").rename(home / "withheld.json")
@@ -77,7 +87,14 @@ def run_clock(
             yield END - MINUTE
         for i in range(8):
             end = END + i * MINUTE
-            sample.append(*sample.lines(end))
+            if separate:
+                a, b, d = sample.lines(end)
+                sample.append(a, path=sample.files["AAA"])
+                sample.append(b, path=sample.files["BBB"])
+                yield end + SECOND / 2
+                sample.append(d, path=sample.files["CCC"])
+            else:
+                sample.append(*sample.lines(end))
             yield end + SECOND
             if cross and witness and i == 1:
                 # The loop starts before dispatch and crosses it during other work.
@@ -244,6 +261,17 @@ class Desktop(TestCase):
         self.assertAlmostEqual(
             point["model"]["error_bps"], point["actual_bps"] - point["model"]["mean_bps"], places=9
         )
+
+    def test_three_tails_use_the_same_scheduler_and_need_the_last_index(self):
+        frames = run_clock(self.sample, STREAM, separate=True)
+        self.assertEqual(frames[END + SECOND / 2]["minute_notice"]["waiting_roles"], ["sector_index"])
+        self.assertEqual(
+            frames[END + SECOND]["minute_notice"]["reason_codes"], ["MINUTE_VERIFICATION_PENDING"]
+        )
+        final = project(self.c.book, max(frames).isoformat(), symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(final["status"], "mature")
+        self.assertAlmostEqual(final["points"][0]["actual_bps"], 10000 * log(75.14 / 75.02), places=9)
+        self.assertEqual(self.c.book.verify()["imports"], 8)
 
     def test_restored_index_holds_survive_the_first_minute_and_stop_labels(self):
         configure = source.base.Producer.configure

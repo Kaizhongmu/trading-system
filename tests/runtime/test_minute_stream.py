@@ -40,8 +40,15 @@ class Stream(TestCase):
             self.c.publish(end, **changes)
         return lines
 
-    def append(self, *lines):
-        with os.fdopen(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as stream:
+    def separate(self):
+        profile = self.c.home / "minute-producer.json"
+        profile.write_bytes(canonical({DAY: dict(self.c.profile, layout="by_symbol")}))
+        self.files = {k: self.c.exports / (DAY + "." + k + ".jsonl") for k in base.KEYS}
+
+    def append(self, *lines, path=None):
+        with os.fdopen(
+            os.open(path or self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab"
+        ) as stream:
             stream.writelines(lines)
             stream.flush()
             os.fsync(stream.fileno())
@@ -147,6 +154,107 @@ class Stream(TestCase):
         self.assertEqual(self.c.book.verify()["imports"], 8)
         self.reopen()
         self.assertEqual(project(self.c.book, at, symbol="AAA", day=DAY, slot=0), result)
+
+    def test_separate_delivery_synchronizes_every_close_and_reopens_all_receipts(self):
+        self.separate()
+        c = self.c
+        c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
+        base.fill(c.engine, n=0)
+        c.engine.run(through=et(DAY, "09:30").isoformat())
+        for i in range(8):
+            end = END + i * MINUTE
+            a, b, d = self.lines(end)
+            self.append(a, path=self.files["AAA"])
+            self.append(b, b, path=self.files["BBB"])
+            self.assertIsNone(c.poll(end, 0.5))
+            self.assertEqual(c.poller.notice["waiting_roles"], ["sector_index"])
+            self.assertEqual(c.book.verify()["imports"], i)
+            self.append(d[:-2], path=self.files["CCC"])
+            self.assertIsNone(c.poll(end, 1))
+            self.assertEqual(c.poller.notice["reason_codes"], ["STREAM_INCOMPLETE_LINE"])
+            self.assertEqual(c.poller.notice["waiting_roles"], ["sector_index"])
+            self.assertFalse((c.root / (base.prefix(end) + ".capture")).exists())
+            self.append(d[-2:], path=self.files["CCC"])
+            self.assertIsNone(c.poll(end, 1.5))
+            self.assertEqual(c.poller.notice["reason_codes"], ["MINUTE_VERIFICATION_PENDING"])
+            c.observe(end)
+            row = c.poll(end, 3)
+            cursor = row["stream"]
+            self.assertEqual(
+                (cursor["layout"], cursor["rows"], cursor["duplicates"]), ("by_symbol", 3, 1)
+            )
+            self.assertEqual(instant(cursor["published_at"]["equity"]), end + SECOND / 4)
+            self.assertEqual(instant(row["producer"]["received_at"]["equity"]), end + 1.5 * SECOND)
+            for k, path in self.files.items():
+                self.assertEqual(cursor["files"][k]["stop"], path.stat().st_size)
+            at = (end + 8 * SECOND).isoformat()
+            c.engine.run(through=at)
+            if i == 1:
+                pending = project(c.book, at, symbol="AAA", day=DAY, slot=0)
+                self.assertIsNone(pending["points"][0]["actual_bps"])
+                self.reopen()
+                self.assertIsNone(c.poll(end, 9))
+        final = project(c.book, at, symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(final["status"], "mature")
+        self.assertEqual(final["prediction_ref"], pending["prediction_ref"])
+        actual = 10000 * log(75.14 / 75.02)
+        point = final["points"][0]
+        self.assertAlmostEqual(point["actual_bps"], actual, places=9)
+        self.assertAlmostEqual(point["model"]["error_bps"], actual - point["model"]["mean_bps"], places=9)
+        self.assertEqual(c.book.verify()["imports"], 8)
+
+    def test_wrong_file_never_fills_another_role(self):
+        self.separate()
+        a, b, d = self.lines()
+        for path, line in zip(self.files.values(), (a, d, b)):
+            self.append(line, path=path)
+        self.assertEqual(self.c.poll()["reason_codes"], ["STREAM_SCOPE"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+        self.assertEqual(self.c.book.verify()["imports"], 0)
+
+    def test_late_leg_and_overwritten_partial_never_form_a_complete_minute(self):
+        self.separate()
+        a, b, d = self.lines()
+        self.append(a, path=self.files["AAA"])
+        self.append(d, path=self.files["CCC"])
+        self.assertIsNone(self.c.poll())
+        self.assertEqual(self.c.poller.notice["waiting_roles"], ["market_index"])
+        self.files["AAA"].write_bytes(a.replace(b"75.0", b"74.0", 1))
+        self.assertEqual(self.tick(delay=3)["reason_codes"], ["STREAM_TAIL_CHANGED"])
+        self.files["AAA"].write_bytes(a)
+        result = self.c.poll(delay=10.3)
+        self.assertEqual(result["last_wait"]["waiting_roles"], ["market_index"])
+        self.append(b, path=self.files["BBB"])
+        self.reopen()
+        self.assertIsNone(self.c.poll(delay=11))
+        self.assertEqual(self.c.book.verify()["inputs"], 0)
+
+    def test_separate_streams_detect_layout_switch_and_old_leg_edit_on_restore(self):
+        from trading_system.runtime.minute_resume import RestoredMinutes
+
+        self.separate()
+        for path, line in zip(self.files.values(), self.lines()):
+            self.append(line, path=path)
+        self.assertIsNone(self.c.poll())
+        self.c.observe()
+        self.assertEqual(self.c.poll(delay=3)["rows"], 3)
+        self.reopen()
+        at = (END + 5 * SECOND).isoformat()
+
+        def gap():
+            return RestoredMinutes(self.c.engine.feed).gap(SETTINGS, at, DAY, END)
+
+        self.assertIsNone(gap())
+        (self.c.home / "minute-producer.json").write_bytes(canonical({DAY: self.c.profile}))
+        self.assertEqual(gap(), "MARKET_MINUTE_EVIDENCE")
+        self.assertEqual(self.tick(END + MINUTE)["reason_codes"], ["STREAM_LAYOUT_CHANGED"])
+        self.separate()
+        self.reopen()
+        path = self.files["BBB"]
+        path.write_bytes(b" " + path.read_bytes()[1:])
+        self.assertEqual(gap(), "MARKET_MINUTE_EVIDENCE")
+        self.assertEqual(self.tick(END + MINUTE)["reason_codes"], ["STREAM_PREFIX_CHANGED"])
+        self.assertEqual(self.c.book.verify()["imports"], 1)
 
     def test_poll_at_slot_reads_receipt_seen_after_the_throttle_started(self):
         c = self.c

@@ -130,27 +130,39 @@ def _financial_intake(book, at):
         ),
         None,
     )
-    if not last or not last.get("financials"):
-        return []
-    rows = last["financials"]
-    for key, task, _ in book.rows("task", at, after=last["finished"], descending=True):
-        if task["task"] != "intake":
-            continue
+    rows = (last or {}).get("financials", [])
+    if book.mode != "local":
+        return rows
+    # The first scheduled tick can miss its deadline before *any* filing exists.
+    # Use its own planned selection, never the preceding receipt's symbol list.
+    recent = book.conn.execute(
+        "SELECT id,body FROM messages WHERE topic='task' AND id LIKE '%/intake/%' AND at<=? "
+        "ORDER BY at DESC,seq DESC LIMIT 1",
+        (utc(at),),
+    ).fetchone()
+    if recent:
+        key, body = recent
+        task = decode(body)
         planned = task.get("planned") or key.split("/", 1)[0]
-        if instant(planned) <= instant(last["started"]):
-            continue
-        if task.get("status") in ("MISSED", "FAULT"):
-            rows = [
-                dict(
-                    symbol=row["symbol"],
-                    planned=planned,
-                    finished=task["at"],
-                    status=task["status"].lower(),
-                    reason=task.get("reason") or "INTAKE_FAULT",
-                )
-                for row in rows
-            ]
-        break
+        if not last or instant(planned) > instant(last["started"]):
+            scope = task.get("financial_scope")
+            if scope is None and last:
+                # Older receipts did not record the operational mapping.
+                selected = book.latest("selection", planned)
+                scope = [dict(symbol=selected["symbol"], scope="selection_only")] if selected else []
+            if task.get("status") in ("MISSED", "FAULT"):
+                rows = [
+                    dict(
+                        subject,
+                        planned=planned,
+                        finished=task["at"],
+                        status=task["status"].lower(),
+                        reason=task.get("reason") or "INTAKE_FAULT",
+                    )
+                    for subject in scope or []
+                ]
+            else:
+                rows = []
     for row in rows:
         if row.get("quarters"):
             continue

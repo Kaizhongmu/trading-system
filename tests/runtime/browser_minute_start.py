@@ -22,7 +22,8 @@ def exercise(ports):
             before = None
             try:
                 for port, state in zip(
-                    ports[:6], ("盘前独立核验未就绪", "等待首根闭合分钟柱", "待独立核验", "最近已核收件", "最近已核收件", "最近已核收件")
+                    ports[:7],
+                    ("盘前独立核验未就绪", "等待首根闭合分钟柱", "等待完整三路原件", "待独立核验", "最近已核收件", "最近已核收件", "最近已核收件"),
                 ):
                     url = f"http://127.0.0.1:{port}/#live"
                     latest = None
@@ -40,6 +41,10 @@ def exercise(ports):
                     panel = page.locator(".minute-receipt")
                     expect(panel).to_contain_text(state)
                     expect(panel).to_contain_text("逐行三路行情")
+                    if state == "等待完整三路原件":
+                        expect(panel).to_contain_text("按证券分别接收")
+                        expect(panel).to_contain_text("尚未收齐的原件有板块指数")
+                        expect(page.locator(".outcome")).to_have_count(0)
                     if state == "等待首根闭合分钟柱":
                         expect(panel).to_contain_text("当日来源范围已核，尚未收件")
                     if state == "盘前独立核验未就绪":
@@ -47,6 +52,8 @@ def exercise(ports):
                     if latest:
                         expect(panel).to_contain_text("已核 3 路")
                         expect(panel).to_contain_text("8.000 秒" if before is None else "3.000 秒")
+                        for label in ("个股", "市场指数", "板块指数"):
+                            expect(panel).to_contain_text(label + "发布 +0.250 秒，收件 +1.000 秒")
                         result = page.locator(".outcome").first
                         expect(result).to_contain_text(latest["card_version"][:12])
                         if before is None:
@@ -118,7 +125,7 @@ def serve(driver):
     sample.setUp()
     with contextlib.ExitStack() as clean:
         clean.callback(sample.doCleanups)
-        frames = run_clock(sample, STREAM, cross=True, recover_opening=True)
+        frames = run_clock(sample, STREAM, cross=True, recover_opening=True, separate=True)
         held = source.Stream()
         configure = source.base.Producer.configure
         guard = {"global": None, "instruments": {"CCC": ["FIXTURE_HOLD"]}}
@@ -144,6 +151,7 @@ def serve(driver):
         for worker, history, moment in [
             (sample, frames, END - MINUTE - 10 * SECOND),
             (sample, frames, END - MINUTE),
+            (sample, frames, END + SECOND / 2),
             (sample, frames, END + SECOND),
             (sample, frames, END + MINUTE + 8 * SECOND),
             (sample, frames, max(frames)),
@@ -173,7 +181,7 @@ def serve(driver):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ports", nargs=8)
+    parser.add_argument("--ports", nargs=9)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.ports:

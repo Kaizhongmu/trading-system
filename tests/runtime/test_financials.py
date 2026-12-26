@@ -521,7 +521,16 @@ class FinancialPackets(TestCase):
             desk.project(self.b, at=clock("13:14"))["financials"][0]["version"], restored["version"]
         )
 
-    def scheduled_company(self, *, fail_night=False, missed=False, empty=False, recovered=False):
+    def scheduled_company(
+        self,
+        *,
+        fail_night=False,
+        missed=False,
+        empty=False,
+        recovered=False,
+        first_missed=False,
+        switched=False,
+    ):
         from trading_system.core import instant
         from datetime import timedelta
         from unittest.mock import Mock
@@ -533,8 +542,10 @@ class FinancialPackets(TestCase):
         day = "2026-12-26"
         cursor = et(day, "07:09:58")
         timeline = [et(day, t) for t in ("07:10", "07:10:03", "23:50", "23:50:09", "23:50:15")]
-        if missed:
-            timeline = timeline[:2] + [et(day, t) for t in ("23:59:05", "23:59:30", "23:59:45")]
+        if missed or switched:
+            timeline = timeline[:2] + [et(day, t) for t in ("20:00", "23:59:05", "23:59:30", "23:59:45")]
+        if first_missed:
+            timeline = [et(day, t) for t in ("07:19:01", "07:19:05", "07:19:15")]
         if recovered:
             timeline += [et("2026-12-27", t) for t in ("07:10", "07:10:03")]
         b.select(cursor.isoformat(), **SETTINGS)
@@ -551,6 +562,9 @@ class FinancialPackets(TestCase):
                     stopped.set()
                     return
                 cursor = timeline.pop(0)
+                if switched and cursor.hour == 20:
+                    b.select(cursor.isoformat(), **dict(SETTINGS, symbol="NEXT", peers=[]))
+                    write(self.home / "sources.json", dict(cfg, financials={"NEXT": "7"}))
 
             notify.wait = tick
             return Mock()
@@ -584,7 +598,9 @@ class FinancialPackets(TestCase):
 
         start()
         expected = [("07:09:58", False), ("07:10:00", False), ("07:10:00", True)]
-        if not missed:
+        if first_missed:
+            expected = expected[:1]
+        elif not (missed or switched):
             expected += [("23:50:00", False), ("23:50:00", True)]
         if recovered:
             expected += [("07:10:00", False), ("07:10:00", True)]
@@ -594,6 +610,17 @@ class FinancialPackets(TestCase):
         self.assertEqual(calls, [*expected, (restart, False)])
         end = cursor.isoformat()
         self.assertFalse(b.latest("fault", end))
+        if first_missed:
+            report = desk.project(b, at=end)
+            (one,) = report["financial_intake"]
+            self.assertEqual(
+                (one["status"], one["planned"], one["symbol"]),
+                ("missed", et(day, "07:10").isoformat(), "UNIT"),
+            )
+            self.assertNotIn("previous", one)
+            self.assertEqual(report["financials"], [])
+            b.verify()
+            return cursor
         record, *later = [x for _, x, _ in b.rows("financial_review", end)]
         self.assertEqual(len(later), 2 if recovered else 1 if empty else 0)
         self.assertEqual(record["received_at"], et(day, "07:10").replace(microsecond=200000).isoformat())
@@ -625,6 +652,12 @@ class FinancialPackets(TestCase):
                 self.assertEqual(last["received_at"], later[1]["received_at"])
                 self.assertEqual((last["quarters"], last["fresh"]), (4, True))
                 self.assertNotEqual(last["version"], record["version"])
+        elif switched:
+            self.assertEqual(
+                (last["status"], last["symbol"], last["planned"]),
+                ("missed", "NEXT", et(day, "23:50").isoformat()),
+            )
+            self.assertNotIn("previous", last)
         elif missed:
             self.assertEqual((last["status"], last["reason"]), ("missed", "DEADLINE"))
             self.assertEqual(last["previous"]["version"], record["version"])
@@ -639,6 +672,12 @@ class FinancialPackets(TestCase):
         self.assertNotIn("sample@example.invalid", canonical(after).decode())
         b.verify()
         return cursor
+
+    def test_first_late_attempt_with_no_previous_receipt(self):
+        self.scheduled_company(first_missed=True)
+
+    def test_missed_intake_uses_its_own_selection_after_switch_and_restart(self):
+        self.scheduled_company(switched=True)
 
     def test_late_intake_does_not_show_the_morning_attempt_as_current(self):
         self.scheduled_company(missed=True)

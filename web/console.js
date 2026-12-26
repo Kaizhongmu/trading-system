@@ -356,7 +356,7 @@ function pendingResearch(d){
       const state={missed:"本轮漏收 · 不补采",fault:"收件任务失败",unavailable:"收件失败"}[x.status]||
         (!x.quarters?"无可核财季":x.fresh?"新收 "+x.quarters+" 季":"与已存版本相同");
       snapshot.append(p(x.symbol+" · "+local(x.finished)+" ET · "+state,failure?"warn":""));
-      if(x.planned)snapshot.append(p("原定 "+local(x.planned)+" ET","note"));
+      if(x.planned)snapshot.append(p("原定 "+local(x.planned)+" ET。"+(x.scope==="selection_only"?"仅能核对计划时选股，财季授权待核。":"按计划时选股和检查时配置定位。"),"note"));
       if(failure){
         snapshot.append(p((x.reason||"NO_VERIFIED_QUARTERS")+" · "+(previous?"此前快照 "+short(previous.version)+" 于 "+local(previous.received_at)+" ET 收齐。":"未查到此前可用快照。")+
           (x.status==="missed"?"保持计算进程运行，等待下一收件周期。":"核对获准主体、公开联系标识和两份原件，下一收件周期重试。"),"note"));
@@ -932,7 +932,13 @@ function slotNotice(d,s,model){
 }
 function minuteText(d){
   const s=d.service||{},v=d.minute_pull,info=s.minute_notice,phase=d.market?.phase;
-  const source=s.minute_stream?"逐行三路行情":s.minute_producer?"三路分文件行情":"独立签收的分钟包";
+  const layout=(info?.day===d.day?info?.layout:null)||v?.layout;
+  const source=s.minute_stream?"逐行三路行情"+(layout==="by_symbol"?" · 按证券分别接收":""):s.minute_producer?"三路分文件行情":"独立签收的分钟包";
+  const roles={equity:"个股",market_index:"市场指数",sector_index:"板块指数",other:"清单内其他证券"};
+  const waiting=x=>{
+    const list=(x?.waiting_roles||[]).map(k=>roles[k]).filter(Boolean);
+    return list.length?"尚未收齐的原件有"+list.join("、")+"。":"";
+  };
   const channel=s.approved_shadow?"已开获准影子计算，发出前另核许可、日卡和逐格凭据。":"仅本机研究，获准影子计算未开启。";
   if(!s.minute_bridge)return ["自动分钟收件未开启","如已获准使用本机逐行行情，可在停机后用 start-minute-analysis.command 启动。需要当日源许可和独立核验。"];
   const line=(title,hint)=>[title,source+"。"+hint+" "+channel];
@@ -940,6 +946,7 @@ function minuteText(d){
   if(info?.day===d.day&&info.status==="PREOPEN"){
     if(info.missing?.length)return line("当日来源配置缺失或无法核实","请核对 "+info.missing.join("、")+" 的权限、日期及来源。");
     const why=info.reason_codes?.[0];
+    if(why==="STREAM_REQUIRED")return line("逐行收件未开启","按证券分别接收须使用本机分钟研究入口，核对当日导出配置。");
     if(why==="MINUTE_SELECTION")return line("三路标的与许可不符","核对本日锁定的个股、市场指数和板块指数。");
     if(why==="MINUTE_EXPIRY"||why==="APPROVAL_TIME")return line("来源许可时间不符","核对交易日期、生效时间及首根闭合时的有效期。");
     if(why==="OPENING_HOLD")return line("盘前仍有未解除的停报","按原流程独立核实并解除故障，不能跳过首根分钟柱。");
@@ -960,7 +967,9 @@ function minuteText(d){
   const stamp="格末 "+hm(row.end||row.as_of)+" ET。";
   const witness=reasons.some(k=>["MINUTE_VERIFICATION_PENDING","MINUTE_EVIDENCE_PENDING"].includes(k));
   if(pending&&seen>=end+10000)return line("收件已过截止，等待最终回执",stamp+"不能用上一分钟的回执替代。");
-  if(pending)return line(witness?"待独立核验":"等待完整三路原件",stamp+"格末十秒内仍须收齐并通过核验。");
+  if(pending)return line(witness?"待独立核验":"等待完整三路原件",stamp+waiting(row)+"格末十秒内仍须收齐并通过核验。");
+  if(reasons.includes("STREAM_LAYOUT_CHANGED"))return line("逐行收件方式已变更",stamp+"核对当日导出配置和原文件，不能跨文件续接同一笔收件。");
+  if(reasons.includes("STREAM_SCOPE"))return line("证券代码与批准范围或文件名不符",stamp+"核对三路证券及其原文件。本格不补签。");
   if(row.status==="NO_APPROVED_MINUTE_SOURCE")return line("未找到可核准的分钟源",stamp+"核对当日配置、来源许可与盘前原件。");
   const restored=d.live?.day===d.day&&Date.parse(d.live.end)>=end?d.live.prediction?.gaps||[]:[];
   if(restored.includes("MARKET_MINUTE_EVIDENCE"))return line("旧收件凭据无法核实",stamp+"保留原账，暂停使用。请核对当日许可和三路原件。");
@@ -971,8 +980,14 @@ function minuteText(d){
   if(["MINUTE_ONLY","PARTIAL_MINUTE"].includes(row.status)&&(row.rows===3||row.duplicate)){
     const lag=(Date.parse(row.as_of)-end)/1000;
     const stale=phase==="during"&&seen>=end+70000;
+    const timing=["equity","market_index","sector_index"].map(k=>{
+      const pub=Date.parse(row.stream?.published_at?.[k]),got=Date.parse(row.producer?.received_at?.[k]);
+      return end<=pub&&pub<=got&&got<=Date.parse(row.as_of)?
+        roles[k]+"发布 +"+num((pub-end)/1000,3)+" 秒，收件 +"+num((got-end)/1000,3)+" 秒":"";
+    }).filter(Boolean);
     return line(stale?"最近回执已过期":phase==="after"?"已收盘 · 最近已核收件":"最近已核收件",
       stamp+(row.duplicate?"已收过，本次未重复入账。":"已核 "+row.rows+" 路"+(lag>=0?"，格末后 "+num(lag,3)+" 秒收到。":""))+
+      (timing.length?"相对格末，"+timing.join("。")+"。":"")+
       (stale?"检查来源和计算进程。":(row.status==="PARTIAL_MINUTE"?"仅核当前三路，整批有未解除项。":"")+"收件与签发分开。"));
   }
   if(reasons.some(k=>["MINUTE_DEADLINE","LATE_MINUTE"].includes(k))){
@@ -982,7 +997,7 @@ function minuteText(d){
     const label=checks.some(k=>["MINUTE_VERIFICATION_PENDING","MINUTE_EVIDENCE_PENDING"].includes(k))?"独立核验":
       checks.some(k=>["STREAM_MISSING","MINUTE_EXPORT_MISSING","STREAM_INCOMPLETE_LINE","STREAM_INCOMPLETE_MINUTE"].includes(k))?"完整三路原件":"";
     const text=label?"收件超时 · 截止前最后等待"+label:witness?"独立核验超时":"行情收件超时";
-    const detail=label?"格末后 "+num((at-end)/1000,3)+" 秒记录。":"";
+    const detail=label?"格末后 "+num((at-end)/1000,3)+" 秒记录。"+waiting(last):waiting(row);
     return line(text,stamp+detail+"本格不能补签，需核对原件和独立凭据的到达时间。");
   }
   if(["PARTIAL_MINUTE","HALTED"].includes(row.status))return line("交易中断或部分收件",stamp+"逐股核对停牌和预热状态。");

@@ -437,6 +437,9 @@ test("a running service distinguishes minute source, review, expiry and collecti
   assert.doesNotMatch(text(),/来源范围已核/);
   Object.assign(notice,{status:"WAITING",end,reason_codes:["MINUTE_VERIFICATION_PENDING"]});
   assert.match(text(),/待独立核验/);
+  Object.assign(notice,{layout:"by_symbol",waiting_roles:["sector_index"],reason_codes:["STREAM_MISSING"]});
+  assert.match(text(),/按证券分别接收.*尚未收齐的原件有板块指数/);
+  Object.assign(notice,{waiting_roles:[],reason_codes:["MINUTE_VERIFICATION_PENDING"]});
   data.as_of=clock("09:31:10");
   assert.match(text(),/已过截止/);
   const row=data.minute_pull={end,status:"BLOCKED",reason_codes:["MINUTE_DEADLINE"],waiting_for:notice.reason_codes};
@@ -453,6 +456,11 @@ test("a running service distinguishes minute source, review, expiry and collecti
   assert.match(text(),/未找到可核准/);
   Object.assign(row,{status:"MINUTE_ONLY",rows:3,as_of:clock("09:31:03"),reason_codes:[],waiting_for:[]});
   assert.match(text(),/已核 3 路.*3.000 秒.*收件与签发分开.*影子计算未开启/);
+  row.stream={published_at:{market_index:clock("09:31:00.350")}};
+  row.producer={received_at:{market_index:clock("09:31:01.500")}};
+  assert.match(text(),/市场指数发布 \+0.350 秒，收件 \+1.500 秒/);
+  row.producer.received_at.market_index=clock("09:31:04");
+  assert.doesNotMatch(text(),/市场指数发布/);
   Object.assign(row,{status:"BLOCKED",reason_codes:["GLOBAL_GUARD"],rows:0});
   assert.match(text(),/全部标的暂停收件.*指数/);
   row.reason_codes=["EQUITY_GUARD"];

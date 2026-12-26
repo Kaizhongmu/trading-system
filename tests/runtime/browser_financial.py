@@ -28,10 +28,15 @@ def inspect(port, active, output, intake):
                 data = response.value.json()
                 if intake:
                     panel = page.locator(".filing-refresh")
-                    expect(panel).to_contain_text("07:10:00 ET")
                     event = data["financial_intake"][0]
+                    if event["symbol"] == "NEXT":
+                        expect(panel).to_contain_text("NEXT")
+                        expect(panel).not_to_contain_text("UNIT")
+                        expect(panel).not_to_contain_text("此前快照")
+                    else:
+                        expect(panel).to_contain_text("07:10:00 ET")
                     if event["status"] == "missed":
-                        expect(panel).to_contain_text("原定 2026/12/26 23:50:00 ET")
+                        expect(panel).to_contain_text("原定 2026/12/26 " + event["planned"][11:19] + " ET")
                         expect(panel).to_contain_text("本轮漏收")
                         expect(panel).to_contain_text("DEADLINE")
                     elif event["status"] == "no_quarters":
@@ -52,10 +57,14 @@ def inspect(port, active, output, intake):
                         expect(panel).to_contain_text("23:50:00 ET")
                         expect(panel).to_contain_text("SEC_UNAVAILABLE_OR_INVALID")
                         expect(panel).to_contain_text(data["financials"][0]["version"][:12])
-                    expect(page.locator("summary").filter(has_text="UNIT · SEC 财季原始测算")).to_contain_text(
-                        "当前未引用"
-                    )
-                    assert len(data["research"]["news"]) == 8 and not data["financials"][0]["usage"]
+                    if data["financials"]:
+                        expect(
+                            page.locator("summary").filter(has_text="UNIT · SEC 财季原始测算")
+                        ).to_contain_text("当前未引用")
+                        assert not data["financials"][0]["usage"]
+                    else:
+                        assert event["status"] == "missed" and event["planned"][11:16] == "07:10"
+                    assert len(data["research"]["news"]) == 8
                     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                     assert not errors, errors
                     if output:
@@ -64,6 +73,8 @@ def inspect(port, active, output, intake):
                         width,
                         "after restart",
                         event["status"],
+                        event["symbol"],
+                        event.get("planned", "")[11:16],
                         event.get("reason", event.get("quarters")),
                         flush=True,
                     )
@@ -174,6 +185,8 @@ def serve(driver, output):
             (True, None),
             (False, "fail_night"),
             (False, "missed"),
+            (False, "first_missed"),
+            (False, "switched"),
             (False, "empty"),
             (False, "recovered"),
         ):

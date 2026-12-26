@@ -122,7 +122,7 @@ class RestoredMinutes:
         frozen = _read(fd, bridge._name(end) + ".capture")
         check(digest(frozen) == issued["capture"], "CAPTURE_CHANGED")
         with ExitStack() as context:
-            src, proof, opening_pin, start = channels(
+            src, proof, opening_pin, start, layout = channels(
                 home,
                 day,
                 pin,
@@ -146,6 +146,7 @@ class RestoredMinutes:
                 "VERIFICATION_CHANGED",
             )
             if job.get("stream"):
-                from .minute_stream import _tail
+                from .minute_stream import _tail, streams
 
-                _tail(src, day + ".jsonl", opening_pin, job["stream"], sealed_only=True)
+                for _, name, cursor in streams(plan, layout, job["stream"]):
+                    _tail(src, name, opening_pin, cursor, sealed_only=True)

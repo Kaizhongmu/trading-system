@@ -1,4 +1,4 @@
-"""Tail a single approved, append-only local export. Never replay a past minute."""
+"""Synchronize approved append-only local exports. Never replay a past minute."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -64,7 +64,21 @@ def _tail(src, name, opening_pin, prior, *, sealed_only=False):
         os.close(descriptor)
 
 
-def _group(tail, previous, plan, sessions, pin, fixture, end, read_at):
+def streams(plan, layout, prior):
+    """Only open named files from the approved manifest. Keep legacy combined cursors."""
+    day = plan["session_date"]
+    if prior is not None:
+        check(prior.get("layout", "combined") == layout, "STREAM_LAYOUT_CHANGED")
+    if layout == "combined":
+        yield None, day + ".jsonl", prior
+        return
+    files = prior["files"] if prior is not None else {}
+    check(prior is None or files.keys() == plan["feeds"].keys(), "STREAM_CURSOR")
+    for key in plan["feeds"]:
+        yield key, day + "." + ticker(key) + ".jsonl", files.get(key)
+
+
+def _group(tail, previous, plan, sessions, pin, fixture, end, read_at, *, owner=None):
     """Only accept byte-identical retries, including a repeat of the prior close."""
     records = {}
     last = set(previous.splitlines(keepends=True))
@@ -73,7 +87,7 @@ def _group(tail, previous, plan, sessions, pin, fixture, end, read_at):
         check(raw.endswith(b"\n"), "STREAM_FRAMING")
         row = decode(raw)
         key, when = ticker(row["symbol"]), instant(row["end"])
-        check(key in plan["feeds"], "STREAM_SCOPE")
+        check(key in plan["feeds"] and owner in (None, key), "STREAM_SCOPE")
         if when == end - MINUTE and raw in last:
             repeated += 1
             continue
@@ -146,7 +160,7 @@ class Stream:
                 opening = instant(session["open_at"])
                 if not opening < end <= instant(session["close_at"]):
                     return report("APPROVED_SOURCE_ONLY")
-                src, _, opening_pin, start = channels(
+                src, _, opening_pin, start, layout = channels(
                     self.home, day, pin, fixture, opening, context, root
                 )
                 check(instant(plan["approved_at"]) <= instant(start["verified_at"]), "PRODUCER_OPENING")
@@ -169,28 +183,57 @@ class Stream:
                         "STREAM_GAP",
                     )
                     prior = checkpoint["stream"]
-                try:
-                    identity, offset, previous, raw = _tail(src, day + ".jsonl", opening_pin, prior)
-                except FileNotFoundError:
-                    if prior or self.pending and self.pending[0] == end:
-                        return report("BLOCKED", "STREAM_LOST")
-                    return report("WAITING", "STREAM_MISSING")
-                read_at = intake._now()
-                check(now <= read_at < instant(plan["valid_until"]), "STREAM_CLOCK")
-                if self.pending and self.pending[0] == end:
-                    check(
-                        identity == self.pending[1] and raw.startswith(self.pending[2]),
-                        "STREAM_TAIL_CHANGED",
+                if not self.pending or self.pending[0] != end:
+                    self.pending = (end, layout, {})
+                check(self.pending[1] == layout, "STREAM_LAYOUT_CHANGED")
+                pending = self.pending[2]
+                records, cursors = {}, {}
+                duplicates = 0
+                read_at = now
+                missing, partial = set(), set()
+                for owner, name, previous_cursor in streams(plan, layout, prior):
+                    try:
+                        identity, offset, previous, raw = _tail(src, name, opening_pin, previous_cursor)
+                    except FileNotFoundError:
+                        if prior or owner in pending:
+                            return report("BLOCKED", "STREAM_LOST")
+                        missing.add(owner)
+                        continue
+                    observed = intake._now()
+                    check(read_at <= observed < instant(plan["valid_until"]), "STREAM_CLOCK")
+                    read_at = observed
+                    if owner in pending:
+                        expected, prefix = pending[owner]
+                        check(identity == expected and raw.startswith(prefix), "STREAM_TAIL_CHANGED")
+                    pending[owner] = (identity, raw)
+                    complete = raw.rfind(b"\n") + 1
+                    batch, repeats = _group(
+                        raw[:complete], previous, plan, sessions, pin, fixture, end, read_at, owner=owner
                     )
-                self.pending = (end, identity, raw)
-                complete = raw.rfind(b"\n") + 1
-                records, duplicates = _group(
-                    raw[:complete], previous, plan, sessions, pin, fixture, end, read_at
-                )
-                if complete != len(raw):
-                    return report("WAITING", "STREAM_INCOMPLETE_LINE")
-                if records.keys() != plan["feeds"].keys():
-                    return report("WAITING", "STREAM_INCOMPLETE_MINUTE")
+                    if complete != len(raw):
+                        partial.add(owner)
+                    records.update(batch)
+                    duplicates += repeats
+                    cursors[owner] = dict(
+                        identity=identity,
+                        start=offset,
+                        stop=offset + len(raw),
+                        digest=digest(raw),
+                        last_read_at=read_at.isoformat(),
+                    )
+                waiting = (plan["feeds"].keys() - records.keys()) | (partial - {None})
+                if missing or partial or waiting:
+                    reason = (
+                        "STREAM_MISSING"
+                        if missing
+                        else "STREAM_INCOMPLETE_LINE"
+                        if partial
+                        else "STREAM_INCOMPLETE_MINUTE"
+                    )
+                    roles = [plan["feeds"][k]["kind"] for k in ids if k in waiting]
+                    if waiting.difference(ids):
+                        roles.append("other")
+                    return dict(report("WAITING", reason), layout=layout, waiting_roles=roles)
                 ready = intake._now()
                 check(
                     ready >= read_at and intake._approved(fd, root, pin, ready)[0] == plan, "STREAM_CLOCK"
@@ -200,19 +243,21 @@ class Stream:
                 published = intake._now()
                 check(ready <= published < instant(plan["valid_until"]), "STREAM_CLOCK")
                 check(latency_status(published - end) == "READY", "LATE_MINUTE")
-                cursor = dict(
-                    identity=identity,
-                    start=offset,
-                    stop=offset + len(raw),
-                    digest=digest(raw),
+                cursor = cursors[None] if layout == "combined" else dict(layout=layout, files=cursors)
+                cursor.update(
                     rows=len(records),
                     duplicates=duplicates,
                     last_read_at=read_at.isoformat(),
+                    published_at={
+                        plan["feeds"][k]["kind"]: decode(records[k])["published_at"] for k in ids
+                    },
                 )
             except intake._ERRORS + (sqlite3.Error,) as exc:
                 return report("BLOCKED", _code(exc, "STREAM_READ_OR_PUBLISH"))
-        result = self.producer.tick(engine, published, settings, root=root, approval_pin=pin)
-        result = dict(result, stream=cursor)
+        result = self.producer.tick(
+            engine, published, settings, root=root, approval_pin=pin, stream_source=(opening_pin, layout)
+        )
+        result = dict(result, stream=cursor, layout=layout)
         if result["status"] in ("MINUTE_ONLY", "PARTIAL_MINUTE", "HALTED"):
             self.pending = None
         return result

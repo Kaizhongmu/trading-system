@@ -85,7 +85,7 @@ class Producer:
         self.home = home
         self.receiver = self.identity = None
 
-    def tick(self, engine, current, settings, *, root, approval_pin):
+    def tick(self, engine, current, settings, *, root, approval_pin, stream_source=None):
         requested = instant(current.isoformat())
         end = requested.replace(second=0, microsecond=0)
         fixture = engine.b.mode == "fixture"
@@ -115,9 +115,13 @@ class Producer:
                 opening = instant(session["open_at"])
                 if not opening < end <= instant(session["close_at"]):
                     return report("APPROVED_SOURCE_ONLY")
-                src, proof, opening_pin, start = channels(
+                src, proof, opening_pin, start, layout = channels(
                     self.home, plan["session_date"], pin, fixture, opening, context, root
                 )
+                if stream_source is None:
+                    check(layout == "combined", "STREAM_REQUIRED")
+                else:
+                    check((opening_pin, layout) == stream_source, "STREAM_LAYOUT_CHANGED")
                 check(instant(plan["approved_at"]) <= instant(start["verified_at"]), "PRODUCER_OPENING")
                 if self.identity and self.identity[0] == plan["session_date"]:
                     check(
@@ -207,6 +211,7 @@ class Producer:
                         verification=verification,
                         exports=len(pins),
                         last_received_at=max(rec["received"].values(), key=instant),
+                        received_at={plan["feeds"][k]["kind"]: rec["received"][k] for k in ids},
                         staged_at=rec["stored_at"],
                         verified_at=checked,
                         checked_at=decision["checked_at"],
