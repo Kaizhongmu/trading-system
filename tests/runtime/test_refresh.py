@@ -1,0 +1,206 @@
+"""Anonymous local-only refresh and quote tests. No external source is called."""
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from trading_system.runtime.book import Book, selection
+from trading_system.runtime.inputs import Feed, names
+from trading_system.runtime.clock import et
+from trading_system.runtime.daily_refresh import DailyRefresh
+from trading_system.runtime.market_view import snapshot
+from trading_system.runtime import service, workspace
+
+CFG = selection("AAA", "BBB", "CCC", ["DDD"])
+FRI = "2026-12-25"
+AT = et(FRI, "22:00").isoformat()
+
+
+class Daily(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.b = Book(self.home / "local", "local")
+        self.addCleanup(self.b.close)
+        self.feed = Feed(self.b)
+        self.stop = Event()
+        self.addCleanup(self.stop.set)
+        self.refresh = DailyRefresh(self.home, clock=lambda: AT, stop=self.stop)
+
+    def finish(self):
+        item = self.refresh.results.get(timeout=4)
+        self.refresh.results.put(item)
+        return self.refresh.drain(self.feed)
+
+    @patch("trading_system.runtime.daily_refresh.configure_ca")
+    @patch("trading_system.runtime.daily_refresh.market_feed.fetch")
+    def test_slow_price_source_never_owns_the_journal_or_blocks_another_selection(self, pull, ca):
+        began, release = Event(), Event()
+
+        def get(symbol, *args):
+            began.set()
+            release.wait(4)
+            return dict(status="error", error="NETWORK")
+
+        pull.side_effect = get
+        self.refresh.request(CFG, AT)
+        self.assertTrue(began.wait(2))
+        self.assertIsNone(self.refresh.drain(self.feed))
+        self.refresh.request(CFG, AT)
+        new = dict(CFG, symbol="EEE")
+        self.refresh.request(new, AT)
+        self.b.select(AT, **new)
+        release.set()
+        abandoned = self.finish()
+        self.assertTrue(abandoned["interrupted"])
+        record = self.finish()
+        self.assertFalse(record["interrupted"])
+        self.assertEqual(set(record["gaps"]), {s + "/NETWORK" for s in names(new)})
+        self.assertEqual([p.args[0] for p in pull.call_args_list], ["AAA", *names(new)])
+        self.assertEqual(self.b.latest("daily_refresh", AT), record)
+        self.b.verify()
+
+    def test_quote_date_and_revision_have_distinct_cutoffs(self):
+        def bar(day, p, when, src="local-research"):
+            self.feed.put(
+                dict(
+                    kind="daily",
+                    day=day,
+                    symbol="AAA",
+                    source=src,
+                    adjustment="raw",
+                    open=p - 1,
+                    high=p,
+                    close=p,
+                    low=p - 1,
+                    volume=1234,
+                    available_at=when,
+                )
+            )
+
+        prior = "2026-12-23"
+        early = "2026-12-24"
+        bar(prior, 100, et(prior, "16:01").isoformat())
+        bar(early, 101, et(early, "13:30").isoformat())
+        bar(early, 102, et(FRI, "22:01").isoformat(), "alt-research")
+        first = snapshot(self.b, CFG, et(early, "12:59").isoformat())
+        self.assertEqual((first["phase"], first["last_close"]), ("during", prior))
+        lag = snapshot(self.b, CFG, et(early, "13:02").isoformat())
+        self.assertEqual((lag["instruments"][0]["state"], lag["complete"]), ("late", 0))
+        sample = snapshot(self.b, CFG, AT)
+        self.assertEqual(
+            (sample["phase"], sample["last_close"], sample["next_market"]),
+            ("closed", early, "2026-12-28"),
+        )
+        primary = sample["instruments"][0]
+        self.assertEqual((primary["volume"], primary["close"]), (1234, 101))
+        self.assertAlmostEqual(primary["return_1"], 99.5033085, places=5)
+        self.assertNotIn("return_5", primary)
+        self.assertTrue(all(r["state"] == "missing" for r in sample["instruments"][1:]))
+        revision = snapshot(self.b, CFG, et(FRI, "22:02").isoformat())["instruments"][0]
+        self.assertEqual(revision["close"], 102)
+        self.assertNotIn("return_1", revision)
+        self.assertEqual(snapshot(self.b, CFG, AT), sample)
+
+    @patch("trading_system.runtime.daily_refresh.configure_ca")
+    def test_unverified_success_does_not_give_coverage(self, ca):
+        with patch(
+            "trading_system.runtime.daily_refresh.market_feed.fetch",
+            return_value=dict(status="ok", receipt_id="not-bound"),
+        ):
+            self.refresh.request(CFG, AT)
+            row = self.finish()
+        self.assertEqual(row["successful"], 0)
+        self.assertIn("DAILY_RECEIPT_REJECTED", row["gaps"])
+        self.assertEqual(snapshot(self.b, CFG, AT)["complete"], 0)
+
+    @patch("trading_system.runtime.daily_refresh.configure_ca")
+    def test_start_and_selection_use_the_same_download_worker_only_if_enabled(self, ca):
+        first = et(FRI, "22:00")
+        self.b.select(first.isoformat(), **CFG)
+        now = first
+        times = []
+
+        class Loader:
+            active = None
+
+            def __init__(self, *a, **kw):
+                pass
+
+            def request(self, settings, requested):
+                times.append((settings, requested))
+
+            def drain(self, feed):
+                pass
+
+        alternate = dict(CFG, symbol="EEE")
+
+        def server(*a, stopped, notify, **kw):
+            def advance(_):
+                nonlocal now
+                now += timedelta(seconds=5)
+                if len(times) == 1:
+                    self.b.select(now.isoformat(), **alternate)
+                elif len(times) == 2:
+                    notify.set()
+                else:
+                    stopped.set()
+                if now >= first + timedelta(seconds=24):
+                    stopped.set()
+
+            notify.wait = advance
+            return Mock()
+
+        with patch.object(service, "now", side_effect=lambda: now), patch.object(
+            workspace, "now", side_effect=lambda: now
+        ), patch.object(service.signal, "signal"), patch.object(
+            service, "server", side_effect=server
+        ), patch(
+            "trading_system.runtime.daily_refresh.DailyRefresh", Loader
+        ):
+            service.serve(self.home, 0, self.home / "unused", fetch=True, reader=False)
+        self.assertEqual([x[0]["symbol"] for x in times], ["AAA", "EEE", "EEE"])
+        self.assertIsNone(self.b.latest("fault", now.isoformat()))
+        self.assertEqual(self.b.latest("preview", now.isoformat())["symbol"], "EEE")
+        self.b.verify()
+
+    @patch("trading_system.runtime.daily_refresh.configure_ca")
+    @patch("trading_system.runtime.daily_refresh.market_feed.fetch")
+    def test_malformed_provider_output_never_succeeds_or_leaks_diagnostics(self, pull, ca):
+        pull.side_effect = [
+            RuntimeError("sensitive message"),
+            None,
+            dict(status="ok", receipt_id=[]),
+            dict(status="no", error="private url"),
+        ]
+        self.refresh.request(CFG, AT)
+        row = self.finish()
+        self.assertEqual(set(row["gaps"]), {s + "/DAILY_SOURCE_ERROR" for s in names(CFG)})
+        self.assertEqual(row["successful"], 0)
+        self.b.verify()
+
+    def test_changing_target_clears_the_other_targets_preview_until_rebuilt(self):
+        from trading_system.runtime.desk import project
+        from trading_system.runtime.outcomes import bind
+
+        first = et(FRI, "20:00").isoformat()
+        self.b.select(first, **CFG)
+        self.b.once(
+            "preview/" + first,
+            first,
+            lambda: self.b.send(
+                "preview",
+                first,
+                dict(symbol="AAA", at=first, selection_ref=bind(CFG), companies=[{"symbol": "AAA"}]),
+            ),
+        )
+        self.assertEqual(project(self.b, at=first)["research"]["symbol"], "AAA")
+        self.b.select(AT, **dict(CFG, symbol="EEE"))
+        d = project(self.b, at=AT)
+        self.assertTrue(d["research"]["updates_pending"])
+        self.assertNotIn("companies", d["research"])
+        self.assertEqual(d["market"]["selection"], "EEE")
+        self.assertIsNone(d["provisional"])

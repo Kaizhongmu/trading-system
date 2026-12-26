@@ -7,6 +7,9 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, default=8769)
 parser.add_argument("--output", type=Path)
 parser.add_argument("--replay", action="store_true")
+parser.add_argument(
+    "--historical", action="store_true", help="Require a verified local anonymous archive"
+)
 args = parser.parse_args()
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome", headless=True)
@@ -24,6 +27,16 @@ with sync_playwright() as p:
             page.wait_for_function(
                 "() => document.querySelector('nav [aria-current]')?.hash===location.hash"
             )
+            if key == "research" and page.evaluate("!!state.market?.instruments[0].close"):
+                chart = page.locator("canvas.ohlc")
+                chart.wait_for()
+                page.wait_for_function("() => document.querySelector('canvas.ohlc').width>0")
+                assert page.evaluate("state.market.last_close<=state.day")
+            if key == "live" and args.historical:
+                page.get_by_text("既有盘中研究 · 匿名历史样本", exact=True).wait_for(timeout=22000)
+                page.get_by_text("原个股模型", exact=True).first.wait_for()
+                page.locator("summary").filter(has_text="分钟线、中间价和盘口深度").click()
+                assert page.get_by_text("中间价 · S57", exact=True).count() >= 1
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, key)
             if args.output:
                 page.screenshot(path=str(args.output / (key + str(width) + ".png")))
@@ -49,6 +62,8 @@ with sync_playwright() as p:
             )
             page.locator('nav a[href="#live"]').click()
             page.locator('[aria-label="查看时格"]').wait_for()
+            assert not page.get_by_text("原个股模型", exact=True).count()
+            assert not page.locator("canvas.ohlc").count()
             picker = page.locator('[aria-label="查看时格"]')
             total = picker.locator("option").count()
             assert total > 1

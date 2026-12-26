@@ -147,8 +147,14 @@ def project(book, *, at, day=None, slot=None, archive=None):
 
     current_settings = daily["settings"] if daily else settings
     restricted = bool(current_settings and blocked(Feed(book), current_settings, at))
+    selected_restricted = (
+        restricted
+        if settings == current_settings
+        else bool(settings and blocked(Feed(book), settings, at))
+    )
     if restricted:
         active = False
+    if selected_restricted:
         preview_card = None
     if not active:
         card = None
@@ -254,7 +260,46 @@ def project(book, *, at, day=None, slot=None, archive=None):
     from .financials import current as financials
 
     study_card = daily_shadow.research_card(book, locked_settings, day, at) if active else None
+    market = None
+    prepared = None
+    if settings and book.mode == "local" and day == date_at(wall) and slot is None:
+        from .market_view import snapshot
+
+        market = snapshot(book, settings, at)
+        # The result of an off-session preparation is visible immediately. Only
+        # activation can turn a scheduled v1/v2 into the intraday input.
+        future = book.latest("checkpoint", at)
+        if (
+            future
+            and future.get("target", "") > day
+            and future.get("settings") == settings
+            and instant(future["at"]) <= instant(at)
+        ):
+            item = (
+                book.read("prior", future["card"])
+                if future.get("eligible") and future.get("card") and not selected_restricted
+                else None
+            )
+            if item and (
+                item.get("symbol") != settings["symbol"]
+                or item.get("target") != future["target"]
+                or instant(item["at"]) > instant(at)
+            ):
+                item = None
+            prepared = dict(
+                at=future["at"],
+                target=future["target"],
+                revision=future["revision"],
+                holds=["INACTIVE_TARGET"] if selected_restricted else future.get("holds", []),
+                gaps=future.get("prior_gaps", []),
+                card=item,
+            )
+        if analysis and analysis.get("selection_ref") != bind(settings):
+            visible = {"archive": visible["archive"]} if "archive" in visible else {}
+            visible["updates_pending"] = True
     return dict(
+        market=market,
+        prepared=prepared,
         as_of=at,
         mode=book.mode,
         selection=settings,
@@ -280,6 +325,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
         training=training,
         learning=book.latest("learning", at),
         intake=book.latest("intake", at),
+        daily_refresh=book.latest("daily_refresh", at),
         fault=book.latest("fault", at),
         inbox=book.latest("inbox", at),
         minute_pull=book.latest("minute_pull", at),
@@ -410,6 +456,12 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                     return self.reply(
                         200, dict(service="trading-research", mode=mode, token=token, **runtime.copy())
                     )
+                if url.path == "/api/prior-studies" and mode == "local" and not url.query:
+                    from .past_results import historical
+
+                    return self.reply(
+                        200, historical(archive, lambda: clock().astimezone(ET).isoformat())
+                    )
                 if url.path == "/api/desk":
                     data = display(home, parse_qs(url.query, max_num_fields=4), archive, clock, mode)
                     return self.reply(200, dict(data, token=token, service=runtime.copy()))
@@ -443,10 +495,13 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                     finally:
                         book.close()
                     notify.set()
-                    return self.reply(200, dict(settings=config, effective="next_preparation"))
+                    return self.reply(
+                        200, dict(settings=config, effective="next_preparation", requested_at=at)
+                    )
                 if self.path == "/api/refresh" and not body:
+                    requested_at = clock().astimezone(ET).isoformat()
                     notify.set()
-                    return self.reply(202, dict(queued=True))
+                    return self.reply(202, dict(queued=True, requested_at=requested_at))
                 return self.reply(404, dict(error="NOT_FOUND"))
             except (ValueError, TypeError, KeyError, sqlite3.Error, OSError, OverflowError):
                 return self.reply(400, dict(error="REQUEST_REJECTED"))

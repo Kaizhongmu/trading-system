@@ -215,7 +215,9 @@ def inbox(feed, home):
     return result
 
 
-def intake(feed, settings, at, *, home, archive, fetch=False, reader=False, filings=False):
+def intake(
+    feed, settings, at, *, home, archive, fetch=False, reader=False, filings=False, local_daily=False
+):
     """Collect only enabled sources. All failures retain an actual observation time."""
     if not settings:
         return
@@ -227,7 +229,8 @@ def intake(feed, settings, at, *, home, archive, fetch=False, reader=False, fili
             item = market_feed.fetch(s, "1d", path)
             if item["status"] != "ok":
                 delivery["gaps"].append(s + "/" + item["error"])
-        delivery["daily"].extend(feed.archive(path, settings, as_of=stamp()))
+    if fetch or local_daily:
+        delivery["daily"].extend(feed.archive(private(home / "received"), settings, as_of=stamp()))
     if reader:
         both = research_sources.collect_routes(
             since=(instant(at) - timedelta(weeks=settings["weeks"])).isoformat()
@@ -249,7 +252,9 @@ def intake(feed, settings, at, *, home, archive, fetch=False, reader=False, fili
 
         delivery["research_queue"] = advance(feed.book, stamp())["counts"]
     delivery["gaps"] = sorted(set(delivery["gaps"]))
-    delivery.update(started=at, finished=stamp(), daily_enabled=fetch, reader_enabled=reader)
+    delivery.update(
+        started=at, finished=stamp(), daily_enabled=fetch or local_daily, reader_enabled=reader
+    )
     feed.book.once("intake/" + at, delivery["finished"], lambda: feed.book.send("intake", at, delivery))
     return delivery
 

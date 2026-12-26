@@ -150,6 +150,8 @@ def serve(
         next=None,
         error=None,
         automatic_daily=fetch,
+        refreshing_daily=False,
+        refreshed_at=None,
         reader=reader,
         subscription=subscription,
         public_filings=filings,
@@ -197,17 +199,25 @@ def serve(
         from .briefs import Courier
 
         courier = Courier()
+        from .daily_refresh import DailyRefresh
+
+        prices = DailyRefresh(home, clock=stamp, stop=stop) if fetch else None
         startup, queue, rebuild = True, [], True
         last_selection = None
         try:
             while not stop.is_set():
                 executing = None
                 try:
+                    # Consume requests before sampling time and settings. A request
+                    # arriving later stays set for the next iteration.
+                    requested = notify.is_set()
+                    if requested:
+                        notify.clear()
                     current = now()
                     at = current.isoformat()
                     settings = book.latest("selection", at)
                     if not settings:
-                        runtime.update(status="select", error=None)
+                        runtime.update(status="select", error=None, refreshed_at=at)
                         notify.wait(1)
                         continue
                     if day != current.date():
@@ -218,17 +228,32 @@ def serve(
                         rebuild = True
                     if bridge:
                         bridge.tick(engine, current, settings)
-                    requested = notify.is_set() or last_selection != settings
-                    if startup or requested:
-                        notify.clear()
+                    if startup or requested or last_selection != settings:
                         runtime.update(status="refresh", error=None)
-                        if startup:
-                            load(engine.feed, settings, at)
-                        else:
-                            intake(engine.feed, settings, at, home=home, archive=archive, reader=reader)
+                        if prices:
+                            prices.request(settings, at)
+                            runtime.update(refreshing_daily=True)
+                        # Browser changes can request new symbols. Fetch prices off
+                        # the clock thread and reuse private receipts immediately.
+                        intake(
+                            engine.feed,
+                            settings,
+                            at,
+                            home=home,
+                            archive=archive,
+                            reader=reader,
+                            filings=filings and startup,
+                            local_daily=fetch,
+                        )
                         preview(engine, settings, stamp())
+                        runtime.update(refreshed_at=at)
                         startup, rebuild = False, True
                         last_selection = settings
+                    if prices:
+                        fresh = prices.drain(engine.feed)
+                        if fresh and not fresh["interrupted"]:
+                            preview(engine, settings, stamp())
+                        runtime.update(refreshing_daily=prices.active is not None)
                     added = inbox(engine.feed, home)
                     session_open = bool(
                         engine.dates[day.isoformat()]["open_at"]
@@ -327,6 +352,7 @@ def serve(
                         startup = False
                     notify.wait(2)
         finally:
+            stop.set()
             http.shutdown()
             http.server_close()
             book.close()
