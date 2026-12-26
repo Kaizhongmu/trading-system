@@ -824,6 +824,17 @@ const shadowReasons={
   R02_MOMENTUM_REFERENCE:"动量对应的独立波动率核准记录不符，请检查日卡与复核原件。",
   R02_MOMENTUM_SCALE:"该回看窗口的日卡方差不足，无法计算动量，需重新复核波动率。",
   R02_MOMENTUM_CLOCK:"动量时间与已闭合的决策格不符，请检查分钟收件和日卡时段。",
+  R02_FLOW_AUTHORITY:"主模型缺少独立核准的逐笔来源或训练版本。日卡仍可核对。",
+  R02_FLOW_SOURCE:"逐笔来源、场所或对应的分钟原件不符，待同口径新格。",
+  R02_FLOW_MISSING:"未收到本格完整逐笔成交，待下一格同时收到成交与复核。",
+  R02_FLOW_REVIEW:"缺少本格主模型成交回执，独立盘口回执不能代用。",
+  R02_FLOW_CONFLICT:"本格成交原件有冲突，待下一格核准的单一原件。",
+  R02_FLOW_CHANGED:"逐笔成交原件或回执已变更，当前格已撤下。",
+  R02_FLOW_PROOF:"主模型逐笔回执与所用原件不符，待重新核准。",
+  R02_FLOW_TAPE:"成交断序、缺锚点或首笔方向不明，待下一格完整成交。",
+  R02_FLOW_CLOCK:"逐笔成交与复核未在格末后七秒内到齐，不追发本格。",
+  R02_FLOW_HISTORY:"历史逐笔方向、成交量或来源无法核对，待重核历史。",
+  FLOW_NO_ANCHOR:"成交窗口之前缺少连续记录。开盘或复牌后需重新积累。",
   R02_RESIDUAL_REFERENCE:"三路残差缺本格独立回执，待核下一格。",
   R02_RESIDUAL_BASELINE:"所用周度系数与日卡基线不符或未获核准，待新版完整签件。",
   R02_RESIDUAL_MAPPING:"市场、板块指数与原估计口径未核。待独立核准映射。",
@@ -911,6 +922,42 @@ function orderComparison(c){
   else out.append(p((states[c.reason]||tr(c.reason))+"，不参与真订单流评分。","note"));
   out.append(details("核对盘口时钟、来源与对照版本",view(c)));
   return out;
+}
+function tradeReadings(r){
+  const o=r.primary_flow,f=r.forecast,x=r.features,key="signed_volume";
+  const factors=(x?.factors||[]).filter(k=>k.factor_id===key);
+  if(!factors.length&&!o&&f?.ofi_mode!=="SIGNED_VOLUME_PROXY")return null;
+  const fail=()=>p("主模型的逐笔成交和本格回执不一致，已撤下该格结果。","warn");
+  const factor=factors[0],v=factor?.value,q=o?.proof,mode="SIGNED_VOLUME_PROXY";
+  const t=Date.parse(r.end),start=Date.parse(o?.start),stamp=Date.parse(o?.sampled_at),
+    from=Date.parse(o?.valid_from),last=Date.parse(o?.last_at),first=Date.parse(o?.anchor_at),
+    posted=Date.parse(o?.provider_at),received=Date.parse(o?.received_at),approved=Date.parse(q?.verified_at);
+  const terms=f?.contributions?.filter(c=>c.factor_id===key)||[],delta=terms[0]?.contribution_bps;
+  if(!o||!q||!Number.isInteger(r.slot)||r.slot<1||r.slot!==o.slot||o.symbol!==r.symbol||o.day!==r.day||
+     o.method!=="reviewed-tick-rule/1"||o.mode!==mode||o.factor_id!==key||f.ofi_mode!==mode||x?.ofi_mode!==mode||
+     x.instrument_id!==r.symbol||x.target_session!==r.day||x.slot_minutes!==2||f.slot_end!==o.end||
+     Date.parse(o.end)!==t||Date.parse(x.slot_end)!==t||start+120000!==t||Date.parse(factor?.source_bar_end)!==t||
+     Date.parse(factor?.effective_from)!==t||!x.feature_snapshot_id||f.feature_snapshot_id!==x.feature_snapshot_id||
+     !o.minute||o.minute!==r.anchors?.equity?.bar_hash||!o.tape||!o.anchor||!o.series||!o.panel||!o.profile||
+     !o.reference||o.reference!==x.order_flow_quality_ref||!r.proof?.approved_refs?.includes(o.reference)||
+     q.schema!=="reviewed-flow-factor/1"||q.purpose!=="M3_FACTOR"||q.complete!==true||
+     q.slot!==r.slot||q.symbol!==r.symbol||q.day!==r.day||q.series_ref!==o.series||
+     !q.opening_pin||q.opening_pin!==r.proof.opening_pin||!q.reviewer||q.reviewer!==r.proof.reviewer||
+     !(from<=first&&first<start&&start<=last&&last<t&&t<=posted&&posted<=received&&received<=stamp&&
+       posted<=approved&&approved<=stamp&&stamp<=t+7000&&stamp===Date.parse(x.received_at)&&
+       stamp<=Date.parse(x.available_at)&&Date.parse(x.available_at)<=Date.parse(f.issued_at))||
+     !Number.isInteger(o.count)||!Number.isInteger(o.trades)||o.trades<1||o.count<=o.trades||
+     !Number.isFinite(o.volume)||o.volume<=0||!Number.isFinite(o.raw)||Math.abs(o.raw)>o.volume||
+     factors.length!==1||terms.length!==1||!Number.isFinite(delta)||v?.transform!=="WINSOR_Z"||
+     v.reference_ref!==o.series||v.raw!==o.raw||!Number.isFinite(v.z))return {error:fail()};
+  return {body:box("block used-trades",node("h4","有符号成交量代理　"+hm(o.start)+" – "+hm(o.end)+" ET"),
+    stats([["有符号成交量",num(o.raw,2),o.trades+" 笔成交，共 "+num(o.volume,2)],
+           ["时段标准化",num(v.z,5),"逐笔成交同一时段"],
+           ["预测贡献",num(delta,5)+" bp","已计入主模型"]]),
+    p("按逐笔价格变动判定方向。同价沿用最近已知方向，窗口前的成交只用于确定方向。独立盘口对照另算。","note"),
+    table(["场所","来源","前置成交","最后成交","收件","核准"],
+      [[o.venue,o.source,hm(o.anchor_at),hm(o.last_at),hm(o.received_at),hm(q.verified_at)]]),
+    details("核对逐笔原件摘要、历史和回执",view(o)))};
 }
 function candleReadings(r){
   const f=r.forecast,x=r.features;
@@ -1075,6 +1122,8 @@ function verifiedIssue(r,d){
   const f=r.forecast;
   if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
   const opening=openingUse(r,d);
+  const trade=opening?.warm?null:tradeReadings(r);
+  if(trade?.error)return trade.error;
   const z=(!r.current||f.cost.outcome==="UNKNOWN"||Date.parse(r.cost_proof?.valid_until)>Date.now())?
     f.cost:{outcome:"UNKNOWN",direction:"NONE"};
   const cost=z.outcome==="UNKNOWN"?"成本未知，不提供方向建议":z.outcome==="BELOW_COST"?"未覆盖往返成本，不提供方向建议":opening?.warm?"已覆盖估计成本 · 开盘漂移不提供方向建议":"已覆盖估计成本 · 仅供本机影子观察";
@@ -1084,7 +1133,7 @@ function verifiedIssue(r,d){
        ["往返成本",bp(z.round_trip_cost_bps),z.outcome==="UNKNOWN"?"未核":"已核"]]),p(cost,"callout"),
     table(["主要贡献","对数基点"],[["先验漂移",num(f.drift_bps,5)],...f.contributions.slice().sort((a,b)=>
       Math.abs(b.contribution_bps)-Math.abs(a.contribution_bps)).map(c=>[c.factor_id,num(c.contribution_bps,5)])]),
-    p("签发 "+hm(f.issued_at)+" ET　·　日卡 "+short(f.prior_card_id)+"　·　模型版本 "+d.model_version+"　·　订单流 "+(f.ofi_mode==="MISSING"?"缺失":tr(f.ofi_mode)),"note"),
+    p("签发 "+hm(f.issued_at)+" ET　·　日卡 "+short(f.prior_card_id)+"　·　模型版本 "+d.model_version+"　·　订单流 "+(f.ofi_mode==="MISSING"?"缺失":f.ofi_mode==="SIGNED_VOLUME_PROXY"?"逐笔成交量代理":tr(f.ofi_mode)),"note"),
     r.market_control?p("签发时市场 β 基准 "+num(r.market_control.mean_bps,5)+" bp　·　已收盘两分钟市场变动 "+num(r.market_control.observed_bps,5)+" bp × β "+num(r.market_control.beta,5)+"。","note"):
       p("原格没有预存市场 β 基准。","note"),
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
@@ -1100,6 +1149,7 @@ function verifiedIssue(r,d){
   if(volume)out.append(volume);
   const residual=residualReadings(r,d);
   if(residual)out.append(residual);
+  if(trade)out.append(trade.body);
   if(r.ofi_control)out.append(orderComparison(r.ofi_control));
   return out;
 }

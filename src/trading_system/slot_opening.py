@@ -18,7 +18,9 @@ def plan(keys):
     # The decision clock and nightly eligibility must never use different bounds.
     from .runtime.signal_plan import first_slot
 
-    first = {k: first_slot(k, 2) for k in sorted(keys)}
+    # Only reviewed tick-rule volume needs a pre-slot trade. The ordinary
+    # minute feed may still carry its own signed quantity from the open.
+    first = {k: first_slot("ofi" if k == "signed_volume" else k, 2) for k in sorted(keys)}
     return dict(method=METHOD, starts=first, first_factor_slot=max(first.values(), default=0))
 
 

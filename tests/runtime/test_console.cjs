@@ -1079,3 +1079,28 @@ test("residual breakdown requires the signed weekly estimate and each original p
   assert.match(ctx.residualReadings(entry,{...daily,weekly_receipt:"newer"}),/暂不展示/);
   assert.match(ctx.residualReadings(entry,{...daily,weekly:{baseline:{...base,beta_market:{estimate:1}}}}),/暂不展示/);
 });
+test("the trade column requires the primary tape and never substitutes the quote control",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>x,table:(_,rows)=>rows,node:(_,x)=>x,hm:t=>new Date(t).toISOString().slice(11,19),
+    num:x=>x,details:(_,v)=>v,stats:x=>x,view:v=>v};
+  vm.runInNewContext(source.slice(source.indexOf("function tradeReadings("),source.indexOf("function candleReadings(")),ctx);
+  const day="2026-03-31",symbol="AA",slot=1,factor_id="signed_volume",mode="SIGNED_VOLUME_PROXY";
+  const at=x=>day+"T13:"+x+"Z",end=at("34:00"),sampled_at=at("34:05");
+  const q={schema:"reviewed-flow-factor/1",purpose:"M3_FACTOR",complete:true,slot,symbol,day,opening_pin:"open",
+    series_ref:"ticks",reviewer:"outside",verified_at:at("34:03")};
+  const o={factor_id,method:"reviewed-tick-rule/1",slot,symbol,day,mode,proof:q,volume:15,raw:-5,minute:"m",series:"ticks",
+    panel:"p",profile:"profile",reference:"checked",tape:"t",count:3,trades:2,anchor:"tick",valid_from:at("30:00"),
+    anchor_at:at("31:59"),start:at("32:00"),last_at:at("33:22"),end,received_at:at("34:02"),provider_at:end,sampled_at};
+  const features={instrument_id:symbol,target_session:day,slot_minutes:2,slot_end:end,feature_snapshot_id:"s",
+    order_flow_quality_ref:"checked",received_at:sampled_at,available_at:sampled_at,ofi_mode:mode,
+    factors:[{factor_id,effective_from:end,source_bar_end:end,value:{raw:-5,z:-.1,reference_ref:"ticks",transform:"WINSOR_Z"}}]};
+  const r={symbol,slot,day,end,features,primary_flow:o,proof:{approved_refs:["checked"],opening_pin:"open",reviewer:"outside"},
+    anchors:{equity:{bar_hash:"m"}},forecast:{ofi_mode:mode,feature_snapshot_id:"s",slot_end:end,issued_at:at("34:08"),
+      contributions:[{factor_id,contribution_bps:-.2}]}};
+  assert.ok(ctx.tradeReadings(r).body);
+  for(const delta of [{count:2},{anchor_at:at("32:00")},{minute:"other"},{mode:"TRUE_OFI"},{raw:5},{series:"quoted"},
+      {received_at:at("34:07")},{proof:{...q,schema:"reviewed-control/1"}}]){
+    assert.ok(ctx.tradeReadings({...r,primary_flow:{...o,...delta}}).error);
+  }
+  assert.ok(ctx.tradeReadings({...r,primary_flow:null,ofi_control:o}).error);
+});

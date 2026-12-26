@@ -6,7 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 import re
 
-from .. import minute_intake
+from .. import minute_intake, slot_flow
 from ..core import canonical, check, decode, digest, instant
 from ..health import Signal
 from ..market_feed import _directory
@@ -115,7 +115,7 @@ def _profile(home, day, mode):
     require_environment(plan, mode)
     control_sources(plan)
     check(
-        set(plan) - {"controls", "residual_mapping"}
+        set(plan) - {"controls", "residual_mapping", "primary_flow"}
         == {
             "schema",
             "fixture",
@@ -165,8 +165,14 @@ class Opening:
         require_environment(dict(fixture=mode == "fixture", model=m), mode)
         if "residual_mapping" in self.plan:
             check(type(self.plan["residual_mapping"]) is dict, "R02_RESIDUAL_MAPPING")
+        if "primary_flow" in self.plan:
+            check(type(self.plan["primary_flow"]) is dict, "R02_FLOW_AUTHORITY")
         calc = approved_daily.part2(
-            self.daily, **m, at=at, residual_mapping=self.plan.get("residual_mapping")
+            self.daily,
+            **m,
+            at=at,
+            residual_mapping=self.plan.get("residual_mapping"),
+            primary_flow=self.plan.get("primary_flow"),
         )
         feeds = m["factor_review"]["feeds"]
         peers = m["factor_review"]["roster"][settings["symbol"]]["peers"]
@@ -292,9 +298,12 @@ class Opening:
         from .feature_producer import PRODUCER, panel
 
         bound_panel = None
+        required = slot_flow.needed(self.plan.get("primary_flow"), index)
+        supplemental = {"flow"} if required else set()
+        check(required == ("flow" in inputs["delivery"]), "R02_FLOW_AUTHORITY")
         if packet["producer"] == PRODUCER:
             compact = inputs["delivery"]
-            check(set(compact) == {"history_ref", "minutes"}, "R02_DELIVERY")
+            check(set(compact) == {"history_ref", "minutes"} | supplemental, "R02_DELIVERY")
             review = self.model["factor_review"]["history"]
             bound_panel = (
                 digest(canonical([self.pin, index, witness["payload"], review])),
@@ -308,7 +317,14 @@ class Opening:
             else:
                 history = panel(self, 2 * index % 30, end)
                 check(digest(history.raw) == compact["history_ref"], "R02_PANEL_PIN")
-                inputs = dict(inputs, delivery=dict(history=history, minutes=compact["minutes"]))
+                inputs = dict(
+                    inputs,
+                    delivery=dict(
+                        history=history,
+                        minutes=compact["minutes"],
+                        **{k: compact[k] for k in supplemental},
+                    ),
+                )
         cutoff, verified = instant(inputs["at"]), instant(witness["verified_at"])
         check(
             end <= cutoff <= verified <= instant(at) < instant(witness["valid_until"])
@@ -319,6 +335,11 @@ class Opening:
             check(inputs["cost_ref"] is None, "COST_REF")
         opening = instant(self.daily["session"]["open_at"])
         tape = feed.minutes(settings, at, signal.target_session, end.isoformat())
+        if required:
+            material = trade_material(
+                tape[settings["symbol"]][-1], self.verifier, index, mode, self.pin, self.plan["reviewer"]
+            )
+            check(canonical(material) == canonical(inputs["delivery"]["flow"]), "R02_FLOW_CHANGED")
         points, anchors, expiries = {}, {}, {}
         for role, symbol in zip(("equity", "market", "sector"), names(settings)):
             originals = inputs["delivery"]["minutes"][role]
@@ -626,6 +647,68 @@ def opening(home, settings, session, at, mode):
         "SHADOW_PRIOR_SCOPE",
     )
     return Opening(delivery, verifier, pin, plan, d)
+
+
+def trade_proof(verifier, index, mode):
+    proof = _read(verifier / ("primary-flow-" + str(index) + ".json"), missing="R02_FLOW_REVIEW")
+    require_environment(proof, mode)
+    return proof
+
+
+def trade_material(stock, verifier, index, mode, opening_pin, reviewer):
+    """The comparison receipt is never used to grant the primary model access."""
+    check("flow_evidence" not in stock.get("supplement_conflicts", []), "R02_FLOW_CONFLICT")
+    evidence = stock.get("flow_evidence")
+    check(evidence and evidence.get("trades"), "R02_FLOW_MISSING")
+    proof = trade_proof(verifier, index, mode)
+    check(proof["opening_pin"] == opening_pin and proof["reviewer"] == reviewer, "R02_FLOW_PROOF")
+    return dict(evidence=evidence, proof=proof)
+
+
+def confirm_trade(verifier, index, proof, mode):
+    check(canonical(trade_proof(verifier, index, mode)) == canonical(proof), "R02_FLOW_CHANGED")
+
+
+def trade_observation(row, index, rows, end, sampled, packet):
+    opening = instant(row["prior"]["variance_shares"][0]["bucket_start"])
+    check(
+        len(rows) == (end - opening) // MINUTE
+        and instant(rows[-1]["end"]) == end
+        and rows[-1].get("flow_evidence") == packet["evidence"],
+        "R02_FLOW_CHANGED",
+    )
+    reset = max((k + 1 for k, b in enumerate(rows) if restrictions.interrupted(b)), default=0)
+    return slot_flow.observation(
+        row["flow_profile"],
+        packet,
+        day=row["day"],
+        index=index,
+        end=end,
+        opening=opening,
+        reset=reset,
+        minute=rows[-1]["bar_hash"],
+        cutoff=instant(sampled),
+        panel=row["flow_panels"][str(2 * index % 30)],
+    )
+
+
+def checked_trade(feed, row, rec, *, at=None, verifier=None):
+    obs = rec["primary_flow"]
+    cutoff = at or rec["input_cutoff"]
+    end = instant(rec["end"])
+    rows = feed.minutes(row["settings"], cutoff, row["day"], rec["end"])[row["symbol"]]
+    check(rows and rows[-1].get("flow_evidence"), "R02_FLOW_CHANGED")
+    raw = trade_observation(
+        row,
+        rec["slot"],
+        rows,
+        end,
+        rec["features"]["received_at"],
+        dict(evidence=rows[-1]["flow_evidence"], proof=obs["proof"]),
+    )
+    check(canonical(raw) == canonical(obs), "R02_FLOW_CHANGED")
+    if verifier:
+        confirm_trade(verifier, rec["slot"], raw["proof"], feed.book.mode)
 
 
 def residual_from_feed(feed, row, rec):

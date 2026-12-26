@@ -90,7 +90,7 @@ class Replay:
     """
     def __init__(self, *, prior, session, model, table, as_of, slot_minutes,
                  verified_digest, threshold, gate_evidence, clock=None, factor_review=None,
-                 residual_ref=None):
+                 residual_ref=None, flow_ref=None):
         inputs = [prior, session, model, table, as_of, slot_minutes, threshold, gate_evidence]
         if clock is not None:
             inputs.append(clock)
@@ -141,6 +141,7 @@ class Replay:
         self._opening_refs = MappingProxyType({})
         if factor_review is not None:
             self._review = freeze_review(factor_review, inputs=inputs[:-1], residual_ref=residual_ref,
+                                         flow_ref=flow_ref,
                                          required={k for k, _ in self.weights.entries})
             self._prior_expiry = instant(factor_review["prior_envelope"]["valid_until"])
             if "opening_plan" in factor_review:

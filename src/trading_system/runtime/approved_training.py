@@ -37,8 +37,19 @@ def _batch(day, panel, session, cutoff):
     check(panel.get("opening_plan") == plan, "SHADOW_TRAIN_PLAN")
     if plan:
         slot_opening.validate(plan, panel["factors"], session)
+    series = day.get("flow_profile", {}).get("series_ref")
+    check(series == panel.get("trade_series"), "SHADOW_TRAIN_SCOPE")
     points = []
     for i, row in enumerate(panel["points"]):
+        if series:
+            check(
+                row["ofi_mode"] == ("SIGNED_VOLUME_PROXY" if i else "MISSING")
+                and (
+                    (i > 0 and len(row["primary_flow_ref"]) == 64 and "signed_volume" in row["z"])
+                    or (i == 0 and "primary_flow_ref" not in row and "signed_volume" not in row["z"])
+                ),
+                "SHADOW_TRAIN_FLOW",
+            )
         end, issued, ready = (instant(row[k]) for k in ("end", "issued", "ready"))
         state = slot_opening.application(plan, p, end) if plan else None
         waiting = state["waiting"] if state else []
@@ -142,6 +153,7 @@ def _panels(b, settings, dates, through, cutoff, root):
                 and doc["feeds"] == bind(row["feeds"]) == bind(root["feeds"])
                 and doc["rule"] == row["rule_version"] == root["rule_version"]
                 and doc.get("opening_plan") == root.get("opening_plan")
+                and doc.get("trade_series") == root.get("flow_profile", {}).get("series_ref")
                 and doc["factors"]
                 == sorted(x["factor_id"] for x in root["frozen_model"]["coefficients"]["trend"])
                 and len(doc["points"]) == r["issued"] == r["planned"] == r["metrics"]["n"]

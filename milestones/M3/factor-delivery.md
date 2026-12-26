@@ -13,7 +13,7 @@ RUN-01.6 还要在 factor_review 交 prior_envelope 和 prior_route，分别为�
 3. 同一份复核材料须提供 evaluation、family、t22 和 training_digest，后者为 H([model, evaluation, family, t22])。目标标识为 return_6min_bps。重跑 inspect_candidate 比对版本、成对检验、BY、真 OFI 对照、净收益及候选门槛。S31 模型训练窗固定为 252 日。检查训练声明、评估覆盖日数与独立摘要，训练日账本、隔离切分、实际重训和留出集使用记录仍由上游独立核验。评估的配对有效日和 R02 同长日历史分别计数。沿用原 gate_evidence，额外要求其中含先验 agent3_review_ref、评估 review_ref、training_digest、H(roster) 和 H(factor_review)。
 4. roster 以 instrument_id 为键，含 market_index、sector_index 和剔除自身和两路指数、无重复的 peers。feeds 分 equity、market、sector，逐件固定 instrument_id、source_ref、venue_scope、currency 和 adjustment_version。history 按因子名、半小时桶内起始分钟偏移的十进制字符串索引至 H(历史点列表)。历史点格式见[日内标准化](seasonality.md)，另附 sources，三路各含 feed、end、available_at 及原始快照 sha256。同一时刻跨因子必须引用同一原件。历史原始标量及逐件摘要由独立复核者从原件校验后冻结，本入口不从历史分钟重构标量。
 5. 调用 evaluate 时增加 delivery，追加在原 receipt 输入列表的 at 之后。delivery.history 按因子名给出当格偏移的历史点列表。delivery.minutes 为三路从开盘到当前格末的有序一分钟原件列表，每条含 raw 原文、sha256 和 frozen_at。features.market_snapshot_ref 为 H(delivery.minutes)，transform_audit_ref 为 H(delivery)。各因子的 reference_ref 和历史点 series_ref 均取 series_ref(instrument_id, factor_id, feeds)。连续项的 r02_decision_ref 与 decision 相同。所有上述引用与 order_flow_quality_ref 仍须独立获验并进入 approved_refs。
-6. 重建三份 MinuteTape 并核对健康状态、raw_factors、隔夜与开盘后收益。仅支持 slot_bps、market_bps、sector_bps、spread_bps、ma10_distance、vwap_distance 和 candle_2m. 加原二分钟 flags 名。未接当格盘口，ofi_mode 只允许 MISSING。只接受当格闭合且当格生效的因子。对比 raw 及 z 或 centered 的精确值，缺值不补。连续项按同长日、同位置 252 日缩尾、末 20 日 EWMA 和单谐波回归，二值只减 20 日加权比例。预测内核仍只做查表、乘加与截断。
+6. 重建三份 MinuteTape 并核对健康状态、raw_factors、隔夜与开盘后收益。初版仅支持 slot_bps、market_bps、sector_bps、spread_bps、ma10_distance、vwap_distance 和 candle_2m. 加原二分钟 flags 名。初版未接当格盘口，ofi_mode 只允许 MISSING。后续单独获准的因子见下文。只接受当格闭合且当格生效的因子。对比 raw 及 z 或 centered 的精确值，缺值不补。连续项按同长日、同位置 252 日缩尾、末 20 日 EWMA 和单谐波回归，二值只减 20 日加权比例。预测内核仍只做查表、乘加与截断。
 
 先验、训练、审核或时钟不符会在构造阶段拒绝，调用者应保留缺口。逐格缺历史、相位不足、零尺度及当前缺值等分别返回 R02_MISSING_OR_WARMUP、R02_INSUFFICIENT_PHASES、R02_ZERO_SCALE 及 R02_MISSING_CURRENT。坏收据或矛盾快照统一停报，不回传受控内容。每格从头核对，未验实时吞吐。
 
@@ -65,3 +65,11 @@ D290 的 `volume_ratio` 仅接受有 `factor_review.volume_profile` 的已核模
 首格和中断后刚满两分钟从本格开盘起算，其他格从两分钟前的收盘起算。三路取同一时段的对数收益，个股减去市场收益乘市场 β，再减板块收益乘板块 β。独立方将 `observation` 对应的 `reference` 纳入本格 `approved_refs`，覆盖方法、标的、日期、完整格号、起止价与原件、重置分界、日卡、基线和面板。签发前经原始分钟和收件库分别重算。成熟标签、当前与历史页按签发时点复核。独立市场 β 对照保留原自身时钟。可复现交付见 `tests/runtime/test_slot_residual.py`。
 
 同一版若核准相邻两个偏移，`residual_profile.joins` 以较早偏移为键，`28` 的后项为下一半小时的 `0`。两端各自按日、UTC 原柱末时、个股、市场、板块顺序，核对 `[日期, 原柱末时, [[角色, 摘要, 浮点收盘价], …]]` 排序列表的 `observations` 摘要。收盘最后一根无下格，首个开盘价无上格。中断后重新从开盘价开始的窗口将其起点按 UTC 排序写入 `reopened` 并从交接中排除，两端都按同一版核。无需取得以后时格的交付件。某一端不符，拒绝正在办理的时格，既有预测和已成熟标签保留。
+
+## D210 与 D289 的逐笔成交因子
+
+`reviewed-tick-rule/1` 的 `flow_profile` 含 `method,factor_id,purpose,instrument_id,venue_scope,source_ref,permission,series_ref,training_ref`。方法、`signed_volume`、`M3_FACTOR`、获准标的、场所、来源及许可摘要均明确登记。`series_ref` 取 `H([method, factor_id, "trade", instrument_id, venue_scope, source_ref, feeds, 2])`。`training_ref` 取 `H([method, series_ref, training_digest])`。独立盘前原件另有同一批准，逐格使用同源面板。
+
+每个历史点的 `flow` 含 `evidence, valid_from, review`，依次为完整成交材料、当次开盘或最近恢复分界和 `H([method, series_ref, valid_from, evidence])`。原件含 `minute_ref` 和实际 `transport_at`，程序按当时来源、逐笔时间、顺序、清单和方向重算。首格无锚点时 `value` 及 `flow` 均为空，后续半小时的同偏移仍采用其自己的历史。
+
+逐格主因子回执包括 `schema,fixture,opening_pin,reviewer,day,symbol,slot,purpose,series_ref,review_ref,complete,verified_at,payload`，`payload` 为 `H({record,minute_ref})`。`record` 指进入收件库的原始记录。交付件 `delivery.flow` 含 `evidence,proof`，进入原件摘要和 M3 逐格回执。`order_flow_quality_ref` 与 `approved_refs` 同时引用 [逐笔观测](../../src/trading_system/slot_flow.py) 的 `reference`。原有独立盘口对照仍须专用核准。

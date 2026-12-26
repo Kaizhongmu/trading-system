@@ -126,6 +126,8 @@ def _slot_view(row, rec):
             result["application"] = rec["application"]
         if "residual" in rec:
             result["residual"] = rec["residual"]
+        if "primary_flow" in rec:
+            result["primary_flow"] = rec["primary_flow"]
         if "volume" in rec:
             result["volume"] = rec["volume"]
         scales = slot_momentum.reviewed(row, rec["features"], rec["proof"])
@@ -177,6 +179,8 @@ def project(book, at, *, symbol, day, slot=None):
             src.verify_cost(feed, row, rec, rec["input_cutoff"])
         if rec.get("market_control"):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
+        if ok and "primary_flow" in rec:
+            src.checked_trade(feed, row, rec)
         if ok and "residual" in rec:
             check(src.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
         check(ok or not label, "STOPPED_LABEL")
@@ -420,6 +424,8 @@ def current(b, at, *, enabled):
             check(rec["validity"]["minute"] == minute_plan["valid_until"], "SHADOW_VALIDITY")
         if rec.get("market_control"):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
+        if "primary_flow" in rec:
+            src.checked_trade(feed, row, rec, at=at, verifier=verifier)
         if "residual" in rec:
             check(src.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
         from .minute_resume import display_gap

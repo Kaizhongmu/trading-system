@@ -312,6 +312,7 @@ def part2(
     factor_review,
     at,
     residual_mapping=None,
+    primary_flow=None,
 ):
     """Bind M3's independent original review to this exact M2 delivery."""
     from ..realtime import Replay
@@ -344,6 +345,7 @@ def part2(
         return Replay(
             prior=prior,
             residual_ref=residual_ref,
+            flow_ref=digest(canonical(primary_flow)) if primary_flow is not None else None,
             session=daily["session"],
             clock=daily["clock"],
             model=model,

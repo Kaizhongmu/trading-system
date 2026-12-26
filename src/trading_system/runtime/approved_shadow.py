@@ -8,7 +8,7 @@ from ..core import ET, check, instant, validate, _slot_validation
 from ..desk import dispatch_slot, ReviewedSlot
 from ..health import Guard, Signal, stopped
 from ..slots import MINUTE
-from .. import slot_volume, slot_opening, slot_residual
+from .. import slot_volume, slot_opening, slot_residual, slot_flow
 from . import approved_source as source, guard, restrictions
 from .outcomes import bind
 
@@ -49,6 +49,7 @@ def _envelope(row, issued, *, code):
             bind(issued["market_control"]) if issued.get("market_control") else None,
             bind(issued["volume"]) if "volume" in issued else None,
             bind(issued["residual"]) if "residual" in issued else None,
+            bind(issued["primary_flow"]) if "primary_flow" in issued else None,
             bind(issued["application"]) if "application" in issued else None,
             bind(issued["flags"]) if "flags" in issued else None,
             bind(issued["validity"]) if "validity" in issued else None,
@@ -156,6 +157,7 @@ class Session:
         self.prepared = None
         self.attempted = None
         self.flow_gap = None
+        self.primary_gap = None
         self._flow_warm = None
         self.last_execution_poll = None
         self._schemas = None
@@ -226,6 +228,9 @@ class Session:
                 decision=model["reason"],
                 feeds=params["factor_review"]["feeds"],
             )
+            if "flow_profile" in params["factor_review"]:
+                row["flow_profile"] = params["factor_review"]["flow_profile"]
+                row["flow_panels"] = params["factor_review"]["history"][slot_flow.NAME]
             if "residual_profile" in params["factor_review"]:
                 row["residual_basis"] = params["factor_review"]["residual_profile"]["basis"]
                 row["residual_panels"] = params["factor_review"]["history"][slot_residual.NAME]
@@ -386,6 +391,9 @@ class Session:
                             self._schemas = (key, end, phase)
                         except source.ERRORS as exc:
                             fault = source.reason(exc)
+                            if fault in ("R02_FLOW_MISSING", "R02_FLOW_REVIEW"):
+                                self.primary_gap = (key, fault)
+                                return
                             if fault in (
                                 "SHADOW_MINUTE_GAP",
                                 "MARKET_MINUTE_EVIDENCE",
@@ -394,6 +402,7 @@ class Session:
                             ):
                                 return
                             result = dict(status="WITHHELD", reason=fault, slot=index, day=day)
+                        self.primary_gap = None
                         self.delivery = (key, result)
                     return
             if not (ctx.verifier / (str(index) + ".json")).is_file():
@@ -498,6 +507,12 @@ class Session:
                 from .feature_producer import PRODUCER
 
                 check(ctx.plan["producer"] == PRODUCER, "FEATURE_MODE")
+                if (
+                    self.primary_gap
+                    and self.primary_gap[0] == key
+                    and not (ctx.delivery / (str(index) + ".json")).exists()
+                ):
+                    raise ValueError(self.primary_gap[1])
                 if self.delivery and self.delivery[0] == key:
                     rec["feature_delivery"] = self.delivery[1]
                     check(
@@ -541,6 +556,17 @@ class Session:
             )
             if residual:
                 check(residual["reference"] in proof["approved_refs"], "R02_RESIDUAL_REFERENCE")
+            trade = None
+            if slot_flow.needed(row.get("flow_profile"), index) and not prepared.stop:
+                rows = e.feed.minutes(settings, at, day, end.isoformat())[symbol]
+                trade = source.trade_observation(
+                    row, index, rows, end, inputs["features"]["received_at"], inputs["delivery"]["flow"]
+                )
+                check(
+                    trade["reference"] == inputs["features"]["order_flow_quality_ref"]
+                    and trade["reference"] in proof["approved_refs"],
+                    "R02_FLOW_PROOF",
+                )
             independent = (
                 flow.estimate(e, row, observation, memo[1] if memo and memo[0] == key else None)
                 if not prepared.stop
@@ -550,6 +576,8 @@ class Session:
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
                 comparison = source.bind_market(market, issue)
+                if trade:
+                    rec["primary_flow"] = trade
                 if residual:
                     rec["residual"] = residual
                 if "opening_plan" in row:
@@ -647,6 +675,8 @@ class Session:
                     if reason:
                         observation = None
                         rec["ofi_control"] = dict(mode="MISSING", mean_bps=None, reason=reason)
+                if "primary_flow" in rec:
+                    source.checked_trade(e.feed, row, rec, at=now(), verifier=ctx.verifier)
                 release = now()
                 actual = instant(release)
                 check(actual >= instant(inspected), "SHADOW_CLOCK")

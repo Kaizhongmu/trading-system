@@ -7,7 +7,7 @@ import os
 from ..core import canonical, check, decode, digest, instant, validate
 from ..factor_delivery import DECISION, HistoryPanel, delivery_hash, observed_factor, snapshot
 from ..intraday import MinuteTape
-from .. import slot_opening
+from .. import slot_opening, slot_flow
 from ..market_feed import _directory
 from ..shadow_exchange import private_read, store_new
 from ..slots import MINUTE, HORIZON, next_slot
@@ -221,7 +221,13 @@ def produce(e, ctx, settings, index, end, at):
     check(not target.exists() and not (ctx.verifier / target.name).exists(), "FEATURE_ALREADY_DELIVERED")
     tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at)
     card = ctx.daily["prior"]
-    current = snapshot(tapes, card, ctx.model["factor_review"], end.isoformat(), at)
+    extra = {}
+    if slot_flow.needed(ctx.plan.get("primary_flow"), index):
+        extra["flow"] = src.trade_material(
+            stock, ctx.verifier, index, e.b.mode, ctx.pin, ctx.plan["reviewer"]
+        )
+        check(observed() <= end + slot_flow.LIMIT, "R02_FLOW_CLOCK")
+    current = snapshot(tapes, card, ctx.model["factor_review"], end.isoformat(), at, **extra)
     offset = current["position"][1]
     history = panel(ctx, offset, end)
     history_ref = digest(history.raw)
@@ -229,7 +235,8 @@ def produce(e, ctx, settings, index, end, at):
     flags, events = _updates(e, settings, start, end)
     _, cost_state = _get_cost(stock, settings["symbol"], index, end, instant(at))
     cost = stock["cost_evidence"]["costs"][0] if cost_state else None
-    order_flow_ref = bind([quality, "MISSING", stock["bar_hash"]])
+    obs = current.get("primary_flow")
+    order_flow_ref = obs["reference"] if obs else bind([quality, "MISSING", stock["bar_hash"]])
     signal = dict(
         instrument_id=settings["symbol"],
         target_session=day,
@@ -251,9 +258,9 @@ def produce(e, ctx, settings, index, end, at):
         market_snapshot_ref=bind(minutes),
         rule_version=ctx.model["model"]["rule_version"],
         transform_audit_ref=delivery_hash(
-            ctx.calculation._review, end, dict(history=history, minutes=minutes)
+            ctx.calculation._review, end, dict(history=history, minutes=minutes, **extra)
         ),
-        ofi_mode="MISSING",
+        ofi_mode=obs["mode"] if obs else "MISSING",
         order_flow_quality_ref=order_flow_ref,
         realized_overnight_bps=current["realized_overnight_bps"],
         r_sofar_bps=current["r_sofar_bps"],
@@ -274,7 +281,7 @@ def produce(e, ctx, settings, index, end, at):
         bucket=str(index) if cost_state else None,
         flags=events,
         at=finished.isoformat(),
-        delivery=dict(minutes=minutes, history_ref=history_ref),
+        delivery=dict(minutes=minutes, history_ref=history_ref, **extra),
     )
     proposal = dict(schema=src.VERSION, fixture=not real, producer=PRODUCER, signal=signal, inputs=args)
     raw = canonical(proposal)
@@ -287,6 +294,8 @@ def produce(e, ctx, settings, index, end, at):
     from .minute_resume import prefix_veto
 
     src.confirm_history(ctx.delivery, index, history_ref)
+    if obs:
+        src.confirm_trade(ctx.verifier, index, obs["proof"], e.b.mode)
     inspected = observed()
     if reason := prefix_veto(e.b, ctx.daily["session"], end, inspected.isoformat(), handoff=True):
         raise ValueError(reason)

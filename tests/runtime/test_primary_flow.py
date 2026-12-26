@@ -1,0 +1,414 @@
+"""Separate permissions, events, values and clocks for D289 and D244. Generated inputs only."""
+from copy import deepcopy
+from datetime import timedelta
+from functools import lru_cache
+from math import log
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from trading_system.core import canonical, digest, instant
+from trading_system.runtime import approved_view
+from trading_system.runtime.book import Book
+from trading_system.runtime.outcomes import bind
+from trading_system.runtime.inputs import utc
+from trading_system.seasonality import normalize_seasonal
+
+if __package__:
+    from .test_closed_candles import exercise_model, sf, PRODUCER
+    from .test_slot_residual import signed
+    from .test_approved_flow import ROUTES
+else:
+    from test_closed_candles import exercise_model, sf, PRODUCER
+    from test_slot_residual import signed
+    from test_approved_flow import ROUTES
+
+NAME = "signed_volume"
+DAY = sf.DAY
+METHOD = "reviewed-tick-rule/1"
+PLAN = dict(method="reviewed-opening-drift/1", starts={NAME: 1}, first_factor_slot=1)
+STEP = timedelta(minutes=2)
+
+
+def evidence(end, *, quantity=12, dual=True, skip=False):
+    def row(kind, seq, **fields):
+        stamp = (end - STEP + timedelta(seconds=(-1, 11, 41)[seq])).isoformat()
+        venue, src = ROUTES[kind]
+        return canonical(
+            dict(
+                kind=kind,
+                sequence=seq + 1 + int(skip and seq == 1),
+                exchange_at=stamp,
+                available_at=stamp,
+                instrument_id="AA",
+                venue_scope=venue,
+                source_ref=src,
+                **fields
+            )
+        )
+
+    records = dict(
+        instrument_id="AA",
+        slot_end=end.isoformat(),
+        verified_ref="tape-" + str(end),
+        manifests={},
+        available_at=end.isoformat(),
+    )
+
+    def add(kind, field, rows):
+        records[field] = [q.decode() for q in rows]
+        records["manifests"][kind] = [*ROUTES[kind], list(map(digest, rows))]
+
+    if dual:
+        add(
+            "best_quotes",
+            "quotes",
+            [
+                row("best_quotes", i, bid_price=101, bid_size=v, ask_price=103, ask_size=30)
+                for i, v in enumerate((4, 7, 9))
+            ],
+        )
+    ticks = [row("trade", 0, price=102, size=1, proxy_method="tick_rule")]
+    up = quantity > 0
+    ticks.append(
+        row(
+            "trade",
+            1,
+            price=102.2 if up else 101.8,
+            size=(abs(quantity) - 4 if quantity else 4) if dual else abs(quantity),
+            proxy_method="tick_rule",
+        )
+    )
+    if dual:
+        ticks.append(
+            row(
+                "trade", 2, price=102.2 if up or not quantity else 101.8, size=4, proxy_method="tick_rule"
+            )
+        )
+    add("trade", "trades", ticks)
+    return records
+
+
+@lru_cache(maxsize=1)
+def fixture(indices=(0, 1, 4)):
+    model, panels = exercise_model((NAME,), None, indices)
+    d = sf.daily("current")[1]
+    r = model["factor_review"]
+    feeds = r["feeds"]
+    venue, src = ROUTES["trade"]
+    series = bind([METHOD, NAME, "trade", "AA", venue, src, feeds, 2])
+    r["flow_profile"] = dict(
+        method=METHOD,
+        purpose="M3_FACTOR",
+        factor_id=NAME,
+        instrument_id="AA",
+        venue_scope=venue,
+        source_ref=src,
+        permission=bind(["research", src]),
+        series_ref=series,
+        training_ref=bind([METHOD, series, r["training_digest"]]),
+    )
+    r["opening_plan"] = PLAN.copy()
+    clocks = {s["session_date"]: s["open_at"] for s in d["clock"]["sessions"]}
+    for offset, group in panels.items():
+        for j, p in enumerate(group[NAME]):
+            end = instant(p["slot_end"])
+            start = clocks[p["session_date"]]
+            p.update(flow=None, value=None, series_ref=series)
+            if end == instant(start) + STEP:
+                continue
+            v = (1 if j % 2 else -1) * (j % 16 + 1)
+            raw = dict(
+                evidence(end, quantity=v, dual=False),
+                minute_ref=p["sources"]["equity"]["sha256"],
+                transport_at=p["available_at"],
+            )
+            prior = dict(evidence=raw, valid_from=start, review=bind([METHOD, series, start, raw]))
+            p.update(flow=prior, value=v)
+        r["history"][NAME][str(offset)] = bind(group[NAME])
+    signed(model, r, d)
+    return model, panels
+
+
+def opened(book, model, *, authority=True, primary=None):
+    alter = dict(producer=PRODUCER, controls=ROUTES)
+    if authority:
+        alter["primary_flow"] = primary or model["factor_review"]["flow_profile"]
+    with patch.object(sf, "original", return_value=(model, None, None)):
+        return sf.Sample(book, event="current", alter=alter)
+
+
+def source(s, i, end, ev, *, delay=3, approval=True, skip=False, dual=True, quantity=12):
+    record = evidence(end, skip=skip, dual=dual, quantity=quantity)
+    minute = ev["delivery"]["minutes"]["equity"][-1]["sha256"]
+    payload = dict(record=record, minute_ref=minute)
+    at = (end + timedelta(seconds=delay)).isoformat()
+    s.e.feed.put(dict(fixture=True, kind="flow_evidence", available_at=at, **payload))
+    receipt = dict(
+        fixture=True,
+        slot=i,
+        symbol="AA",
+        day=DAY,
+        opening_pin=s.op,
+        reviewer=s.plan["reviewer"],
+        complete=True,
+        review_ref=record["verified_ref"],
+        verified_at=at,
+        payload=bind(payload),
+    )
+    control = dict(receipt, schema="reviewed-control/1", kind="flow")
+    sf.store_new(s.verifier / ("flow-" + str(i) + ".json"), canonical(control))
+    if not approval:
+        return
+    proof = dict(
+        receipt,
+        schema="reviewed-flow-factor/1",
+        purpose="M3_FACTOR",
+        series_ref=s.plan["primary_flow"]["series_ref"],
+    )
+    sf.store_new(s.verifier / ("primary-flow-" + str(i) + ".json"), canonical(proof))
+    packet = dict(evidence=dict(record, minute_ref=minute, transport_at=utc(at)), proof=proof)
+    ev["delivery"]["flow"] = packet
+
+
+def issue(s, m, panels, i, *, approval=True, skip=False, dual=True, quantity=12, delay=3, withdraw=False):
+    d = sf.daily("current")[1]
+    _, sig, ev = deepcopy(sf.original(i, "current"))
+    end = instant(sig.slot_end)
+    f = ev["features"]
+    offset = i * 2 % 30
+    history = panels[offset]
+    ev["delivery"]["history"] = history
+    sf.deliver_panel(s, ev, i)
+    sf.stocks.deliver(s.root, s.pin, s.e.feed, sf.SETTINGS, ev)
+    # A poll before the trade tape must not permanently disable this slot.
+    s.e.shadow.prime(s.e, end + timedelta(seconds=2))
+    series = m["factor_review"]["flow_profile"]["series_ref"]
+    refs = ev["approved_refs"]
+    refs.discard(f["transform_audit_ref"])
+    state = dict(
+        model_used="VALIDATED" if i else "WARMUP_DRIFT",
+        waiting=[] if i else [NAME],
+        first_factor_slot=1,
+        plan_digest=bind(PLAN),
+    )
+    refs.update([bind([PLAN["method"], f["prior_card_id"], end.isoformat(), state]), series])
+    value = dict(transform="MISSING", reason="RT18_CLOCK_WARMUP")
+    if i:
+        assert not (s.delivery / (str(i) + ".json")).exists()
+        source(s, i, end, ev, approval=approval, skip=skip, dual=dual, quantity=quantity, delay=delay)
+        s.e.shadow.prime(s.e, end + timedelta(seconds=delay))
+        if not approval or skip or delay > 7:
+            return s.slot(i)
+        target = dict(
+            session_date=DAY,
+            series_ref=series,
+            slot_minutes=2,
+            slot_end=sig.slot_end,
+            available_at=sig.slot_end,
+            value=quantity,
+        )
+        z = normalize_seasonal(
+            target,
+            history[NAME],
+            sessions=d["clock"]["sessions"],
+            fit_at=m["factor_review"]["fit_at"],
+            series_ref=series,
+            binary=False,
+        )
+        assert not z["reason"], z
+        value = dict(
+            raw=float(quantity),
+            transform="WINSOR_Z",
+            reference_ref=series,
+            r02_decision_ref="LIVE-01/R02",
+            z=z["value"],
+        )
+    f["transform_audit_ref"] = bind(ev["delivery"])
+    refs.add(f["transform_audit_ref"])
+    f["factors"] = [
+        dict(factor_id=NAME, value=value, source_bar_end=sig.slot_end, effective_from=sig.slot_end)
+    ]
+    assert s.e.shadow.delivery[1]["status"] == "AWAITING_REVIEW", s.e.shadow.delivery
+    sf.witness_proposal(s, i, m, ev, time=max(delay, 5))
+    s.e.shadow.prime(s.e, end + timedelta(seconds=max(6, delay)))
+    assert s.e.shadow.prepared, s.e.shadow.delivery
+    if withdraw:
+        (s.verifier / ("primary-flow-" + str(i) + ".json")).rename(s.verifier / ("withdrawn-" + str(i)))
+    return s.slot(i)
+
+
+def run_sample(b):
+    m, panels = fixture()
+    s = opened(b, m)
+    row = s.activate()
+    assert row["slot_ready"], row.get("gaps")
+    records = {}
+    for i in (0, 1, 4):
+        rec = issue(s, m, panels, i)
+        assert rec["forecast"]["kind"] == "PREDICTION", rec["forecast"]
+        records[i] = rec
+    s.e.execute(s.jobs["review", ""])
+    s.e.execute(s.jobs["prepare", "v1"])
+    return s, records
+
+
+class PrimaryTrades(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "fixture"
+        self.b = Book(self.root, "fixture")
+        self.addCleanup(lambda: self.b.close())
+
+    def test_price_ticks_and_quote_updates_stay_separate_through_restart(self):
+        s, r = run_sample(self.b)
+        self.assertEqual(r[0]["forecast"]["ofi_mode"], "MISSING")
+        self.assertEqual(r[0]["application"]["waiting"], [NAME])
+        self.assertEqual(r[0]["forecast"]["contributions"], [])
+        self.b.close()
+        self.b = Book(self.root, "fixture")
+        s.reopen(self.b)
+        view = approved_view.project(
+            self.b, sf.et(DAY, "23:59:01").isoformat(), symbol="AA", day=DAY, slot=1
+        )
+        self.assertEqual(view["status"], "mature")
+        x = view["issue"]
+        self.assertEqual(x["primary_flow"], r[1]["primary_flow"])
+        self.assertEqual(x["primary_flow"]["raw"], 12)
+        self.assertEqual(x["primary_flow"]["trades"], 2)
+        self.assertEqual(x["primary_flow"]["volume"], 12)
+        self.assertEqual(x["ofi_control"]["mode"], "TRUE_OFI")
+        self.assertEqual(x["ofi_control"]["raw"]["raw"], 5)
+        self.assertNotEqual(x["ofi_control"]["raw"]["series"], x["primary_flow"]["series"])
+        self.assertIsNone(x["ofi_control"]["mean_bps"])
+        f = x["forecast"]
+        self.assertEqual(f["ofi_mode"], "SIGNED_VOLUME_PROXY")
+        self.assertEqual(f["contributions"][0]["factor_id"], NAME)
+        self.assertEqual(
+            f["contributions"][0]["contribution_bps"], x["features"]["factors"][0]["value"]["z"]
+        )
+        self.assertEqual(f["r_hat_bps"], f["drift_bps"] + f["contributions"][0]["contribution_bps"])
+        self.assertIn(bind(x["primary_flow"]), x["envelope"]["input_snapshot_refs"])
+        self.assertAlmostEqual(view["label"]["actual_bps"], 10000 * log(102.8 / 102.2))
+        self.assertNotIn("ofi", view["label"]["controls"])
+        self.assertEqual(view["training"][0]["decision"], "RETAIN")
+        self.assertEqual(self.b.verify()["pending"], 0)
+
+    def _active(self):
+        m, panels = fixture()
+        s = opened(self.b, m)
+        row = s.activate()
+        self.assertTrue(row["slot_ready"])
+        return s, m, panels
+
+    def test_control_permission_alone_does_not_admit_a_primary_factor(self):
+        m, _ = fixture()
+        s = opened(self.b, m, authority=False)
+        day = s.activate()
+        self.assertTrue(day["issued"])
+        self.assertFalse(day["slot_ready"])
+        self.assertIn("R02_FLOW_AUTHORITY", day["gaps"])
+
+    def test_quote_comparison_receipt_cannot_supply_trade_proof(self):
+        rec = issue(*self._active(), 1, approval=False)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["R02_FLOW_REVIEW"])
+        self.assertNotIn("primary_flow", rec)
+
+    def test_valid_quote_receipt_does_not_cover_an_incomplete_tape(self):
+        rec = issue(*self._active(), 1, skip=True)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["R02_FLOW_TAPE"])
+
+    def test_equal_opposite_prints_are_observed_and_later_phase_zero_is_usable(self):
+        s, m, panels = self._active()
+        first = issue(s, m, panels, 0)
+        self.assertEqual(first["forecast"]["ofi_mode"], "MISSING")
+        self.assertIsNone(panels[0][NAME][0]["value"])
+        later = issue(s, m, panels, 15, quantity=0)
+        self.assertEqual(later["forecast"]["kind"], "PREDICTION", later["forecast"])
+        self.assertEqual(later["primary_flow"]["raw"], 0)
+        self.assertEqual(later["primary_flow"]["volume"], 8)
+        self.assertEqual(later["features"]["factors"][0]["value"]["raw"], 0)
+        self.assertEqual(later["forecast"]["ofi_mode"], "SIGNED_VOLUME_PROXY")
+        self.assertEqual(later["ofi_control"]["raw"]["raw"], 5)
+
+    def test_primary_source_rejects_a_different_venue_after_resealing(self):
+        model, _ = fixture()
+        m = deepcopy(model)
+        r = m["factor_review"]
+        r["flow_profile"]["venue_scope"] = "other"
+        signed(m, r, sf.daily("current")[1])
+        row = opened(self.b, m).activate()
+        self.assertFalse(row["slot_ready"])
+        self.assertTrue(row["issued"])
+        self.assertIn("R02_FLOW_AUTHORITY", row["gaps"])
+
+    def test_late_tape_does_not_rescue_the_slot(self):
+        rec = issue(*self._active(), 1, delay=7.001)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["R02_FLOW_CLOCK"])
+
+    def test_last_usable_trade_packet_is_not_a_quote_control(self):
+        s, m, panels = self._active()
+        rec = issue(s, m, panels, 1, delay=7, dual=False, quantity=-10)
+        self.assertEqual(rec["forecast"]["kind"], "PREDICTION", rec["forecast"])
+        self.assertEqual(rec["primary_flow"]["raw"], -10)
+        self.assertEqual(rec["ofi_control"]["mode"], "SIGNED_VOLUME_PROXY")
+        self.assertEqual(rec["ofi_control"]["reason"], "PROXY_ONLY")
+        self.assertIsNone(rec["ofi_control"]["mean_bps"])
+        now = sf.et(DAY, "09:34:09").isoformat()
+        self.assertEqual(
+            approved_view.current(self.b, now, enabled=True)["live"]["primary_flow"], rec["primary_flow"]
+        )
+        (s.verifier / "primary-flow-1.json").rename(s.verifier / "removed")
+        withdrawn = approved_view.current(self.b, now, enabled=True)
+        self.assertFalse(withdrawn.get("live"))
+        self.assertIn("R02_FLOW_REVIEW", withdrawn["gaps"])
+        historical = approved_view.project(self.b, now, day=DAY, symbol="AA", slot=1)
+        self.assertEqual(historical["issue"]["primary_flow"], rec["primary_flow"])
+
+    def test_withdrawal_during_final_checks_vetoes_release(self):
+        from trading_system.runtime import approved_source as src
+
+        s, m, panels = self._active()
+        confirm = src.confirm_slot
+
+        def revoke(*args, **kwargs):
+            confirm(*args, **kwargs)
+            (s.verifier / "primary-flow-1.json").rename(s.verifier / "withdrawn")
+
+        with patch.object(src, "confirm_slot", side_effect=revoke):
+            rec = issue(s, m, panels, 1)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["R02_FLOW_REVIEW"])
+        self.assertFalse(rec.get("primary_flow") or rec.get("features"))
+        self.assertEqual(self.b.verify()["pending"], 0)
+
+    def test_original_source_and_trade_sequence_are_required_in_historical_fit(self):
+        from trading_system.factor_delivery import _history
+
+        m, panels = fixture()
+        ref = m["factor_review"]["flow_profile"]["series_ref"]
+        calendar = sf.daily("current")[1]["clock"]["sessions"]
+        p = deepcopy(panels[2][NAME][0])
+
+        def verify(point):
+            review = deepcopy(m["factor_review"])
+            group = [point]
+            review["history"][NAME]["2"] = bind(group)
+            _history(group, review, NAME, ref, 2, {}, calendar)
+
+        verify(p)
+        p["value"] = -p["value"]
+        with self.assertRaisesRegex(ValueError, "R02_FLOW_HISTORY"):
+            verify(p)
+        p["value"] = -p["value"]
+        flow = p["flow"]
+        flow["evidence"]["manifests"]["trade"][1] = "alternate"
+        flow["review"] = bind([METHOD, ref, flow["valid_from"], flow["evidence"]])
+        with self.assertRaisesRegex(ValueError, "R02_FLOW_SOURCE"):
+            verify(p)
+        first = deepcopy(panels[0][NAME][0])
+        self.assertIsNone(first["value"])
+        first["value"] = 0
+        with self.assertRaisesRegex(ValueError, "R02_FLOW_HISTORY"):
+            verify(first)

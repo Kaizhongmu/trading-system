@@ -81,6 +81,7 @@ def _point(row, rec, label, session, frozen):
         terms={v["factor_id"]: v["contribution_bps"] for v in f["contributions"]},
         ofi_mode=features["ofi_mode"],
         flow=rec.get("ofi_control"),
+        **(dict(primary_flow_ref=rec["primary_flow"]["reference"]) if "primary_flow" in rec else {}),
         feature_ref=f["feature_snapshot_id"],
         y=label["actual_bps"],
         mean=f["r_hat_bps"],
@@ -173,6 +174,7 @@ def review(e, row, at, gaps):
             model=row["model_digest"],
             rule=row["rule_version"],
             feeds=bind(row["feeds"]),
+            **(dict(trade_series=row["flow_profile"]["series_ref"]) if "flow_profile" in row else {}),
             points=pts,
         )
         version = bind(panel)
