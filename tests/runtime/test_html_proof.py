@@ -131,6 +131,28 @@ class StaticEvidence(TestCase):
             self.assertIsNone(read(f"<{tag}>{date}</{tag}>"))
             self.assertEqual(read(date + f"<{tag}>{date.replace('02-','03-')}</{tag}>"), stamp)
 
+    def test_auxiliary_scripts_cannot_supply_or_conflict_with_primary_article_time(self):
+        from trading_system.core import canonical
+
+        url = "https://example.org/item"
+        doc = f'<html><head><link rel="canonical" href="{url}"></head><body>'
+        stamp = "2026-12-24T13:01:02-05:00"
+        primary = f'<article itemscope itemtype="https://schema.org/NewsArticle" itemid="{url}">story'
+        date = f'<meta itemprop="datePublished" content="{stamp}">'
+        row = {"@context": "https://schema.org", "@type": "Article", "url": url, "datePublished": stamp}
+        script = '<script type="application/ld+json">' + canonical(row).decode() + "</script>"
+
+        def read(body):
+            return _public((doc + body + "</body></html>").encode(), url, None)[2]
+
+        main = primary + "<footer>" + date + "</footer></article>"
+        self.assertEqual(read(main), stamp)
+        self.assertEqual(read("story" + script), stamp)
+        for tag in ("nav", "aside", "iframe", "template", "noscript", "footer"):
+            widget = f"<{tag}>{script}</{tag}>"
+            self.assertIsNone(read("story" + widget))
+            self.assertEqual(read(main + widget.replace("02-", "03-")), stamp)
+
     def test_explicit_source_offsets_are_normalized_only_at_the_document_boundary(self):
         from trading_system.core import instant
         from trading_system.runtime.brief_material import published_time

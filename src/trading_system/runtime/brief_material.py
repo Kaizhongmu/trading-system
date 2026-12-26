@@ -139,12 +139,22 @@ class TextProof(HTMLParser):
                 )
                 self.content.append(("start", tag, attrs))
 
+    def _supplementary(self, tag):
+        # Article footers can contain the genuine byline and publication.
+        # A site footer outside that article cannot supply its time.
+        excluded = {"aside", "nav", "iframe", "template", "noscript"}
+        article = False
+        for t, _ in self.stack:
+            if t == "article":
+                article = True
+            if t in excluded or (t == "footer" and not article):
+                return True
+        return tag in excluded or (tag == "footer" and not article)
+
     def _publication(self, tag, attrs, params, invisible):
         # datePublished is a property of the enclosing item. A related story,
         # image, author, modification time or generic <time> is not the article clock.
-        if tag in ("aside", "nav", "iframe") or any(
-            t in ("aside", "nav", "iframe") for t, _ in self.stack
-        ):
+        if self._supplementary(tag):
             return
         child = None
         if not self.hidden and not invisible and self.items:
@@ -260,15 +270,7 @@ class TextProof(HTMLParser):
         head = self._head(tag, attrs, params)
         if tag == "script":
             self.linked_data = (
-                (
-                    head
-                    or (
-                        self.in_body
-                        and not any(
-                            t in ("aside", "iframe", "template", "noscript") for t, _ in self.stack
-                        )
-                    )
-                )
+                (head or (self.in_body and not self._supplementary(tag)))
                 and not self.hidden
                 and not self.ended
                 and len(params) == len(attrs)
