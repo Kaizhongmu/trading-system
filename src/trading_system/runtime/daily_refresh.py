@@ -6,9 +6,66 @@ import re
 from threading import Event, Thread
 
 from .. import market_feed
-from ..core import digest, canonical
-from .inputs import names
+from ..core import digest, canonical, instant
+from .inputs import names, utc
 from .workspace import configure_ca, private
+
+
+def _receipt(feed, where, symbol, ref, acquired, requested, finished):
+    """Prove one observation from this batch, even if intake won the import race."""
+    if not isinstance(ref, str) or not re.fullmatch(re.escape(symbol) + r"-[0-9]+-[a-f0-9]{64}", ref):
+        return None
+    try:
+        begin, end = instant(requested), instant(finished)
+        if not begin <= instant(acquired) <= end:
+            return None
+        record = market_feed.load_latest(symbol, "1d", where, as_of=acquired)
+        if not (
+            record["status"] == "ok"
+            and record["receipt_id"] == ref
+            and record["symbol"] == symbol
+            and record["interval"] == "1d"
+            and record["source"] == market_feed.HOST
+            and begin
+            <= instant(record["observed_at"])
+            <= instant(record["stored_at"])
+            <= instant(record["available_at"])
+            == instant(acquired)
+        ):
+            return None
+        size = len(record["bars"])
+        entry = feed.db.execute("SELECT kind,count,errors FROM imports WHERE ref=?", (ref,)).fetchone()
+        if size < 1 or not entry or tuple(entry) != ("market_feed", size, None):
+            return None
+        rows = {
+            day: sha
+            for day, sha in feed.db.execute(
+                "SELECT day,sha FROM inputs WHERE kind='daily' AND symbol=? AND ready=?",
+                (symbol, utc(acquired)),
+            )
+        }
+        for bar in record["bars"]:
+            expected = dict(
+                bar,
+                kind="daily",
+                symbol=symbol,
+                day=bar["date"],
+                available_at=record["available_at"],
+                source=record["source"],
+                receipt=ref,
+                adjustment="raw",
+            )
+            if rows.get(bar["date"]) != digest(canonical(expected)):
+                return None
+        return dict(
+            symbol=symbol,
+            ref=ref,
+            rows=size,
+            through=record["bars"][-1]["date"],
+            available_at=record["available_at"],
+        )
+    except (ValueError, OSError, TypeError, KeyError, OverflowError, IndexError):
+        return None
 
 
 class DailyRefresh:
@@ -58,7 +115,7 @@ class DailyRefresh:
                 try:
                     result = market_feed.fetch(symbol, "1d", self.where)
                     if result["status"] == "ok" and type(result.get("receipt_id")) is str:
-                        successes.append(result["receipt_id"])
+                        successes.append((symbol, result["receipt_id"], result.get("available_at")))
                     else:
                         code = result.get("error")
                         gaps.append(
@@ -92,24 +149,33 @@ class DailyRefresh:
             finished = self.clock()
             reports = feed.archive(self.where, settings, as_of=finished)
             received = {row["ref"] for row in reports if row["rows"] > 0}
-            # A scheduled intake can have independently ingested the same file.
-            missing = [
-                key
-                for key in successes
-                if key not in received
-                and not feed.db.execute("SELECT 1 FROM imports WHERE ref=?", (key,)).fetchone()
-            ]
-            if missing:
-                gaps.append("DAILY_RECEIPT_REJECTED")
-            for report in reports:
-                if report.get("error"):
-                    gaps.append(report["symbol"] + "/DAILY_RECEIPT_REJECTED")
+            attempts = {key for _, key, _ in successes}
+            # A different, damaged old receipt does not describe the new request.
+            archive_gaps = sorted(
+                {
+                    r["symbol"] + "/DAILY_RECEIPT_REJECTED"
+                    for r in reports
+                    if r.get("error") and r["ref"] not in attempts
+                }
+            )
+            checked = []
+            seen = set()
+            for symbol, ref, ready in successes:
+                receipt = _receipt(feed, self.where, symbol, ref, ready, requested, finished)
+                if receipt is None or ref in seen:
+                    gaps.extend(["DAILY_RECEIPT_REJECTED", symbol + "/DAILY_RECEIPT_REJECTED"])
+                    continue
+                seen.add(ref)
+                checked.append(receipt)
             row = dict(
                 started=requested,
                 finished=finished,
                 symbols=list(names(settings)),
-                successful=len(successes) - len(missing),
-                received=len(received),
+                successful=len(checked),
+                received=len(checked),
+                newly_imported=len(received & seen),
+                receipts=checked,
+                archive_gaps=archive_gaps,
                 gaps=sorted(set(gaps)),
                 interrupted=self.cancel.is_set(),
                 production=False,

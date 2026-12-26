@@ -131,10 +131,36 @@ class Integration(unittest.TestCase):
         self.assertEqual(slot["prediction"]["card_version"], data["card"]["version"])
         self.assertEqual(slot["features"]["quality"]["feeds"]["symbol"]["bars"], 2)
         self.assertEqual(slot["prediction"]["status"], "RESEARCH_DRIFT")
+        query = "/api/result?symbol=AAA&day=" + FIRST
+        first_slot = query + "&slot=0"
+        pending = self.request(first_slot)
+        self.assertEqual(pending["status"], "pending")
+        self.assertIsNone(pending["points"][0]["actual_bps"])
+        self.assertEqual(pending["card_version"], data["card"]["version"])
+        self.assertIsNone(pending["training"])
+        self.assertIsNone(pending["next_activation"])
+        self.request(query.replace("AAA", "DDD"), status=400)
+        self.request(first_slot + "&slot=1", status=400)
+        self.request("/api/history-point", status=404)
+        self.request("/api/prior-studies", status=404)
         self.assertEqual(self.b.conn.execute("SELECT count(*) FROM labels").fetchone()[0], 0)
         self.now = et(FIRST, "09:38:08")
         self.engine.run(through=self.now.isoformat())
         self.assertEqual(next(self.b.rows("slot", self.now.isoformat(), labeled=True))[0], FIRST + "/0")
+        settled = self.request(first_slot)
+        self.assertEqual(settled["status"], "mature")
+        self.assertEqual(pending["prediction_ref"], settled["prediction_ref"])
+        self.assertEqual(settled["features_digest"], slot["features"]["digest"])
+        self.assertEqual(len(settled["input_bars"]), 3)
+        from math import log
+
+        value = 10000 * log(settled["prices"]["last"]["close"] / settled["prices"]["base"])
+        point = settled["points"][0]
+        self.assertAlmostEqual(point["actual_bps"], value, places=8)
+        self.assertAlmostEqual(
+            point["model"]["error_bps"], value - slot["prediction"]["mean_bps"], places=8
+        )
+        self.assertEqual(self.request(query)["status"], "pending")
         self.now = et(LAST, "09:32:08")
         self.engine.run(through=self.now.isoformat())
         result = report(self.b, FIRST, LAST, self.now.isoformat())
@@ -157,6 +183,16 @@ class Integration(unittest.TestCase):
         slot2 = self.b.read("slot", LAST + "/0")
         trained = self.b.latest("training", self.now.isoformat())
         self.assertEqual(trained["samples"], 102)
+        day_view = self.request(query)
+        self.assertEqual(day_view["status"], "mature")
+        self.assertEqual(day_view["downstream"]["count"], 102)
+        self.assertEqual(day_view["next_activation"]["card_version"], slot2["prediction"]["card_version"])
+        self.assertEqual(
+            day_view["next_activation"]["model_version"], slot2["prediction"]["model_version"]
+        )
+        self.assertEqual(day_view["next_activation"]["first_consumed"], slot2["end"])
+        self.assertEqual(day_view["training"]["samples"], 102)
+        self.assertTrue(self.request(first_slot)["training"]["label_known"])
         self.assertIn("R02_WARMUP", trained["gaps"])
         self.assertEqual(slot2["prediction"]["model_version"], trained["model_version"])
         self.assertEqual(self.b.read("daily", LAST)["checkpoint"]["matured_errors"], 1)

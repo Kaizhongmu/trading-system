@@ -163,6 +163,9 @@ def project(archive, clock):
             ),
             "ARCHIVE_DATES",
         )
+        order = {"warmup": 0, "development": 1, "frozen": 2}
+        phases = [order[x["phase"]] for x in series if x["phase"] != "embargo"]
+        check(phases == sorted(phases), "ARCHIVE_PHASE")
         for i, r in enumerate(series):
             if r["issued"]:
                 through = date.fromisoformat(r["through"])
@@ -178,6 +181,8 @@ def project(archive, clock):
     dev = [(r["day"], r["through"]) for r in source["minute"] if r["phase"] == "development"]
     check(dev == [(r["day"], r["through"]) for r in source["stock"]], "ARCHIVE_STOCK_SCOPE")
     stock = [_stock(source["stock"], scope, cutoff) for scope in ("all", "fixed6")]
+    scored = [r["scored"] for r in source["minute"] if r["phase"] == "development"]
+    check(all(s["all"]["n"] <= n for s, n in zip(source["stock"], scored)), "ARCHIVE_STOCK_COUNT")
     check(private_read(config) == raw, "ARCHIVE_CHANGED")
     checked_at = valid()
     check(instant(checked_at) >= instant(began), "ARCHIVE_CLOCK")

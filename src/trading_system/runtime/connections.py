@@ -140,8 +140,13 @@ def minute_source(home, day):
 class MinutePoll:
     """Poll only the latest closed minute. A late or missing decision never fills an old slot."""
 
-    def __init__(self, home):
+    def __init__(self, home, *, producer=False):
         self.home = home
+        self.producer = None
+        if producer:
+            from .minute_producer import Producer
+
+            self.producer = Producer(home)
         self.completed = None
         self.last = None
 
@@ -169,7 +174,10 @@ class MinutePoll:
         at = current.isoformat()
         try:
             root, pin = minute_source(self.home, day)
-            result = pull(engine.feed, root, at=at, settings=settings, approval_pin=pin)
+            if self.producer is not None:
+                result = self.producer.tick(engine, current, settings, root=root, approval_pin=pin)
+            else:
+                result = pull(engine.feed, root, at=at, settings=settings, approval_pin=pin)
         except (ValueError, KeyError, OSError, TypeError, OverflowError, sqlite3.Error) as exc:
             result = dict(
                 status="NO_APPROVED_MINUTE_SOURCE",

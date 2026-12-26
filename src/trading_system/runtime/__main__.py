@@ -76,6 +76,7 @@ def _options():
     )
     parser.add_argument("--collect-originals", action="store_true", help="夜间为本日草稿读取已核准的 SEC 与发行人公开材料")
     parser.add_argument("--minute-bridge", action="store_true", help="从私有 minutes.json 接收已通过核准的分钟流")
+    parser.add_argument("--minute-producer", action="store_true", help="从已核准的三路行情导出生成分钟消息，等待独立核验后收取")
     parser.add_argument("--plan", help="私有 apple-plans 目录中的计划名")
     parser.add_argument("--plan-id")
     parser.add_argument("--approve", action="append", default=[], help="逐件批准的 Apple 文章编号，可重复")
@@ -163,7 +164,8 @@ def main():
             reader=args.reader,
             subscription=args.subscription,
             filings=args.public_filings,
-            minutes=args.minute_bridge,
+            minutes=args.minute_bridge or args.minute_producer,
+            producer=args.minute_producer,
             originals=args.collect_originals,
         )
         return
@@ -213,7 +215,9 @@ def main():
                 cmd.append("--subscription")
             if args.public_filings:
                 cmd.append("--public-filings")
-            if args.minute_bridge:
+            if args.minute_producer:
+                cmd.append("--minute-producer")
+            elif args.minute_bridge:
                 cmd.append("--minute-bridge")
             if args.collect_originals:
                 cmd.append("--collect-originals")

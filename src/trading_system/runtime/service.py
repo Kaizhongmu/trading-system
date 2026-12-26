@@ -138,11 +138,13 @@ def serve(
     subscription=False,
     filings=False,
     minutes=False,
+    producer=False,
     originals=False,
 ):
     from .connections import MinutePoll
 
-    bridge = MinutePoll(home) if minutes else None
+    minutes = minutes or producer
+    bridge = MinutePoll(home, producer=True) if producer else MinutePoll(home) if minutes else None
     stop, notify = threading.Event(), threading.Event()
     runtime = dict(
         status="starting",
@@ -157,6 +159,7 @@ def serve(
         public_filings=filings,
         collect_originals=originals,
         minute_bridge=minutes,
+        minute_producer=producer,
         orders=False,
         production=False,
         workspace=digest(str(home.resolve()).encode()),

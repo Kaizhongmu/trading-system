@@ -19,6 +19,7 @@ WEB = REPO / "web"
 FILES = {
     "/": ("console.html", "text/html"),
     "/console.js": ("console.js", "text/javascript"),
+    "/results.js": ("results.js", "text/javascript"),
     "/console.css": ("console.css", "text/css"),
     "/rank.js": ("rank.js", "text/javascript"),
 }
@@ -271,7 +272,12 @@ def project(book, *, at, day=None, slot=None, archive=None):
         future = book.latest("checkpoint", at)
         if (
             future
-            and future.get("target", "") > day
+            and market
+            and future.get("target") == market["next_market"]
+            and (
+                future["target"] > day
+                or (future["target"] == day and market["phase"] == "before" and daily is None)
+            )
             and future.get("settings") == settings
             and instant(future["at"]) <= instant(at)
         ):
@@ -456,11 +462,42 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                     return self.reply(
                         200, dict(service="trading-research", mode=mode, token=token, **runtime.copy())
                     )
+                if url.path == "/api/history-point" and mode == "local":
+                    from .history_point import project as history_point
+
+                    params = parse_qs(
+                        url.query, max_num_fields=3, keep_blank_values=True, strict_parsing=True
+                    )
+                    check(
+                        set(params) <= {"symbol", "day", "slot"}
+                        and all(len(v) == 1 and v[0] for v in params.values()),
+                        "HISTORY_QUERY",
+                    )
+                    data = history_point(
+                        archive,
+                        lambda: clock().astimezone(ET).isoformat(),
+                        **{k: v[0] for k, v in params.items()},
+                    )
+                    return self.reply(200, data)
                 if url.path == "/api/prior-studies" and mode == "local" and not url.query:
                     from .past_results import historical
 
                     return self.reply(
                         200, historical(archive, lambda: clock().astimezone(ET).isoformat())
+                    )
+                if url.path == "/api/result":
+                    from .result import historical as outcome
+
+                    return self.reply(
+                        200,
+                        outcome(
+                            home,
+                            parse_qs(
+                                url.query, max_num_fields=4, keep_blank_values=True, strict_parsing=True
+                            ),
+                            mode,
+                            clock,
+                        ),
                     )
                 if url.path == "/api/desk":
                     data = display(home, parse_qs(url.query, max_num_fields=4), archive, clock, mode)

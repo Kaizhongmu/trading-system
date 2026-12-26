@@ -1,0 +1,366 @@
+"""Read an issued estimate and its later observation without moving the prediction cursor."""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, timedelta
+from math import erfc, sqrt
+import re
+
+from ..core import canonical, check, decode, digest, instant
+from ..trading_clock import calendar_rows
+from .book import Book, ticker
+from .clock import date_at, SCHEDULE_NOTICE
+from .inputs import Feed, names, utc
+from .metrics import _point, scores
+from . import evaluation
+from .workspace import child, read_report
+
+
+def _label(book, topic, key, at):
+    row = book.conn.execute(
+        "SELECT at,body FROM labels WHERE topic=? AND id=? AND at<=?", (topic, key, utc(at))
+    ).fetchone()
+    if row:
+        data = decode(row[1])
+        check(utc(data["available_at"]) == row[0], "LABEL_TIMESTAMP")
+        return data
+
+
+def _source(feed, symbol, day, at, end=None):
+    b = feed.price(symbol, day, at, end=end)
+    return _bar(b)
+
+
+def _bar(b):
+    if not b:
+        return None
+    return {
+        k: b.get(k)
+        for k in (
+            "symbol",
+            "day",
+            "end",
+            "open",
+            "close",
+            "volume",
+            "source",
+            "available_at",
+            "adjustment",
+            "adjustment_version",
+            "receipt",
+        )
+    }
+
+
+def _line(method, estimate, y):
+    if not estimate or estimate[0] is None:
+        return dict(method=method, available=False)
+    mu, s = estimate
+    stat = scores([(y, mu, s)] if y is not None else [])
+    return dict(
+        method=method,
+        available=True,
+        mean_bps=mu,
+        sigma_bps=s,
+        p_up=erfc(-mu / (sqrt(2) * s)) / 2,
+        error_bps=stat["bias_bps"],
+        absolute_error_bps=stat["mae_bps"],
+        log_score=stat["log_score"],
+        hit=bool(stat["hits"]) if stat["votes"] else None,
+    )
+
+
+def _forecast(key, estimate, values):
+    if values:
+        actual, mu, risk, pairs = values[0]
+        check((mu, risk) == estimate, "POINT_VERSION")
+    else:
+        actual, pairs = None, {}
+    return dict(
+        target=key,
+        actual_bps=actual,
+        model=_line("model", estimate, actual),
+        controls=[_line(k, v, actual) for k, v in pairs.items()],
+    )
+
+
+def _post(book, row, label, at):
+    """Next same-settings training attempt and the version actually loaded, if any."""
+    day = row["day"]
+    next_daily = None
+    for k, item, _ in book.rows("daily", at, after=row["at"]):
+        if k > day and item["settings"] == row["settings"]:
+            cp = item.get("checkpoint")
+            info = book.read("model", cp["model"]) if cp and item["issued"] else None
+            next_daily = dict(
+                day=k,
+                at=item["at"],
+                issued=item["issued"],
+                card_version=item["card"]["version"] if item["issued"] else None,
+                model_version=info["version"] if info else None,
+                errors_used=cp["matured_errors"] if cp else None,
+                revision=item["revision"],
+                baseline_version=item["card"]["baseline_version"] if item["issued"] else None,
+                gaps=item["gaps"],
+                first_consumed=None,
+            )
+            if info:
+                for _, s, _ in book.rows("slot", at, after=item["at"]):
+                    if s["day"] != k:
+                        break
+                    f = s.get("prediction", {})
+                    if f.get("mean_bps") is not None:
+                        check(
+                            f["model_version"] == info["version"]
+                            and f["card_version"] == next_daily["card_version"],
+                            "NEXT_MODEL_MISMATCH",
+                        )
+                        next_daily["first_consumed"] = s["end"]
+                        break
+            break
+    training = None
+    for k, item, _ in book.rows("training", at, after=row["at"]):
+        cp = book.read("checkpoint", k)
+        if not cp or cp["settings"] != row["settings"] or cp["target"] <= day:
+            continue
+        check(item["model_version"] == book.read("model", cp["model"])["version"], "TRAINING_REFERENCE")
+        training = {
+            a: item.get(a)
+            for a in (
+                "at",
+                "target",
+                "model_version",
+                "samples",
+                "weekly",
+                "gaps",
+                "decisions",
+                "active",
+                "shadow",
+            )
+        }
+        training["label_known"] = bool(label and instant(label["available_at"]) <= instant(item["at"]))
+        training["errors_used"] = cp["matured_errors"]
+        learning = book.read("learning", k) or {}
+        training["learning_reason"] = learning.get("reason")
+        training["new_candidates"] = len(learning.get("cards") or [])
+        break
+    return dict(next_activation=next_daily, training=training)
+
+
+def _session(day):
+    d = date.fromisoformat(day)
+    return calendar_rows(d, d, available_at=SCHEDULE_NOTICE)[0]
+
+
+def _base(book, row, at):
+    cp = row["checkpoint"]
+    card = row["card"]
+    model = book.read("model", cp["model"])
+    check(
+        cp["eligible"]
+        and cp["settings"] == row["settings"]
+        and card == book.read("prior", cp["card"])
+        and card["target"] == row["day"]
+        and card["symbol"] == row["symbol"]
+        and cp["card"] == digest(canonical(card))
+        and cp["model"] == digest(canonical(model))
+        and instant(card["at"]) <= instant(row["at"]) <= instant(at),
+        "DAY_BINDING",
+    )
+    return dict(
+        card_version=card["version"],
+        revision=row["revision"],
+        cutoff=card["at"],
+        activated_at=row["at"],
+        window_end=card["window_end"],
+        model_version=model["version"],
+        model_ref=cp["model"],
+        baseline_version=card["baseline_version"],
+        prior_ref=cp["card"],
+        research_ref=cp["research"],
+        parameters=book.read("baseline", cp["baseline"])["parameters"],
+        regime=card["regime"],
+        calibration_errors=cp["matured_errors"],
+        direction_allowed=False,
+    )
+
+
+def _usage(book, row, at, base):
+    first = last = None
+    count = stopped = 0
+    for _, s, _ in book.rows("slot", at, after=row["at"]):
+        if s["day"] != row["day"]:
+            break
+        pred = s["prediction"]
+        if pred.get("mean_bps") is None:
+            stopped += 1
+            continue
+        check(
+            s["symbol"] == row["symbol"]
+            and s["selection"] == digest(canonical(row["settings"]))
+            and pred["model_version"] == base["model_version"]
+            and pred["card_version"] == base["card_version"],
+            "DAY_CONSUMPTION",
+        )
+        first = first or s["end"]
+        last = s["end"]
+        count += 1
+    return dict(first=first, last=last, count=count, stopped=stopped)
+
+
+def _daily(book, row, at, feed, base):
+    label = _label(book, "daily", row["day"], at)
+    values = defaultdict(list)
+    prices = None
+    session = _session(row["day"])
+    if label:
+        evaluation._daily(feed, book, row, label, session, values)
+        for tag, key in (("intraday", "id"), ("overnight", "on"), ("close", "close")):
+            if values[tag]:
+                values[tag][0] = (label[key], *values[tag][0][1:])
+        actual = _source(feed, row["symbol"], row["day"], label["available_at"])
+        prev = (
+            _source(feed, row["symbol"], session["previous_session"], label["available_at"])
+            if label["on"] is not None
+            else None
+        )
+        prices = dict(previous=prev, session=actual)
+    points = [
+        _forecast(key, _point(row["card"], field), values[key])
+        for key, field in (("overnight", "on"), ("intraday", "id"), ("close", "close"))
+    ]
+    panel = feed.panel(row["settings"], base["cutoff"], row["day"])
+    source = [_bar(panel.get(base["window_end"], {}).get(symbol)) for symbol in names(row["settings"])]
+    return dict(
+        status="mature" if label else "pending",
+        points=points,
+        label_at=label and label["available_at"],
+        source=label and label["source"],
+        prices=prices,
+        start=session["open_at"],
+        end=session["close_at"],
+        input_bars=source,
+        downstream=_usage(book, row, at, base),
+        **_post(book, row, label, at),
+    )
+
+
+def _minute(book, row, at, feed, base, slot):
+    key = row["day"] + "/" + str(slot)
+    sample = book.read("slot", key)
+    if not sample or instant(sample["at"]) > instant(at):
+        return dict(status="missing", reason="NO_SLOT")
+    p = sample["prediction"]
+    if p.get("mean_bps") is None:
+        return dict(status="stopped", gaps=p["gaps"], start=sample["end"])
+    features = sample["features"]
+    check(
+        sample["slot"] == slot
+        and sample["day"] == row["day"]
+        and sample["symbol"] == row["symbol"]
+        and sample["selection"] == digest(canonical(row["settings"]))
+        and p["card_version"] == base["card_version"]
+        and p["model_version"] == base["model_version"]
+        and p["state_digest"] == book.read("model", base["model_ref"])["digest"]
+        and p["features_digest"] == features["digest"]
+        and p["digest"] == digest(canonical({k: v for k, v in p.items() if k != "digest"}))
+        and instant(p["horizon_end"]) == instant(sample["end"]) + timedelta(minutes=6),
+        "SLOT_BINDING",
+    )
+    label = _label(book, "slot", key, at)
+    values = defaultdict(list)
+    prices = None
+    if label:
+        check(instant(label["end"]) == instant(p["horizon_end"]), "SLOT_WINDOW")
+        evaluation._minute(feed, book, sample, label, values)
+        prices = dict(
+            base=features["close"],
+            last=_source(feed, row["symbol"], row["day"], label["available_at"], p["horizon_end"]),
+        )
+        if values["six_minutes"]:
+            values["six_minutes"][0] = (label["actual_bps"], *values["six_minutes"][0][1:])
+        if p["model_used"] == "WARMUP_DRIFT":
+            values["six_minutes"] = [(label["actual_bps"], p["mean_bps"], p["sigma_bps"], {})]
+    series = feed.minutes(row["settings"], sample["input_cutoff"], row["day"], sample["end"])
+    inputs = [
+        _bar(rows[-1]) if rows and instant(rows[-1]["end"]) == instant(sample["end"]) else None
+        for rows in series.values()
+    ]
+    return dict(
+        status="mature" if label else "pending",
+        label_at=label and label["available_at"],
+        start=sample["end"],
+        end=p["horizon_end"],
+        source=label and label["source"],
+        prices=prices,
+        input_bars=inputs,
+        issued_at=p["issued_at"],
+        input_cutoff=sample["input_cutoff"],
+        features_digest=features["digest"],
+        model_used=p["model_used"],
+        cost_bps=p["cost_bps"],
+        prediction_ref=p["digest"],
+        contributions=p["contributions"],
+        gate=p["gate"],
+        drift=p["drift"],
+        points=[_forecast("six_minutes", (p["mean_bps"], p["sigma_bps"]), values["six_minutes"])],
+        **_post(book, row, label, at),
+    )
+
+
+def project(book, at, *, symbol, day, slot=None):
+    ticker(symbol)
+    check(
+        date.fromisoformat(day).isoformat() == day
+        and day <= date_at(at)
+        and (slot is None or type(slot) is int and 0 <= slot < 390),
+        "RESULT_SCOPE",
+    )
+    scope = dict(
+        day=day, symbol=symbol, slot=slot, as_of=at, mode=book.mode, orders=False, production=False
+    )
+    row = book.read("daily", day)
+    if not row or instant(row["at"]) > instant(at):
+        return dict(
+            scope, status="missing", reason="NO_ACTIVATION" if _session(day)["open_at"] else "CLOSED"
+        )
+    check(row["symbol"] == symbol == row["settings"]["symbol"] and row["day"] == day, "WRONG_SELECTION")
+    if not row["issued"]:
+        return dict(scope, status="stopped", gaps=row["gaps"])
+    feed = Feed(book)
+    base = _base(book, row, at)
+    detail = (
+        _daily(book, row, at, feed, base) if slot is None else _minute(book, row, at, feed, base, slot)
+    )
+    return dict(scope, **base, **detail)
+
+
+def historical(home, params, mode, clock):
+    check(
+        set(params) <= {"symbol", "day", "slot", "run"} and all(len(v) == 1 for v in params.values()),
+        "RESULT_QUERY",
+    )
+    symbol, day = params["symbol"][0], params["day"][0]
+    slot = params.get("slot", [None])[0]
+    if slot is not None:
+        check(re.fullmatch(r"0|[1-9][0-9]{0,2}", slot), "SLOT")
+        slot = int(slot)
+    run = params.get("run", [None])[0]
+    if run:
+        summary = read_report(home, run)
+        check(
+            summary and summary["run"] == run and summary["first"] <= day <= summary["last"], "RUN_DATES"
+        )
+        folder, mode, at = child(home / "replays", run), "replay", summary["as_of"]
+    else:
+        folder, at = home / mode, clock().isoformat()
+    book = Book(folder, mode, readonly=True)
+    try:
+        book.conn.execute("BEGIN")
+        if run:
+            check(book.read("result", "final")["report"] == digest(canonical(summary)), "REPORT_CHANGED")
+        else:
+            book.verify()
+        return dict(project(book, at, symbol=symbol, day=day, slot=slot), run=run)
+    finally:
+        book.close()

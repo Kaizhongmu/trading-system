@@ -267,7 +267,7 @@ function study(d){
   const usable=c=>c?.sigma_day>0&&c.symbol===d.selection.symbol&&c.target===expected;
   if(pending?.holds?.length)return null;
   if(usable(pending?.card))
-    return {card:pending.card,label:pending.revision==="friday"?"周五预估":pending.revision==="initial"?"周末初估":"待启用版本 "+pending.revision};
+    return {card:pending.card,label:pending.revision==="friday"?"周五预估":pending.revision==="initial"?"周末初估":pending.revision==="v2"?"盘前修订候选 v2":"待启用版本 "+pending.revision};
   return usable(draft)?{card:draft,label:"非定时试算"}:null;
 }
 function marketBlock(d,expanded=false){
@@ -290,6 +290,7 @@ function marketBlock(d,expanded=false){
     requestAnimationFrame(()=>candles(graph,x.prices));
   }
   group.append(expanded?priceTable(m):details("比较关注股、同业和基准",priceTable(m)));
+  if(d.daily_refresh?.archive_gaps?.length)group.append(details("以前的行情文件异常",gaps(d.daily_refresh.archive_gaps)));
   if(!expanded)group.append(box("row block",button("查看每日估计",()=>{location.hash="day"}),button("查看盘中与历史对照",()=>{location.hash="live"})));
   return group;
 }
@@ -313,9 +314,20 @@ function studyPanel(d){
     p("缺少合格的新闻或盘前数据时，只使用已核实的输入。试算不计入回放或影子日。","note"));
 }
 
-let pastPanel=null,pastTimer,pastAt=0;
+let pastPanel=null,pastTimer,pastAt=0,pastUntil=Infinity;
 function resetPast(){
-  clearTimeout(pastTimer);pastPanel=null;pastAt=0;
+  clearTimeout(pastTimer);
+  if(pastPanel)pastPanel.replaceChildren();
+  pastPanel=null;pastAt=0;pastUntil=Infinity;
+}
+// Timers can be suspended during sleep. Re-check the wall clock before any
+// re-use, including a partial rollback to after the first verification.
+function pastCurrent(now){
+  if(!pastPanel)return false;
+  if(now<pastAt||now>=pastUntil){
+    resetPast();return false;
+  }
+  pastAt=now;return true;
 }
 function stockPanel(s){
   const labels={base:"原个股模型",base_zero:"同风险零收益",base_beta:"同格市场 β"};
@@ -345,25 +357,28 @@ function recheckPast(){
   resetPast();reload();
 }
 function historyPanel(){
-  if(pastPanel&&Date.now()>=pastAt)return pastPanel;
-  resetPast();
+  const started=Date.now();
+  if(pastCurrent(started))return pastPanel;
   const group=box("block",p("正在核验历史研究的来源和有效期…","note"));
-  pastPanel=group;pastAt=Date.now();
+  pastPanel=group;pastAt=started;
   (async()=>{
     try{
       const response=await fetch("/api/prior-studies",{cache:"no-store",signal:AbortSignal.timeout(20000)});
       if(!response.ok)throw Error();
       const v=await response.json();
       if(group!==pastPanel)return;
-      const until=Date.parse(v.valid_until);
-      if(v.status==="verified"&&Date.now()>=pastAt&&until>Date.now()&&v.history_only&&v.day_credit===0){
+      const now=Date.now(),until=Date.parse(v.valid_until),checked=Date.parse(v.checked_at);
+      if(v.status==="verified"&&now>=pastAt&&checked<=now&&Date.parse(v.as_of)<=checked&&until>now&&
+          v.history_only&&v.day_credit===0&&v.orders===false&&v.production===false){
+        pastAt=now;pastUntil=until;
         group.replaceChildren(showPast(v));
-        pastTimer=setTimeout(()=>{group.replaceChildren();recheckPast()},Math.min(2147483600,until-Date.now()+10));
+        pastTimer=setTimeout(()=>{if(group===pastPanel)recheckPast()},Math.min(2147483600,until-now+10));
         return;
       }
       const err={missing:"本机没有完整的匿名历史资料。",expired:"历史资料超出有效期。",checking:"另一窗口正在核验，请稍后重试。"};
       group.replaceChildren(panel("既有盘中研究",p(err[v.status]||"历史资料未通过核验。"),button("重新核验",recheckPast)));
     }catch{
+      if(group!==pastPanel)return;
       group.replaceChildren(panel("既有盘中研究",p("未能读取本机匿名历史资料。"),button("重新核验",recheckPast)));
     }
   })();
@@ -443,8 +458,18 @@ function daily(d){
       table(["日线截至","隔夜预期","日内预期","日内波动"],[[draft.window_end,ret(draft.mu_on),ret(draft.mu_id),bp(draft.sigma_day)]]),gaps(draft.gaps)));
   }
   if(d.market){
+    if(d.activated&&d.market.phase==="after"&&study(d)){
+      out.append(studyPanel(d));
+    }
     if(d.activated&&s.symbol!==d.selection.symbol)out.append(p("当日先验仍绑定 "+s.symbol+"，下方收盘资料使用新选择 "+d.selection.symbol+"。","note"));
     out.append(marketBlock(d,true));
+  }
+  if(mode&&d.activated&&c?.target===d.day){
+    out.append(resultBlock({run:mode,symbol:c.symbol,day:d.day}));
+  }else if(!mode){
+    const dates=(d.report?.days||[]).filter(x=>x.symbol===d.selection.symbol&&x.daily).reverse().map(x=>x.day);
+    if(d.activated&&c)out.append(resultBlock({symbol:c.symbol,day:d.day,auto:true}));
+    if(dates.length)out.append(resultBlock({run:d.report.run,symbol:d.selection.symbol,day:dates[0],choices:dates,auto:true}));
   }
   if(d.study_card)out.append(panel("已验证的独立研究对照",p("仅本机对照，继续单独保留原先验和盘中输入。"),
     details("对照版本",view(d.study_card))));
@@ -523,7 +548,8 @@ function live(d){
     const canvas=node("canvas"); canvas.setAttribute("aria-label","日内预测轨迹与上下一个标准差"); canvas.setAttribute("role","img");
     out.append(panel("日内预测记录",p("深线为六分钟预测，浅线为上下一个标准差。缺口保留为空白。"),canvas));requestAnimationFrame(()=>draw(canvas,d.series));
   }
-  if(!mode&&d.market&&d.mode==="local")out.append(historyPanel());
+  if(mode&&show)out.append(resultBlock({run:mode,symbol:a.symbol,day:a.day,slot:a.slot}));
+  if(!mode&&d.market&&d.mode==="local")out.append(historyPoint(),historyPanel());
   if(!d.market||d.market.phase==="during"||d.series.length)out.append(panel("最近时格 · 历史",d.series.length?table(["格末","预测","上涨概率","波动","状态"],d.series.slice(-12).reverse().map(x=>[hm(x[1]),ret(x[2]),pct(x[4]),bp(x[3]),x[2]==null?"停报":"研究记录"])):p("等待第一格。")));
   screen(out);
 }
@@ -692,7 +718,7 @@ $("day").onchange=e=>{day=e.target.value;slot="";reload()};
 function render(){
   const d=state;page=location.hash.slice(1);
   if(!["research","day","live","report","log"].includes(page))page="research";
-  if(page!=="live"||mode||d.mode!=="local")resetPast();
+  if(page!=="live"||mode||d.mode!=="local"){resetPast();forgetPoint(true);}
   progressRefresh(d);
   document.querySelectorAll("nav a").forEach(a=>{if(a.hash==="#"+page)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
   $("health").textContent=tr(d.service.status)||"已连接";
@@ -714,6 +740,14 @@ function render(){
   }
 }
 async function reload(){
+  if(archivedPoint){
+    if(mode||location.hash!=="#live")forgetPoint(true);
+    else pointCurrent(Date.now());
+  }
+  if(pastPanel){
+    if(mode||location.hash!=="#live")resetPast();
+    else pastCurrent(Date.now());
+  }
   let id=++epoch,params=new URLSearchParams();
   if(mode)params.set("run",mode);
   if(location.hash!=="#report"){
@@ -726,7 +760,7 @@ async function reload(){
     state=d;lastSeen=Date.now();message();render();
   }catch(err){
     if(id!==epoch)return;
-    resetPast();$("refresh").disabled=false;
+    resetPast();forgetPoint();$("refresh").disabled=false;
     $("health").textContent="读取失败";
     screen(box("",empty(mode?"该回放暂时未能核验，请检查运行目录或选择另一份回放。":"暂时无法显示已核记录。请检查本机服务后重新读取。"),
       button("回到本机研究",()=>{mode="";day="";slot="";location.hash="log";reload()})));
@@ -734,7 +768,11 @@ async function reload(){
   }
 }
 window.addEventListener("hashchange",()=>{slot="";reload()});
-window.addEventListener("pageshow",e=>{if(e.persisted)reload()});
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&page==="live"){resetPast();screen(empty("正在重新核验时格…"));reload();}});
-setInterval(()=>{if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload()},5000);
+window.addEventListener("pageshow",e=>{if(e.persisted){resetPast();forgetPoint();screen(empty("正在重新核验资料…"));reload();}});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&page==="live"){resetPast();forgetPoint();screen(empty("正在重新核验时格…"));reload();}});
+setInterval(()=>{
+  if(pastPanel)pastCurrent(Date.now());
+  if(archivedPoint)pointCurrent(Date.now());
+  if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload();
+},5000);
 reload();

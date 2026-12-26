@@ -192,6 +192,18 @@ class Archive(TestCase):
         self.install(b)
         self.assertEqual(self.view(), {"status": "unverified"})
 
+    def test_stock_scope_cannot_outnumber_parent(self):
+        src = body()
+        src["stock"][0]["all"]["n"] += 1
+        self.install(src)
+        self.assertEqual(self.view(), {"status": "unverified"})
+
+    def test_warmup_cannot_resume_after_development(self):
+        src = body()
+        src["depth"][-1]["phase"] = "warmup"
+        self.install(src)
+        self.assertEqual(self.view(), {"status": "unverified"})
+
     def test_zero_day_has_no_gain(self):
         rows = [dict(phase="development", day="2026-12-15", issued=9, scored=0, hits=0, votes=0, gain=0)]
         x = old._aggregate(rows, "development")
