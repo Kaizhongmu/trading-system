@@ -76,6 +76,7 @@ def _point(row, rec, label, session, frozen):
         realized=features["r_sofar_bps"],
         terms={v["factor_id"]: v["contribution_bps"] for v in f["contributions"]},
         ofi_mode=features["ofi_mode"],
+        flow=rec.get("ofi_control"),
         feature_ref=f["feature_snapshot_id"],
         y=label["actual_bps"],
         mean=f["r_hat_bps"],

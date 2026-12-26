@@ -149,3 +149,6 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | QA29 补充 | 首次打开每日页正遇锁定，拒绝旧响应后无人重读 | 重试绑定原请求序号与当前页面，避免较慢请求被定时器不断取消。`test_console.cjs` |
 | QA30、31 | 漏跑收盘复盘时隐藏夜间去留，日卡两个 β 都留空 | 单独展示夜间结论，使用收缩估计的 `estimate`。`browser_shadow.py`、`test_console.cjs` |
 | QA32 | 增加市场对照后，过十秒仍可能签发 | 先核市场原件再取签发时钟，封装后再核一次，过时只保留停报。`test_approved_shadow` |
+| QA32 补充 | 同一时刻的美东和 UTC 文本触发市场错配。成本、资格和签发时钟可能在封装时变化 | 比较绝对时间并保持原件拼写，最终重读时钟。过期成本撤方向，超时、回拨和失格留停报。`test_approved_release` |
+| RT40 | 盘后补件等到夜间截止才核验，次日收盘任务可能误触昨日执行窗口 | 收盘后在计算循环核验，截止后和非交易日无签发。撤回见证、冲突原件和跨中断不可用。`test_approved_execution`、`test_approved_flow` |
+| RT41 | 单一持仓已经排除的重叠时格仍提示缺少执行原件 | 日汇总和逐格页分别注明重叠、无退出窗口和缺少原件。`test_overlapping_positions_do_not_create_missing_fills` |

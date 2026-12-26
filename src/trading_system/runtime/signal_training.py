@@ -374,7 +374,8 @@ def ofi_fit(rows, params):
     valid = [
         (p["z"]["ofi"], p["y"])
         for p in rows
-        if "ofi" in p.get("z", {}) and p["row"]["features"]["ofi_mode"] == "TRUE_OFI"
+        if "ofi" in p.get("z", {})
+        and p.get("comparison_mode", p["row"]["features"]["ofi_mode"]) == "TRUE_OFI"
     ]
     if not valid:
         return None

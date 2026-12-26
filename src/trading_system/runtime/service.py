@@ -268,8 +268,13 @@ def serve(
                         prior_poll.tick(engine, current, settings)
                     if bridge:
                         bridge.tick(engine, current, settings)
+                    added = inbox(engine.feed, home) if shadow else None
                     if shadow:
-                        shadow.prime(engine, now())
+                        from .approved_execution import poll
+
+                        observed = now()
+                        shadow.prime(engine, observed)
+                        poll(engine, observed, bool(added))
                     if startup or requested or last_selection != settings:
                         runtime.update(status="refresh", error=None)
                         if prices:
@@ -296,7 +301,8 @@ def serve(
                         if fresh and not fresh["interrupted"]:
                             preview(engine, settings, stamp())
                         runtime.update(refreshing_daily=prices.active is not None)
-                    added = inbox(engine.feed, home)
+                    if added is None:
+                        added = inbox(engine.feed, home)
                     session_open = bool(
                         engine.dates[day.isoformat()]["open_at"]
                         and instant(engine.dates[day.isoformat()]["open_at"])

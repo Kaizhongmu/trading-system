@@ -209,16 +209,17 @@ def _history(points, review, key, ref, offset, traces):
         check(set(p) == {"session_date", "slot_minutes", "slot_end", "available_at", "value",
                          "series_ref", "sources"} and p["series_ref"] == ref
               and p["slot_minutes"] == 2 and set(p["sources"]) == set(_FEEDS), "R02_POINT")
+        end, ready = instant(p["slot_end"]), instant(p["available_at"])
         for name, source in p["sources"].items():
             check(type(source) is dict and set(source) == {"feed", "end", "available_at", "sha256"},
                   "R02_SOURCE_KEYS")
             sha = source["sha256"]
             _sha(sha)
             check(sha not in seen and source["feed"] == review["feeds"][name]
-                  and instant(source["end"]) == instant(p["slot_end"])
-                  <= instant(source["available_at"]) <= instant(p["available_at"]),
-                  "R02_TRACE")
-            stamp = (name, instant(source["end"]))
+                  and (source["end"] == p["slot_end"] or instant(source["end"]) == end)
+                  and end <= (ready if source["available_at"] == p["available_at"]
+                              else instant(source["available_at"])) <= ready, "R02_TRACE")
+            stamp = (name, end)
             check(traces.setdefault(stamp, source) == source
                   and traces.setdefault(sha, stamp) == stamp, "R02_TRACE_MIX")
             seen.add(sha)

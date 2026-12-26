@@ -31,6 +31,47 @@ def exercise(port, scenario):
                 print(w, "unreleased draft", one["prior_card_id"][:12], flush=True)
                 page.close()
                 continue
+            if scenario == "flow":
+                with page.expect_response(lambda r: "/api/shadow-result?" in r.url) as http:
+                    page.goto(f"http://127.0.0.1:{port}/#live")
+                read = http.value.json()
+                out = page.locator(".shadow-result")
+                expect(out).to_contain_text("独立订单流对照")
+                expect(out).to_contain_text("同位置历史 252 / 252 日")
+                c = read["issue"]["ofi_control"]
+                assert c["mode"] == "TRUE_OFI" and read["issue"]["forecast"]["ofi_mode"] == "MISSING"
+                assert read["label"]["controls"]["ofi"]["mean_bps"] == c["mean_bps"]
+                expect(out).to_contain_text(f"{c['mean_bps']:.5f}")
+                expect(out).to_contain_text(f"{read['label']['controls']['ofi']['error_bps']:.5f}")
+                page.reload()
+                expect(out).to_contain_text(c["model"][:12])
+                assert not failures and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(w, "true order-flow comparison and label", c["mean_bps"], flush=True)
+                page.close()
+                continue
+            if scenario == "execution":
+                with page.expect_response(lambda r: "/api/shadow-result?" in r.url) as http:
+                    page.goto(f"http://127.0.0.1:{port}/#live")
+                read = http.value.json()
+                out = page.locator(".shadow-result")
+                expect(out).to_contain_text("可执行价格复盘 · 夜间截止")
+                expected = -10000 * log(99 / 100) - 0.03
+                assert isclose(read["execution"]["outcome"]["net_bps"], expected)
+                assert not read["label"] and read["executions"]["net_return"] is None
+                expect(out).to_contain_text(f"{expected:.5f}")
+                expect(out).to_contain_text("不计算当日净收益")
+                page.reload()
+                expect(out).to_contain_text(f"{expected:.5f}")
+                assert not failures and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(
+                    w,
+                    "single executable round trip",
+                    round(expected, 5),
+                    "independent of absent price label",
+                    flush=True,
+                )
+                page.close()
+                continue
             if scenario == "missing":
                 page.goto(f"http://127.0.0.1:{port}/#live")
                 page.get_by_label("核准影子时格时间", exact=True).select_option("3")
@@ -121,7 +162,7 @@ def exercise(port, scenario):
         browser.close()
 
 
-def serve(driver, auto):
+def serve(driver, auto, execution=False, flow=False):
     from approved_slot_fixture import Sample, DAY, et, propose
     from trading_system.runtime.feature_producer import PRODUCER
     from trading_system.runtime.prior_poll import PriorPoll
@@ -134,14 +175,30 @@ def serve(driver, auto):
         root = Path(folder).resolve()
         b = Book(root / "fixture", "fixture")
         try:
-            app = Sample(b, "current", alter={"producer": PRODUCER} if auto else None)
+            if flow:
+                from test_approved_flow import ROUTES, trained, deliver
+
+                app = Sample(b, alter=dict(controls=ROUTES))
+                trained(b, app)
+            elif execution:
+                from test_approved_execution import evidence, costs
+
+                app = Sample(b, alter=dict(controls={"execution": ["A", "executable"]}))
+            else:
+                app = Sample(b, "current", alter={"producer": PRODUCER} if auto else None)
             if auto:
                 settings, _, _ = prepare(root)
                 (draft,) = PriorPoll(root).tick(app.e, et(DAY, "08:45"), settings)
                 assert not draft["issued"] and draft["prior"] == app.daily["prior"]
             row = app.activate()
             assert row["slot_ready"], row["gaps"]
-            for i in range(4):
+            if execution:
+                evidence(app, costs(app, 0, spread=0.01))
+            if flow:
+                deliver(app, 1)
+                app.deliver(4)
+                app.slot(4)
+            for i in range(0 if execution or flow else 4):
                 if auto:
                     propose(app, i)
                 else:
@@ -157,7 +214,7 @@ def serve(driver, auto):
                     b.close()
                     b = Book(root / "fixture", "fixture")
                     app.reopen(b)
-            if auto:
+            if auto or execution or flow:
                 app.e.execute(app.jobs["review", ""])
             app.e.execute(app.jobs["prepare", "v1"])
             before = b.verify()
@@ -184,6 +241,10 @@ def serve(driver, auto):
                     if auto
                     else (("manual", "09:38:09"), ("no-review", "23:59:05"))
                 )
+                if execution:
+                    scenarios = (("execution", "23:59:05"),)
+                if flow:
+                    scenarios = (("flow", "23:59:05"),)
                 for case, stamp in scenarios:
                     now = et(DAY, stamp)
                     subprocess.run(
@@ -212,9 +273,11 @@ if __name__ == "__main__":
     parser.add_argument("--driver", default=sys.executable)
     parser.add_argument("--inspect", type=int)
     parser.add_argument("--auto", action="store_true")
+    parser.add_argument("--execution", action="store_true")
+    parser.add_argument("--flow", action="store_true")
     parser.add_argument("--scenario", default="manual")
     args = parser.parse_args()
     if args.inspect:
         exercise(args.inspect, args.scenario)
     else:
-        serve(args.driver, args.auto)
+        serve(args.driver, args.auto, args.execution, args.flow)

@@ -137,6 +137,29 @@ def _desk_validation():
         _ACTIVE.reset(token)
 
 
+def _slot_validation(key):
+    """Two phases of one slot, with no active schema cache between callbacks."""
+    from os import getpid
+    from threading import current_thread
+    owner = (getpid(), current_thread())
+    shapes = {}
+
+    @contextmanager
+    def phase(slot, *, final=False):
+        check(key == slot, "SLOT_VALIDATION_SCOPE")
+        with _desk_validation():
+            seen = _ACTIVE.get()[1]
+            same = owner == (getpid(), current_thread())
+            if same:
+                seen.update(shapes)
+                shapes.clear()
+            yield
+            if same and not final:
+                shapes.update(seen)
+
+    return phase
+
+
 def validate(kind: str, payload: dict) -> None:
     check(type(payload) is dict, "OBJECT_REQUIRED")
     # JSON Schema alone can treat NaN as a number. Check direct callers too.

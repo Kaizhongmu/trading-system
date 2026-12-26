@@ -128,6 +128,15 @@ def _panels(b, settings, dates, through, cutoff, root):
                 "SHADOW_TRAIN_SCOPE",
             )
             points = _batch(row, doc, session, cutoff)
+            if "best_quotes" in root.get("controls", {}):
+                from .approved_flow import link, series
+
+                ref = series(root, "best_quotes")
+                for p, original in zip(points, doc["points"]):
+                    link(p, original.get("flow"), ref)
+            from .approved_execution import attach_training
+
+            attach_training(b, row, points, cutoff.isoformat())
             if latest is None:
                 latest = doc
             check(doc["factors"] == latest["factors"], "SHADOW_TRAIN_SCOPE")
@@ -190,6 +199,11 @@ def prepare(e, task):
     days, target = train.schedule(e.calendar, cutoff)
     check(target == task.target and previous == next(reversed(days)), "SHADOW_TRAIN_CALENDAR")
     weekly = task.part == "friday"
+    from . import approved_execution as execution
+
+    if "execution" in last.get("controls", {}) and execution.active(e, previous, task.when):
+        errors = execution.capture(e, last, cutoff)
+        execution.summarize(e, last, cutoff, "night", errors)
     findings = e.b.read("learning", task.key)
     proposals = [x["candidate_id"] for x in findings["cards"]] if findings else []
     note = dict(
@@ -217,6 +231,12 @@ def prepare(e, task):
         names = sorted(x["factor_id"] for x in last["frozen_model"]["coefficients"]["trend"])
         panel, versions, excluded = _panels(e.b, settings, days, previous, task.when, last)
         stats = _learn(panel, days, names, settings, task.when, weekly)
+        if weekly and "best_quotes" in last.get("controls", {}):
+            from .approved_flow import refit
+
+            stats["ofi_fit"] = refit(
+                e.b, last, days, panel, stats["parameters"], fit_at=cutoff, target=task.target
+            )
         reasons = []
         if previous not in versions:
             reasons.append("NO_COMPLETE_SESSION")

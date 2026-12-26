@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import copy
 from datetime import timedelta
 
-from ..core import ET, check, instant, validate
+from ..core import ET, check, instant, validate, _slot_validation
 from ..desk import dispatch_slot, ReviewedSlot
 from ..health import Guard, Signal, stopped
 from ..slots import MINUTE
@@ -27,7 +27,7 @@ def _unavailable(engine, settings, at):
     ]
 
 
-def _message(row, issued, *, code):
+def _envelope(row, issued, *, code):
     """Build a separate communicate envelope. Never mutate the M2 prior."""
     f = issued["forecast"]
     ready = f["kind"] == "PREDICTION"
@@ -47,6 +47,7 @@ def _message(row, issued, *, code):
             bind(issued["cost_proof"]) if issued.get("cost_proof") else None,
             bind(issued["market_control"]) if issued.get("market_control") else None,
             bind(issued["flags"]) if "flags" in issued else None,
+            issued.get("ofi_control", {}).get("issue_ref"),
         )
         if v
     ]
@@ -89,8 +90,37 @@ def _message(row, issued, *, code):
         approval_ref=row.get("opening_pin"),
         depends_on=[prior["message_id"]] if prior else [],
     )
+    return envelope
+
+
+def _message(row, issued, *, code):
+    envelope = _envelope(row, issued, code=code)
     validate("communicate.envelope", envelope)
     return envelope
+
+
+def _release(row, rec, signal, sent):
+    """Stamp the already computed values with the final release clock, never an earlier fill origin."""
+    from ..costs import cost_display
+
+    end = instant(signal.slot_end)
+    notice = instant(sent)
+    f = rec["forecast"]
+    proof = rec.get("cost_proof")
+    if proof and notice >= instant(proof["valid_until"]):
+        rec.pop("cost_proof")
+        f["cost"] = cost_display(f["r_hat_bps"], None, None)
+    f.update(
+        issued_at=sent,
+        latency_ms=(notice - end).total_seconds() * 1000,
+        forecast_id=bind([row["model_digest"], vars(signal), rec["proof"]["receipt"], sent]),
+    )
+    rec.update(at=sent, market_control=source.bind_market(rec["market_control"], f))
+    if "ofi_control" in rec:
+        from .approved_flow import freeze
+
+        rec["ofi_control"] = freeze(rec["ofi_control"], f)
+    rec["envelope"] = _envelope(row, rec, code=rec["code"])
 
 
 def _base(day, settings, session, at):
@@ -120,6 +150,9 @@ class Session:
         self.code = code_version()
         self.prepared = None
         self.attempted = None
+        self.flow_gap = None
+        self.last_execution_poll = None
+        self._schemas = None
         self.produce = produce
         self.delivery = None
         self.loaded = None
@@ -165,6 +198,7 @@ class Session:
             model = params["model"]
             row.update(
                 slot_ready=True,
+                controls=source.control_sources(ctx.plan),
                 frozen_model=dict(
                     coefficients=model["coefficients"],
                     threshold=params["threshold"],
@@ -183,6 +217,10 @@ class Session:
                 decision=model["reason"],
                 feeds=params["factor_review"]["feeds"],
             )
+            if row["controls"]:
+                from .approved_flow import load_model
+
+                row["ofi_model"] = load_model(e.b, row, at)
             self.loaded = (day, ctx)
         except source.ERRORS as exc:
             row["gaps"] = list(getattr(exc, "reason_codes", None) or [source.reason(exc)])
@@ -221,9 +259,12 @@ class Session:
     def prime(self, e, current):
         """Process the independently witnessed closed bars as soon as they arrive.
 
-        No journal write or issue here. The scheduled job later requires the original
+        No forecast is issued here. An authorized flow input has a separate receipt.
+        The scheduled job later requires the original
         proof, raw payload, bars, scope and permissions to match again.
         """
+        if self._schemas and not self._schemas[1] <= current < self._schemas[1] + timedelta(seconds=8):
+            self._schemas = None
         day = current.astimezone(ET).date().isoformat()
         session = e.dates[day]
         if not session["open_at"]:
@@ -240,8 +281,6 @@ class Session:
             return
         index = elapsed // (2 * MINUTE) - 1
         key = day + "/" + str(index)
-        if self.attempted == key:
-            return
         row = e.b.read(DAY, day)
         if not row or not row["slot_ready"]:
             return
@@ -249,6 +288,12 @@ class Session:
             if not self.loaded or self.loaded[0] != day:
                 self._restore(e, row, now.isoformat())
             ctx = self.loaded[1]
+            if row.get("controls"):
+                from .approved_flow import capture
+
+                self.flow_gap = (key, capture(e, ctx, row, index, end, now.isoformat()))
+            if self.attempted == key:
+                return
             if self.produce:
                 from .feature_producer import produce, PRODUCER
 
@@ -258,7 +303,12 @@ class Session:
                     # Only use the actual current minute after its imported receipt.
                     if not self.delivery or self.delivery[0] != key:
                         try:
-                            result = produce(e, ctx, row["settings"], index, end, now.isoformat())
+                            # The two callers re-read every byte and all permissions.
+                            # Reuse only exact schema successes for this single slot.
+                            phase = _slot_validation(key)
+                            with phase(key):
+                                result = produce(e, ctx, row["settings"], index, end, now.isoformat())
+                            self._schemas = (key, end, phase)
                         except source.ERRORS as exc:
                             fault = source.reason(exc)
                             if fault == "SHADOW_MINUTE_GAP":
@@ -274,7 +324,12 @@ class Session:
             signal, inputs, proof, anchors, prefix = ctx.slot(e.feed, settings, index, end, at)
             self.attempted = key
             circuit = Guard({})
-            ready = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
+            phase = (
+                self._schemas[2] if self._schemas and self._schemas[0] == key else _slot_validation(key)
+            )
+            self._schemas = None
+            with phase(key, final=True):
+                ready = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
             self.prepared = (key, bind([row["opening_pin"], proof, anchors, prefix]), ready, circuit)
         except source.ERRORS:
             # The single scheduled decision always reopens the source, including
@@ -282,6 +337,7 @@ class Session:
             self.prepared = None
 
     def _slot(self, e, task, settings, at):
+        self._schemas = None
         day, index = task.target, int(task.part)
         end = instant(task.when.isoformat()) - timedelta(seconds=8)
         key = day + "/" + str(index)
@@ -357,10 +413,24 @@ class Session:
             )
             cost_proof = source.slot_cost(e.feed, settings, day, index, end, at, inputs)
             market = source.market_from_feed(e.feed, row, rec) if not prepared.stop else None
+            independent = None
+            if not prepared.stop and row.get("controls"):
+                from .approved_flow import estimate, freeze
+
+                independent = estimate(
+                    e,
+                    row,
+                    index,
+                    end,
+                    at,
+                    self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None,
+                )
             issue = dispatch_slot(signal, clock=now, prepared=prepared, cost_proof=cost_proof)
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
                 comparison = source.bind_market(market, issue)
+                if independent is not None:
+                    rec["ofi_control"] = freeze(independent, issue)
                 if issue["cost"]["outcome"] != "UNKNOWN":
                     rec["cost_proof"] = cost_proof
                 rec.update(
@@ -379,22 +449,43 @@ class Session:
             guard.trip(e.b, now(), "PART2", "ALL", state["global"])
         for who, causes in state.get("instruments", {}).items():
             guard.trip(e.b, now(), "PART2", who, causes)
-        rec.update(at=issue.get("issued_at") or now(), forecast=issue)
+        floor = max((e.b.at, at), key=instant)
+        rec.update(at=issue.get("issued_at") or max((now(), floor), key=instant), forecast=issue)
         if issue["kind"] == "NO_PREDICTION":
             issue["observed_at"] = rec["at"]
         rec["envelope"] = _message(row, rec, code=self.code)
         if issue["kind"] == "PREDICTION":
-            # Serialize and validate the envelope before the final deadline check.
-            # A late projection must leave only a stop, never the unissued values.
-            sent = now()
-            t = instant(sent)
-            late = t > end + timedelta(seconds=10)
-            if late or t >= expires or t < instant(rec["at"]):
-                reason = (
-                    "LATE_COMPUTE" if late else ("SHADOW_EXPIRED" if t >= expires else "SHADOW_CLOCK")
+            # Check against the time *after* validating the transport and comparison.
+            # Do not admit later prices or announcements to the numerical prediction.
+            try:
+                sent = now()
+                t = instant(sent)
+                check(instant(floor) <= instant(rec["at"]) <= t, "SHADOW_CLOCK")
+                check(t <= end + timedelta(seconds=10), "LATE_COMPUTE")
+                check(t < expires, "SHADOW_EXPIRED")
+                check(
+                    not restrictions.interruption_since(e.feed, settings, day, at, sent),
+                    "ISSUE_INTERRUPTION",
                 )
-                observed = max((sent, at, e.b.at), key=instant)
-                issue = stopped(signal, observed, reason)
+                for part in ("PART1", "PART2"):
+                    check(not guard.outstanding(e.b, sent, symbol, part), "HOLD_" + part)
+                # A listing already known at the input cutoff can expire while
+                # the final checks run. Keep those limits even with no later input.
+                limits = tuple(
+                    span
+                    for leg in ("symbol", "market", "sector")
+                    for span in restrictions.intervals(e.feed, settings[leg], sent, settings["peers"])
+                )
+                release = now()
+                actual = instant(release)
+                check(actual >= t, "SHADOW_CLOCK")
+                check(actual <= end + timedelta(seconds=10), "LATE_COMPUTE")
+                check(actual < expires, "SHADOW_EXPIRED")
+                check(not restrictions.crosses(limits, t, actual), "ISSUE_INTERRUPTION")
+                _release(row, rec, signal, release)
+            except source.ERRORS as exc:
+                observed = max((now(), floor, rec["at"]), key=instant)
+                issue = stopped(signal, observed, source.reason(exc))
                 rec = dict(fallback, at=observed, forecast=issue)
                 rec["envelope"] = _message(row, rec, code=self.code)
         if "LATE_COMPUTE" in issue.get("reason_codes", []):
@@ -426,4 +517,16 @@ class Session:
         else:
             result = {}
         result.update(settle(e, e.b.at, day, task.name))
+        if task.name in ("review", "intake"):
+            from . import approved_execution as execution
+
+            row = e.b.read(DAY, day)
+            if (
+                row
+                and row.get("controls", {}).get("execution")
+                and execution.active(e, day, instant(e.b.at))
+            ):
+                errors = execution.capture(e, row, e.b.at)
+                if task.name == "review":
+                    execution.summarize(e, row, e.b.at, "close", errors)
         return result

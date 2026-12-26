@@ -39,6 +39,7 @@ def _day_view(row):
             "valid_until",
             "version",
             "rule_version",
+            "ofi_model",
             "model_version",
             "model_digest",
             "model_review",
@@ -94,6 +95,7 @@ def _slot_view(rec):
             "input_cutoff",
             "cost_proof",
             "market_control",
+            "ofi_control",
             "feature_delivery",
             "forecast",
             "anchors",
@@ -173,6 +175,10 @@ def project(book, at, *, symbol, day, slot=None):
             else:
                 status = "unsettled"
                 payload["settlement_gaps"] = ["WAITING_FOR_SETTLEMENT"]
+    if row.get("controls", {}).get("execution"):
+        from .approved_execution import visible
+
+        payload.update(visible(book, row, at, rec if slot is not None else None))
     usage = []
     for key, r, _ in book.rows(SLOT, at, after=et(day, "00:00").isoformat()):
         if r["day"] == day and scoring.checked(row, r):

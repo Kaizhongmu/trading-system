@@ -73,7 +73,7 @@ class ShadowTests(TestCase):
                 self.assertFalse(scoring.checked(self.b.read("approved_day", DAY), r))
             else:
                 self.assertEqual(r["forecast"]["kind"], "PREDICTION")
-                expected = 8002 if method == "market_from_feed" else 8000
+                expected = 8002
                 self.assertAlmostEqual(r["forecast"]["latency_ms"], expected)
                 self.assertLessEqual(instant(r["forecast"]["issued_at"]), now)
         self.b.verify()

@@ -115,6 +115,10 @@ def checked(row, rec):
         and instant(features["slot_end"]) == start,
         "SHADOW_SNAPSHOT",
     )
+    if "ofi_control" in rec:
+        from .approved_flow import checked as flow_checked
+
+        flow_checked(row, rec)
     if "market_control" in rec:
         control = rec["market_control"]
         check(
@@ -226,6 +230,8 @@ def minute_label(feed, row, rec, at):
         frozen = rec["market_control"]
         check(source.market_from_feed(feed, row, rec) == frozen, "SHADOW_MARKET_CHANGED")
         controls["market"] = frozen["mean_bps"]
+    if rec.get("ofi_control", {}).get("mean_bps") is not None:
+        controls["ofi"] = rec["ofi_control"]["mean_bps"]
     sigma = f["sigma_6min_bps"]
     return dict(
         schema=source.VERSION,

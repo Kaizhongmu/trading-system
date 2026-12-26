@@ -52,7 +52,7 @@ def witnessed(model, signal, values, refs):
     )
 
 
-def witness_proposal(s, index, m, ev, *, time=5):
+def witness_proposal(s, index, m, ev, *, time=5, verified_cost=None):
     """Only tests can act as an external party. Recheck independently supplied sources."""
     name = str(index) + ".json"
     check(s.e.b.mode == "fixture" and s.plan["fixture"] is True, "FIXTURE_ONLY")
@@ -72,10 +72,16 @@ def witness_proposal(s, index, m, ev, *, time=5):
     ):
         assert features[field] == ev["features"][field], field
     assert all(keys[k] == ev[k] for k in ("health", "halted", "warm", "flags"))
-    assert keys["cost"] is None and not features["flag_updates"]
+    assert not features["flag_updates"]
+    if verified_cost:
+        assert all(keys[k] == verified_cost[k] for k in ("cost", "cost_ref", "bucket"))
+    else:
+        assert keys["cost"] is None
     assert "receipt" not in keys and "approved_refs" not in keys
     assert s.plan["producer"] == packet["producer"] == "local-r02/1"
     refs = sorted((set(ev["approved_refs"]) - {"o"}) | {features["order_flow_quality_ref"]})
+    if verified_cost:
+        refs = sorted(set(refs) | {verified_cost["cost_ref"]})
     values = dict(keys, delivery=ev["delivery"])
     receipt = witnessed(m, packet["signal"], values, refs)
     proof = dict(

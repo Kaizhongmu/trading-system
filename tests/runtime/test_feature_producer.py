@@ -92,3 +92,45 @@ class Producer(TestCase):
                 instant(original(0, False)[1].slot_end),
                 (et(DAY, "09:32") + timedelta(seconds=2)).isoformat(),
             )
+
+    def test_two_phases_same_slot_only(self):
+        from trading_system import core
+        from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        from copy import deepcopy
+
+        session = self.s.e.dates[DAY]
+        kind = "markets.session"
+        seen = []
+        checker = core._validator(kind)
+
+        class Record:
+            def iter_errors(self, data):
+                seen.append(data)
+                return checker.iter_errors(data)
+
+        key = DAY + "/0"
+        phase = core._slot_validation(key)
+
+        def check():
+            with phase(key, final=True):
+                core.validate(kind, session)
+
+        with patch.object(core, "_validator", return_value=Record()):
+            with phase(key):
+                core.validate(kind, session)
+            self.assertIsNone(core._ACTIVE.get())
+            with self.assertRaisesRegex(ValueError, "SLOT_VALIDATION_SCOPE"):
+                with phase(DAY + "/1"):
+                    self.fail("wrong slot")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(check).result()
+            self.assertEqual(len(seen), 2)
+            with phase(key, final=True):
+                core.validate(kind, deepcopy(session))
+                self.assertEqual(len(seen), 2)
+                with self.assertRaises(ValueError):
+                    core.validate(kind, dict(session, open_at="bad"))
+            check()
+            self.assertEqual(len(seen), 4)
+        self.assertIsNone(core._ACTIVE.get())

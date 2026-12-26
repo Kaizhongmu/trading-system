@@ -271,6 +271,20 @@ function verifiedDay(d){
            版本:d.archive_digest,复核:d.reviewed_digest,盘前授权:d.opening_pin})));
   return out;
 }
+function orderComparison(c){
+  const states={FLOW_NO_ANCHOR:"首档缺少窗口前的连续盘口",NO_ORDER_FLOW:"未收到同格核准盘口",
+    FLOW_CHANGED:"盘口原件有冲突",FLOW_LATE:"整包晚于可用期限",FLOW_SOURCE:"数据源或场所不在获准范围",
+    MISSING_OR_WARMUP:"同位置历史不足",ZERO_SCALE:"历史尺度为零",INSUFFICIENT_PHASES:"完整时段不足三个",
+    NO_OFI_MODEL:"缺少开盘前冻结的订单流系数",FLOW_NOT_ELIGIBLE:"逐笔不连续或超时",PROXY_ONLY:"仅有成交方向代理"};
+  const v=c.raw,n=c.norm;
+  const out=box("block",node("h4","独立订单流对照"));
+  if(v)out.append(p((c.mode==="TRUE_OFI"?"最优盘口净变化 ":"成交量方向代理 ")+num(v.raw,2)+"　·　"+v.venue+"　·　"+v.source));
+  if(n)out.append(p("同位置历史 "+n.observations+" / "+n.required+" 日　·　标准化值 "+num(n.value,5)+"　·　订单流系数 "+num(c.beta,5)));
+  if(c.mean_bps!=null)out.append(p("仅用订单流的预期 "+num(c.mean_bps,5)+" bp　·　对照版本 "+short(c.model)));
+  else out.append(p((states[c.reason]||tr(c.reason))+"，不参与真订单流评分。","note"));
+  out.append(details("核对盘口时钟、来源与对照版本",view(c)));
+  return out;
+}
 function verifiedIssue(r,d){
   const f=r.forecast;
   if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
@@ -289,6 +303,26 @@ function verifiedIssue(r,d){
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
        view({输入截至:r.input_cutoff,特征:r.features,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+  if(r.ofi_control)out.append(orderComparison(r.ofi_control));
+  return out;
+}
+function shadowExecution(x){
+  const r=x.executions,pair=x.execution,leg=pair?.outcome;
+  const label=r.revision==="night"?"夜间截止":"收盘核对";
+  const out=box("block",node("h4","可执行价格复盘 · "+label),
+    p("按签发后可执行价格模拟，已核往返 "+r.execution.completed+" 次。无实际下单。","note"));
+  if(x.excluded_execution==="OVERLAP")out.append(p("此格已有模拟持仓，日汇总不再开仓。","note"));
+  if(x.excluded_execution==="NO_EXIT_WINDOW")out.append(p("本格签发后剩余交易时间不足，无法在收盘前完成六分钟持仓。","note"));
+  if(leg?.status==="MEASURED"){
+    out.append(table(["入场 ET","退出 ET","毛收益 bp","扣成本 bp","压力档 bp"],
+        [[hm(leg.entry_at),hm(leg.exit_at),num(leg.gross_bps,5),num(leg.net_bps,5),num(leg.pressure_75_bps,5)]]),
+      p("逐格独立模拟。日汇总按单一持仓排除重叠，六分钟收盘价误差单独计算。","note"),
+      details("核对可执行价格依据",view(pair)));
+  }else if(x.slot!=null&&!x.excluded_execution){
+    out.append(p(x.issue?.forecast.kind!=="PREDICTION"?"本格未签发预测。":x.issue?.forecast.cost?.direction==="NONE"?"本格没有方向，不模拟下单。":"本格缺合格执行原件。","note"));
+  }
+  out.append(p(r.net_return==null?"缺少完整有效的执行记录，不计算当日净收益。":"当日净收益 "+pct(r.net_return,4)+"，压力档 "+pct(r.execution.stress_return,4)+"。","note"),
+     details("日汇总及排除原因",view(r)));
   return out;
 }
 function shadowReview(x){
@@ -350,6 +384,7 @@ function approvedResult({symbol,day,slot}){
             p("同窗市场实际 "+bp(z.realized.market)+"，板块实际 "+bp(z.realized.sector)+"。","note"));
       }
       out.append(p("同版先验实际进入 "+x.uses+" 个预测。"+(x.uses?"首末格 "+hm(x.first)+" 至 "+hm(x.last)+" ET。":"")));
+      if(x.executions)out.append(shadowExecution(x));
       out.append(shadowReview(x));
       const n=x.next;
       out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+

@@ -57,6 +57,44 @@ def _location(directory):
     return digest(canonical([str(directory), info.st_dev, info.st_ino]))
 
 
+def control_sources(plan):
+    """The independent opening may allow specific feeds for comparisons only."""
+    sources = plan.get("controls", {})
+    check(
+        type(sources) is dict
+        and set(sources) <= {"best_quotes", "trade", "execution"}
+        and all(
+            type(pair) is list and len(pair) == 2 and all(_id(v) for v in pair)
+            for pair in sources.values()
+        ),
+        "SHADOW_CONTROL_AUTHORITY",
+    )
+    return sources
+
+
+def control_proof(row, verifier, mode, kind, slot, payload, ref, at):
+    """The independently maintained receipt must name these exact original bytes."""
+    path = verifier / (kind + "-" + str(slot) + ".json")
+    proof = _read(path, missing="NO_CONTROL_REVIEW")
+    require_environment(proof, mode)
+    check(
+        proof["schema"] == "reviewed-control/1"
+        and proof["kind"] == kind
+        and proof["reviewer"] == row["reviewer"]
+        and proof["opening_pin"] == row["opening_pin"]
+        and proof["day"] == row["day"]
+        and proof["symbol"] == row["symbol"]
+        and type(proof["slot"]) is int
+        and proof["slot"] == slot
+        and proof["complete"] is True
+        and proof["review_ref"] == ref
+        and proof["payload"] == digest(canonical(payload))
+        and instant(row["at"]) <= instant(proof["verified_at"]) <= instant(at),
+        "SHADOW_CONTROL_REVIEW",
+    )
+    return proof
+
+
 def _profile(home, day, mode):
     cfg = connections.private_config(home, "shadow-inputs.json")
     check(day in cfg, "NO_SHADOW_DAY")
@@ -75,8 +113,9 @@ def _profile(home, day, mode):
     pin = settings["opening_pin"]
     plan = _read(verifier / "opening.json", pin, missing="NO_SHADOW_REVIEW")
     require_environment(plan, mode)
+    control_sources(plan)
     check(
-        set(plan)
+        set(plan) - {"controls"}
         == {
             "schema",
             "fixture",
@@ -429,9 +468,10 @@ def market_control(row, index, start, stop, slot_end, at):
 
 
 def bind_market(values, forecast):
-    check(forecast["slot_end"] == values["end"], "SHADOW_MARKET_CHANGED")
+    check(instant(forecast["slot_end"]) == instant(values["end"]), "SHADOW_MARKET_CHANGED")
     return dict(
         values,
+        end=forecast["slot_end"],
         at=forecast["issued_at"],
         sigma_bps=forecast["sigma_6min_bps"],
         forecast_id=forecast["forecast_id"],

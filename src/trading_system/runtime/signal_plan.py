@@ -23,6 +23,9 @@ def first_slot(name, width, restart=0):
         return ((restart + period - 1) // period) * period
 
     minimum = restart + width
+    if name == "ofi":
+        # The prior quote must precede the slot start but not the last restart.
+        minimum += 1
     for period in (2, 6, 12):
         if name.startswith(f"c{period}_"):
             minimum = max(minimum, aligned(period) + period)

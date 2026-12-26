@@ -58,3 +58,14 @@
 ```sh
 PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/full_shadow_day.py
 ```
+
+## 盘口和执行复盘
+
+只有盘前核准的 `opening.json` 可增加 `controls`。这是一个可选对象，键为 `best_quotes`、`trade` 或 `execution`，值为两个非空字符串组成的数组 `[venue_scope,source_ref]`。原件不带该字段时维持旧口径。数据仍经同一[行情收件](runtime-signals.md)和独立复核渠道投递。不能在收件文件内自批，也不能将测试授权用于本机影子。
+
+独立渠道交付 `verifier/flow-序号.json` 或 `verifier/execution-序号.json`。`schema` 为 `reviewed-control/1`，包含 `fixture,opening_pin,day,symbol,reviewer,slot,verified_at,review_ref,complete`，还要提供 `kind`（`flow` 或 `execution`）及 `payload`（所核对象的规范 JSON 摘要）。日期、证券、范围、原件、见证者、完整性和可知时间必须相符。每份回执只证明一个标的和一格。
+
+* 盘口按 `{minute_ref,record}` 取摘要，须匹配已收个股分钟和原始逐笔序列。真实最优买卖盘口要有开格前锚点，在格末后 7 秒内到达并核准。中断后重取锚点。成交方向代理须有 `tick_rule` 标记，单独展示，不进入真实盘口基准。提案与预计算仅对同一格、同一线程、同一校验器和完全相同的规范字节复用结构检查。签发前重新读授权、原件、收件记录和复核件。最终时钟后于十秒、资格过期或时钟回退时记录停报。只有成本过期时撤销方向和成本覆盖。
+* 真盘口按股票、场所、供应方、时长和半小时内位置分开。沿用 R02，连续值需 252 个相同长度交易日，截尾后按 20 日、半衰期 10 日和 Fourier 平滑标准化。周五留一个交易日隔离，在训练窗口内至少有 60 个合格完整日才拟合独立盘口对照。模型留存拟合截止、输入摘要、斜率和首个可用交易日。对照和主预测同格封存，用同一成熟价格评价。盘初缺锚点保留缺口，实际发出量、对照样本和完整有效影子日分别核算。不会把单独的对照并入已签主模型。
+* 执行复核按 `record` 取摘要，另有 `execution_digest` 绑定主预测、交易时段、可执行价格带、两档成本、历史样本、时格和独立核验时点。原件需有 `forecast_id,issued_at,opening_pin,minute_ref` 并满足[既有成本和成交规则](runtime-signals.md)。从签发后第一个可执行时点算起，至少持有六分钟才退出，跨停牌和闭市都不可用。收盘后计算进程在收到补件时立即检查，复核件单独到达时最多每 30 秒再读，最后 30 秒每秒读一次。实际完成时间不能晚于当日 23:59 ET。收盘版与夜间版分别保存，周末不补签。
+* 盘中历史按格列出已核的独立模拟和排除原因，全天按单一持仓排除重叠。单格成交不能填补价格标签。缺计划时格、必要成本或成交时不报告全天净收益。可复现命令为 `python3 tests/runtime/browser_shadow.py --flow`、`python3 tests/runtime/browser_shadow.py --execution` 和 `PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/full_shadow_day.py --controls`。后一项使用程序生成的参考历史和单日原件，纯工程测试，没有实际收益含义。

@@ -18,6 +18,18 @@ def costs(s, i, *, spread=3, submitted=None, bucket=None, proof=True, life=50, b
     m, sig, ev = (
         original(i, False) if spread == 3 else qa._slot_inputs(s.daily, i, rising=True, spread=spread)
     )
+    args, refs, packet = cost_packet(i, sig, ev, spread, submitted, bucket, life, bad_stress)
+    s.deliver(
+        i,
+        source=(m, sig, args),
+        witness=dict(receipt=witnessed(m, vars(sig), args, refs), approved_refs=refs),
+    )
+    if proof:
+        s.e.feed.put(packet)
+    return s.slot(i)
+
+
+def cost_packet(i, sig, ev, spread, submitted=None, bucket=None, life=50, bad_stress=False):
     ref = "verified-" + str(i)
     bucket = str(i) if bucket is None else bucket
     candidate = spread if submitted is None else submitted
@@ -62,22 +74,14 @@ def costs(s, i, *, spread=3, submitted=None, bucket=None, proof=True, life=50, b
     )
     args = dict(ev, cost=basic, cost_ref=ref, bucket=bucket)
     refs = sorted(set(ev["approved_refs"]) | {ref})
-    s.deliver(
-        i,
-        source=(m, sig, args),
-        witness=dict(receipt=witnessed(m, vars(sig), args, refs), approved_refs=refs),
+    packet = dict(
+        kind="cost_evidence",
+        fixture=True,
+        available_at=sig.slot_end,
+        record=receipt,
+        minute_ref=ev["delivery"]["minutes"]["equity"][-1]["sha256"],
     )
-    if proof:
-        s.e.feed.put(
-            dict(
-                kind="cost_evidence",
-                fixture=True,
-                available_at=sig.slot_end,
-                record=receipt,
-                minute_ref=ev["delivery"]["minutes"]["equity"][-1]["sha256"],
-            )
-        )
-    return s.slot(i)
+    return args, refs, packet
 
 
 class Cost(TestCase):

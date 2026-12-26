@@ -1,6 +1,6 @@
 # 本机投资研究工作台
 
-从仓库顶层执行。已有虚拟环境的 Mac 可以直接启动。
+已有虚拟环境的 Mac 双击[启动分析工作台](../desktop/start-analysis.command)即可启动计算进程并打开浏览器。重复打开复用同一进程，保留它原有的权限与设置。终端也可从仓库顶层执行下面两行。
 
 ```sh
 ./trade start --reader --fetch-daily
