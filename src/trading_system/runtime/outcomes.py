@@ -429,8 +429,10 @@ def settle_minutes(book, feed, at, *, day=None):
             sample["symbol"] == symbol and sample["day"] == d and instant(sample["end"]) == t,
             "PENDING_TARGET",
         )
+        from .minute_resume import stream_veto, window_veto
+
         bars, reason = minute_targets(feed, sample, locked.get("settings", {}).get("peers", ()), at)
-        if reason:
+        if reason or window_veto(book, t, t + HORIZON, at) or stream_veto(book, t + HORIZON, at):
             continue
         _record(
             book,

@@ -1191,6 +1191,10 @@ def _minute(book, row, at, feed, base, slot):
         BASIS_FIELDS
     )
     bars, gap = minute_targets(feed, sample, row["settings"]["peers"], through, legacy=legacy)
+    if not label:
+        from .minute_resume import window_veto
+
+        gap = window_veto(book, instant(sample["end"]), instant(p["horizon_end"]), through) or gap
     values = defaultdict(list)
     prices = None
     if label:

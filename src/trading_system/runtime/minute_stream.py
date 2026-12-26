@@ -50,7 +50,7 @@ def _tail(src, name, opening_pin, prior, *, sealed_only=False):
             raw = b""
         else:
             check(info.st_size <= start + LIMIT, "STREAM_BURST")
-            raw = os.pread(descriptor, info.st_size - start, start)
+            raw = os.pread(descriptor, info.st_size - start, start) if info.st_size > start else b""
             check(len(raw) == info.st_size - start, "STREAM_TRUNCATED")
         after = os.fstat(descriptor)
         check(
@@ -78,6 +78,33 @@ def streams(plan, layout, prior):
         yield key, day + "." + ticker(key) + ".jsonl", files.get(key)
 
 
+def confirm(src, plan, layout, opening_pin, cursor, *, past_end=None):
+    """Reopen the current close. Extra copies are harmless, conflicting tails are a veto."""
+    sizes = {}
+    for _, name, sealed in streams(plan, layout, cursor):
+        identity, offset, content, extra = _tail(src, name, opening_pin, sealed)
+        if extra:
+            check(extra.endswith(b"\n"), "STREAM_INCOMPLETE_LINE")
+            known = set(content.splitlines(keepends=True))
+            for line in extra.splitlines(keepends=True):
+                if line not in known:
+                    # A delayed settlement can see a subsequent close on disk.
+                    # Never apply its price to this window.
+                    check(
+                        past_end is not None and instant(decode(line)["end"]) > past_end,
+                        "STREAM_CONFLICT",
+                    )
+        sizes[name] = identity, offset + len(extra)
+    # A writer on one channel can advance while another is being checked.
+    for name, (identity, size) in sizes.items():
+        info = os.stat(name, dir_fd=src, follow_symlinks=False)
+        check(
+            digest(canonical([opening_pin, name, info.st_dev, info.st_ino])) == identity,
+            "STREAM_REPLACED",
+        )
+        check(info.st_size == size, "STREAM_TAIL_CHANGED")
+
+
 def _group(tail, previous, plan, sessions, pin, fixture, end, read_at, *, owner=None):
     """Only accept byte-identical retries, including a repeat of the prior close."""
     records = {}
@@ -88,7 +115,8 @@ def _group(tail, previous, plan, sessions, pin, fixture, end, read_at, *, owner=
         row = decode(raw)
         key, when = ticker(row["symbol"]), instant(row["end"])
         check(key in plan["feeds"] and owner in (None, key), "STREAM_SCOPE")
-        if when == end - MINUTE and raw in last:
+        if when == end - MINUTE and last:
+            check(raw in last, "STREAM_CONFLICT")
             repeated += 1
             continue
         check(when == end, "STREAM_INTERVAL")
@@ -129,7 +157,6 @@ class Stream:
     def __init__(self, home):
         self.home = home
         self.producer = Producer(home)
-        self.pending = None
 
     def tick(self, engine, current, settings, *, root, approval_pin):
         requested = instant(current.isoformat())
@@ -183,10 +210,15 @@ class Stream:
                         "STREAM_GAP",
                     )
                     prior = checkpoint["stream"]
-                if not self.pending or self.pending[0] != end:
-                    self.pending = (end, layout, {})
-                check(self.pending[1] == layout, "STREAM_LAYOUT_CHANGED")
-                pending = self.pending[2]
+                saved = engine.b.latest("stream_progress", now.isoformat())
+                in_flight = saved and saved["end"] == end.isoformat()
+                pending = saved["files"] if in_flight else {}
+                if in_flight:
+                    check(saved["layout"] == layout, "STREAM_LAYOUT_CHANGED")
+                    check(
+                        saved["approval"] == pin and saved["opening"] == opening_pin,
+                        "STREAM_AUTHORIZATION",
+                    )
                 records, cursors = {}, {}
                 duplicates = 0
                 read_at = now
@@ -195,17 +227,25 @@ class Stream:
                     try:
                         identity, offset, previous, raw = _tail(src, name, opening_pin, previous_cursor)
                     except FileNotFoundError:
-                        if prior or owner in pending:
+                        if prior or name in pending:
                             return report("BLOCKED", "STREAM_LOST")
                         missing.add(owner)
                         continue
                     observed = intake._now()
                     check(read_at <= observed < instant(plan["valid_until"]), "STREAM_CLOCK")
                     read_at = observed
-                    if owner in pending:
-                        expected, prefix = pending[owner]
-                        check(identity == expected and raw.startswith(prefix), "STREAM_TAIL_CHANGED")
-                    pending[owner] = (identity, raw)
+                    if name in pending:
+                        old = pending[name]
+                        check(
+                            old["identity"] == identity
+                            and old["offset"] == offset
+                            and len(raw) >= old["size"]
+                            and digest(raw[: old["size"]]) == old["digest"],
+                            "STREAM_TAIL_CHANGED",
+                        )
+                    pending[name] = dict(
+                        identity=identity, offset=offset, size=len(raw), digest=digest(raw)
+                    )
                     complete = raw.rfind(b"\n") + 1
                     batch, repeats = _group(
                         raw[:complete], previous, plan, sessions, pin, fixture, end, read_at, owner=owner
@@ -221,6 +261,23 @@ class Stream:
                         digest=digest(raw),
                         last_read_at=read_at.isoformat(),
                     )
+                # Persist just the observed prefixes. A restart while the last
+                # leg is missing must not authorize a rewrite of an earlier leg.
+                if pending:
+                    progress = dict(
+                        end=end.isoformat(),
+                        layout=layout,
+                        approval=pin,
+                        opening=opening_pin,
+                        files=pending,
+                    )
+                    ident = digest(canonical(progress))
+                    if not engine.b.has("stream_progress/" + ident):
+                        engine.b.once(
+                            "stream_progress/" + ident,
+                            read_at.isoformat(),
+                            lambda: engine.b.send("stream_progress", ident, progress),
+                        )
                 waiting = (plan["feeds"].keys() - records.keys()) | (partial - {None})
                 if missing or partial or waiting:
                     reason = (
@@ -255,9 +312,12 @@ class Stream:
             except intake._ERRORS + (sqlite3.Error,) as exc:
                 return report("BLOCKED", _code(exc, "STREAM_READ_OR_PUBLISH"))
         result = self.producer.tick(
-            engine, published, settings, root=root, approval_pin=pin, stream_source=(opening_pin, layout)
+            engine,
+            published,
+            settings,
+            root=root,
+            approval_pin=pin,
+            stream_source=(opening_pin, layout, cursor),
         )
         result = dict(result, stream=cursor, layout=layout)
-        if result["status"] in ("MINUTE_ONLY", "PARTIAL_MINUTE", "HALTED"):
-            self.pending = None
         return result

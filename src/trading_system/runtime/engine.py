@@ -833,6 +833,11 @@ class Engine:
                 frozen_features, frozen = features, prediction
             else:
                 frozen_features, frozen = predict(row["frozen"], fixed)
+        from .minute_resume import stream_veto
+
+        if not recovered_gap and (veto := stream_veto(self.b, end, at)):
+            holds = guard.slot_holds(self.b, settings["symbol"], at, [veto])
+            prediction, frozen = stopped(veto, *holds), None
         completed = self.clock().astimezone(ET).isoformat() if self.clock else at
         self.b.advance(completed)
         if (instant(completed) - end).total_seconds() > 10:

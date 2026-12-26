@@ -535,6 +535,11 @@ class Session:
                     "SHADOW_VALIDITY",
                 )
                 source.confirm_slot(ctx, index, proof, panel)
+                from .minute_resume import stream_veto
+
+                if veto := stream_veto(e.b, end, sent):
+                    guard.slot_holds(e.b, symbol, sent, [veto])
+                    raise ValueError(veto)
                 if observation and "raw" in observation:
                     reason = flow.withdrawal(e.b, row, observation["raw"])
                     if reason:

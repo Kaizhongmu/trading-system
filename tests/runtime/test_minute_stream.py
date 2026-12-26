@@ -203,6 +203,130 @@ class Stream(TestCase):
         self.assertAlmostEqual(point["model"]["error_bps"], actual - point["model"]["mean_bps"], places=9)
         self.assertEqual(c.book.verify()["imports"], 8)
 
+    def test_edited_prefix_after_restart_is_rejected_before_capture(self):
+        self.separate()
+        a, b, c = self.lines()
+        self.append(a, path=self.files["AAA"])
+        self.append(b, path=self.files["BBB"])
+        self.assertIsNone(self.c.poll(delay=0.5))
+        self.reopen()
+        self.files["AAA"].write_bytes(canonical(dict(decode(a), volume=101)) + b"\n")
+        self.append(c, path=self.files["CCC"])
+        self.assertEqual(self.c.poll(delay=1)["reason_codes"], ["STREAM_TAIL_CHANGED"])
+        self.assertEqual(self.c.book.verify()["inputs"], 0)
+        self.assertFalse(list(self.c.root.glob("*.capture")))
+
+    def test_unchanged_partial_after_restart_is_completed_without_double_capture(self):
+        a, b, c = self.lines()
+        self.append(a, b, c[:16])
+        self.assertIsNone(self.c.poll(delay=0.5))
+        self.reopen()
+        self.append(c[16:])
+        self.assertIsNone(self.c.poll())
+        self.c.observe()
+        self.assertEqual(self.c.poll(delay=3)["rows"], 3)
+        self.assertEqual(self.c.book.verify()["imports"], 1)
+
+    def test_earlier_leg_changes_while_last_leg_is_read(self):
+        self.separate()
+        a, b, c = self.lines()
+        for key, raw in zip(base.KEYS, (a, b, c)):
+            self.append(raw, path=self.files[key])
+        self.assertIsNone(self.c.poll())
+        self.c.observe()
+        old = minute_stream._tail
+
+        def advance(*args, **kwargs):
+            result = old(*args, **kwargs)
+            if args[1] == self.files["BBB"].name:
+                self.append(canonical(dict(decode(a), volume=101)) + b"\n", path=self.files["AAA"])
+            return result
+
+        with patch.object(minute_stream, "_tail", side_effect=advance):
+            row = self.c.poll(delay=3)
+        self.assertEqual((row["status"], row["reason_codes"]), ("BLOCKED", ["STREAM_CONFLICT"]))
+        self.assertEqual(self.c.book.verify()["imports"], 0)
+
+    def test_conflict_during_final_import_rolls_back_every_leg(self):
+        lines = self.lines()
+        self.append(*lines)
+        self.assertIsNone(self.c.poll())
+        self.c.observe()
+        put = self.c.engine.feed.put
+
+        def interleave(item, **kw):
+            put(item, **kw)
+            if item["symbol"] == "CCC":
+                self.append(canonical(dict(decode(lines[0]), volume=101)) + b"\n")
+
+        with patch.object(self.c.engine.feed, "put", side_effect=interleave):
+            row = self.c.poll(delay=3)
+        self.assertEqual(row["reason_codes"], ["STREAM_CONFLICT"])
+        self.assertEqual(self.c.book.verify()["inputs"], 0)
+
+    def _at_settlement(self, *, late=False, repeat=False):
+        self.separate()
+        c = self.c
+        c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
+        base.fill(c.engine, n=0)
+        c.engine.run(through=et(DAY, "09:30").isoformat())
+        for i in range(8):
+            end = END + i * MINUTE
+            a, b, d = self.lines(end)
+            for key, line in zip(base.KEYS, (a, b, d)):
+                self.append(line, path=self.files[key])
+            self.assertIsNone(c.poll(end))
+            c.observe(end)
+            self.assertEqual(c.poll(end, 3)["rows"], 3)
+            if i == 7:
+                # One tick within the original high/low, after independent receipt.
+                value = decode(a)
+                value["close"] -= 0.001
+                self.append(a if repeat else canonical(value) + b"\n", path=self.files["AAA"])
+                self.reopen()
+                if late:
+                    from trading_system.runtime.outcomes import settle_minutes
+
+                    overdue = (end + MINUTE + 10 * SECOND).isoformat()
+                    c.book.once(
+                        "late-settlement", overdue, lambda: settle_minutes(c.book, c.engine.feed, overdue)
+                    )
+                    return project(c.book, overdue, symbol="AAA", day=DAY, slot=0)
+            at = (end + 8 * SECOND).isoformat()
+            c.engine.run(through=at)
+        record = project(c.book, at, symbol="AAA", day=DAY, slot=0)
+        fresh = project(c.book, at, symbol="AAA", day=DAY, slot=3)
+        if repeat:
+            self.assertEqual(fresh["status"], "pending")
+        else:
+            self.assertEqual(fresh["status"], "stopped")
+            self.assertIn("MARKET_MINUTE_CONFLICT", fresh["gaps"])
+            self.files["AAA"].write_bytes(self.files["AAA"].read_bytes()[: -len(canonical(value)) - 1])
+            self.reopen()
+            later = (end + 3 * MINUTE).isoformat()
+            c.engine.run(through=later)
+            self.assertEqual(c.book.verify()["labels"], 0)
+            self.assertEqual(
+                project(c.book, later, symbol="AAA", day=DAY, slot=0)["reason"], "MARKET_MINUTE_CONFLICT"
+            )
+        return record
+
+    def test_late_conflict_withholds_current_issue_and_settlement_across_restarts(self):
+        row = self._at_settlement()
+        self.assertEqual(row["reason"], "MARKET_MINUTE_CONFLICT")
+        self.assertIsNone(row["points"][0]["actual_bps"])
+        self.assertTrue(row["prediction_ref"])
+
+    def test_late_settlement_after_sleep_still_checks_the_end_price(self):
+        row = self._at_settlement(late=True)
+        self.assertEqual(row["reason"], "MARKET_MINUTE_CONFLICT")
+        self.assertIsNone(row["points"][0]["actual_bps"])
+
+    def test_identical_line_after_receipt_keeps_prediction_and_correct_label(self):
+        row = self._at_settlement(repeat=True)
+        self.assertEqual(row["status"], "mature")
+        self.assertAlmostEqual(row["points"][0]["actual_bps"], 10000 * log(75.14 / 75.02), places=9)
+
     def test_wrong_file_never_fills_another_role(self):
         self.separate()
         a, b, d = self.lines()

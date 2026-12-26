@@ -13,6 +13,75 @@ from .connections import minute_source
 from .inputs import names, utc
 
 
+def window_veto(book, start, end, at):
+    """Only vetoes already observed at this cutoff can withhold a result."""
+    if book.mode not in ("local", "fixture"):
+        return None
+    hit = book.conn.execute(
+        "SELECT body FROM messages WHERE topic='minute_veto' AND id>=? AND id<=? AND at<=? ORDER BY at LIMIT 1",
+        (utc(start.isoformat()), utc(end.isoformat()), utc(at)),
+    ).fetchone()
+    return decode(hit[0])["reason"] if hit else None
+
+
+def stream_veto(book, end, at):
+    """Check the open tail just before a new issue or label, never amend a sealed result."""
+    if book.mode not in ("fixture", "local"):
+        return None
+    from ..slots import MINUTE
+    from .minute_stream import confirm
+    from .minute_producer_source import channels
+
+    clock = instant(at)
+    if end > clock:
+        return None
+    key = end.astimezone(ET).isoformat()
+    job = book.read("minute_pull", key)
+    if not job or not job.get("stream") or not job.get("producer") or instant(job["as_of"]) > clock:
+        return None
+    veto = window_veto(book, end, end, at)
+    if veto:
+        return veto
+    later = clock >= end + MINUTE
+    if later:
+        next_job = book.read("minute_pull", (end + MINUTE).astimezone(ET).isoformat())
+        if (
+            next_job
+            and next_job.get("stream")
+            and next_job.get("producer")
+            and instant(next_job["as_of"]) <= clock
+            and next_job["status"] in ("MINUTE_ONLY", "PARTIAL_MINUTE", "HALTED")
+        ):
+            # Its cursor was advanced only after accepting this exact previous
+            # prefix and rejecting any different duplicate from this close.
+            return None
+    home = book.root.parent
+    day = key[:10]
+    try:
+        root, pin = minute_source(home, day)
+        root = private_dir(root)
+        with ExitStack() as stack:
+            fd = stack.enter_context(_directory(root))
+            plan, sessions = intake._approved(fd, root, pin, instant(job["as_of"]) if later else clock)
+            opening = instant(next(iter(sessions.values()))["open_at"])
+            src, _, opening_pin, _, layout = channels(
+                home, day, pin, book.mode == "fixture", opening, stack, root
+            )
+            confirm(src, plan, layout, opening_pin, job["stream"], past_end=end if later else None)
+        return None
+    except intake._ERRORS as exc:
+        reason = (
+            "MARKET_MINUTE_CONFLICT"
+            if str(exc) in ("STREAM_CONFLICT", "STREAM_INCOMPLETE_LINE", "STREAM_TAIL_CHANGED")
+            else "MARKET_MINUTE_EVIDENCE"
+        )
+        # Remember a failed close even if a later check sees just the old bytes.
+        # The original receipt and previously published values remain intact.
+        if book.job and not book.read("minute_veto", utc(key)):
+            book.send("minute_veto", utc(key), dict(end=key, at=at, reason=reason))
+        return reason
+
+
 class RestoredMinutes:
     """Reopen receipts for each newly consumed minute, including a restored prefix."""
 

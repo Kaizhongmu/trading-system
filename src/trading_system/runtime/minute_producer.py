@@ -121,7 +121,7 @@ class Producer:
                 if stream_source is None:
                     check(layout == "combined", "STREAM_REQUIRED")
                 else:
-                    check((opening_pin, layout) == stream_source, "STREAM_LAYOUT_CHANGED")
+                    check((opening_pin, layout) == stream_source[:2], "STREAM_LAYOUT_CHANGED")
                 check(instant(plan["approved_at"]) <= instant(start["verified_at"]), "PRODUCER_OPENING")
                 if self.identity and self.identity[0] == plan["session_date"]:
                     check(
@@ -131,6 +131,14 @@ class Producer:
             except intake._ERRORS as exc:
                 return report(intake._EMPTY, _code(exc, "PRODUCER_PROFILE_OR_OPENING"))
             try:
+                final_check = None
+                if stream_source is not None:
+                    from .minute_stream import confirm
+
+                    def final_check():
+                        confirm(src, plan, layout, opening_pin, stream_source[2])
+
+                    final_check()
                 name = bridge._name(end)
                 day = plan["session_date"]
                 old = bridge._existing(engine.feed, ids, pin, day, end, as_of=now.isoformat())
@@ -201,7 +209,12 @@ class Producer:
                 # Recheck the opening as well as the sealed decision, including duplicate reads.
                 bridge._guard_scope(plan, ids, start["guard"])
                 result = bridge.pull(
-                    engine.feed, root, at=ready.isoformat(), settings=settings, approval_pin=pin
+                    engine.feed,
+                    root,
+                    at=ready.isoformat(),
+                    settings=settings,
+                    approval_pin=pin,
+                    confirm=final_check,
                 )
                 rec = decode(frozen)
                 return dict(

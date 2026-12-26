@@ -63,7 +63,8 @@ const words={
   INSUFFICIENT_CALIBRATION_ID:"日内校准样本不足",INSUFFICIENT_CALIBRATION_ON:"隔夜校准样本不足",INSUFFICIENT_CALIBRATION_CLOSE:"收盘校准样本不足",
   INSUFFICIENT_ERROR_MONITOR:"误差监测样本不足",INSUFFICIENT_RESIDUAL_MONITOR:"残差监测样本不足",
   MARKET_MINUTE_GUARD:"旧收件记录含未解除的全局或指数停报",SYMBOL_MINUTE_GUARD:"旧收件记录中该股仍在停报",
-  MARKET_MINUTE_EVIDENCE:"无法核实重启前三路分钟的原始收件决定，须核对该日许可、原件与回执",
+  MARKET_MINUTE_CONFLICT:"同一时格出现冲突的分钟原件，已停止新预测，涉及的窗口不计分",
+  MARKET_MINUTE_EVIDENCE:"无法核实三路分钟的原始收件决定，须核对该日许可、原件与回执",
   SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
   SLOT_DEADLINE:"已错过时格时限",LATE_COMPUTE:"计算超过格末十秒",ISSUE_INTERRUPTION:"签发时交易中断",SLOT_CANCEL:"本格已取消",
   WAIT_NEW_SLOT:"原时格曾中断，等下一合格时格",HOLD_PART2:"盘中停报",HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
@@ -972,6 +973,8 @@ function minuteText(d){
   if(reasons.includes("STREAM_SCOPE"))return line("证券代码与批准范围或文件名不符",stamp+"核对三路证券及其原文件。本格不补签。");
   if(row.status==="NO_APPROVED_MINUTE_SOURCE")return line("未找到可核准的分钟源",stamp+"核对当日配置、来源许可与盘前原件。");
   const restored=d.live?.day===d.day&&Date.parse(d.live.end)>=end?d.live.prediction?.gaps||[]:[];
+  if(restored.includes("MARKET_MINUTE_CONFLICT")||reasons.some(k=>["STREAM_CONFLICT","STREAM_TAIL_CHANGED","STREAM_EXPORT_CONFLICT"].includes(k)))
+    return line("同格分钟行情冲突",stamp+"本格停报，涉及的窗口不计分。请核对原件和独立回执。");
   if(restored.includes("MARKET_MINUTE_EVIDENCE"))return line("旧收件凭据无法核实",stamp+"保留原账，暂停使用。请核对当日许可和三路原件。");
   if(restored.includes("MARKET_MINUTE_GUARD"))return line("全部标的暂停收件",stamp+"旧批次含未解除的全局或指数停报，不能用于新预测。");
   if(restored.includes("SYMBOL_MINUTE_GUARD"))return line("所选个股暂停收件",stamp+"该股原有故障尚未解除，不能用于新预测。");

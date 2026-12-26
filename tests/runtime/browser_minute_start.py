@@ -85,6 +85,21 @@ def exercise(ports):
                 with page.expect_response(lambda r: "/api/desk?" in r.url):
                     page.locator('nav a[href="#log"]').click()
                 expect(page.locator(".minute-receipt")).to_contain_text("已核 3 路")
+                with page.expect_response(lambda r: "/api/result?" in r.url) as disputed:
+                    page.goto(f"http://127.0.0.1:{ports[-3]}/#live")
+                expect(page.locator(".minute-receipt")).to_contain_text("同格分钟行情冲突")
+                result = disputed.value.json()
+                assert result["reason"] == "MARKET_MINUTE_CONFLICT"
+                if result["slot"] != 0:
+                    with page.expect_response(lambda r: "/api/result?" in r.url and "slot=0" in r.url) as first:
+                        page.get_by_label("本机研究时格时间", exact=True).select_option("0")
+                    result = first.value.json()
+                assert result["reason"] == "MARKET_MINUTE_CONFLICT"
+                assert result["slot"] == 0 and result["points"][0]["actual_bps"] is None
+                expect(page.locator(".outcome")).to_contain_text("同格行情冲突 · 未计分")
+                expect(page.locator(".outcome")).not_to_contain_text("16.13 bp")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(width, "conflicting settlement", result["reason"], flush=True)
                 # Keep the same tab. A held index cannot leave the healthy result on screen.
                 with page.expect_response(lambda r: "/api/result?" in r.url) as refused:
                     page.goto(f"http://127.0.0.1:{ports[-2]}/#live")
@@ -126,6 +141,14 @@ def serve(driver):
     with contextlib.ExitStack() as clean:
         clean.callback(sample.doCleanups)
         frames = run_clock(sample, STREAM, cross=True, recover_opening=True, separate=True)
+        conflict = source.Stream()
+        conflict.setUp()
+        clean.callback(conflict.doCleanups)
+        record = conflict._at_settlement()
+        assert record["reason"] == "MARKET_MINUTE_CONFLICT"
+        snapshot = Book(conflict.c.home / "fixture", "fixture")
+        conflict.c.book.conn.backup(snapshot.conn)
+        snapshot.close()
         held = source.Stream()
         configure = source.base.Producer.configure
         guard = {"global": None, "instruments": {"CCC": ["FIXTURE_HOLD"]}}
@@ -155,6 +178,7 @@ def serve(driver):
             (sample, frames, END + SECOND),
             (sample, frames, END + MINUTE + 8 * SECOND),
             (sample, frames, max(frames)),
+            (conflict, frames, max(frames)),
             (held, locked, max(locked)),
             (prior, earlier, now),
         ]:
@@ -173,7 +197,7 @@ def serve(driver):
             clean.callback(app.shutdown)
             ports.append(str(app.server_port))
         subprocess.run(
-            [driver, "-B", str(Path(__file__).resolve()), "--ports", *ports[:-2], ports[-3], *ports[-2:]],
+            [driver, "-B", str(Path(__file__).resolve()), "--ports", *ports[:-3], ports[-4], *ports[-3:]],
             check=True,
             timeout=95,
         )
@@ -181,7 +205,7 @@ def serve(driver):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ports", nargs=9)
+    parser.add_argument("--ports", nargs=10)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.ports:

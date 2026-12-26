@@ -336,6 +336,8 @@ function pendingWindow(r){
     case "WINDOW_INTERRUPTED":return ["窗口中断 · 未计分","六分钟窗口内存在停牌或资格中断，已保留当时预测。"];
     case "BEFORE_WINDOW_END":return ["窗口尚未结束","目标窗口至 "+end+"，结束后再核对同一标的的实际行情。"];
     case "DAILY_CLOSE_MISSING":return ["缺收盘行情","窗口已于 "+end+" 结束。收到 "+r.symbol+" 当日日线后自动核对。"];
+    case "MARKET_MINUTE_CONFLICT":return ["同格行情冲突 · 未计分","本窗口的已闭合行情出现冲突。保留原预测，禁止改用其他终价。"];
+    case "MARKET_MINUTE_EVIDENCE":return ["行情无法核实 · 未计分","请核对本窗口的授权、原件和收件回执。"];
     case "MINUTE_WINDOW_GAP":return ["缺分钟行情","窗口已于 "+end+" 结束。需补齐 "+r.symbol+" 同一窗口的六根已闭合分钟柱。"];
     case "LABEL_BASIS_MISMATCH":return ["行情口径不符","已有行情与签发时的来源或价格口径不一致。收到同来源、同口径的价格后再核算。"];
     case "WAITING_FOR_SETTLEMENT":return ["待结算","可比行情已到，等待结算任务登记独立标签。"];

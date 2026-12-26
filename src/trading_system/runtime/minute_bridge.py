@@ -261,7 +261,7 @@ def _existing(feed, ids, pin, day, end, *, as_of):
     return old
 
 
-def pull(feed, root=None, *, at, settings, approval_pin=None):
+def pull(feed, root=None, *, at, settings, approval_pin=None, confirm=None):
     """Poll only the latest closed minute. Copy sealed local inputs for replays."""
     now = instant(at)
     end = None
@@ -348,6 +348,8 @@ def pull(feed, root=None, *, at, settings, approval_pin=None):
                         (_reference(ids, approval_pin, end), "minute", len(rows), None),
                     )
 
+                if confirm is not None:
+                    confirm()
                 before, now = now, _observed(now, fixture)
                 check(before <= now < instant(plan["valid_until"]), "COMPLETE_CLOCK")
                 if not old:

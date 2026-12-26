@@ -167,6 +167,10 @@ def project(book, at, *, symbol, day, slot=None):
             # clock. A read never supplies the worker's missing settlement.
             try:
                 if slot is not None:
+                    from .minute_resume import window_veto
+
+                    if reason := window_veto(book, instant(rec["end"]), instant(due), at):
+                        raise ValueError(reason)
                     scoring.minute_label(feed, row, rec, at)
                 else:
                     scoring.daily_label(feed, row, _session(day), at)
