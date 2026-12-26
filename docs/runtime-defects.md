@@ -232,3 +232,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT67-B | 被拒的指标仍能从总摘要读到数值 | 在送往页面和下游的队列中撤下所有未形成有效待审件的拟议值。保留原稿、主体与原因。test_briefs 和 browser_brief_support |
 | RT67-A 续 | 嵌套网页的标识与主文冲突，旁栏时间也可算作主文首发 | 同时核对嵌套 WebPage 标识和网址，旁栏、导航和嵌入页不提供该时间。test_html_proof 覆盖同页、跨页和附属内容 |
 | RT67-A 导航 | 导航中的 JSON-LD 未共用旁栏排除规则，可能单独提供或冲突主文首发 | 两类主文结构共同排除导航、侧栏、模板、嵌入页与站点页脚。保留文章内署名。test_html_proof 与原八例 |
+| RT69 | 早期学习线索没有逐条引用，拿到论文仍看不到原件、缺项或同一候选的处置 | 从同次调用还原线索标识，逐条核对。旧引用与新原件分列，核对候选、模型与训练取舍。test_paper_intake 和 browser_brief_support 覆盖实收前后、同名异版、切换公司、真实排程的匿名提交与重启 |

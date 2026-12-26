@@ -6,7 +6,7 @@ from copy import deepcopy
 from datetime import date, timedelta
 
 from ..core import check, instant
-from ..news_routes import APPLE
+from ..news_routes import APPLE, WEB
 from . import research_companies as companies
 from .brief_material import published_time, source
 from .book import ticker
@@ -260,6 +260,116 @@ def material_sources(book, at):
                 lookup[material["lead"]] = material
             head[(material["channel"], material["source_url"])] = material
     return lookup, head
+
+
+def pending_papers(book, at, lookup, head, assigned, limit):
+    """Resolve unfiled Learning items without turning a note into a proposal."""
+    from .brief_schema import PAPER
+    from .research_sources import reference
+    from .subscription import web_lead
+
+    if book.mode not in ("local", "fixture") or limit == 0:
+        return []
+    notes = [
+        (k, n)
+        for k, n, _ in book.rows("research_notes", at, descending=True)
+        if n.get("role") == "learning"
+        and n.get("usable") is False
+        and n.get("status") == "awaiting_source_check"
+        and n.get("items")
+    ]
+    if not notes:
+        return []
+    usage = {k: u for k, u, _ in book.rows("usage", at) if u.get("role") == "learning"}
+    ready = {}
+    for seen, lead in Feed(book).envelopes("news", at):
+        if lead.get("topic") == "learning" and lead.get("method") == "subscription_web":
+            ready.setdefault(ref(lead), []).append(instant(seen))
+    result = []
+    used = set(assigned)
+    for key, note in notes:
+        u = usage.get(key)
+        if (
+            not u
+            or u.get("mode") != "subscription"
+            or u.get("status") != "leads"
+            or u.get("production") is not False
+            or u.get("finished_at") != note.get("at")
+        ):
+            continue
+        start, end = u.get("requested_at"), note.get("at")
+        try:
+            if key != start[:10] + "/learning" or not instant(start) <= instant(end) <= instant(at):
+                continue
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(note["items"], list):
+            continue
+        # Reproduce the exact envelope from the same call for legacy notes.
+        # A URL, timestamp, or paper title alone cannot identify an input.
+        for i, item in enumerate(note["items"]):
+            if (
+                not isinstance(item, dict)
+                or not text(item.get("publisher"))
+                or not text(item.get("title"))
+            ):
+                continue
+            link = reference(item.get("url"))
+            if not link:
+                continue
+            ident = ref(web_lead(item, "learning", start, end))
+            if ident in used or ready.get(ident) != [instant(end)]:
+                continue
+            if "checks" in note:
+                checks = note["checks"]
+                if not isinstance(checks, list) or len(checks) != len(note["items"]):
+                    continue
+                check_item = checks[i]
+                if not isinstance(check_item, dict) or any(
+                    check_item.get(k) != v
+                    for k, v in dict(
+                        article_ref=ident,
+                        role="learning",
+                        title=item["title"],
+                        at=end,
+                        status="awaiting_source_check",
+                    ).items()
+                ):
+                    continue
+            used.add(ident)
+            row = dict(
+                lead=ident,
+                first_seen=end,
+                title=item["title"],
+                publisher=item["publisher"],
+                reference=link,
+                status="awaiting_material",
+                usable=False,
+                missing=[k for k in PAPER["required"] if k != "source"],
+            )
+            m = lookup.get(ident)
+            if (
+                m
+                and m["channel"] == WEB
+                and m["source_url"] == link["url"]
+                and m["format"] in ("html", "pdf")
+                and instant(end) <= instant(m["body_seen_at"]) <= instant(m["at"]) <= instant(at)
+            ):
+                current = head[(m["channel"], m["source_url"])]
+                if current.get("edition", current["id"]) == m.get("edition", m["id"]):
+                    row.update(
+                        status="awaiting_proposal",
+                        received=m["at"],
+                        edition=m["version_ref"],
+                        document=m["body_sha256"],
+                        format=m["format"],
+                    )
+                else:
+                    row.update(status="source_changed")
+            result.append(row)
+            if len(result) == limit:
+                return result
+    return result
 
 
 def assemble(book, draft, at):

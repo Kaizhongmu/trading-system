@@ -4,6 +4,51 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 
+def paper_display(page, papers, width, output, section):
+    if not papers:
+        return
+    pane = page.locator(".paper-handoff")
+    pane.wait_for()
+    entries = pane.locator(":scope > details")
+    assert entries.count() == len(papers)
+    for i, item in enumerate(papers):
+        row = entries.nth(i)
+        expect(row.locator("summary").first).to_contain_text(item["title"])
+        assert not item["usable"] and len(item["missing"]) == 6
+        row.locator("summary").first.click()
+        expect(row).to_contain_text(item["lead"][:12])
+        expect(row.locator("a.reference")).to_have_attribute("href", item["reference"]["url"])
+        if item.get("edition"):
+            expect(row).to_contain_text(item["edition"][:12])
+            expect(row).to_contain_text("原件已到，待补提案")
+        elif item["status"] == "awaiting_material":
+            expect(row).to_contain_text("待收原件")
+            assert "实收" not in row.inner_text()
+        previous = item.get("previous")
+        if previous:
+            assert previous["same_edition"] is None
+            expect(row).to_contain_text(previous["reference"][:12])
+            for d in previous["decisions"]:
+                expect(row).to_contain_text(d["rule"][:12])
+                expect(row).to_contain_text(d["model"][:12])
+                if d["status"] == "PENDING":
+                    expect(row).to_contain_text("待补样本")
+                if d["reasons"] == ["S31_S34_WARMUP"]:
+                    expect(row).to_contain_text("有效交易日不足")
+            if output:
+                row.screenshot(path=output / f"paper-{section}-{width}.png")
+        else:
+            assert "此前单独登记" not in row.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        row.locator("summary").first.click()
+    print(
+        width,
+        section,
+        [(p["lead"][:12], p["status"], len(p.get("previous", {}).get("decisions", []))) for p in papers],
+        flush=True,
+    )
+
+
 def check(page, port, width, output):
     page.set_default_timeout(20000)
     errors, writes = [], []
@@ -55,7 +100,13 @@ def check(page, port, width, output):
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             item.locator("summary").first.click()
         assert count == summary.get("awaiting_review", 0)
+        paper_display(page, d["briefs"]["papers"], width, output, "research")
         print(width, summary, [r["packet"][:12] for r in rows if r.get("packet")], flush=True)
+    if d["briefs"]["papers"]:
+        with page.expect_response(lambda r: "/api/desk?" in r.url) as current:
+            page.locator('nav a[href="#log"]').click()
+        assert current.value.json()["briefs"]["papers"] == d["briefs"]["papers"]
+        paper_display(page, d["briefs"]["papers"], width, output, "log")
     assert not errors and not writes, (errors, writes)
 
 

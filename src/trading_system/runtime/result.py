@@ -86,6 +86,164 @@ def _training_model(book, item, cp):
     return state
 
 
+def paper_citations(book, papers, at):
+    """Show a separately verified citation, never identity with a later PDF."""
+    if not papers:
+        return
+    feed = Feed(book)
+    records = feed.records("learning", at)
+    settings = book.latest("selection", at)
+    for item in papers:
+        link = re.fullmatch(
+            r"https://arxiv\.org/(?:pdf|abs)/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?",
+            item["reference"]["url"],
+        )
+        if not link:
+            continue
+        # A version suffix is significant. Never match by title or factor alone.
+        key = "arXiv:" + link[1]
+        matches = [
+            s
+            for s in records
+            if s.get("work") == item["title"]
+            and s.get("first_known_at") == item["first_seen"]
+            and type(s.get("evidence_key")) is str
+            and s["evidence_key"].split("/", 1)[0] == key
+            and s.get("applicability_checked") is True
+            and type(s.get("factor")) is str
+            and s["factor"].strip()
+            and type(s.get("verified_ref")) is str
+            and s["verified_ref"].strip()
+            and instant(s["first_known_at"])
+            <= instant(s.get("original_verified_at", s["verified_at"]))
+            <= instant(s["verified_at"])
+            <= instant(at)
+        ]
+        if len(matches) != 1:
+            item["citation_count"] = len(matches)
+            continue
+        source = matches[0]
+        previous = dict(
+            factor=source["factor"],
+            reference=source["verified_ref"],
+            evidence_key=source["evidence_key"],
+            first_known_at=source["first_known_at"],
+            checked=source.get("original_verified_at", source["verified_at"]),
+            available=source["verified_at"],
+            same_edition=None,
+            decisions=[],
+        )
+        item["previous"] = previous
+        if settings:
+            previous["decisions"] = _paper_decisions(book, settings, source, at)
+
+
+def _paper_decisions(book, settings, source, at):
+    from ..learning import _rule_key
+    from .signal_factors import scope
+    from .signal_kernel import verified
+
+    # These are exactly the citation and evidence fields retained by learn._card.
+    fields = (
+        "factor",
+        "work",
+        "year",
+        "chapter_or_page",
+        "applicability",
+        "first_known_at",
+        "verified_at",
+        "verified_ref",
+        "evidence_key",
+        "applicability_checked",
+        "qualitative",
+    )
+    if any(k not in source for k in fields):
+        return []
+    evidence = {k: source[k] for k in fields}
+    name = evidence["factor"]
+    if name in ("seed", "gate_lookup"):
+        return []  # those tests may originate independently of any paper
+    registered = set()
+    decisions = []
+    for key, row, _ in book.rows("training", at, after=source["verified_at"]):
+        if not instant(source["verified_at"]) <= instant(row["at"]) <= instant(at):
+            continue
+        cp = book.read("checkpoint", key)
+        entry = book.read("learning", key)
+        if (
+            not cp
+            or cp.get("settings") != settings
+            or not entry
+            or entry["at"] != row["at"]
+            or entry["target"] != row["target"]
+        ):
+            continue
+        try:
+            state = _training_model(book, row, cp)
+            if not (
+                state["mode"] == book.mode
+                and verified(state)
+                and state["scope"] == scope(settings)
+                and state["fit_at"] == row["at"]
+                and canonical(row["decisions"]) == canonical(state["candidate_decisions"])
+            ):
+                continue
+            pool = state["candidate_pool"].get(name)
+            if not pool:
+                continue
+            card = pool["card"]
+            if (
+                canonical(card["source"]) != canonical(evidence)
+                or card["candidate_id"] != name
+                or card["rule_key"] != _rule_key(card)
+            ):
+                continue
+            identity = digest(canonical(card))
+            if card["proposed_at"] == row["at"]:
+                prior = book.read("prior", cp["card"])
+                if (
+                    not prior
+                    or digest(canonical(prior)) != cp["card"]
+                    or prior["version"] != entry["prior"]
+                ):
+                    continue
+                if sum(canonical(v) == canonical(card) for v in entry["cards"]) != 1:
+                    continue
+                registered.add(identity)
+            choices = [d for d in row["decisions"] if d["candidate_id"] == name]
+            if identity not in registered or len(choices) != 1:
+                continue
+            choice = choices[0]
+            if choice["status"] != pool["status"] or choice["reasons"] != pool["reasons"]:
+                continue
+            adopted = (
+                choice["status"] == "VALIDATED_RESEARCH"
+                and bool(choice.get("version"))
+                and (state.get("active") or {}).get("evidence") == choice["version"]
+            )
+            if choice["status"] == "VALIDATED_RESEARCH" and not adopted:
+                continue
+            decisions.append(
+                dict(
+                    symbol=settings["symbol"],
+                    at=row["at"],
+                    target=row["target"],
+                    proposed=card["proposed_at"],
+                    rule=card["rule_key"],
+                    samples=row["samples"],
+                    status=choice["status"],
+                    reasons=choice["reasons"],
+                    model=row["model_version"],
+                    model_ref=cp["model"],
+                    adopted=adopted,
+                )
+            )
+        except (KeyError, TypeError, ValueError, AttributeError):
+            # An incomplete legacy decision cannot be attributed to this source.
+            continue
+    return decisions
+
+
 def _last_decision(book, settings, through):
     """Keep the original decision clock when subsequent jobs only count pairs."""
     for key, entry, _ in book.rows("training", through, descending=True):

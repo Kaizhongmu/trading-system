@@ -351,6 +351,17 @@ def _now():
     return datetime.now(ET).isoformat()
 
 
+def web_lead(item, role, start, finished):
+    """The same identity is used by intake and by the original role's handoff."""
+    from .research_sources import _lead
+
+    lead = _lead(
+        item["publisher"], item["title"], item["url"], role, start, finished, method="subscription_web"
+    )
+    lead["article_id"] = digest(canonical([lead["article_id"], role, start]))
+    return lead
+
+
 def run(book, settings, role, *, stop=None):
     """At most one reserved low-frequency research call per role and ET date."""
     check(book.mode == "local" and role in ROLES, "MODEL_SCOPE")
@@ -407,21 +418,11 @@ def run(book, settings, role, *, stop=None):
         if not output:
             return
         from .inputs import Feed
-        from .research_sources import _lead
 
         feed = Feed(book)
         pending = []
         for item in output["items"]:
-            lead = _lead(
-                item["publisher"],
-                item["title"],
-                item["url"],
-                role,
-                start,
-                entry["finished_at"],
-                method="subscription_web",
-            )
-            lead["article_id"] = digest(canonical([lead["article_id"], role, start]))
+            lead = web_lead(item, role, start, entry["finished_at"])
             ref = digest(canonical(lead))
             pending.append(
                 dict(

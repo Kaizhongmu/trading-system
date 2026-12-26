@@ -249,6 +249,33 @@ function briefSupport(x,news,state){
   if(x.packet)summary.append(p("送审版本 "+short(x.packet),"note"));
   return details(label,summary,note);
 }
+function paperHandoff(items){
+  const labels={work:"篇名",year:"年份",chapter_or_page:"章节或页码",applicability:"适用性",qualitative:"定性属性",factor:"规则键"};
+  const list=box("feed paper-handoff",node("h4","学习岗 · 待补材料"),
+    p("线索与原件分开登记。补齐提案并独立复核后，才可进入候选评估。","note"));
+  for(const item of items){
+    const prev=item.previous,received=item.status==="awaiting_proposal";
+    const status=received?"原件已到，待补提案":item.status==="source_changed"?"原件已改版，待重核":"待收原件";
+    const info=box("brief-detail",p(item.publisher+" · 首见 "+local(item.first_seen)+" ET"),
+      p("线索 "+short(item.lead)+(received?" · "+item.format.toUpperCase()+" "+short(item.edition)+" · 实收 "+local(item.received)+" ET":""),"note"),
+      p("提案待核　"+item.missing.map(v=>labels[v]||v).join("、")));
+    if(prev){
+      info.append(node("h4","此前单独登记的引用 · "+candidateName(prev.factor)),
+        p("题名、文献编号和首次可知时间相同。"+(received?"尚未确认与本次原件同版。":"")+"以下处理只属于原引用。","note"),
+        p(prev.evidence_key+" · 核验 "+local(prev.checked)+" ET · 可用 "+local(prev.available)+" ET · 引用 "+short(prev.reference)));
+      if(!prev.decisions.length)info.append(p("当前设置下尚无可核对的取舍。","note"));
+      for(const d of prev.decisions){
+        info.append(p(d.symbol+" · "+local(d.at)+" ET · "+decisionName(d.status)+" · "+count(d.samples)+" 个分钟样本"),
+          p((d.reasons.map(decisionReason).join("、")||"已记录本轮处理")+" · 规则 "+short(d.rule)+" · 模型 "+short(d.model),"note"));
+      }
+    }else if(item.citation_count!=null)info.append(p(item.citation_count?"旧引用有多个匹配，无法确定归属。":"截至查询时未找到对应的旧输入。","note"));
+    const link=referenceLink(item.reference);
+    if(link)info.append(link);
+    info.append(details("完整引用与版本",view(item)));
+    list.append(details(item.title,info,status));
+  }
+  return list;
+}
 function pendingResearch(d){
   const rows=d.briefs?.rows||[],stat=d.briefs?.counts||{},cards=d.financials||[];
   const names={awaiting_source:"等原件",awaiting_review:"等复核",awaiting_blind_votes:"等盲评",
@@ -262,6 +289,7 @@ function pendingResearch(d){
       box("feed brief-list",...rows.map(x=>briefSupport(x,news,names[x.status]||x.status))),
       details("逐项摘要与缺口",view(rows)));
   }else entry.append(p("暂无结构化草稿。新闻档案可查来源摘要。"));
+  if(d.briefs?.papers?.length)entry.append(paperHandoff(d.briefs.papers));
   for(const x of cards){
     entry.append(details(x.symbol+" · SEC 财季原始测算（"+x.quarters.length+" 季）",box("",
       p("收件 "+local(x.received_at)+"。仅供复核，尚未成为评分依据。"),
@@ -910,7 +938,7 @@ function logPage(d){
       d.usage.length?table(["完成时间","岗位","状态","输入","输出","合计","估算"],d.usage.map(x=>
         [local(x.finished_at),x.role,x.status,x.tokens?.input_tokens??"缺测",x.tokens?.output_tokens??"缺测",
          x.tokens?.total??"缺测",x.estimate])):p("此环境暂无订阅会话调用。"),
-      details("逐次用量及原因",view({用量:d.usage,补充记录:d.usage_notes})),details("待核的订阅研究线索",view(d.notes))),
+      details("逐次用量及原因",view({用量:d.usage,补充记录:d.usage_notes})),details("待核的订阅研究线索",view(d.notes)),d.briefs?.papers?.length?paperHandoff(d.briefs.papers):box("")),
     panel("最近任务",table(["时间","任务","目标","阶段","结果"],d.tasks.map(x=>[local(x.at),tr(x.task),x.target,x.part||"—",tr(x.status||x.session||"已记录")])))));
 }
 const expertFields=[
@@ -980,9 +1008,10 @@ function dayVersion(d){
     (k,v)=>k==="as_of"?undefined:v);
 }
 function frontVersion(d){
+  if(page==="log")return JSON.stringify([dayVersion(d),d.briefs?.papers,d.training?.model_ref]);
   if(page!=="research")return dayVersion(d);
   return JSON.stringify([dayVersion(d),d.research?.version,d.research?.updates_pending,
-    d.briefs?.rows,d.briefs?.linked,d.financials?.map(x=>x.version),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
+    d.briefs?.rows,d.briefs?.linked,d.briefs?.papers,d.financials?.map(x=>x.version),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
 }
 function refreshTrial(now=Date.now()){
   const changed=currentTrial(state?.research,now,lastSeen);

@@ -177,11 +177,12 @@ function candidateComparison(x,actual){
   }
   return out;
 }
+const decisionName=status=>({SHADOW:"进入影子观察",REJECTED:"未通过",PENDING:"待补样本",QUEUED:"等待上一候选结束",
+    VALIDATED_RESEARCH:"通过研究复核",SHADOW_LOSS:"未胜出",ROLLBACK_ALERT:"触发回退",UNVERIFIED_RETIREMENT:"缺移除依据"})[status]||tr(status);
+const decisionReason=reason=>({NET_INCREMENT_DID_NOT_PASS:"扣成本增益未达门槛",S31_S34_WARMUP:"有效交易日不足",
+    INSUFFICIENT_COMMON_OOS_DAYS:"共同样本外日不足",FRESH_OOS_REQUIRED:"等待未用过的检验日"})[reason]||tr(reason);
 function trainingDisposition(t){
-  const block=box("block decision-list"), names={SHADOW:"进入影子观察",REJECTED:"未通过",PENDING:"待补样本",QUEUED:"等待上一候选结束",
-    VALIDATED_RESEARCH:"通过研究复核",SHADOW_LOSS:"未胜出",ROLLBACK_ALERT:"触发回退",UNVERIFIED_RETIREMENT:"缺移除依据"};
-  const reasons={NET_INCREMENT_DID_NOT_PASS:"扣成本增益未达门槛",S31_S34_WARMUP:"有效交易日不足",
-    INSUFFICIENT_COMMON_OOS_DAYS:"共同样本外日不足",FRESH_OOS_REQUIRED:"等待未用过的检验日"};
+  const block=box("block decision-list");
   const previous=!t.decisions?.length&&t.last_decision;
   const choices=previous?previous.decisions:t.decisions;
   if(previous)block.append(node("h4","最近一次候选取舍"),
@@ -189,8 +190,8 @@ function trainingDisposition(t){
       (previous.candidate_version?"　·　影子版本 "+short(previous.candidate_version):""),"note"));
   if(choices?.length){
     block.append(table(["候选","共同检验日",previous?"当时处理":"本轮处理","原因"],choices.map(d=>[candidateName(d.candidate_id),
-      d.review?.common_sessions!=null?count(d.review.common_sessions)+" 日":"—",names[d.status]||tr(d.status),
-      (d.reasons||[]).map(y=>reasons[y]||tr(y)).join("、")||(d.status==="SHADOW"?"通过样本外检验":"见候选取舍")])),details("候选取舍",view(previous||choices)));
+      d.review?.common_sessions!=null?count(d.review.common_sessions)+" 日":"—",decisionName(d.status),
+      (d.reasons||[]).map(decisionReason).join("、")||(d.status==="SHADOW"?"通过样本外检验":"见候选取舍")])),details("候选取舍",view(previous||choices)));
   }
   const c=t.candidate;
   if(c){

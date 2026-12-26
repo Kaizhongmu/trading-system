@@ -11,7 +11,7 @@ import re
 
 from ..core import check, decode, instant
 from . import brief_review as review
-from .brief_build import assemble, material_sources
+from .brief_build import assemble, material_sources, pending_papers
 from .brief_material import read_private, source
 from .brief_schema import STREAMS, misplaced_host, validate
 from .inputs import Feed
@@ -386,6 +386,7 @@ def queue(book, at, limit=100, *, lead_refs=()):
                 active[key] = [m["id"] for m in packet["materials"]]
     revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
     counts = Counter()
+    assigned = set()
     for key, draft, _ in book.rows("research_draft", at, descending=True):
         state = states.get(key, {"at": draft["at"], "state": dict(status="pending")})
         info = state["state"]
@@ -394,6 +395,8 @@ def queue(book, at, limit=100, *, lead_refs=()):
         if key in revisions:
             info = dict(status="superseded", replacement=revisions[key]["replacement"])
         refs = [x["lead"] for x in draft["references"]]
+        if draft["kind"] == "paper":
+            assigned.update(refs)
         if info["status"] == "awaiting_review":
             proofs = [originals.get(lead, {}) for lead in refs]
             if active.get(key) != [m.get("id") for m in proofs] or any(
@@ -433,7 +436,11 @@ def queue(book, at, limit=100, *, lead_refs=()):
                     at=revisions.get(key, completed.get(key, state))["at"],
                 )
             )
-    return dict(counts=dict(counts), rows=rows, linked=linked)
+    from .result import paper_citations
+
+    papers = pending_papers(book, at, originals, latest, assigned, limit)
+    paper_citations(book, papers, at)
+    return dict(counts=dict(counts), rows=rows, linked=linked, papers=papers)
 
 
 def advance(book, at):
