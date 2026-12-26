@@ -341,6 +341,8 @@ def serve(
                         runtime.update(refreshing_daily=prices.active is not None)
                     if added is None:
                         added = inbox(engine.feed, home)
+                    # Independent review and Mu confirmation live outside inbox.
+                    engine.receive_clearances(stamp(), settings)
                     if added:
                         engine.settle_received(stamp())
                     session_open = bool(

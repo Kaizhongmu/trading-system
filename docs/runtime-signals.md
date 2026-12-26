@@ -78,6 +78,14 @@
 - `review_receipt` 的记录包含 `symbol,day,purpose,mode,review_ref,available_at`。`shadow` 还需候选版本和样本摘要，`recovery` 还需 `scope,incident,cause_resolved,health_ref`。恢复按已绑定的故障记录读取 `part`，如另填必须一致，值为 `PART1` 或 `PART2`。独立复核方另在工作目录 `reviews/<record摘要>.json` 中交付 `reviewer,decision,receipt,review_ref,purpose,reviewed_at`，恢复时也要绑定 `incident`。审核方须为独立监工或 QA，结论须为 `approved`。首次实际读到的时刻永久保存，不接受事后回填。日频另按[日频影子流程](runtime-daily-shadow.md)核对。两个角色之间的身份和授权隔离依赖独立线下保管，程序内摘要不能证明审核者身份。
 - T16–18 使用 [guard](../src/trading_system/runtime/guard.py) 的可逆研究默认值，来源和敏感性见[首批参数表](review/04-首批参数表.md)。缺公共基准可影响全域，个股问题单独保留。不得靠重启或以后某一格补齐就消除故障。连续有效实钟日另由[独立登记](runtime-streak.md)核算。
 
+### 在下一合法时刻恢复研究
+
+每日跟踪、盘中预测和运行记录显示受影响的标的与阶段、原因、健康检查、独立复核及最后一次解除。后台在收件后轮询独立凭据，收件箱没有新增文件时也能接手。按当日已锁定的标的处理。切换预览不解除旧故障。故障出现前的值只进历史，不能因为恢复又显示为当前预测。
+
+- 先排除故障。`review_receipt` 里的 `mode` 为 `local`，`purpose` 为 `recovery`。`incident` 是对应故障的完整引用，`scope` 须与故障完全相符。`cause_resolved` 必须为真，`health_ref` 指向本次健康复检。记录保留出具时刻及实际收件时刻。独立复核文件的 `receipt` 是收件内层 `record` 的规范摘要。目录限本人 `0700`，文件 `0600`。只有后台收取能把复核记入账本。
+- 必需行情、时限、覆盖率 T16 和其他硬故障还需要 Mu 通知确认。独立复核后在同一私有目录另交 `mu-<record摘要>.json`。字段 `approved_by` 为 `Mu`，`decision` 为 `approved`，`purpose` 为 `recovery`。`receipt,incident,scope,part,health_ref,review_ref` 绑定本次复核，`review_pin` 为独立复核原文件字节摘要，`notified_at,approved_at` 分别为通知与批准时间，`mu_approval_ref` 为对应的单次批准记录。三类引用不得复用。只含 T17 或 T18 日缺失的研究告警在健康检查和独立复核之后可解除。模拟回放不读取外部解除文件。
+- 每个故障独立处理，按后台实际接收时刻生效。准备、激活或时格一旦错过均不补发。日卡或核准模型在当日激活时缺失，须等下次合法激活。已有日卡也要在未来时格重新满足连续行情、时效、模型及独立核验条件。故障标签单独记账，不授予实盘或正式晋级权限。
+
 ## 待确认的隔离研究设置
 
 [signal_training.py](../src/trading_system/runtime/signal_training.py) 的 DEFAULTS 只控制研究估计。可在编程接口的 `settings["signal"]` 中覆盖下列三个值。已有确认的门槛不可通过它改动。

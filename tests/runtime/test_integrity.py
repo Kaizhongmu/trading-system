@@ -510,7 +510,7 @@ class Identity(TestCase):
 
     def test_recovery_uses_incident_part_and_requires_an_independent_receipt(self):
         import os
-        from trading_system.runtime import guard, review_io
+        from trading_system.runtime import guard
         from trading_system.core import digest
 
         book = self.journal("local")
@@ -557,14 +557,14 @@ class Identity(TestCase):
             os.utime(path, (instant(at("10:02")).timestamp(),) * 2)
 
         def restore(t):
-            _, recoveries = review_io.admitted(book, feed, t, SETTINGS, None)
-            return guard.recover(book, recoveries, t)
+            return guard.recover(book, feed, t, SETTINGS["symbol"])
 
         accept(dict(note, part="PART1", review_ref="conflicting"))
         book.once("wrong", at("10:03"), lambda: self.assertEqual(restore(at("10:03")), []))
         accept(note)
-        book.once("correct", at("10:04"), lambda: self.assertEqual(restore(at("10:04")), [key]))
-        self.assertEqual(guard.outstanding(book, at("10:04"), "AAA", "PART2"), [])
+        book.once("reviewed", at("10:04"), lambda: self.assertEqual(restore(at("10:04")), []))
+        self.assertEqual(guard.status(book, feed, at("10:04"), "AAA")[0][0]["progress"]["stage"], "MU")
+        self.assertEqual(len(guard.outstanding(book, at("10:04"), "AAA", "PART2")), 1)
         self.assertEqual(len(guard.outstanding(book, at("10:03"), "AAA", "PART2")), 1)
 
     def test_bad_volume_is_rejected_in_isolation(self):

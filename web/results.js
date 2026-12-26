@@ -487,7 +487,7 @@ const shadowReasons={
   SHADOW_LABEL_BASIS:"价格口径不一致，需核对币种、复权和交易场所",SHADOW_WINDOW_INTERRUPTION:"预测窗口内有停牌或交易中断，本格不计分",
   SHADOW_DAY_INTERRUPTION:"当日有交易中断，无法按完整交易日计分",SHADOW_ANCHOR:"原始起点行情不一致，需复核",
   WAITING_FOR_SETTLEMENT:"价格已到，待结算任务登记实际值",ISSUE_INTERRUPTION:"行情中断，当前值已撤下",
-  HOLD_PART1:"日频保护尚未解除",HOLD_PART2:"盘中保护尚未解除",INPUT_PIN:"原件与独立复核摘要不一致"
+  WAIT_NEW_SLOT:"原时格曾中断，等下一合格时格",HOLD_PART1:"日频保护尚未解除",HOLD_PART2:"盘中保护尚未解除",INPUT_PIN:"原件与独立复核摘要不一致"
 };
 function shadowGaps(items){
   return p(items.map(k=>shadowReasons[k]||tr(k)).join(" · "),"warn");

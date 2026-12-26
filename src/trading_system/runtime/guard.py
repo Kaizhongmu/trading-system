@@ -26,29 +26,103 @@ def outstanding(book, at, symbol, part):
         (key, r)
         for key, r, _ in book.rows("incident", at, labeled=False)
         if r["scope"] in ("ALL", symbol)
+        and instant(r["at"]) <= instant(at)
         and r["part"] == part
         and r["initialization"] == getattr(book, "initializing", False)
     ]
 
 
-def recover(book, receipts, at):
+def withdrawn_since(book, symbol, start, at):
+    """Clearance admits a fresh decision only. It cannot revive an interrupted one."""
+    return any(
+        issue["scope"] in ("ALL", symbol)
+        and not issue["initialization"]
+        and instant(start) < instant(issue["at"]) <= instant(at)
+        for _, issue, _ in book.rows("incident", at)
+    )
+
+
+def _hard(reasons):
+    research_alerts = {
+        "T18_DAILY_MISSING",
+        "T17_zero_return",
+        "T17_zero_prediction",
+        "T17_market_beta",
+        "T17_previous_volatility",
+        "T17_ofi_only",
+    }
+    return not reasons or not set(reasons) <= research_alerts
+
+
+def _issues(book, at, symbol):
+    active, closed, used = {}, {}, set()
+    for key, issue, _ in book.rows("incident", at, labeled=False, descending=True):
+        if (
+            not issue["initialization"]
+            and issue["scope"] in ("ALL", symbol)
+            and instant(issue["at"]) <= instant(at)
+        ):
+            active[key] = dict(issue, ref=key, requires_mu=_hard(issue["reasons"]))
+    for key, issue, result in book.rows("incident", at, labeled=True, descending=True):
+        used.update(result[k] for k in ("review_ref", "health_ref", "mu_approval_ref") if result.get(k))
+        if (
+            not issue["initialization"]
+            and issue["scope"] in ("ALL", symbol)
+            and instant(issue["at"]) <= instant(at)
+        ):
+            closed[key] = dict(issue, ref=key, clearance=result)
+    return active, closed, used
+
+
+def status(book, feed, at, symbol):
+    from .review_io import pending_responses
+
+    active, closed, used = _issues(book, at, symbol)
+    responses = pending_responses(book, feed, at, active, used, symbol)
+    opened = [
+        dict(v, progress=responses.get(k, ({"stage": "HEALTH"}, None))[0]) for k, v in active.items()
+    ]
+    return opened, sorted(closed.values(), key=lambda x: instant(x["clearance"]["at"]), reverse=True)[:8]
+
+
+def recover(book, feed, at, symbol):
+    """Consume new independent reviews at first sight. Never re-issue or unlock an old slot."""
+    from .review_io import pending_responses
+
+    if book.mode not in ("local", "fixture") or getattr(book, "initializing", False):
+        return []
+    active, _, used = _issues(book, at, symbol)
+    responses = pending_responses(book, feed, at, active, used, symbol, inspect=True)
+    pending = [
+        (key, state, pin)
+        for key, (state, pin) in responses.items()
+        if pin
+        and (state["stage"] == "READY" or not book.read("attestation", pin["receipt"]))
+        and not book.conn.execute(
+            "SELECT 1 FROM labels WHERE topic='incident' AND id=?", (key,)
+        ).fetchone()
+    ]
+    if not pending:
+        return []
     closed = []
-    for r in receipts:
-        original = book.read("incident", r["incident"])
-        if not original or r.get("part", original["part"]) != original["part"]:
-            continue
-        for key, issue in outstanding(book, at, r["symbol"], original["part"]):
-            if (
-                key == r["incident"]
-                and issue["scope"] == r["scope"]
-                and instant(issue["at"]) < instant(r["available_at"]) <= instant(at)
-            ):
-                book.label(
-                    "incident",
-                    key,
-                    dict(at=at, review_ref=r["review_ref"], health_ref=r["health_ref"], production=False),
-                )
+
+    def consume():
+        for key, state, pin in pending:
+            if not book.read("attestation", pin["receipt"]):
+                book.send("attestation", pin["receipt"], pin)
+            if state["stage"] == "READY":
+                book.label("incident", key, dict(state, at=at, production=False))
                 closed.append(key)
+
+    if book.job:
+        consume()
+    else:
+        identity = digest(
+            canonical([[key, pin["receipt"], state.get("approval")] for key, state, pin in pending])
+        )
+        job = "recovery/" + identity
+        if not book.has(job):
+            book.once(job, at, consume)
     return closed
 
 

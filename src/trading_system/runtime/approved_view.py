@@ -309,6 +309,7 @@ def current(b, at, *, enabled):
         if not scoring.checked(row, rec):
             return dict(result, gaps=rec["forecast"]["reason_codes"])
         check(instant(rec["at"]) <= instant(at) < instant(rec["expires_at"]), "SHADOW_SLOT_EXPIRED")
+        check(not guard.withdrawn_since(b, row["symbol"], rec["at"], at), "WAIT_NEW_SLOT")
         check(
             not restrictions.interruption_since(feed, row["settings"], day, rec["input_cutoff"], at),
             "ISSUE_INTERRUPTION",

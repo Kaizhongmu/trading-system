@@ -311,9 +311,7 @@ class Recovery(TestCase):
             )
         )
         self.assertFalse(review_io.executions(self.feed, "AAA", stamp(t="10:06")))
-        self.assertEqual(
-            review_io.admitted(self.b, self.feed, stamp(t="11:00"), SETTINGS, None), ([], [])
-        )
+        self.assertEqual(review_io.admitted(self.b, self.feed, stamp(t="11:00"), SETTINGS, None), [])
 
     def test_first_eligible_execution_is_separate_from_minute_and_beta(self):
         self.b.select(stamp(), **SETTINGS)

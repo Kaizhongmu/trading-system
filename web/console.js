@@ -58,7 +58,7 @@ const words={
   INSUFFICIENT_ERROR_MONITOR:"误差监测样本不足",INSUFFICIENT_RESIDUAL_MONITOR:"残差监测样本不足",
   SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
   SLOT_DEADLINE:"已错过时格时限",LATE_COMPUTE:"计算超过格末十秒",ISSUE_INTERRUPTION:"签发时交易中断",SLOT_CANCEL:"本格已取消",
-  HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
+  WAIT_NEW_SLOT:"原时格曾中断，等下一合格时格",HOLD_PART2:"盘中停报",HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
   WAITING_REVIEW:"等待复核任务",NO_ELIGIBLE_TASK:"没有满足登记条件的改进任务",REGISTERED:"候选已登记",
   WAIT_NEXT_V1:"等待下一张首版卡",WAITING_DAILY_OUTCOME:"等待日频实际结果",ISOLATED_ERROR:"本次候选已隔离",
   candidate:"候选版本",parameter:"参数",registered_at:"登记时间",ready_for_trial:"可开始试验",training_days:"估计日数",oos_days:"样本外日数",
@@ -508,6 +508,7 @@ function daily(d){
   let out=box("",title("02　每日跟踪",(c?s.symbol:d.selection.symbol)+" · "+target,
     "先验卡使用盘前锁定的参数。前一交易日的结果仅在实际可知后进入下一轮。"));
   if(d.price_study)out.append(p(priceStudyLine(d.price_study),"callout"));
+  if(d.incidents?.some(r=>r.part==="PART1"))out.append(recoveryPanel(d,"PART1"));
   if(d.inactive_peers?.length)out.append(p("制卡组别受限 · "+d.inactive_peers.join("、")+"。本次保留完整同业组，暂停发卡。","warn"));
   const proposals=priorDrafts(d);
   if(proposals)out.append(proposals);
@@ -667,6 +668,7 @@ function live(d){
   let out=box("",title("03　盘中预测",s.symbol+" · 未来六分钟",s.minutes+" 分钟一格，使用已经结束的行情柱。"+(mode?"仅展示隔离回放中写入的预测。":"过期或必需行情缺失时停止展示数值。")));
   const approved=shadowArea(d,true);
   if(approved)out.append(approved);
+  if(d.incidents?.length||d.clearances?.length)out.append(recoveryPanel(d,"live"));
   if(d.approved?.enabled)out.append(node("h3","本机盘中研究"));
   if(mode&&(d.navigation?.length||d.series.length)){
     const choose=node("select");choose.setAttribute("aria-label","查看时格");
@@ -763,11 +765,40 @@ function forwardView(d){
       gaps(a.gaps),details("逐对象与恢复条件",view({口径:a.status,对象:a.objects,恢复:a.recovery})),
       details("逐日核对",view(a.days)));
 }
+function recoveryPanel(d,scope){
+  const notices=(d.incidents||[]).filter(x=>scope!=="PART1"||x.part==="PART1");
+  const clear=(d.clearances||[]).filter(x=>scope!=="PART1"||x.part==="PART1");
+  const title=scope==="log"?"停报与恢复":notices.length?"当前停报范围":"最近解除记录";
+  const body=box("recovery");
+  const steps={HEALTH:"待健康检查",REVIEW:"待独立复核",MU:"待 Mu 确认",REUSED:"凭据引用冲突，需单独复核",READY:"待系统登记"};
+  const affected=x=>(x.scope==="ALL"?"全部股票":x.scope)+" · "+(x.part==="PART1"?"日频":"盘中");
+  for(const x of notices){
+    const step=x.progress?.stage||"HEALTH";
+    body.append(node("h4",affected(x)+" · "+steps[step]),p(local(x.at)+" ET　"+x.reasons.map(tr).join("、"),"warn"));
+    if(x.progress?.review_seen)body.append(p("独立复核已于 "+local(x.progress.review_seen)+" ET 收到。","note"));
+    if(x.requires_mu)body.append(p("需先排除故障、取得独立复核，再由 Mu 确认本次恢复。重启不会解除熔断。","note"));
+    body.append(details("核对本次故障和复核依据",view(x)));
+  }
+  if(clear.length){
+    const list=scope==="log"?clear:clear.slice(0,1);
+    for(const x of list)body.append(p(affected(x)+" · 已于 "+local(x.clearance.at)+" ET 解除。"+x.reasons.map(tr).join("、")+"。"),
+      details("核对解除时间与依据",view(x)));
+  }
+  if(!clear.length&&!notices.length)body.append(p("当前标的和全局均无停报记录。","note"));
+  if(mode)body.append(p("隔离回放只展示当时的记录，不接受本机解除凭据。","note"));
+  else if(clear.length||notices.length){
+    if(d.active_settings&&!d.activated)body.append(p("当日日卡仍不可用，需等待后续交易日合法制卡并启用。","note"));
+    if(d.approved?.enabled&&d.approved?.daily?.slot_ready===false)body.append(p("本日核准模型未启用，需等待下一次盘前激活。","note"));
+    body.append(p("解除后只检查新的时格。三路行情仍须从开盘连续、按时到达，错过的时格不补发。","note"));
+  }
+  return panel(title,body);
+}
 function logPage(d){
   const t=d.training,s=d.service,q=d.intake;
   screen(box("",title("05　运行记录",mode?"隔离回放":"本机服务",mode?"仅核回放内的任务和反馈。":"下一个任务　"+(tr(s.job)||"等待时钟")+"　"+local(s.next)),
     stats([["已记任务",d.counts.task||0,"包含休市与停报"],["训练记录",d.counts.training||0,"独立保留模型版本"],["事件版本",d.counts.event||0,"另表回填标签"],["正式影子",d.shadow_days+" / 10","历史不计天"]]),
     forwardView(d),
+    recoveryPanel(d,"log"),
     box("cols",panel("学习与训练",p(t?t.symbol+"　最近训练 "+local(t.at)+" · 分钟样本 "+count(t.samples)+" · 完整交易日 "+count(t.complete_sessions):"当前设置尚无训练结果，等待首个训练周期。"),
       p("盘中研究候选连续日 "+d.candidate_streak+" / 10，只核当前候选。"),gaps(t?.gaps),t?.decisions?.length||t?.candidate||t?.last_decision?trainingDisposition(t):p("本轮尚无新候选结论。","note"),details("本机学习材料",view(d.library)),details("候选清单",view(d.learning)),
       details("因子保留与移除复检",t?.review?.retirement?view(t.review.retirement):p("尚无满足同版检验条件的因子。")),
@@ -777,7 +808,7 @@ function logPage(d){
       mode?p(""):p("分钟流 "+(s.minute_bridge?"开":"关")+"　·　SEC 与公司公告 "+(s.public_filings?"开":"关")),
       gaps(q?.gaps),details("最近分钟接收",view(d.minute_pull)),details("公开公告收件",view(d.filings)),
       details("最近导入",view(d.inbox)),details("最近故障",view(d.fault)),
-      details("未解除停报 · "+d.incidents.length,view(d.incidents)),details("覆盖与缺失检查",view(d.safety)),
+      details("覆盖与缺失检查",view(d.safety)),
       details("备份状态",view(d.retention)),details("研究配置",view(d.selection)),
       p("记录保存在本机私有目录。已验证的独立加密备份数以另行核验结果为准。"))),
     panel("夜间研究与用量",p(mode?"历史时钟不调用大模型。":(s.subscription?"订阅研究已开启":"订阅研究未开启")),
@@ -850,7 +881,7 @@ function dayFresh(d,now){
 function dayVersion(d){
   const a=d?.approved;
   return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
-    d?.prepared,d?.market,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
+    d?.prepared,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
     d?.counts?.settlement,d?.research?.event_tracking?.windows,d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.map(x=>[x.day,x.labeled])],
     (k,v)=>k==="as_of"?undefined:v);
 }

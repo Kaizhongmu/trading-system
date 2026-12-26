@@ -137,6 +137,22 @@ class Engine:
             )
         ]
 
+    def receive_clearances(self, at, settings):
+        """An independently delivered receipt may arrive after preparation or during a hold."""
+        if not settings or self.b.mode == "replay":
+            return []
+        if not self.b.conn.execute(
+            "SELECT 1 FROM inputs WHERE kind='review_receipt' AND ready<=? LIMIT 1", (utc(at),)
+        ).fetchone():
+            return []
+        day = date_at(at)
+        locked = self.b.read("daily", day)
+        if locked and instant(locked["at"]) <= instant(at):
+            settings = locked["settings"]
+        elif base := self._base(day, at):
+            settings = base["settings"]
+        return guard.recover(self.b, self.feed, at, settings["symbol"])
+
     def execute(self, task):
         if self.b.has(task.key):
             return False
@@ -156,6 +172,8 @@ class Engine:
             settings = self.b.latest("selection", at)
             check(settings, "NO_SELECTION")
             t0 = monotonic()
+            if not late and task.name in ("prepare", "activate", "slot"):
+                self.receive_clearances(at, settings)
             if late:
                 result = dict(status="MISSED", reason="DEADLINE", planned=task.when.isoformat())
                 if task.name == "slot":
@@ -467,8 +485,7 @@ class Engine:
         errors = self._errors(settings, at)
         card = daily.prior(**common, baseline=source, errors=errors)
         old_model = b.read("model", state["model"]) if state.get("model") else None
-        receipts, cleared = review_io.admitted(b, self.feed, at, settings, old_model)
-        guard.recover(b, cleared, at)
+        receipts = review_io.admitted(b, self.feed, at, settings, old_model)
         if status["daily"] or weekly:
             last_closed = self.dates[target]["previous_session"]
             monitor = guard.assess(b, settings, self.dates, at, last_closed)
@@ -650,7 +667,10 @@ class Engine:
         )
         list_gap = self._list_gap(at)
         peers = restrictions.inactive_peers(self.feed, settings, at) if not list_gap else []
-        issued = bool(choice and choice["eligible"] and not withdrawn and not list_gap and not peers)
+        held = bool(guard.outstanding(self.b, at, settings["symbol"], "PART1"))
+        issued = bool(
+            choice and choice["eligible"] and not withdrawn and not list_gap and not peers and not held
+        )
         card = self.b.read("prior", choice["card"]) if choice else None
         frozen = self.b.read("prior", choice["frozen_card"]) if choice and choice["frozen_card"] else None
         row = dict(
@@ -668,6 +688,8 @@ class Engine:
             if card
             else ["NO_CHECKPOINT"],
         )
+        if held and "HOLD_PART1" not in row["gaps"]:
+            row["gaps"].append("HOLD_PART1")
         if issued and card.get("window_end"):
             from .integrity import price_scope
 
@@ -751,6 +773,8 @@ class Engine:
             features = signal.features(**context, minutes=minutes)
             gaps = list(features["gaps"])
             gaps.extend(guard.slot_holds(self.b, settings["symbol"], at, gaps))
+            if guard.outstanding(self.b, at, settings["symbol"], "PART1"):
+                gaps.append("HOLD_PART1")
             if inactive:
                 gaps.append("INACTIVE_TARGET")
             if not card or not card.get("sigma_day"):

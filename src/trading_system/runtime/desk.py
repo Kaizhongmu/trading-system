@@ -228,14 +228,20 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
     from .inputs import Feed
     from .restrictions import blocked, inactive_peers
 
+    from . import guard
+
     current_settings = daily["settings"] if daily else settings
+    incidents, clearances = guard.status(book, Feed(book), at, (current_settings or {}).get("symbol"))
+    active_holds = (
+        sorted({"HOLD_" + r["part"] for r in incidents}) if book.mode == "local" and slot is None else []
+    )
     restricted = bool(current_settings and blocked(Feed(book), current_settings, at))
     selected_restricted = (
         restricted
         if settings == current_settings
         else bool(settings and blocked(Feed(book), settings, at))
     )
-    if restricted:
+    if restricted or "HOLD_PART1" in active_holds:
         active = False
     peer_holds = inactive_peers(Feed(book), settings, at) if settings and book.mode == "local" else []
     if selected_restricted or peer_holds:
@@ -243,6 +249,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
     if not active:
         card = None
     stop_codes = list(daily["gaps"]) if daily and not active else []
+    if "HOLD_PART1" in active_holds and "HOLD_PART1" not in stop_codes:
+        stop_codes.append("HOLD_PART1")
     if restricted and "INACTIVE_TARGET" not in stop_codes:
         stop_codes.append("INACTIVE_TARGET")
     baseline = book.read("baseline", cp["baseline"]) if cp and cp.get("baseline") else None
@@ -302,10 +310,22 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
         interruptions = interruption_since(
             Feed(book), daily["settings"], day, current["input_cutoff"], wall
         )
-    if live and (restricted or interruptions):
+    if (
+        live
+        and slot is None
+        and book.mode in ("local", "fixture")
+        and live["prediction"].get("mean_bps") is not None
+        and guard.withdrawn_since(book, current["symbol"], current["at"], at)
+    ):
+        interruptions.append("WAIT_NEW_SLOT")
+    if live and (
+        restricted or interruptions or active_holds and live["prediction"].get("mean_bps") is not None
+    ):
         from .signal_kernel import stopped
 
-        live["prediction"] = stopped(*(["INACTIVE_TARGET"] if restricted else []), *interruptions)
+        live["prediction"] = stopped(
+            *(["INACTIVE_TARGET"] if restricted else []), *interruptions, *active_holds
+        )
         live["frozen"] = None
     if live:
         live["quality"] = current["features"]["quality"]
@@ -554,11 +574,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
         inbox=book.latest("inbox", at),
         minute_pull=book.latest("minute_pull", at),
         filings=book.latest("filings", at),
-        incidents=[
-            dict(r, ref=k)
-            for k, r, _ in book.rows("incident", at, labeled=False)
-            if not r["initialization"]
-        ],
+        incidents=incidents,
+        clearances=clearances,
         safety=book.latest("safety", at),
         retention=book.latest("retention", at),
         library=book.latest("library", at),
