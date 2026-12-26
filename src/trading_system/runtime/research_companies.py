@@ -1,0 +1,299 @@
+"""Skill3 financial arithmetic, comparable groups and reweight-only previews."""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date
+from fractions import Fraction
+from math import ceil
+import re
+
+from ..core import ET, check, instant
+from ..research_scores import rule40
+from .book import WEIGHTS, ticker
+from .research_evidence import ERRORS, number, ref, text
+
+_BANDS = ("counterevidence", "early_signal", "independent_validation",
+          "repeat_commercial", "multiple_customers_and_advantage")
+_FIELDS = ("conclusion", "product_route", "barriers", "incumbent_comparison", "native_comparison",
+           "failure_conditions", "guidance", "valuation", "analyst", "holdings_13f",
+           "bull_case", "bear_case", "insiders", "risks")
+_AMOUNTS = ("revenue", "prior_revenue", "operating_income", "gross_profit",
+            "cash_from_operations", "capex", "cash", "debt", "sbc")
+_VALUATION = ("ps", "pe", "peg")
+
+
+def _amount(value):
+    if value is None:
+        return None
+    check(type(value) in (str, int, float)
+          and re.fullmatch(r"-?[0-9]{1,18}(?:\.[0-9]{1,12})?", str(value)), "FISCAL_AMOUNT")
+    return Fraction(str(value))
+
+
+def _quarters(job, evidence):
+    """Never add YTD values or mix units. All periods at a common disclosure cutoff."""
+    rows = job.get("quarters", [])
+    check(type(rows) is list and len(rows) <= 4, "QUARTERS")
+    if not rows:
+        return [], {}, None
+    latest, scale, output, totals = None, set(), [], defaultdict(list)
+    cutoff = instant(job["available_at"])
+    for raw in rows:
+        fiscal, unit, stamp = raw["quarter"], raw["unit"], instant(raw["disclosed_at"])
+        check(re.fullmatch("[0-9]{4}Q[1-4]", fiscal) and text(unit)
+              and raw["basis"] == "quarter" and raw["source_ref"] in job["article_refs"]
+              and raw["source_ref"] in evidence
+              and date.fromisoformat(raw["period_end"]) <= stamp.astimezone(ET).date()
+              and stamp <= instant(evidence[raw["source_ref"]]["available_at"]) <= cutoff,
+              "QUARTER_CLOCK")
+        period = int(fiscal[:4])*4 + int(fiscal[-1])
+        check(latest is None or (period == latest+1 and output[-1]["period_end"] < raw["period_end"]),
+              "NONCONTIGUOUS_FISCAL")
+        latest = period
+        scale.add(unit)
+        v = {k: _amount(raw.get(k)) for k in _AMOUNTS}
+        revenue, prior = v["revenue"], v["prior_revenue"]
+        for k, val in v.items():
+            if val is not None:
+                totals[k].append(str(raw[k]))
+        def ratio(k):
+            if revenue and revenue > 0 and v[k] is not None:
+                return float(100*v[k]/revenue)
+        fc, cap = v["cash_from_operations"], v["capex"]
+        check(cap is None or cap >= 0, "CAPEX_OUTFLOW_POSITIVE")
+        output.append(dict(quarter=fiscal, unit=unit, period_end=raw["period_end"],
+            disclosed_at=raw["disclosed_at"], source_ref=raw["source_ref"],
+            revenue=raw.get("revenue"), operating_income=raw.get("operating_income"),
+            growth_pct=float(100*(revenue/prior-1)) if prior and prior > 0 and revenue is not None else None,
+            gross_margin_pct=ratio("gross_profit"), operating_margin_pct=ratio("operating_income"),
+            free_cash_flow=float(fc-cap) if fc is not None and cap is not None else None,
+            cash=raw.get("cash"), debt=raw.get("debt"), sbc_pct=ratio("sbc")))
+    check(len(scale) == 1, "FISCAL_SCALE")
+    metrics = {}
+    if len(totals["revenue"]) == 4:
+        current = sum(map(Fraction, totals["revenue"]))
+        if current > 0 and len(totals["prior_revenue"]) == 4:
+            prior_total = sum(map(Fraction, totals["prior_revenue"]))
+            if prior_total > 0:
+                metrics["growth"] = 100*(current/prior_total-1)
+        if current > 0 and len(totals["operating_income"]) == 4:
+            metrics["profitability"] = 100*sum(map(Fraction, totals["operating_income"]))/current
+    if len(metrics) == 2:
+        raw_score, band = rule40(totals)
+        metrics["rule40"] = raw_score
+        return output, metrics, band
+    return output, metrics, None
+
+
+def _profile(job, evidence):
+    """Each qualitative statement carries attribution, source, date and field."""
+    fields = defaultdict(list)
+    for claim in job.get("claims", []):
+        field, key = claim["field"], claim["source_ref"]
+        check(field in _FIELDS and key in job["article_refs"] and text(claim["text"])
+              and claim["kind"] in ("fact", "issuer", "third_party"), "COMPANY_CLAIM")
+        source = evidence[key]
+        observed = source["published_at"]
+        row = dict(kind=claim["kind"], text=claim["text"], source_ref=key, source_date=observed)
+        if field == "holdings_13f":
+            q = date.fromisoformat(claim["quarter_end"])
+            check(q <= instant(observed).astimezone(ET).date(), "FUTURE_HOLDING")
+            row.update(quarter_end=q.isoformat(), note="13F 为季末快照，披露通常滞后约 45 天，无法推定成交时点。")
+        if field == "insiders":
+            check(claim["plan"] in ("10b5-1", "outside_plan", "unknown"), "INSIDER_PLAN")
+            row["plan"] = claim["plan"]
+        if field in ("bull_case", "bear_case", "risks"):
+            n = claim["impact_rank"]
+            check(type(n) is int and 1 <= n <= 3 and all(c["impact_rank"] != n for c in fields[field]),
+                  "IMPACT_RANK")
+            row["impact_rank"] = n
+        if field == "analyst":
+            dist = claim["distribution"]
+            check(type(dist) is dict and dist and all(text(k) and type(x) is int and x >= 0
+                  for k, x in dist.items()), "ANALYST")
+            row.update(distribution=dist, average_target=number(claim["average_target"], 0, 1e12))
+        if field == "valuation":
+            row.update({k: None if claim.get(k) is None else number(claim[k], -1e12, 1e12)
+                        for k in _VALUATION})
+        if field == "guidance":
+            expected = _amount(claim.get("expected"))
+            actual = _amount(claim.get("actual"))
+            estimated = claim["estimate_ref"]
+            check(estimated in job["article_refs"] and text(claim["unit"]) and
+                  instant(evidence[estimated]["reviewed_at"]) < instant(observed), "GUIDANCE_CLOCK")
+            row.update(expected=claim.get("expected"), actual=claim.get("actual"), unit=claim["unit"],
+                       estimate_ref=estimated,
+                       deviation=float(actual-expected) if actual is not None and expected is not None else None)
+        fields[field].append(row)
+    for key in ("bull_case", "bear_case", "risks"):
+        fields[key].sort(key=lambda item: item["impact_rank"])
+    gaps = [k for k in _FIELDS if not fields[k] or
+            (k in ("bull_case", "bear_case", "risks") and len(fields[k]) < 3)]
+    return dict(fields), gaps
+
+
+def _qualitative(job, evidence):
+    scores, reasons = dict.fromkeys(WEIGHTS), {}
+    for key in ("barrier", "maturity", "demand_fit"):
+        item = job.get("basis", {}).get(key)
+        if item is None:
+            continue
+        refs = item["article_refs"]
+        check(type(refs) is list and refs and set(refs) <= set(job["article_refs"])
+              and item["stage"] in _BANDS and text(item["reason"]), "RATING_SOURCE")
+        band = _BANDS.index(item["stage"])+1
+        if band >= 3:
+            check(any(evidence[k]["publisher"] != job["name"] and
+                      evidence[k]["credibility"] in ("media", "official") for k in refs),
+                  "INDEPENDENT_BASIS")
+        if band >= 4:
+            check(len({evidence[k]["body_sha256"] for k in refs}) >= 2, "REPEAT_BASIS")
+        if band == 5:
+            check(len(set(item["customers"])) >= 2 and all(map(text, item["customers"]))
+                  and text(item["advantage"]), "MULTIPLE_CUSTOMERS")
+        scores[key] = band
+        reasons[key] = dict(stage=item["stage"], reason=item["reason"], article_refs=refs)
+    return scores, reasons
+
+
+def _company(job, evidence, at, selected):
+    name, cat, status = job["name"], job["category"], job["status"]
+    check(text(name) and text(cat) and status in ("active", "halted", "unlisted"), "COMPANY_STATUS")
+    start = job.get("start", False)
+    check(type(start) is bool, "MEMBERSHIP")
+    if status == "unlisted":
+        check(not start and job.get("symbol") is None and job["exchange"] == "unlisted", "BENCHMARK")
+        symbol = None
+    else:
+        symbol = ticker(job["symbol"])
+        check(job["exchange"] in ("NYSE", "Nasdaq") and job["instrument"] in ("common", "ADR")
+              and job["status_ref"] in job["article_refs"]
+              and (job["instrument"] != "ADR" or job["liquidity_ref"] in job["article_refs"]),
+              "LISTING")
+        if start:
+            check(job["related_to"] in selected and symbol != job["related_to"]
+                  and job["link"] in ("supply_chain", "customer", "competitor",
+                                      "regulation", "technology_bottleneck")
+                  and text(job["transmission"]), "TRANSMISSION")
+        if instant(job["valid_until"]) < instant(at):
+            status = "expired"
+    claims, gaps = _profile(job, evidence)
+    scores, reasons = _qualitative(job, evidence)
+    try:
+        quarters, metrics, band = _quarters(job, evidence)
+    except ERRORS:
+        quarters, metrics, band = [], {}, None
+        gaps.append("fiscal_evidence_invalid")
+    scores["rule40"] = band
+    if band is not None:
+        reasons["rule40"] = dict(method="TTM 营收同比增速 + TTM 经营利润率", pct=float(metrics["rule40"]))
+    if len(quarters) < 4:
+        gaps.append("quarters")
+    for q in quarters:
+        gaps.extend(f"{q['quarter']}.{k}" for k, v in q.items() if v is None)
+    rules = []
+    for item in job.get("invalidations", []):
+        check(text(item["metric"]) and text(item["unit"]) and text(item["condition"])
+              and item["op"] in ("lt", "le", "gt", "ge", "eq")
+              and type(item["horizon"]) is int and item["horizon"] in (1, 2)
+              and item["source_ref"] in job["article_refs"], "INVALIDATION_RULE")
+        rules.append(dict(metric=item["metric"], unit=item["unit"], op=item["op"],
+                          condition=item["condition"], horizon=item["horizon"],
+                          threshold=number(item["threshold"], -1e18, 1e18),
+                          source_ref=item["source_ref"]))
+    if not rules:
+        gaps.append("invalidations")
+    detail = dict(name=name, exchange=job["exchange"], instrument=job.get("instrument"),
+                  claims=claims, quarters=quarters, invalidations=rules,
+                  valid_until=job.get("valid_until"), article_refs=job["article_refs"],
+                  transmission=job.get("transmission") if start else None,
+                  financials={k: float(v) for k,v in metrics.items()})
+    return dict(symbol=symbol, category=cat, status=status, start=start, scores=scores,
+                reasons=reasons, detail=detail, gaps=gaps, as_of=job["reviewed_at"],
+                source_version=job["ref"], _metrics=metrics)
+
+
+def _blank(symbol, category):
+    return dict(symbol=symbol, category=category, status="unverified", start=False,
+                scores=dict.fromkeys(WEIGHTS), reasons={}, detail={}, gaps=["company_evidence"],
+                as_of=None, source_version=None, _metrics={})
+
+
+def _peer_scores(rows):
+    """Q09. Tied observations share their average position in a five-bin ranking."""
+    by_group = defaultdict(list)
+    for row in rows:
+        if row["status"] == "active" and not row["start"]:
+            by_group[row["category"]].append(row)
+    for row in rows:
+        if row["status"] != "active":
+            continue
+        for metric in ("growth", "profitability"):
+            x = row["_metrics"].get(metric)
+            peers = [r for r in by_group[row["category"]] if metric in r["_metrics"]]
+            other = [r for r in peers if r["symbol"] != row["symbol"]]
+            if x is None or len(other) < 5:
+                continue
+            values = [r["_metrics"][metric] for r in other]
+            rank = 1 + sum(y < x for y in values) + Fraction(sum(y == x for y in values),2)
+            row["scores"][metric] = ceil(5*rank/(len(values)+1))
+            row["reasons"][metric] = dict(pct=float(x), peers=len(values),
+                mean_rank=float(rank), method="同主分类五分位", peer_refs=sorted(r["source_version"] for r in other))
+    for row in rows:
+        row.pop("_metrics")
+        row["score_version"] = ref([row["source_version"],row["scores"],row["reasons"]])
+
+
+def reweight(companies, weights):
+    """Preview only. No analyst re-score and no mutation of the source snapshot."""
+    check(type(weights) is dict and weights.keys() == WEIGHTS.keys() and
+          all(type(w) in (int, float) and 0 <= w <= 100 for w in weights.values()) and
+          sum(Fraction(str(w)) for w in weights.values()) == 100, "WEIGHTS")
+    out, order = [], {}
+    for base in companies:
+        scores = base["scores"]
+        check(scores.keys() == weights.keys() and all(
+              value is None or type(value) is int and 1 <= value <= 5 for value in scores.values()),
+              "SCORE_RANGE")
+        missing = sorted(k for k,v in scores.items() if v is None)
+        mass = sum((Fraction(str(weights[k]))/100 for k in missing), Fraction())
+        contributions = {k: (Fraction(str(weights[k]))*v/100 if v is not None else None)
+                         for k,v in scores.items()}
+        subtotal = sum(x for x in contributions.values() if x is not None)
+        interval = dict(lower=float(subtotal+mass),upper=float(subtotal+5*mass)) if missing else None
+        row = dict(base, weights=weights.copy(), contributions={k:float(v) if v is not None else None
+                   for k,v in contributions.items()}, covered_weight=float(1-mass), missing_fields=missing,
+                   provisional_interval=interval, total=None if missing else float(subtotal), rank=None)
+        if not missing and row["status"] == "active" and not row["start"]:
+            order[row["symbol"]] = (-subtotal, -scores["barrier"], -scores["demand_fit"])
+        out.append(row)
+    keys = sorted(order.values())
+    for row in out:
+        if row["symbol"] in order:
+            row["rank"] = 1 + keys.index(order[row["symbol"]])
+    return sorted(out, key=lambda r: (r["start"], r["rank"] or len(out)+1, r["symbol"] or ""))
+
+
+def company_analysis(settings, jobs, evidence, at, errors):
+    selected = {settings["symbol"], *settings["peers"]}
+    category = settings["category"]
+    latest = {}
+    for job in jobs:
+        try:
+            symbol = job.get("symbol")
+            if symbol not in selected and (not category or job["category"] != category):
+                continue
+            key = symbol or ("benchmark", job["name"])
+            latest[key] = job
+        except ERRORS:
+            errors["COMPANY_SCOPE"] += 1
+    rows = []
+    for job in latest.values():
+        try:
+            rows.append(_company(job, evidence, at, selected))
+        except ERRORS:
+            errors["COMPANY_INVALID"] += 1
+    for symbol in sorted(selected - {r["symbol"] for r in rows}):
+        rows.append(_blank(symbol,category))
+    _peer_scores(rows)
+    return reweight(rows, settings["weights"])

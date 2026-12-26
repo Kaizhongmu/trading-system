@@ -1,0 +1,301 @@
+"""Agent 3 market facts, separate hypotheses, matured analogues and alerts."""
+from __future__ import annotations
+
+from datetime import date
+from fractions import Fraction
+from operator import eq, ge, gt, le, lt
+from statistics import mean, stdev
+
+from ..candles import _atr, _patterns, _shape
+from ..core import ET, check, instant
+from ..observations import historical_match, log_bps, ma_distance, range_position, volume_ratio
+from .outcomes import _adjusted, _residual_fit
+from .research_evidence import ERRORS, number, ref, text
+
+_COMPARE = {"le":le, "lt":lt, "gt":gt, "ge":ge, "eq":eq}
+_MATCH = ("volume_ratio", "return_bps", "gap_bps")
+_MECHANISMS = ("short_covering", "chasing", "options_hedging", "index_rebalance",
+               "accumulation", "sentiment", "other")
+
+
+def _pattern(rows):
+    # Only consecutive daily bars. Never replace a missing day with an older one.
+    shapes = []
+    for row in rows:
+        if row is None:
+            shapes = []
+        else:
+            shapes.append(_shape(row))
+    last = shapes[-1]
+    if not last.width:
+        return "无振幅"
+    if not last.body:
+        return "十字星"
+    flags, terms = _patterns(shapes, _atr(shapes), Fraction(3,10))
+    names = ("doji_body_ratio", "long_legged_doji", "spinning_top", "marubozu",
+             "long_body", "harami", "three_white_soldiers", "three_black_crows")
+    return "、".join(["阳线" if last.move > 0 else "阴线",
+                     *(k for k in names if flags.get(k)), *sorted(terms)])
+
+
+def _rows(symbol, days, dates, panel, end, errors):
+    out = []
+    for day in days:
+        raw = panel.get(day,{}).get(symbol)
+        usable = None
+        if raw is not None:
+            try:
+                stamp = instant(raw["available_at"])
+                if stamp <= end:
+                    check(instant(dates[day]["close_at"]) <= stamp and text(raw["source"])
+                          and not raw.get("halted") and not raw.get("is_gap"), "BAR_CLOCK")
+                    range_position(raw["open"], raw["low"], raw["high"])
+                    range_position(raw["close"], raw["low"], raw["high"])
+                    number(raw["volume"],0,1e20)
+                    if raw.get("post_bps") is not None:
+                        number(raw["post_bps"],-1e8,1e8)
+                    usable = raw
+            except ERRORS:
+                errors["OBSERVATION_INVALID"] += 1
+        out.append(usable)
+    return out
+
+
+def _observe(i, rows, days, dates, policy, detailed=False):
+    r = rows[i]
+    if not r:
+        return None
+    day = days[i]
+    recent = [v["volume"] if v and dates[d]["session_type"] == dates[day]["session_type"] else None
+              for d,v in zip(days[max(0,i-20):i],rows[max(0,i-20):i])]
+    prev = rows[i-1]["close"] if i and rows[i-1] else None
+    result = dict(day=day, return_bps=log_bps(prev,r["close"]) if prev else None,
+                  gap_bps=log_bps(prev,r["open"]) if prev else None,
+                  volume_ratio=volume_ratio(r["volume"], recent))
+    if detailed:
+        sample = rows[max(0,i-policy.sigma_days):i+1]
+        sigma = None
+        if len(sample) == policy.sigma_days+1 and all(sample):
+            sigma = stdev(log_bps(a["close"],b["close"]) for a,b in zip(sample,sample[1:])) / 10000
+        closes = [b["close"] if b else None for b in rows[max(0,i-19):i+1]]
+        adjusted = bool(i and rows[i-1] and _adjusted(rows[i-1],r))
+        after = r.get("post_bps") if instant(r["available_at"]) > instant(dates[day]["close_at"]) else None
+        result.update(available_at=r["available_at"], source=r["source"],
+                      open_position=range_position(r["open"],r["low"],r["high"]),
+                      close_position=range_position(r["close"],r["low"],r["high"]),
+                      after_hours_bps=after, ma_distance_sigma=ma_distance(closes,sigma),
+                      pattern_text=_pattern(rows[max(0,i-20):i+1]), basis="adjusted" if adjusted else "unverified",
+                      snapshot_ref=ref(rows[max(0,i-max(policy.sigma_days,20)):i+1]))
+        result["missing_fields"] = sorted(k for k,v in result.items() if v is None)
+    return result
+
+
+def _changes(bars):
+    out = [None] if bars else []
+    for left, right in zip(bars,bars[1:]):
+        out.append(log_bps(left["close"],right["close"])
+                   if left and right and _adjusted(left,right) else None)
+    return out
+
+
+def _residual(i, symbol, peers, data, settings, policy):
+    # Same pure shrinkage estimator as the delayed outcome writer. No access
+    # to a label store, no fitting on i+1, no raw-price return as a substitute.
+    if i < policy.beta_days or i+1 >= len(data[symbol]):
+        return None
+    first = i-policy.beta_days+1
+    own, market, sector = (data[k][first:i+2] for k in (symbol,settings["market"],settings["sector"]))
+    if any(None in r for r in (own,market,sector)):
+        return None
+    valid = [data[k][first:i+1] for k in peers if k != symbol and None not in data[k][first:i+1]]
+    if not valid:
+        return None
+    center = _residual_fit(list(zip(map(mean,zip(*valid)), market[:-1], sector[:-1])),(1.,0.))
+    if not center:
+        return None
+    beta = _residual_fit(list(zip(own[:-1],market[:-1],sector[:-1])),center)
+    return own[-1]-beta[0]*market[-1]-beta[1]*sector[-1] if beta else None
+
+
+def _matches(symbol, peers, rows, data, settings, days, dates, policy):
+    rule = f"T05-06/{policy.match_days}/{policy.match_tolerance}/{policy.beta_days}"
+    empty = historical_match(0,matching_rule_ref=rule)
+    if not days or not rows[-1]:
+        return dict(empty, reason="NO_RECENT_DAY")
+    current = _observe(len(days)-1,rows,days,dates,policy)
+    if any(current[k] is None for k in _MATCH):
+        return dict(empty, reason="INCOMPLETE_FEATURES")
+    if len(days) <= 20 or None in data[symbol][-20:]:
+        return dict(empty, reason="ADJUSTMENT_UNVERIFIED")
+    sample = []
+    for i in reversed(range(20,len(days)-1)):
+        if dates[days[i]]["session_type"] != dates[days[-1]]["session_type"]:
+            continue
+        past = _observe(i,rows,days,dates,policy)
+        if not past or any(past[k] is None for k in _MATCH):
+            continue
+        result = _residual(i,symbol,peers,data,settings,policy)
+        if result is not None:
+            sample.append((past,result))
+            if len(sample) == policy.match_days:
+                break
+    if len(sample) < 3:
+        return dict(empty,reason="INSUFFICIENT_MATURED_RESIDUALS",eligible=len(sample))
+    scales = {k:stdev(row[k] for row,_ in sample) for k in _MATCH}
+    if min(scales.values()) <= 0:
+        return dict(empty,reason="ZERO_FEATURE_VARIANCE",eligible=len(sample))
+    selected = [(past["day"],y) for past,y in sample if all(
+        abs(current[k]-past[k]) <= policy.match_tolerance*scales[k] for k in _MATCH)]
+    n = len(selected)
+    if not n:
+        return dict(empty,reason="NO_MATCH",eligible=len(sample))
+    avg = mean(y for _,y in selected)
+    direction = sum((y > 0)-(y < 0) for _,y in selected)
+    confidence = abs(direction)/(n+policy.confidence_strength) if n >= 3 else None
+    summary = ("仅弱参考，" if n < 3 else "") + f"{n} 次匹配，次日平均残差 {avg:.2f} 个基点。"
+    return dict(historical_match(n,matching_rule_ref=rule,sample_set_ref=ref(selected),
+                                summary=summary,confidence=confidence),
+                eligible=len(sample), mean_residual_bps=avg, matched_days=[d for d,_ in selected],
+                scales=scales, confidence_method="绝对净方向票数 / (匹配数 + 收缩强度)")
+
+
+def _structure(days, policy):
+    if len(days) != 2 or any(r.get("close_position") is None or r.get("return_bps") is None for r in days):
+        return []
+    positive = all(d["return_bps"] > 0 and d["close_position"] >= 1-policy.close_tail for d in days)
+    negative = all(d["return_bps"] < 0 and d["close_position"] <= policy.close_tail for d in days)
+    if not positive and not negative:
+        return []
+    direction = 1 if positive else -1
+    edge = min(abs(2*d["close_position"]-1) for d in days)
+    adjusted = all(d["basis"] == "adjusted" for d in days)
+    return [dict(text=("连续收高，可能存在追涨压力。" if positive else "连续收低，可能存在抛售压力。")
+                 + "仅据日线无法确认交易者身份或动机。",
+                 confidence=edge*2/(2+policy.confidence_strength),
+                 direction=direction if adjusted else None, available_at=days[-1]["available_at"],
+                 basis="two_closes", evidence_refs=[r["snapshot_ref"] for r in days])]
+
+
+def _checks(company, observations, indicators):
+    results = []
+    for rule in company["detail"].get("invalidations", []):
+        candidates = []
+        if observations and observations[-1].get(rule["metric"]) is not None:
+            row = observations[-1]
+            unit = {"return_bps":"bps","gap_bps":"bps","after_hours_bps":"bps",
+                    "volume_ratio":"ratio","ma_distance_sigma":"sigma",
+                    "open_position":"ratio","close_position":"ratio"}.get(rule["metric"])
+            if unit and unit == rule["unit"] and instant(row["available_at"]) >= instant(company["as_of"]):
+                candidates.append((instant(row["available_at"]),row[rule["metric"]],[row["snapshot_ref"]]))
+        for item in indicators:
+            if (item["symbol"] == company["symbol"] and item["unit"] == rule["unit"]
+                    and item["metric"] == rule["metric"]
+                    and instant(item["reviewed_at"]) >= instant(company["as_of"])
+                    and item["observed_on"] >= instant(company["as_of"]).astimezone(ET).date().isoformat()):
+                candidates.append((instant(item["reviewed_at"]),item["value"],item["article_refs"]))
+        state, value, refs = "unknown", None, []
+        if candidates:
+            latest = max(c[0] for c in candidates)
+            found = [v for stamp,v,_ in candidates if stamp == latest]
+            if len(set(found)) == 1:
+                value = found[0]
+                refs = sorted({key for stamp,_,keys in candidates if stamp==latest for key in keys})
+                state = "triggered" if _COMPARE[rule["op"]](value,rule["threshold"]) else "clear"
+        results.append(dict(rule=rule,state=state,value=value,evidence_refs=refs,
+                            request_reassessment=state=="triggered"))
+    return results
+
+
+def indicators(jobs, evidence, errors):
+    out = []
+    for job in jobs:
+        try:
+            check(all(text(job[k]) for k in ("metric","unit","symbol","category"))
+                  and date.fromisoformat(job["observed_on"]).isoformat() == job["observed_on"]
+                  and all(job["observed_on"] <= instant(evidence[k]["published_at"]).astimezone(ET).date().isoformat()
+                          and job["category"] in evidence[k]["domains"] for k in job["article_refs"]),
+                  "METRIC_CLOCK")
+            number(job["value"],-1e18,1e18)
+            out.append(job)
+        except ERRORS:
+            errors["INDICATOR_INVALID"] += 1
+    return out
+
+
+def _weak(symbol, jobs, timeline, end, errors):
+    """Only explicit low-frequency innovations with independent reviewed inputs."""
+    signals = {}
+    for job in jobs:
+        if job.get("symbol") != symbol:
+            continue
+        try:
+            kind = job["signal_type"]
+            check(kind in ("analyst", "short_interest", "pead") and
+                  instant(job["reviewed_at"]) <= end < instant(job["valid_until"]), "SIGNAL_WINDOW")
+            item = dict(signal_bps=number(job["signal_bps"], -1e6, 1e6),
+                        expected_bps=number(job["expected_bps"], -1e6, 1e6),
+                        confidence=number(job["confidence"], 0, 1),
+                        available_at=job["reviewed_at"], source_ref=job["ref"])
+            if kind == "pead":
+                keys = job["prior_refs"]
+                values = job["prior_eps_errors"]
+                check(type(keys) is list and type(values) is list and len(keys)==len(set(keys))==len(values)==8
+                      and job["current_ref"] in job["article_refs"] and set(keys)<=set(job["article_refs"])
+                      and all(instant(timeline[k]["reviewed_at"]) <
+                              instant(timeline[job["current_ref"]]["published_at"]) for k in keys),
+                      "PEAD_HISTORY")
+                item.update(prior_eps_errors=[number(v,-1e12,1e12) for v in values],
+                            eps_error=number(job["eps_error"],-1e12,1e12))
+            signals[kind] = item
+        except ERRORS:
+            errors["WEAK_INVALID"] += 1
+    return signals
+
+
+def observations(settings, companies, panel, dates, end, ledger, upcoming, metrics, facts,
+                 slow, timeline, policy, errors):
+    days = sorted(day for day,r in dates.items() if r["close_at"] and instant(r["close_at"]) <= end)
+    active = {c["symbol"] for c in companies if c["symbol"] is not None}
+    peers = [c["symbol"] for c in companies if c["symbol"] and not c["start"]
+             and c["status"] not in ("halted", "expired") and c["symbol"] in [settings["symbol"],*settings["peers"]]]
+    bars = {key:_rows(key,days,dates,panel,end,errors)
+            for key in sorted(active | {settings["market"],settings["sector"]})}
+    returns = {k:_changes(v) for k,v in bars.items()}
+    out = []
+    for c in companies:
+        symbol = c["symbol"]
+        if not symbol:
+            continue
+        obs, gaps = [], []
+        for i in range(max(0,len(days)-2), len(days)):
+            row = _observe(i,bars[symbol],days,dates,policy,detailed=True)
+            if not row:
+                gaps.append("missing_bar/"+days[i])
+                obs.append(dict(day=days[i], missing_fields=["bar"]))
+            else:
+                gaps.extend(row["day"]+"/"+k for k in row["missing_fields"])
+                if row["basis"] != "adjusted":
+                    gaps.append("unverified_adjustment/"+row["day"])
+                obs.append(row)
+        if len(days) < 2:
+            gaps.append("two_session_calendar")
+        inferred = _structure(obs,policy)
+        for job in facts:
+            if job.get("symbol") != symbol or not days or job.get("day") != days[-1]:
+                continue
+            try:
+                check(job["mechanism"] in _MECHANISMS and text(job["text"]), "EXPLANATION")
+                inferred.append(dict(text=job["text"], mechanism=job["mechanism"],
+                    direction=number(job["direction"],-1,1),confidence=number(job["confidence"],0,1),
+                    available_at=job["reviewed_at"],evidence_refs=job["article_refs"],basis="news"))
+            except ERRORS:
+                errors["STRUCTURE_INVALID"] += 1
+        matching = _matches(symbol,peers,bars[symbol],returns,settings,days,dates,policy)
+        if not matching["sample_count"]:
+            gaps.append(matching["reason"])
+        checks = _checks(c,obs,metrics)
+        out.append(dict(symbol=symbol,days=obs,news=[e for e in ledger if symbol in e["symbols"]],
+            inferences=inferred,history=matching,invalidation=checks,
+            weak=_weak(symbol,slow,timeline,end,errors),
+            upcoming=[e for e in upcoming if symbol == e["symbol"]],gaps=gaps))
+    return out

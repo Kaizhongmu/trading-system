@@ -1,0 +1,166 @@
+"""Local Communicate journal. Each task and all its messages commit together."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from fractions import Fraction
+from pathlib import Path
+import re
+import sqlite3
+
+from ..core import canonical, check, decode, digest, instant
+
+WEIGHTS = dict(barrier=25, growth=15, profitability=15, maturity=15, demand_fit=20, rule40=10)
+
+
+def ticker(value):
+    check(type(value) is str and re.fullmatch(r"[A-Z][A-Z0-9]{0,7}(?:[.-][A-Z])?", value), "TICKER")
+    return value
+
+
+def selection(symbol, market, sector, peers=(), weights=None, category="", minutes=2, weeks=3, daily=None):
+    names = [ticker(x) for x in (symbol, market, sector)]
+    check(len(set(names)) == 3 and type(peers) in (list, tuple) and len(peers) <= 50, "UNIVERSE")
+    check(len({ticker(x) for x in peers} | set(names)) == len(peers)+3, "PEERS")
+    check(type(category) is str and len(category) <= 100, "CATEGORY")
+    check(type(minutes) is int and minutes in (1, 2, 3, 6), "INTERVAL")
+    check(type(weeks) is int and 1 <= weeks <= 52, "FREQUENCY")
+    w = WEIGHTS.copy() if weights is None else weights
+    check(type(w) is dict and w.keys() == WEIGHTS.keys() and
+          all(type(x) in (int, float) and 0 <= x <= 100 for x in w.values()) and
+          sum(Fraction(str(x)) for x in w.values()) == 100, "WEIGHTS")
+    if daily is not None:
+        from .daily_data import parameters
+        parameters({"daily": daily})
+    return dict(symbol=symbol, market=market, sector=sector, peers=list(peers),
+                weights=w, category=category.strip(), minutes=minutes, weeks=weeks, daily=daily or {})
+
+
+class Book:
+    def __init__(self, folder, mode):
+        check(mode in ("local", "replay", "fixture"), "MODE")
+        self.root = Path(folder)
+        repo = Path(__file__).resolve().parents[3]
+        check(repo not in (self.root.resolve(), *self.root.resolve().parents), "PRIVATE_OUTSIDE_REPO")
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        check(not self.root.is_symlink() and not self.root.stat().st_mode & 0o077, "PRIVATE_FOLDER")
+        path = self.root / "journal.sqlite3"
+        check(not path.is_symlink(), "UNSAFE_DATABASE")
+        self.job = self.at = None
+        self.conn = sqlite3.connect(path, isolation_level=None, timeout=15)
+        self.conn.execute("PRAGMA trusted_schema=OFF")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.executescript("""
+        CREATE TABLE IF NOT EXISTS run(mode TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS messages(
+          seq INTEGER PRIMARY KEY, job TEXT REFERENCES jobs(id), topic TEXT NOT NULL,
+          id TEXT NOT NULL, at TEXT NOT NULL, body BLOB NOT NULL, version TEXT NOT NULL,
+          UNIQUE(topic,id));
+        CREATE INDEX IF NOT EXISTS by_time ON messages(topic,at,seq);
+        CREATE TABLE IF NOT EXISTS labels(
+          topic TEXT NOT NULL, id TEXT NOT NULL, at TEXT NOT NULL, body BLOB NOT NULL,
+          PRIMARY KEY(topic,id), FOREIGN KEY(topic,id) REFERENCES messages(topic,id));
+        """)
+        self.mode = mode
+        with self.transaction():
+            if not self.conn.execute("SELECT 1 FROM run").fetchone():
+                self.conn.execute("INSERT INTO run VALUES (?)", (mode,))
+            check(self.conn.execute("SELECT mode FROM run").fetchall() == [(mode,)], "WRONG_ENVIRONMENT")
+
+    @contextmanager
+    def transaction(self):
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    def once(self, job, at, work):
+        with self.transaction():
+            t = instant(at).isoformat(timespec="microseconds")
+            old = self.conn.execute("SELECT at FROM jobs WHERE id=?", (job,)).fetchone()
+            if old:
+                check(old[0] == t, "JOB_CLOCK_CONFLICT")
+                return False
+            self.conn.execute("INSERT INTO jobs VALUES (?,?)", (job,t))
+            self.job, self.at = job, t
+            try:
+                work()
+            finally:
+                self.job = self.at = None
+        return True
+
+    def send(self, topic, key, body):
+        raw = canonical(body)
+        check(type(body) is dict and self.job, "MESSAGE")
+        version = digest(canonical([topic, key, self.at, body]))
+        self.conn.execute("INSERT INTO messages(job,topic,id,at,body,version) VALUES (?,?,?,?,?,?)",
+                          (self.job, topic, key, self.at, raw, version))
+        return version
+
+    def label(self, topic, key, body):
+        check(self.job and type(body) is dict, "LABEL")
+        t = self.conn.execute("SELECT at FROM messages WHERE topic=? AND id=?", (topic,key)).fetchone()
+        check(t and self.at >= t[0], "LABEL_BEFORE_SOURCE")
+        self.conn.execute("INSERT INTO labels VALUES (?,?,?,?)", (topic,key,self.at,canonical(body)))
+
+    def read(self, topic, key):
+        row = self.conn.execute("SELECT body FROM messages WHERE topic=? AND id=?", (topic,key)).fetchone()
+        return decode(row[0]) if row else None
+
+    def history(self, topic, at, limit=1):
+        t = instant(at).isoformat(timespec="microseconds")
+        rows = self.conn.execute("SELECT body FROM messages WHERE topic=? AND at<=? "
+                                 "ORDER BY at DESC,seq DESC LIMIT ?", (topic,t,limit))
+        return [decode(row[0]) for row in rows]
+
+    def select(self, at, **settings):
+        config = selection(**settings)
+        key = digest(canonical([at,config]))
+        return self.once("select/"+key, at, lambda: self.send("selection", key, config))
+
+    def close(self):
+        self.conn.close()
+
+    def latest(self, topic, at):
+        return next(iter(self.history(topic, at)), None)
+
+    def rows(self, topic, at, *, labeled=None, after=None, descending=False, limit=-1):
+        """A feature-only query never joins a target table."""
+        t = instant(at).isoformat(timespec="microseconds")
+        fields = "m.id,m.body"
+        table = "messages m"
+        params = []
+        condition = ""
+        if labeled is not None:
+            fields += ",l.body"
+            table += " LEFT JOIN labels l ON l.id=m.id AND l.topic=m.topic AND l.at<=?"
+            params.append(t)
+            condition += " AND l.id IS " + ("NOT NULL" if labeled else "NULL")
+        params.extend([topic,t])
+        if after:
+            params.append(instant(after).isoformat(timespec="microseconds"))
+            condition += " AND m.at>=?"
+        order = "DESC" if descending else "ASC"
+        params.append(limit)
+        sql = (f"SELECT {fields} FROM {table} WHERE m.topic=? AND m.at<=?{condition}"
+               f" ORDER BY m.at {order}, m.seq {order} LIMIT ?")
+        for key, body, *label in self.conn.execute(sql, params):
+            yield key, decode(body), decode(label[0]) if label and label[0] else None
+
+    def has(self, job):
+        return bool(self.conn.execute("SELECT 1 FROM jobs WHERE id=?", (job,)).fetchone())
+
+    def verify(self):
+        check(self.conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+              and not self.conn.execute("PRAGMA foreign_key_check").fetchall(), "BROKEN_JOURNAL")
+        for topic, key, stamp, data, version in self.conn.execute(
+                "SELECT topic,id,at,body,version FROM messages"):
+            check(digest(canonical([topic,key,stamp,decode(data)])) == version, "MESSAGE_CHANGED")
+        for sha, raw in self.conn.execute("SELECT sha,data FROM inputs"):
+            check(digest(raw) == sha, "INPUT_CHANGED")
+        return {table:self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("jobs","messages","labels","inputs")}

@@ -1,0 +1,196 @@
+"""Nightly review and append-only shadow accounting within the research book."""
+from __future__ import annotations
+
+from copy import deepcopy
+from math import fsum
+
+from .. import training
+from ..core import check, instant
+from ..slots import latency_status
+from .signal_checks import CONTROLS, GAINS, daily_deltas, observations, planned, validate_trials
+from .signal_factors import number, pin
+from .signal_kernel import verified
+from .signal_training import EMBARGO, OOS, SHADOW, TRAIN, eligible, fit_model
+
+
+def _shadow_day(slot_rows, shadow, close, now):
+    pairs, refs = [], []
+    expected = set(shadow["fit"].get("factors",[])) | set((shadow["incumbent"] or {}).get("factors",[]))
+    for p in slot_rows:
+        if not planned(p,expected):
+            continue
+        pred = p["row"].get("prediction")
+        if not verified(pred):
+            return None
+        contender = pred.get("shadow")
+        issued = instant(pred["issued_at"])
+        if (not contender or contender["version"] != shadow["version"] or
+                pred["features_digest"] != p["row"]["features"]["digest"] or
+                pred["ofi_mode"] != "TRUE_OFI" or pred["controls"]["ofi"] is None or
+                pred["card_version"] != p["card"]["version"] or
+                pred["day"] != p["day"] or pred["slot"] != p["slot"] or
+                pred["cost_bps"] != p["cost"] or pred["sigma_bps"] != p["win"].sigma_bps or
+                contender["sigma_bps"] != pred["sigma_bps"] or
+                instant(shadow["started_at"]) >= issued or issued >= p["ready"] or
+                latency_status(issued-p["end"]) != "READY"):
+            return None
+        pairs.append(observations(p,contender["mean_bps"],pred["mean_bps"],pred["controls"]["ofi"],
+                                  issued,close,now,contender["g_equal_one"]))
+        refs.append([pred["digest"],p["y"],p["ready"].isoformat()])
+    daily = daily_deltas(pairs)
+    if not all(number(x) for x in daily.values()):
+        return None
+    return dict(deltas=daily, samples=pin(refs), observations=len(refs))
+
+
+def _receipt_ok(item, day, row, shadow, now, session):
+    """Only the independent live ledger can supply a verified day receipt."""
+    return bool(item and item.get("mode") == "local" and item.get("verified") is True and
+                item.get("day") == day and item.get("candidate") == shadow["version"] and
+                item.get("samples") == row["samples"] and item.get("review_ref") and
+                instant(session["close_at"]) <= instant(item["available_at"]) <= now)
+
+
+def assess_shadow(state, days, panel, at, receipts):
+    current = state["shadow"]
+    info = state["training"]
+    now = instant(at)
+    reviewed = {r["day"]:r for r in receipts}
+    check(len(reviewed) == len(receipts), "DUPLICATE_SHADOW_RECEIPTS")
+    seen_refs = {r["ref"] for r in current["ledger"].values() if r.get("ref")}
+    for day,session in days.items():
+        if day < current["effective_from"] or day in current["ledger"]:
+            continue
+        try:
+            row = _shadow_day(panel[day],current,instant(session["close_at"]),now)
+            receipt = reviewed.get(day)
+            verified_day = bool(row and state["mode"]=="local" and
+                                _receipt_ok(receipt,day,row,current,now,session))
+            if verified_day:
+                check(receipt["review_ref"] not in seen_refs, "REUSED_SHADOW_RECEIPT")
+                seen_refs.add(receipt["review_ref"])
+        except (ValueError,TypeError,AttributeError,KeyError,OverflowError):
+            row, verified_day = None, False
+        current["ledger"][day] = dict(day=day, valid=verified_day, paired=row,
+                                      ref=receipt["review_ref"] if verified_day else None)
+    ledger = current["ledger"]
+    run = []
+    for entry in ledger.values():
+        if not entry["valid"]:
+            run.clear()
+        else:
+            run.append(entry)
+    current["live_streak"] = info["live_day_credit"] = len(run)
+    info["shadow_days"] = sum(bool(entry["paired"]) for entry in ledger.values())
+    if len(run) < SHADOW:
+        return
+    recent = run[-SHADOW:]
+    def series(key):
+        return [(item["day"],item["paired"]["deltas"][key]) for item in recent]
+    trend = training.shadow_deterioration(series("without"))
+    means = {key:fsum(x for _,x in series(key))/SHADOW for key in GAINS}
+    info["shadow_review"] = dict(averages=means,rollback_alert=trend["shadow_alert"])
+    if (not trend["shadow_alert"] and all(means[k]>0 for k in CONTROLS) and
+            means["net_increment"]>0 and means["net"]>=0 and
+            (not current["fit"].get("gate") or means["unit_gate"]>0)) :
+        # A reviewed research version can become the next book's comparator.
+        # No authority to publish, alter an external model or place an order.
+        state["active"] = dict(current["fit"], evidence=current["version"],
+                               effective_from=state["effective_from"])
+        status = "VALIDATED_RESEARCH"
+    else:
+        status = "ROLLBACK_ALERT" if trend["shadow_alert"] else "SHADOW_LOSS"
+    state["candidate_decisions"].append(dict(candidate_id=current["candidate_id"],status=status,
+                                               version=current["version"],reasons=[]))
+    state["completed_shadow"] = current
+    state["shadow"] = None
+
+
+def _spec(before, after, *, base_gate=False, gate=False):
+    return dict(before=list(before),after=list(after),base_gate=base_gate,gate=gate)
+
+
+def _specs(state, names, proposals):
+    specs = {}
+    active_gate = bool((state.get("active") or {}).get("gate"))
+    if state["training"]["refit"] and not state["active"]:
+        specs["seed"] = _spec([],names)
+    if state["training"]["review_due"] and state.get("study"):
+        for key in names:
+            specs["remove/"+key] = _spec(names,[x for x in names if x!=key],
+                                          base_gate=active_gate,gate=active_gate)
+    if state["training"]["refit"] and not active_gate:
+        specs["gate_lookup"] = _spec(names,names,gate=True)
+    for card in proposals:
+        key = card["candidate_id"]
+        if key == "gate_lookup":
+            specs[key] = _spec(names,names,gate=True)
+        else:
+            after = [n for n in names if not (
+                card["group"]=="threshold_changes" and n=="c2_doji_body_ratio")]
+            specs[key] = _spec(names,[*after,key],base_gate=active_gate,gate=active_gate)
+    return specs
+
+
+def _open(state, name, spec, panel, at, results):
+    dates = list(panel)[-TRAIN-EMBARGO:-EMBARGO]
+    batch = eligible(panel,dates,spec["after"])
+    if len({p["day"] for p in batch}) < OOS or not state["effective_from"]:
+        return False
+    fit = fit_model(batch,spec["after"],state["parameters"],gated=spec["gate"])
+    version = pin([name,state["scope"],spec,fit,at,results])
+    state["shadow"] = dict(version=version, candidate_id=name, fit=fit, started_at=at,
+                           effective_from=state["effective_from"], ledger={}, live_streak=0,
+                           validation=results, incumbent=deepcopy(state["active"] or
+                               (state["study"] if name!="seed" else None)))
+    return True
+
+
+def advance(state, days, panel, proposals, names, at, receipts):
+    if state["shadow"]:
+        assess_shadow(state,days,panel,at,receipts)
+    info = state["training"]
+    decisions = state["candidate_decisions"]
+    ready = info["complete_sessions"] >= TRAIN+EMBARGO+OOS
+    specs = _specs(state,names,proposals)
+    if not specs:
+        return
+    if not ready:
+        for key in specs:
+            decisions.append(dict(candidate_id=key,status="PENDING",reasons=["S31_S34_WARMUP"]))
+        return
+    # An already used out-of-sample interval must not count a second time.
+    registered = {c["candidate_id"]:c["session"] for c in proposals}
+    for name in list(specs):
+        last = max(state["last_tests"].get(name, ""),registered.get(name,"")) or None
+        specs[name]["after_day"] = last
+        if last and sum(day>last for day in days)<OOS:
+            decisions.append(dict(candidate_id=name,status="PENDING",reasons=["FRESH_OOS_REQUIRED"]))
+            del specs[name]
+    if not specs:
+        return
+    family, reviews = validate_trials(specs,days,panel,state["parameters"],instant(at))
+    info["family"] = family
+    by_key = {c["candidate_id"]:c for c in proposals}
+    for key,spec in specs.items():
+        result = reviews[key]
+        reasons = result["reasons"]
+        if result["sessions"]>=OOS:
+            state["last_tests"][key] = result["last"]
+        if key.startswith("remove/"):
+            state["factor_reviews"].append(dict(factor=key.split("/",1)[1],
+                                                ablation=result["comparisons"]["without"]))
+        if reasons:
+            status = "REJECTED" if result["common_sessions"]>=OOS else "PENDING"
+        elif state["shadow"]:
+            status = "QUEUED"
+        elif _open(state,key,spec,panel,at,result):
+            status = "SHADOW"
+        else:
+            status = "PENDING"
+            reasons = ["REFIT_OR_NEXT_SESSION_UNAVAILABLE"]
+        decisions.append(dict(candidate_id=key,status=status,reasons=reasons,review=result))
+        if status=="REJECTED" and key in by_key:
+            card = by_key[key]
+            state["rejections"].append(dict(identity=key,rule_key=card["rule_key"],
+                rejected_at=at,session=card["session"],evidence_keys=[card["source"]["evidence_key"]]))

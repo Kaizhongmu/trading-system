@@ -1,0 +1,185 @@
+"""Frozen Part 2 mixture. Training and serving call exactly the same kernel."""
+from __future__ import annotations
+
+from functools import lru_cache
+from math import erfc, expm1, fsum, sqrt
+
+from .. import kernel
+from ..core import check, instant
+from ..costs import cost_display
+from ..slots import HORIZON, MINUTE, Window
+from .signal_factors import REGIMES, _volume, normalize, number, pin, scope, shares, slot_clock
+
+
+@lru_cache(maxsize=16)
+def _plan(profile, width, sigma):
+    """Freeze all D161-171 window lookups together, including early closes."""
+    horizon = 6//width
+    result = []
+    for slot in range(len(profile)-horizon):
+        future = fsum(profile[slot+1:slot+1+horizon])
+        remaining = fsum(profile[slot+1:])
+        if not future or not remaining:
+            result.append(None)
+            continue
+        risk = sigma*sqrt(future/fsum(profile))
+        result.append((future/remaining, risk))
+    return tuple(result)
+
+
+def window(card, slot, end, duration, width):
+    sigma = card["sigma_day"]
+    check(number(sigma) and sigma > 0 and number(card["mu_id"]), "INVALID_PRIOR")
+    plan = _plan(tuple(shares(card, duration, width)), width, sigma)
+    check(type(slot) is int and 0 <= slot < len(plan) and plan[slot], "NO_VARIANCE_WINDOW")
+    fraction, risk = plan[slot]
+    return Window(end.isoformat(), (end+HORIZON).isoformat(), fraction, risk, risk*0.5)
+
+
+def probabilities(card):
+    probs = card["regime"]
+    check(type(probs) is dict and set(probs) == set(REGIMES) and
+          all(number(p) and 0 <= p <= 1 for p in probs.values()) and
+          abs(fsum(probs.values())-1) < 1e-12, "REGIME_PROBABILITY")
+    # Accept only floating rounding error. Make the shared exact-sum check stable.
+    out = dict(trend=probs["trend"], range_bound=probs["range"], event=probs["event"])
+    highest = max(out, key=out.get)
+    out[highest] = 1 - fsum(p for key,p in out.items() if key != highest)
+    return out
+
+
+def major_event(event, end):
+    if not event:
+        return False
+    known = instant(event["available_at"])
+    check(known <= end and number(event["intensity"]) and 0 <= event["intensity"] <= 1 and
+          type(event["major"]) is bool, "EVENT_CLOCK_OR_SCOPE")
+    return (event["major"] and event["intensity"] >= 0.8 and
+            end-known < 10*MINUTE)
+
+
+def branch(card, probs, major):
+    q = card.get("q_sigma")
+    if q is None:
+        return "no_quantile"
+    key = kernel.gate_branch(probs, major_news=major, q_sigma=q,
+                             mu_id_bps=card["mu_id"], sigma_day_bps=card["sigma_day"])
+    if key == "extreme":
+        base = kernel.gate_branch(probs, major_news=False, q_sigma=0,
+                                  mu_id_bps=card["mu_id"], sigma_day_bps=card["sigma_day"])
+        return "extreme_" + base
+    return key
+
+
+def drift(win, mu, realized):
+    return max(-win.cap_bps, min(win.cap_bps, (mu-realized)*win.fraction))
+
+
+def factor_mix(probs, regimes):
+    if not regimes:
+        return kernel.FrozenWeights(())
+    return kernel.mix(probs, dict(trend=regimes["trend"], range_bound=regimes["range"],
+                                  event=regimes["event"]))
+
+
+def estimate(win, card, realized, z, fit, *, major=False):
+    probs = probabilities(card)
+    key = branch(card, probs, major)
+    weights = factor_mix(probs, fit.get("regimes"))
+    check(all(name in z and number(z[name]) for name,_ in weights.entries), "FACTOR_NOT_READY")
+    use_gate = fit.get("gate", {})
+    if key in ("no_quantile", "unclassified", "extreme_unclassified") or not use_gate:
+        g = 1.
+    else:
+        g = kernel.lookup(use_gate, key, validated=True, beats_unit=True)[1]
+    baseline, terms, mean = kernel.kernel(win, card["mu_id"], realized, weights, g, z)
+    check(number(mean) and number(realized), "MODEL_OVERFLOW")
+    unit = kernel.kernel(win, card["mu_id"], realized, weights, 1., z)[2] if g != 1 else mean
+    return dict(mean_bps=mean, drift=baseline, gate=g, gate_branch=key, g_equal_one=unit,
+                contributions=dict(terms), sigma_bps=win.sigma_bps,
+                p_up=0.5*erfc(-mean/win.sigma_bps/sqrt(2)),
+                percent=100*expm1(mean/10000))
+
+
+def stopped(*gaps):
+    return dict(status="NO_PREDICTION", mean_bps=None, sigma_bps=None, p_up=None,
+                drift=None, gate=None, contributions={}, cost_bps=None, direction="NONE",
+                controls=dict(zero=None, market=None, ofi=None), shadow=None,
+                gaps=list(dict.fromkeys(gaps)), published=False, production=False, orders=False)
+
+
+def verified(record):
+    return (type(record) is dict and record.get("digest") ==
+            pin({k:v for k,v in record.items() if k != "digest"}))
+
+
+def verify_model(model, settings, before):
+    check(verified(model) and model["scope"] == scope(settings) and
+          instant(model["fit_at"]) < before and model["production"] is False and
+          model["orders"] is False, "UNFROZEN_OR_MISMATCHED_MODEL")
+
+
+def predict(*, settings, at, session, slot, features, card, model, event=None):
+    """Never republish a previous value, even on failure to load a model."""
+    try:
+        if features.get("gaps"):
+            return stopped(*features["gaps"])
+        width = settings["minutes"]
+        opening, close, index, end = slot_clock(session, width, at)
+        check(verified(features) and type(slot) is int and slot == index == features["slot"] and
+              instant(features["slot_end"]) == end <= instant(features["available_at"]) <= instant(at)
+              and features["scope"] == scope(settings) and features["day"] == session["session_date"]
+              and features["card_digest"] == pin(card) and features["duration"] == (close-opening)//MINUTE,
+              "FEATURE_SCOPE")
+        check(model is not None, "NO_FROZEN_MODEL")
+        verify_model(model, settings, opening)
+        check(model.get("effective_from") is None or model["effective_from"] <= features["day"],
+              "MODEL_NOT_EFFECTIVE")
+        active = model.get("active")
+        study = model["shadow"]["incumbent"] if model.get("shadow") else model.get("study")
+        fit = active or study or {}
+        duration = features["duration"]
+        profile = model["seasonal"].get(str(duration), {})
+        raw = features["raw"].copy()
+        raw["volume_ratio"] = _volume(profile, slot, raw["volume"])
+        win = window(card, slot, end, duration, width)
+        news = major_event(event, end)
+        z = normalize(profile, slot, raw, model["factor_pool"])
+        result = estimate(win, card, features["r_sofar_bps"], z, fit, major=news)
+        cost = features["cost_bps"]
+        display = cost_display(result["mean_bps"], cost, features["digest"])
+        ofi_beta = model.get("ofi_beta")
+        ofi = (ofi_beta*z["ofi"] if ofi_beta is not None and "ofi" in z and
+               features["ofi_mode"] == "TRUE_OFI" else None)
+        controls = dict(zero=0., market=card["beta_market"]*raw["market_bps"], ofi=ofi)
+        extra = []
+        if ofi is None:
+            extra.append("NO_TRUE_OFI_FORECAST")
+        if cost is None:
+            extra.append("UNVERIFIED_COST")
+        if card.get("q_sigma") is None:
+            extra.append("NO_QUANTILE_UNIT_GATE")
+        shadow = model.get("shadow")
+        candidate = None
+        if shadow:
+            try:
+                candidate = estimate(win, card, features["r_sofar_bps"], z,
+                                     shadow["fit"], major=news)
+                candidate["version"] = shadow["version"]
+            except ValueError:
+                extra.append("SHADOW_FACTOR_NOT_READY")
+        result.update(status="VALIDATED_RESEARCH" if active else
+                      ("RESEARCH_FIT" if fit else "RESEARCH_DRIFT"),
+                      day=features["day"], slot=slot, slot_end=win.end, horizon_end=win.horizon_end,
+                      issued_at=at, expires_at=min(end+width*MINUTE, close).isoformat(),
+                      model_version=model["version"], state_digest=model["digest"],
+                      card_version=card["version"], features_digest=features["digest"],
+                      cost_bps=cost, cost=display, direction=display["direction"], controls=controls,
+                      ofi_mode=features["ofi_mode"], event=event, shadow=candidate, gaps=[],
+                      seasonal_version=model["seasonal_version"], standardized=z,
+                      limitations=list(dict.fromkeys([*model["gaps"], *card.get("gaps", []), *extra])),
+                      published=False, production=False, orders=False)
+        result["digest"] = pin(result)
+        return result
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError, ZeroDivisionError) as exc:
+        return stopped(str(exc) if type(exc) is ValueError else "INVALID_PREDICTION_INPUT")

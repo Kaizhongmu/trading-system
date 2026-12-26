@@ -1,0 +1,497 @@
+"""Synthetic data only. No online search, real memberships or business approvals."""
+from copy import deepcopy
+from datetime import date
+from math import exp, sin, cos
+from pathlib import Path
+import json
+import sqlite3
+import tempfile
+from unittest import TestCase
+from unittest.mock import patch
+
+from trading_system.core import canonical, decode, instant
+from trading_system.news_routes import APPLE, WEB
+from trading_system.runtime import book, research, research_sources as sources
+from trading_system.runtime.research_companies import reweight
+from trading_system.runtime.research_evidence import ref
+from trading_system.runtime.research_policy import ResearchPolicy
+from trading_system.trading_clock import calendar_rows
+
+DAY = "2026-12-24"
+TARGET = "2026-12-28"
+CAL = calendar_rows(date(2026,5,1),date(2027,1,12),available_at="2026-02-01T12:00:00Z")
+NAMES = ["UNIT", "OTHERA", "OTHERB", "OTHERC", "OTHERD", "OTHERE"]
+SETTINGS = book.selection(NAMES[0],"MKT","SECT",NAMES[1:],category="test")
+
+
+def clock(t, day=DAY):
+    return day+"T"+t+":00-05:00"
+
+
+def article(channel=WEB, **options):
+    name = "fixture-web" if channel == WEB else "fixture-apple"
+    data = dict(channel=channel, publisher="Fixture issuer" if channel==WEB else "Reuters",
+                article_id=name, title="Synthetic observation", locator=name, revision=1,
+                credibility="official" if channel==WEB else "media", coverage="complete",
+                evidence_level="body", time_precision="exact", claim_type="fact",
+                published_at=clock("13:01"), first_seen_at=clock("13:02"), body_seen_at=clock("13:03"),
+                first_knowable_at=clock("13:04"), available_at=clock("13:05"), admission="pending",
+                domains=["test"], symbols=NAMES, facts=["Synthetic fact"], summary="Synthetic",
+                attributed_opinions=[], body_sha256=ref(name), by="author")
+    if channel==WEB:
+        data.update(source_url="https://example.invalid/fixture",topic="Issuer IR")
+    return dict(data, **options)
+
+
+def checked(row, when=None, **options):
+    return [row, dict(dict(kind="verification", source_sha256=ref(row), reviewer="separate",
+                      decision="approved", review_ref="receipt/"+ref(row),
+                      available_at=when or row["available_at"]), **options)]
+
+
+def company(src, symbol="UNIT", index=1, **options):
+    keys = [ref(r) for r in src]
+    q = []
+    for year, quarter, day in ((2025,4,"12-31"),(2026,1,"03-31"),(2026,2,"06-30"),(2026,3,"09-30")):
+        q.append(dict(quarter=f"{year}Q{quarter}", period_end=f"{year}-{day}",
+                      unit="test million", basis="quarter", disclosed_at=clock("13:01"), source_ref=keys[0],
+                      revenue=100+10*index, prior_revenue=100, operating_income=2*index,
+                      gross_profit=31, cash_from_operations=10,capex=3, cash=13, debt=6,sbc=1))
+    basis={k:dict(stage="repeat_commercial",reason="fixture",article_refs=keys)
+           for k in ("barrier","maturity","demand_fit")}
+    return dict(dict(kind="company",name="Synthetic "+symbol,category="test",symbol=symbol,status="active",
+                     by="author",available_at=clock("13:09"),article_refs=keys,status_ref=keys[0],
+                     exchange="NYSE",instrument="common",valid_until=clock("14:00","2027-01-03"),
+                     quarters=q,basis=basis,claims=[dict(field="product_route",kind="issuer",
+                     text="test",source_ref=keys[0])]),**options)
+
+
+def event(src, **options):
+    ballots=[dict(judge="synthetic"+str(i),isolation="isolated"+str(i),at=clock("13:17"),
+                  direction=.2+i*.1,intensity=.4+i*.1) for i in range(3)]
+    return dict(dict(kind="event",article_refs=[ref(s) for s in src],by="author",symbol="UNIT",
+                     type="earnings",document_id="test-document",window_ref="test-window",
+                     available_at=clock("13:18"),ballots=ballots,reason="synthetic"),
+                **options)
+
+
+def run(records, **overrides):
+    kw = dict(settings=SETTINGS,at=clock("23:59"),target=TARGET,calendar=CAL,
+              panel={},records=records,previous=None)
+    return research.analyze(**dict(kw,**overrides))
+
+
+def market():
+    panel = {}
+    for i,d in enumerate(r for r in CAL if r["close_at"] and r["session_date"] <= DAY):
+        day = d["session_date"]
+        prices = {}
+        for j,symbol in enumerate((*NAMES,"MKT","SECT")):
+            close = (100+j)*exp(.0005*i+.01*sin(.7*i+j)+.003*cos(.05*i*j))
+            op = close*(1+.002*cos(i+j))
+            prices[symbol]=dict(open=op,high=close*1.01,low=close*.99,close=close,
+                                volume=1000+int(50*sin(i+j)),source="fixture",post_bps=0,
+                                available_at=d["close_at"],adjustment="adjusted",adjustment_version="fixture")
+        panel[day] = prices
+    return panel
+
+
+class ResearchTests(TestCase):
+    def test_calendar_gaps_and_source_silence(self):
+        r=run([])
+        self.assertEqual("degraded",r["review"]["status"])
+        self.assertTrue(r["review"]["allow_prior"])
+        self.assertIsNone(r["score"])
+        self.assertFalse(r["events"])
+        self.assertEqual(r["quality"]["session_start"],clock("07:00"))
+        self.assertEqual(len(r["quality"]["routes"][APPLE]["without_body"]),7)
+        self.assertTrue(r["review"]["tasks"])
+        self.assertFalse(r["review"]["production"])
+        with self.assertRaisesRegex(ValueError,"RESEARCH_CALENDAR"):
+            run([],calendar=CAL[:10]+CAL[11:])
+        bad=dict(r,score=5)
+        with self.assertRaisesRegex(ValueError,"PREVIOUS_RESEARCH"):
+            run([],previous=bad)
+
+    def test_heads_are_not_facts_even_with_a_review(self):
+        a=article()
+        for raw in (dict(a,evidence_level="headline",body_seen_at=None),
+                    dict(a,coverage="partial"), dict(a,time_precision="unknown",published_at=None),
+                    dict(a,published_at=clock("13:04")),dict(a,is_backfill=True),
+                    dict(a,claim_type="opinion"),dict(a,by="separate")):
+            r=run(checked(raw)+checked(event([raw])))
+            self.assertEqual(0,r["quality"]["registered"])
+            self.assertEqual([],r["event_ledger"])
+        unchecked=run([a])
+        self.assertFalse(unchecked["news"][0]["usable"])
+        self.assertNotIn("facts",unchecked["news"][0])
+        delayed=checked(a,when=clock("15:00"))
+        self.assertEqual(run([a],at=clock("14:59")),run(delayed,at=clock("14:59")))
+        self.assertEqual(1,run(delayed)["quality"]["registered"])
+        tampered=deepcopy(delayed)
+        tampered[0]["title"]="edited"
+        self.assertEqual(0,run(tampered)["quality"]["registered"])
+
+    def test_independent_route_and_asof(self):
+        a,b=article(APPLE),article()
+        good=checked(a)+checked(b)
+        r=run(good+[a])
+        self.assertEqual(r["quality"]["registered"],2)
+        self.assertEqual(r["quality"]["duplicates"],1)
+        self.assertEqual(r["quality"]["routes"][WEB]["usable"],1)
+        self.assertEqual(r["quality"]["routes"][APPLE]["usable"],1)
+        self.assertEqual(run(good),run(list(reversed(good))))
+        future=article(article_id="future",available_at=clock("23:59","2026-12-25"))
+        self.assertEqual(run(good),run(good+checked(future)))
+        broken=run(good+[dict(a,title="Incompatible edition")])
+        self.assertEqual(broken["quality"]["registered"],1)
+        self.assertEqual(broken["news"][0]["channel"],WEB)
+        malformed=run(good+[article(article_id="bad",source_url="https://user@example.invalid")])
+        self.assertEqual(malformed["quality"]["registered"],2)
+
+    def test_clock_verified_trends_and_metric_derivation(self):
+        a,b=article(),article(APPLE)
+        keys=[ref(a),ref(b)]
+        job=dict(kind="trend",sector="test",subsector="example",logic="check",demand_scale="5 units",
+                 article_refs=keys,topic="technology",duration="structural",expected_window="quarter",
+                 category="test", by="author",available_at=clock("15:15"),confidence=.4,
+                 probability=.6,impact=.7,falsifiers=["reversal"],drivers=["orders"])
+        source=checked(a)+checked(b)
+        self.assertFalse(run(source+checked(dict(job,article_refs=[ref(a)])))["trends"])
+        self.assertEqual(run(source+checked(job))["trends"][0]["rank"],1)
+        for i,day in enumerate(["2026-12-11","2026-12-17","2026-12-23"]):
+            source+=checked(dict(kind="indicator",symbol="UNIT",by="author",article_refs=keys,
+                         available_at=clock("15:16"),sector="test",subsector="example",unit="units",
+                         category="test",metric="orders",metric_type="demand",observed_on=day,
+                         period="week",value=10+i))
+        trends=run(source+checked(job))["trends"]
+        self.assertEqual(len(trends),2)
+        metric=next(r for r in trends if "method" in r)
+        self.assertEqual(metric["probability"],.75)
+        self.assertEqual(metric["observations"],3)
+        self.assertEqual(metric["duration"],"short_term")
+        old=run(source)
+        self.assertEqual(run(source,previous=old,at=clock("23:59","2026-12-27"))["assessment_at"],old["at"])
+
+    def test_complete_scores_and_partial_bounds(self):
+        a,b=article(),article(APPLE)
+        source=checked(a)+checked(b)
+        initial=source+checked(company([a,b]))
+        r=run(initial)
+        unit=next(c for c in r["companies"] if c["symbol"]=="UNIT")
+        self.assertEqual(unit["missing_fields"],["growth","profitability"])
+        self.assertIsNone(unit["total"])
+        self.assertAlmostEqual(unit["covered_weight"],.7)
+        self.assertEqual(7,unit["detail"]["quarters"][-1]["free_cash_flow"])
+        self.assertEqual(unit["scores"]["rule40"],2)
+        full=initial[:]
+        for i,symbol in enumerate(NAMES[1:],2):
+            full+=checked(company([a,b],symbol=symbol,index=i))
+        r=run(full)
+        self.assertEqual(r["rank"],6)
+        self.assertEqual(len(r["companies"]),6)
+        self.assertEqual(r["companies"][0]["scores"]["growth"],5)
+        self.assertEqual(r["companies"][-1]["scores"]["profitability"],1)
+        self.assertGreater(r["score"],1)
+        weights=dict.fromkeys(book.WEIGHTS,0)
+        weights["barrier"]=100
+        copy=deepcopy(r["companies"])
+        new=reweight(r["companies"],weights)
+        self.assertEqual({row["rank"] for row in new},{1})
+        self.assertEqual(copy,r["companies"])
+        self.assertEqual(sorted(c["score_version"] for c in copy),sorted(c["score_version"] for c in new))
+        self.assertIsNone(reweight([unit],weights)[0]["total"])
+        with self.assertRaisesRegex(ValueError,"WEIGHTS"):
+            reweight(copy,dict(weights,demand_fit=True))
+        invalid=company([a,b])
+        invalid["quarters"][1]["unit"]="other"
+        broken=run(source+checked(invalid))
+        unit=next(c for c in broken["companies"] if c["symbol"]=="UNIT")
+        self.assertIsNone(unit["scores"]["rule40"])
+        self.assertIn("fiscal_evidence_invalid",unit["gaps"])
+
+    def test_start_benchmark_and_halt(self):
+        a,b=article(),article(APPLE)
+        base=checked(a)+checked(b)
+        halted=company([a,b],status="halted")
+        extra=company([a,b],symbol="EXTRA",start=True,related_to="UNIT",link="customer",
+                      transmission="fixture")
+        unlisted=company([a,b],symbol="BENCH",exchange="unlisted",status="unlisted")
+        unlisted["symbol"]=None
+        r=run(base+checked(halted)+checked(extra)+checked(unlisted))
+        self.assertEqual(r["review"]["status"],"blocked")
+        self.assertTrue(next(x for x in r["companies"] if x["symbol"]=="EXTRA")["start"])
+        self.assertTrue(any(x["status"]=="unlisted" for x in r["companies"]))
+        self.assertTrue(all(x["rank"] is None for x in r["companies"]))
+
+    def test_event_first_day_conflict_and_revision(self):
+        a,b=article(),article(APPLE)
+        company_source=article(article_id="independent-status",body_sha256=ref("stable-status"))
+        base=checked(a)+checked(b)+checked(company_source)+checked(company([company_source,b]))
+        obj=event([a,b])
+        source=base+checked(obj)
+        original=run(source)
+        first,=original["events"]
+        self.assertEqual(first["first_day"],TARGET)
+        self.assertEqual(first["session_type"],"postmarket")
+        self.assertEqual(first["source_tier"],"official")
+        self.assertAlmostEqual(first["direction"],.3)
+        self.assertEqual(original["quality"]["merged"],1)
+        self.assertEqual(first["first_known_at"],clock("13:04"))
+        self.assertNotIn("ballots",canonical(original).decode())
+        self.assertEqual(run(source,previous=original)["event_delta"],[])
+        revision=dict(a,revision=2,updated_at=clock("14:01"),body_seen_at=clock("14:02"),
+                      body_sha256=ref("correction"),first_knowable_at=clock("14:03"),available_at=clock("14:04"))
+        changed=event([revision],available_at=clock("14:15"))
+        for vote in changed["ballots"]:
+            vote.update(direction=-.3,at=clock("14:10"))
+        later=source+checked(revision)+checked(changed)
+        self.assertEqual(run(source,at=clock("14:00")),run(later,at=clock("14:00")))
+        new=run(later,previous=original)
+        update,=new["events"]
+        self.assertEqual(update["event_id"],first["event_id"])
+        self.assertEqual(update["prior_revision_ref"],first["version"])
+        self.assertEqual(update["first_known_at"],first["first_known_at"])
+        self.assertEqual(update["direction"],-.3)
+        self.assertEqual(len(new["event_versions"]),2)
+        self.assertEqual(new["event_versions"][0],first)
+        gap=run(base,previous=original)
+        self.assertFalse(gap["review"]["allow_prior"])
+
+    def test_shadow_only_ambiguous_or_backfilled_events(self):
+        a,b=article(),article(APPLE)
+        base=checked(a)+checked(b)+checked(company([a,b]))
+        for options in (dict(is_backfill=True),dict(same_tier_conflict=True)):
+            r=run(base+checked(event([a],**options)))
+            self.assertEqual(len(r["event_ledger"]),1)
+            self.assertFalse(r["events"])
+        vote=event([a])
+        vote["ballots"][0]["direction"]=-.7
+        self.assertFalse(run(base+checked(vote))["events"])
+        vote["ballots"][0]["judge"]=vote["ballots"][1]["judge"]
+        self.assertFalse(run(base+checked(vote))["event_ledger"])
+        self.assertFalse(run(base+checked(event([a],surprise="above",consensus_ref=ref(b))))["events"])
+        early=dict(a,published_at=clock("12:59"))
+        r=run(checked(early)+checked(b)+checked(company([early,b]))+checked(event([early])))
+        self.assertEqual(r["events"][0]["first_day"],DAY)
+        self.assertEqual(r["events"][0]["session_type"],"intraday")
+
+    def test_alerts_and_future_schedule(self):
+        a,b=article(),article(APPLE)
+        condition=dict(metric="demand",op="lt",threshold=8,condition="synthetic",
+                       horizon=2,unit="unit",source_ref=ref(a))
+        source=checked(a)+checked(b)+checked(company([a,b],invalidations=[condition]))
+        obs=lambda r:next(x for x in r["observations"] if x["symbol"]=="UNIT")
+        self.assertEqual(obs(run(source))["invalidation"][0]["state"],"unknown")
+        fields=dict(available_at=clock("16:00"),by="author",article_refs=[ref(a)],symbol="UNIT")
+        source+=checked(dict(fields,kind="indicator",unit="unit",category="test",
+                             metric="demand",observed_on=DAY,value=6))
+        source+=checked(dict(fields,kind="upcoming",type="macro",major=True,
+                             scheduled_day=TARGET,schedule_ref="schedule-test"))
+        source+=checked(dict(fields,kind="weak",signal_type="analyst",signal_bps=2,expected_bps=1,
+                             confidence=.3,valid_until=clock("17:00",TARGET)))
+        r=run(source)
+        self.assertEqual(r["upcoming"][0]["scheduled_day"],TARGET)
+        self.assertEqual(obs(r)["invalidation"][0]["state"],"triggered")
+        self.assertEqual(obs(r)["weak"]["analyst"]["signal_bps"],2)
+        self.assertIn("REASSESS",r["gaps"])
+
+    def test_market_records_history_no_carry(self):
+        panel=market()
+        r=run([],panel=panel)
+        unit=next(x for x in r["observations"] if x["symbol"]=="UNIT")
+        self.assertEqual([d["day"] for d in unit["days"]],["2026-12-23",DAY])
+        self.assertIsNone(unit["days"][-1]["volume_ratio"])  # Half-day denominator
+        self.assertEqual(unit["history"]["sample_count"],0)
+        self.assertIsNotNone(unit["days"][-1]["ma_distance_sigma"])
+        del panel[DAY]["UNIT"]
+        missing=run([],panel=panel)
+        self.assertEqual(next(x for x in missing["observations"] if x["symbol"]=="UNIT")["days"][-1],
+                         dict(day=DAY,missing_fields=["bar"]))
+        panel[DAY]["UNIT"]=dict(market()[DAY]["UNIT"],available_at=clock("16:00",TARGET))
+        self.assertEqual(missing,run([],panel=panel))
+        regular=run([],panel=panel,at=clock("23:59","2026-11-05"),target="2026-11-06",
+                    policy=ResearchPolicy(match_tolerance=1))
+        unit=next(x for x in regular["observations"] if x["symbol"]=="UNIT")
+        self.assertGreaterEqual(unit["history"]["sample_count"],3)
+        self.assertLess(max(unit["history"]["matched_days"]),"2026-11-05")
+        self.assertIsNotNone(unit["history"]["confidence"])
+
+    def test_only_explicit_amplitude_and_latest_company_sources(self):
+        a,b=article(),article(APPLE)
+        source=checked(a)+checked(b)+checked(company([a,b]))
+        entry=dict(kind="event_prior",type="earnings",direction_group="positive",unit="log_bps",
+                   by="author",article_refs=[ref(a)],approved=True,approval_ref="fixture",
+                   approved_at=clock("15:00"),valid_until=clock("15:00",TARGET),surprise="above",
+                   available_at=clock("15:01"),on_bps=2,id_bps=3)
+        key="earnings|positive|above|unspecified|unspecified"
+        self.assertEqual(run(source+checked(entry))["event_priors"][key]["on_bps"],2)
+        self.assertEqual(run(source+checked(dict(entry,approved=False)))["event_priors"],{})
+        revised=dict(a,revision=2,available_at=clock("17:00"),updated_at=clock("14:00"),
+                     body_seen_at=clock("15:01"),first_knowable_at=clock("15:02"))
+        withdrawn=run(source+checked(revised)+checked(entry))
+        self.assertEqual(withdrawn["event_priors"],{})
+        self.assertTrue(all(c["status"]=="unverified" for c in withdrawn["companies"]))
+
+
+class SourceTests(TestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root=Path(folder.name)
+
+    def test_reader_capture_never_becomes_body_or_backdated_annotation(self):
+        file=self.root/"Reader.sqlite"
+        conn=sqlite3.connect(file)
+        conn.execute("CREATE TABLE ZARTICLE(ZPAYLOAD BLOB,ZISTEST INTEGER)")
+        card=dict(id="synthetic",importMethod="authorized_apple_news_desktop",
+                  capturedAt=clock("13:00"),publisher="Barron’s",originalTitle="fixture",
+                  rawLead="private lead",summaryChinese="generated annotation",evidence="user_provided_body",
+                  publishedAt=clock("09:00"),primaryCategoryID="today",translatedTitle="future")
+        for value in (card,dict(card,importMethod="manual_apple_news_entry"),dict(card,publisher="unlisted"),
+                      dict(card,importMethod="fixture_test")):
+            conn.execute("INSERT INTO ZARTICLE VALUES (?,0)",(canonical(value),))
+        conn.execute("INSERT INTO ZARTICLE VALUES (?,1)",(canonical(card),))
+        conn.commit()
+        conn.close()
+        initial=file.read_bytes()
+        rows=sources.reader_records(file,until=clock("13:20"))
+        row,=rows
+        self.assertEqual(row["publisher"],"Barron's")
+        self.assertEqual(row["evidence_level"],"lead")
+        self.assertIsNone(row["published_at"])
+        self.assertNotIn("private lead",str(row))
+        self.assertNotIn("today",str(row))
+        self.assertNotIn("generated annotation",str(row))
+        self.assertEqual(sources.reader_records(file,until=clock("12:59"))[0]["reason"],"NO_SAVED_CARDS")
+        self.assertEqual(initial,file.read_bytes())
+        self.assertEqual(run(rows)["quality"]["registered"],0)
+        empty=self.root/"missing.sqlite"
+        self.assertEqual(sources.reader_records(empty)[0]["reason"],"READER_UNAVAILABLE")
+        self.assertFalse(empty.exists())
+
+    def test_legacy_streams_without_admission_clock_remain_observations(self):
+        file=self.root/"preview.jsonl"
+        data=article(available_at=None,first_knowable_at=None)
+        file.write_bytes(canonical(data)+b"\n")
+        row,=sources.read_records(file)
+        self.assertIsNone(row["registration_at"])
+        self.assertEqual(row["available_at"],data["body_seen_at"])
+        r=run(checked(row))
+        self.assertEqual(r["quality"]["registered"],0)
+        self.assertIsNone(r["news"][0]["registered_at"])
+        self.assertIsNone(r["news"][0]["available_at"])
+        file.write_bytes(b'{"kind":1,"kind":2}')
+        with self.assertRaises(ValueError):
+            sources.read_records(file)
+
+    def test_parallel_routes_and_subscription_failures(self):
+        def query(topic):
+            if topic=="SEC":
+                return [{"title":"test","publisher":"Synthetic","url":"https://example.invalid/q"}]
+            if topic=="Exchange":
+                raise TimeoutError()
+            return []
+        result=sources.collect_routes(path=self.root/"missing.sqlite",search=query)
+        self.assertEqual(result[APPLE][0]["kind"],"gap")
+        self.assertEqual(len(result[WEB]),len(sources.WEB_TOPICS))
+        self.assertEqual(result[WEB][0]["evidence_level"],"title_or_snippet")
+        self.assertEqual(result[WEB][2]["reason"],"SEARCH_FAILED")
+        self.assertTrue(all(x["reason"]=="SEARCH_NOT_CONNECTED" for x in sources.search_records(None)))
+
+    def test_sec_and_ir_feed_are_discovery_only(self):
+        recent=dict(accessionNumber=["0000000001-26-000001"],primaryDocument=["example.htm"],
+                    form=["8-K"],acceptanceDateTime=["test time"])
+        data=dict(cik=1,name="synthetic",filings=dict(recent=recent))
+        with patch.object(sources,"_get",return_value=canonical(data)) as get:
+            row,=sources.sec_records("0001",agent="synthetic")
+            get.assert_called_once_with("https://data.sec.gov/submissions/CIK0000000001.json","synthetic")
+            self.assertEqual(row["admission"],"lead")
+            self.assertIsNone(row["published_at"])
+            self.assertEqual(sources.sec_records("2",agent="synthetic")[0]["kind"],"gap")
+        feed=b"<rss><channel><item><title>test</title><link>https://example.invalid/page</link></item></channel></rss>"
+        with patch.object(sources,"_get",return_value=feed):
+            row,=sources.issuer_records("https://example.invalid/rss",publisher="synthetic",
+                                       approved_host="example.invalid",agent="synthetic")
+            self.assertEqual(row["topic"],"Issuer IR")
+            self.assertEqual(row["coverage"],"partial")
+            with self.assertRaises(ValueError):
+                sources.issuer_records("https://example.invalid/rss",publisher="synthetic",
+                                       approved_host="other.invalid",agent="synthetic")
+        self.assertEqual(sources.candidate_records(self.root)["companies"],[])
+
+    def test_private_candidate_projection_time_and_integrity(self):
+        from desktop.review_packet import assemble
+        from trading_system.core import digest
+        from importlib.util import find_spec
+        if not find_spec("jsonschema"):
+            self.skipTest("The candidate adapter uses the project's runtime dependencies.")
+        def write(path, data):
+            path.write_bytes(data)
+            path.chmod(0o600)
+            return digest(data)
+        root=self.root.resolve()
+        deck=root/"首批候选"
+        for folder in (deck,deck/"test",root/"预检"):
+            folder.mkdir(mode=0o700)
+        source=dict(id="u",title="fixture",date=DAY,url="https://example.invalid/ir",
+                    locator="test",publisher="sim",seen_at=clock("09:10"))
+        ledger=dict(source,symbol="UNIT",publication_at=None,checked_at=clock("09:11"),
+                    registered_at=clock("09:12"),excerpt="original-private",
+                    excerpt_sha256=digest(b"original-private"))
+        doc=dict(symbol="UNIT",name="sim",category="example",observation_at=clock("09:13"),
+                 facts=["[u] example"],management=["[u] claim"],assessment=["[u] test"],risks=[],
+                 watch=[],gaps=["fixture"],sources=[source],
+                 scores=[dict(value=x,reason="[u] test") for x in (3,None,None,4,3,2)])
+        path=deck/"test"/"UNIT.json"
+        sha=write(path,canonical(doc))
+        second=write(path.with_suffix(".skill1.jsonl"),canonical(ledger))
+        index=dict(topic="example",batch="synthetic",approved=[["test/UNIT.json",sha,second]])
+        pin=write(root/"本机试阅-证据核对-v1.json",canonical(index))
+        raw,_=assemble(deck,as_of=clock("09:14"),**index)
+        write(root/"预检"/"review.json",raw)
+        review=decode(raw)
+        evidence=dict(batch="synthetic",review_digest=ref(review),index_sha256=pin,
+                      unit="USD million",quarters=["2025Q4","2026Q1","2026Q2","2026Q3"],
+                      companies={"UNIT":dict(candidate_sha256=sha,ledger_sha256=second,basis="fixture",
+                      revenue=["10"]*4,prior_revenue=["40"],operating_income=["1"]*4)})
+        evidence["checksum"]=ref(evidence)
+        write(root/"评分依据-v2.json",canonical(evidence))
+        def view(t=clock("09:14"), **options):
+            return sources.candidate_records(root,at=t,**options)
+        self.assertFalse(view(clock("09:13"))["companies"])
+        self.assertFalse(view(review["valid_until"])["companies"])
+        preview=view()
+        company_row,=preview["companies"]
+        self.assertTrue(preview["preview_only"])
+        self.assertNotIn("original-private",str(preview))
+        self.assertEqual(company_row["detail"]["rule40_pct"],10)
+        self.assertIsNone(company_row["rank"])
+        self.assertIsNone(company_row["total"])
+        changed=dict.fromkeys(book.WEIGHTS,0)
+        changed["barrier"]=100
+        other=view(weights=changed)["companies"][0]
+        self.assertEqual(other["scores"],company_row["scores"])
+        self.assertEqual(other["provisional_interval"],dict(lower=3.,upper=3.))
+        self.assertFalse(other["precision_eligible"])
+        self.assertEqual(run([preview])["events"],[])
+        path.write_bytes(canonical(dict(doc,category="changed")))
+        self.assertFalse(view()["companies"])
+
+    def test_reused_receipt_and_different_official_claims(self):
+        a,b=article(),article(APPLE)
+        left=checked(a)
+        right=checked(b,review_ref=left[1]["review_ref"])
+        r=run(left+right)
+        self.assertEqual(r["quality"]["registered"],0)
+        self.assertIn("CONFLICTING_REVIEWS",r["gaps"])
+        c=article(article_id="other-issuer",body_sha256=ref("different"),publisher="fixture alt")
+        opposite=event([c],available_at=clock("14:00"))
+        for v in opposite["ballots"]:
+            v["direction"]=-.3
+        source=checked(a)+checked(b)+checked(c)+checked(company([a,b]))
+        r=run(source+checked(event([a]))+checked(opposite))
+        self.assertEqual(len(r["event_ledger"]),1)
+        self.assertIn("same_tier_conflict",r["event_ledger"][0]["exclusions"])
+        self.assertFalse(r["events"])
+        self.assertIn("EVENT_CONFLICT",r["gaps"])

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>交易研究 · 本机工作台</title>
+<link rel="stylesheet" href="/console.css"><script defer src="/rank.js"></script><script defer src="/console.js"></script>
+</head>
+<body>
+<header><div class="line wrap"><h1><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10"/><path d="M9 25V12m0 3v7m9 6V8m0 4v6m9 4V6m0 4v6"/></svg>交易研究</h1>
+<nav aria-label="工作区">
+<a href="#research">方向与公司</a><a href="#day">每日跟踪</a><a href="#live">盘中预测</a><a href="#report">回放评估</a><a href="#log">运行记录</a>
+</nav><span id="health" role="status">连接中</span></div></header>
+<main class="wrap">
+<div class="bar"><div><span id="mode" class="pill"></span> <span id="time"></span></div>
+<div class="buttons"><select id="environment" aria-label="切换运行环境"></select><select id="day" aria-label="选择观察日" hidden></select>
+<button id="refresh">重新读取</button><button id="change" class="primary">选股与设置</button></div></div>
+<p id="notice" role="alert" hidden></p>
+<section id="body" aria-live="off"><h2>正在读取本机记录</h2></section>
+<footer>本机隔离研究 · 所有时间为美东时间 · 收益单位为对数基点（bp） · 不连接交易账户</footer>
+</main>
+<dialog id="settings"><form id="setup">
+<div class="row"><h2>选股与研究参数</h2><button type="button" id="cancel" aria-label="关闭">关闭</button></div>
+<p>保存后会刷新研究页，下一轮夜间准备读取新设置。盘中使用开盘前锁定的版本。</p>
+<div class="inputs">
+<label>关注股票<input required name="symbol" maxlength="10"></label>
+<label>市场基准<input required name="market" maxlength="10"></label>
+<label>板块基准<input required name="sector" maxlength="10"></label>
+<label>方向或细分领域<input name="category" maxlength="100" list="categories"><datalist id="categories"></datalist></label>
+<label class="wide">同业股票，多个代码以逗号分开<input name="peers" maxlength="500"></label>
+<label>盘中间隔（分钟）<select name="minutes"><option>1</option><option>2</option><option>3</option><option>6</option></select></label>
+<label>方向更新（周）<input type="number" name="weeks" min="1" max="52" required></label>
+<label>同类窗口（交易日）<input name="cohort" type="number" min="21" max="63" step="3" required></label>
+</div>
+<div class="row"><h3>排名权重（%）</h3><button type="button" id="reset">恢复设计值</button></div>
+<div class="inputs" id="weights"></div><div id="trial"></div><p id="error" role="alert"></p>
+<button class="primary" type="submit">保存到本机</button></form></dialog>
+</body></html>

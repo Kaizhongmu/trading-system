@@ -1,0 +1,221 @@
+"""Point-in-time input and parameter boundary shared by the three daily stages."""
+from __future__ import annotations
+
+from datetime import date
+from math import fsum, isclose, log, sqrt
+
+from ..baseline import _levels, _number
+from ..core import ET, canonical, check, decode, digest, instant
+from ..desk_inputs import settings as run_settings
+from ..observations import log_bps, range_position
+from ..run_policy import overlay
+from ..trading_clock import calendar_rows, check_batch_clock
+
+# These are development priors, not fitted values or production permissions.
+# R01, R04, D129 and the T/S settings are read from their existing pinned files.
+# The table of candidates, ranges and sensitivity is in docs/runtime-daily.md.
+DEFAULTS = dict(cohort_days=21, prior_days=30, har_weights=[.25, .35, .40],
+                pre_loading=.10, iv_weight=.20, negative_loading=.05,
+                volume_loading=.05, profile_curvature=1., weak_cap=.10,
+                weak_precision_ratio=.05, pead_threshold=2.)
+POLICY = "part1-research-1"
+
+
+def pin(value):
+    return digest(canonical(value))
+
+
+def parameters(settings):
+    base, rules = run_settings(), overlay()
+    options = settings.get("daily", {})
+    check(type(options) is dict and options.keys() <= DEFAULTS.keys(), "DAILY_OPTIONS")
+    p = dict(DEFAULTS, **options)
+    check(type(p["cohort_days"]) is int and 21 <= p["cohort_days"] <= 63
+          and p["cohort_days"] % 3 == 0, "COHORT_DAYS")
+    check(type(p["prior_days"]) is int and 20 <= p["prior_days"] <= 120, "PRIOR_DAYS")
+    w = p["har_weights"]
+    check(type(w) is list and len(w) == 3 and all(0 < _number(x) < 1 for x in w)
+          and abs(fsum(w)-1) < 1e-12, "HAR_WEIGHTS")
+    for key, limit in (("pre_loading", .5), ("iv_weight", .5), ("negative_loading", .5),
+                       ("volume_loading", .2), ("profile_curvature", 4),
+                       ("weak_cap", .2), ("weak_precision_ratio", .2)):
+        check(0 <= _number(p[key]) <= limit, "DAILY_OPTION_RANGE")
+    check(1.5 <= _number(p["pead_threshold"]) <= 2.5, "PEAD_THRESHOLD")
+    return dict(policy=POLICY, status="pending_confirmation", defaults=p,
+                reference=base["version"], R01=base["R01"], R04=base["R04"], overlay=rules)
+
+
+def versioned(row):
+    """A content reference, never a claim of authenticated release."""
+    row["gaps"] = sorted(set(row["gaps"]))
+    row.update(diagnostic=True, published=False)
+    # Normalize tuples, detach borrowed mutable lists, and guarantee that the
+    # caller gets exactly the object that will be read after a journal restart.
+    return decode(canonical(dict(row, version=pin(row))))
+
+
+def verify(row, settings, target, cutoff):
+    check(type(row) is dict and row.get("version") == pin({k: v for k, v in row.items()
+                                                           if k != "version"}), "BASELINE_VERSION")
+    check(row["selection"] == pin(settings) and row["target"] <= target
+          and instant(row["at"]) <= cutoff and row["published"] is False, "BASELINE_SCOPE")
+
+
+def sessions(calendar, target, at):
+    """Use calendar positions, never the intersection of days with available quotes."""
+    cutoff = instant(at)
+    rows = [r for r in calendar if r["session_date"] <= target and r["open_at"]]
+    check(len(rows) >= 2 and rows[-1]["session_date"] == target, "TARGET_SESSION")
+    first = rows[0]
+    expected = calendar_rows(date.fromisoformat(first["session_date"]), date.fromisoformat(target),
+                             available_at=first["available_at"], exchange=first["exchange"])
+    check(rows == [r for r in expected if r["open_at"]] and
+          instant(first["available_at"]) <= cutoff, "SESSION_SEQUENCE")
+    check(instant(rows[-2]["close_at"]) <= cutoff < instant(rows[-1]["open_at"]),
+          "PREOPEN_REQUIRED")
+    return {r["session_date"]: r for r in rows}
+
+
+def checkpoint(at, dates):
+    try:
+        return check_batch_clock(at, dates[-2], dates[-1], at).version
+    except ValueError as exc:
+        if str(exc) != "BATCH_CLOCK":
+            raise
+        # Deployment before opening may initialize a research model. It cannot
+        # become a backdated v1 or a v2 with a silently extended cutoff.
+        return "initialization"
+
+
+def analysis(research, settings, target, cutoff):
+    check(type(research) is dict, "AGENT3_MISSING")
+    check(research.get("target", target) == target and
+          research.get("symbol", settings["symbol"]) == settings["symbol"], "AGENT3_SCOPE")
+    if "at" in research:
+        check(instant(research["at"]) <= cutoff, "AGENT3_FUTURE")
+    review = research.get("review", {})
+    if "selection_ref" in research:
+        check(research["selection_ref"] == pin(settings), "AGENT3_SELECTION")
+        check(research.get("version") == pin({k: v for k, v in research.items() if k != "version"}),
+              "AGENT3_VERSION")
+        check(review.get("release_ref") == pin([research[k] for k in
+                                                 ("events", "observations", "companies", "quality")]),
+              "AGENT3_RELEASE")
+        check(instant(review["reviewed_at"]) <= cutoff, "AGENT3_REVIEW_TIME")
+    check(review.get("status", "degraded") in ("ready", "degraded")
+          and review.get("allow_prior", True) is True,
+          "AGENT3_BLOCKED")
+    check(research.get("start", False) is False, "START_EXCLUDED")
+    for item in research.get("companies", []):
+        if item["symbol"] == settings["symbol"]:
+            check(not item.get("start") and item.get("status") not in ("expired", "halted", "unlisted"),
+                  "INACTIVE_TARGET")
+    return [] if review.get("status") == "ready" else ["AGENT3_INCOMPLETE"]
+
+
+def _row(panel, day, name, close, cutoff):
+    row = panel.get(day, {}).get(name)
+    if row is None or instant(row["available_at"]) > cutoff:
+        return None
+    check(close <= instant(row["available_at"]), "SESSION_NOT_CLOSED")
+    check(type(row["source"]) is str and row["source"].strip(), "MISSING_SOURCE")
+    check(not row.get("halted") and not row.get("is_gap") and not row.get("missing_fields")
+          and row.get("halt_status", "trading") == "trading", "DAILY_HALT_OR_GAP")
+    check(row.get("day", day) == day and row.get("symbol", name) == name, "DAILY_SCOPE")
+    for k in ("open", "close"):
+        range_position(row[k], row["low"], row["high"])
+    check(_number(row["volume"]) > 0, "NO_DAILY_VOLUME")
+    # A latest-known daily bar can have a separate, later ancillary receipt.
+    # Strip that entire field family before hashing or touching any values.
+    return {key: value for key, value in row.items() if
+            not any(key.startswith(prefix+"_") and prefix+"_at" in row and
+                    instant(row[prefix+"_at"]) > cutoff for prefix in ("pre", "post", "iv", "rv"))}
+
+
+def history(panel, names, calendar, at, count):
+    """Allow a single missing tail session, but never bridge an internal gap."""
+    days = list(calendar)[:-1]
+    cutoff = instant(at)
+    selected, lag = {}, 0
+    for d in reversed(days):
+        close = instant(calendar[d]["close_at"])
+        records = {s: _row(panel, d, s, close, cutoff) for s in names}
+        if None in records.values():
+            if d == days[-1]:
+                lag = 1
+                continue
+            raise ValueError("MISSING_DAILY_SESSION:" + d)
+        selected[d] = records
+        if len(selected) == count:
+            break
+    check(len(selected) == count, "SHORT_DAILY_WINDOW")
+    for s in names:
+        for key in ("currency", "venue_scope", "adjustment_version", "price_basis", "adjustment"):
+            check(len({x[s].get(key) for x in selected.values()}) == 1, "MIXED_PRICE_BASIS")
+    for key in ("price_basis", "adjustment", "currency"):
+        check(len({selected[days[-1-lag]][s].get(key) for s in names}) == 1, "MIXED_PANEL_BASIS")
+    return dict(reversed(selected.items())), lag
+
+
+def har(panel, symbol, p):
+    """All 22 day levels use the same source definition, even when only one RV is absent."""
+    dates = list(panel)[-22:]
+    rows = [panel[d][symbol] for d in dates]
+    real = all(x.get("rv_bps2") is not None for x in rows)
+    basis = "RV_5MIN" if real else "RANGE_PROXY"
+    values = ([_number(r["rv_bps2"]) for r in rows] if real else
+              [log_bps(r["low"], r["high"])**2 / (4*log(2)) for r in rows])
+    levels = _levels(values, basis)
+    combined = sqrt(fsum(a*b for a, b in zip(p["har_weights"], levels.values())))
+    check(combined > 0, "ZERO_HAR")
+    return dict(rv_basis=basis, levels=levels, sigma_bps=combined,
+                first=dates[0], last=dates[-1], last_bps2=values[-1]), values
+
+
+def variance_profiles(panel, symbol, calendar, p):
+    """Keep regular and short days separate. Only full five-minute RV can refine the U."""
+    output = {}
+    for minutes in (210, 390):
+        n = minutes//30
+        masses = [1+p["profile_curvature"]*((2*i+1)/n-1)**2 for i in range(n)]
+        total = fsum(masses)
+        sessions_used = []
+        shares = [p["prior_days"]*v/total for v in masses]
+        for d in list(panel)[1:]:
+            session, row = calendar[d], panel[d][symbol]
+            if (instant(session["close_at"])-instant(session["open_at"])).seconds != minutes*60:
+                continue
+            values = row.get("rv_buckets_bps2")
+            if values is None:
+                continue
+            rv = _number(row["rv_bps2"])
+            check(rv > 0 and type(values) is list and len(values) == n
+                  and all(_number(v) >= 0 for v in values)
+                  and isclose(fsum(values), rv, rel_tol=1e-8), "RV_BUCKETS")
+            for j, v in enumerate(values):
+                shares[j] += v/rv
+            sessions_used.append(d)
+        output[str(minutes)] = dict(method="rv_shrinkage" if sessions_used else "u_prior",
+                                    sessions=sessions_used,
+                                    masses=[v/(len(sessions_used)+p["prior_days"]) for v in shares])
+    return output
+
+
+def premarket(panel, day, name, cutoff, *, same_day):
+    row = panel.get(day, {}).get(name)
+    if not row or row.get("pre_bps") is None:
+        return None
+    ready = row["pre_at"] if "pre_at" in row else row["available_at"]
+    if instant(ready) > cutoff:
+        return None
+    source = row["pre_source"] if "pre_source" in row else row["source"]
+    check(type(source) is str and source.strip(), "PREMARKET_SOURCE")
+    if same_day:
+        check(row.get("symbol", name) == name and row.get("day", day) == day, "PREMARKET_SCOPE")
+        observed = instant(row.get("observed_at", ready)).astimezone(ET)
+        check(observed.date().isoformat() == day and observed.hour >= 4, "PREMARKET_TIME")
+        check(observed <= instant(ready), "PREMARKET_ORDER")
+    volume = row.get("pre_volume")
+    check(volume is None or _number(volume) >= 0, "PRE_VOLUME")
+    return dict(pre_bps=_number(row["pre_bps"]), pre_volume=row.get("pre_volume"),
+                iv_bps=row.get("iv_bps"), source=source, available_at=ready)
