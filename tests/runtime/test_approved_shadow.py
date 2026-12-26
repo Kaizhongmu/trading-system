@@ -140,6 +140,32 @@ class ShadowTests(TestCase):
         self.assertAlmostEqual(label["actual_bps"], 10000 * log(102.60 / 102))
         self.assertAlmostEqual(label["error_bps"], 10000 * log(102.60 / 102) - f["r_hat_bps"])
         self.assertAlmostEqual(label["realized"]["market"], 10000 * log(101.76 / 102))
+        base = reported["daily"]["weekly"]["baseline"]["beta_market"]["estimate"]
+        first = reported["issue"]["market_control"]
+        self.assertEqual(first["first_kind"], "open")
+        self.assertAlmostEqual(first["mean_bps"], base * 10000 * log(102 / 100))
+        self.assertAlmostEqual(
+            label["controls"]["market"]["error_bps"], 10000 * log(102.6 / 102) - first["mean_bps"]
+        )
+        self.assertEqual(first["sigma_bps"], f["sigma_6min_bps"])
+        self.assertEqual(first["at"], f["issued_at"])
+        third = self.query("09:38:08", 2)["issue"]["market_control"]
+        self.assertEqual(third["first_kind"], "close")
+        self.assertAlmostEqual(third["mean_bps"], base * 10000 * log(101.84 / 101.92))
+        self.assertEqual(self.query("09:32:09", 0)["issue"]["market_control"], first)
+        from trading_system.runtime.approved_shadow import _message
+
+        day = self.b.read("approved_day", DAY)
+        older = rec.copy()
+        del older["market_control"]
+        older["envelope"] = _message(day, older, code=day["code"])
+        self.assertNotIn(
+            "market", scoring.minute_label(s.e.feed, day, older, label["available_at"])["controls"]
+        )
+        changed = dict(rec, market_control=dict(first, stop_price=101.76))
+        changed["envelope"] = _message(day, changed, code=day["code"])
+        with self.assertRaisesRegex(ValueError, "SHADOW_MARKET_CHANGED"):
+            scoring.checked(day, changed)
         self.assertAlmostEqual(label["realized"]["sector"], 10000 * log(102.12 / 102))
         self.assertEqual(self.query("09:38:09")["uses"], 3)
         self.assertEqual(self.b.verify()["labels"], 1)

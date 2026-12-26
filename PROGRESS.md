@@ -16,6 +16,8 @@
 
 `b9f9c10` 的工作台 443 项、短流程、两周回放和干净恢复通过。独立复验另发现异格成本、换版历史、日卡被盘中故障阻断、到期缺价、迟到试阅和停牌撤数问题。已按[同一反例](docs/runtime-defects.md)修复。增设[盘前待审日卡](docs/runtime-prior-producer.md)、[连续分钟导出](docs/runtime-minute-stream.md)与[自动特征交接](docs/runtime-approved-shadow.md)。`browser_shadow.py --auto` 在两个宽度核对待审稿、预测、事件、误差和缺价。下一步接通获准影子控制组与夜间复检，复验执行版。实际三路授权和独立回执仍缺。
 
+`5f8aeb6` 工作台 476 项通过。匿名整日 390 分钟三路，192 格和 1 日卡全有标签，午间重启不重记。复验退回的 RT36–38、QA28–29 已在本机修订。新增市场 β 当格对照、完整日向训练交接和次期去留。Chrome 双宽度已核草案、收盘、缺价和不完整日排除。局部命令 `PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest test_approved_training test_approved_resumption test_feature_overlap test_approved_close`。仍缺真实三路获准分钟、事件核定、订单流及可执行成交。下步接独立订单流对照、执行与候选。
+
 ## LIVE-01.40　逐日收盘对账
 
 本机研究入口随 #78 合入 `2ca933c`。[逐日核验](milestones/M6/session-receipts.md)通过原收盘见证、独立账本、时格记录和原始行情核对，启动日只算一次。已重建启动、完整停报、早收全缺和休市四种情况。核实重叠日修订涉及原展示未包含的字段。独立留出复验维持冲突，无可计成绩。研究版仍缺有效同步分钟流和完整前瞻验证，未开启真实信号。

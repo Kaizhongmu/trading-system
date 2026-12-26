@@ -45,6 +45,8 @@ def _message(row, issued, *, code):
             proof.get("receipt"),
             issued.get("minute_prefix"),
             bind(issued["cost_proof"]) if issued.get("cost_proof") else None,
+            bind(issued["market_control"]) if issued.get("market_control") else None,
+            bind(issued["flags"]) if "flags" in issued else None,
         )
         if v
     ]
@@ -163,6 +165,12 @@ class Session:
             model = params["model"]
             row.update(
                 slot_ready=True,
+                frozen_model=dict(
+                    coefficients=model["coefficients"],
+                    threshold=params["threshold"],
+                    normal=list(ctx.calculation.gates[False]),
+                    news=list(ctx.calculation.gates[True]),
+                ),
                 rule_version=model["rule_version"],
                 model_version=model["candidate_model_version"],
                 model_digest=params["verified_digest"],
@@ -350,12 +358,15 @@ class Session:
             issue = dispatch_slot(signal, clock=now, prepared=prepared, cost_proof=cost_proof)
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
+                comparison = source.market_from_feed(e.feed, row, dict(rec, forecast=issue))
                 if issue["cost"]["outcome"] != "UNKNOWN":
                     rec["cost_proof"] = cost_proof
                 rec.update(
                     proof=proof,
                     anchors=anchors,
                     minute_prefix=prefix,
+                    market_control=comparison,
+                    flags=inputs["flags"],
                     features=inputs["features"],
                     expires_at=expires.isoformat(),
                 )
@@ -382,6 +393,10 @@ class Session:
         from .approved_settlement import settle
 
         check(e.b.mode in ("fixture", "local"), "SHADOW_MODE")
+        if task.name == "prepare" and task.part in ("friday", "v1"):
+            from .approved_training import prepare
+
+            return prepare(e, task)
         day = task.target
         current = e.b.read("daily", day)
         if task.name not in ("activate", "slot", "settle", "review", "end", "intake"):

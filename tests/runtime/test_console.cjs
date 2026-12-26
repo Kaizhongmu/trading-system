@@ -67,3 +67,17 @@ test("local current values and their cost decisions have independent deadlines",
   assert.equal(policy.currentCost(a,false,20000).direction,"DOWN");
   assert.equal(a.prediction.cost_bps,.23);
 });
+test("a local card cannot survive activation, early close, clock rollback or next-day recovery",()=>{
+  const row={selection:{},mode:"local",as_of:"2026-12-28T08:35:00-05:00",market:{session_type:"regular"}};
+  const ready=(time,changes={})=>policy.dayFresh({...row,...changes},Date.parse(time));
+  assert.equal(ready("2026-12-28T08:34:59-05:00"),false);
+  assert.equal(ready("2026-12-28T08:59:59-05:00"),true);
+  assert.equal(ready("2026-12-28T09:00:00-05:00"),false);
+  assert.equal(ready("2026-12-28T09:31:00-05:00"),false);
+  assert.equal(ready("2026-12-28T09:31:00-05:00",{mode:"replay"}),true);
+  const day={as_of:"2026-12-28T09:31:00-05:00"};
+  assert.equal(ready("2026-12-29T09:31:00-05:00",day),false);
+  assert.equal(ready("2026-12-28T13:00:00-05:00",day),true);
+  const early={...day,market:{session_type:"early_close",refresh_at:"2026-12-28T13:00:00-05:00"}};
+  assert.equal(ready("2026-12-28T13:00:00-05:00",early),false);
+});

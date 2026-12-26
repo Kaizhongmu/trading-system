@@ -89,7 +89,7 @@ def _major_events(settings, jobs, timeline, states, dates, target):
     return [e for e in reviewed if e["major"] is True and e["intensity"] >= 0.8]
 
 
-def intraday_flag(*, settings, at, calendar, records):
+def intraday_flag(*, settings, at, calendar, records, include_events=False):
     """Evaluate only at intake. Persist at actual receipt, consume strictly next slot.
 
     Always issue a state, including a clearing marker for expired, withdrawn
@@ -136,6 +136,11 @@ def intraday_flag(*, settings, at, calendar, records):
         assessed_at=event["assessed_at"] if event else None,
         first_known_at=event["first_known_at"] if event else None,
         observed_at=at,
+        **(
+            dict(reviewed_events=sorted(major, key=lambda item: item["version"]))
+            if include_events
+            else {}
+        ),
     )
 
 

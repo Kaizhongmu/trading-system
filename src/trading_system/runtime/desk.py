@@ -245,6 +245,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
                 live["quality"] = dict(live["quality"], cost_withdrawn=True)
         live["valid"] = bool(
             book.mode == "local"
+            and slot is None
             and latest
             and current["at"] == latest["at"]
             and live["prediction"].get("expires_at")

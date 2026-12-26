@@ -237,9 +237,7 @@ class PriorProducer(unittest.TestCase):
             first_bytes = private_read(v1, first["draft_pin"])
             premature = producer.produce(home, settings, session, early, "fixture", version="v2")
             self.assertEqual(premature["gaps"], ["PRIOR_VERSION"])
-            pending = producer.produce(
-                home, settings, session, et(day, "08:35").isoformat(), "fixture"
-            )
+            pending = producer.produce(home, settings, session, et(day, "08:35").isoformat(), "fixture")
             self.assertEqual((pending["version"], pending["gaps"]), ("v2", ["PRIOR_CLOCK"]))
             later_card = producer.produce(home, settings, session, later, "fixture")
             self.assertEqual(later_card["status"], "REVIEW_REQUIRED", later_card["gaps"])
@@ -266,14 +264,10 @@ class PriorProducer(unittest.TestCase):
                     self.assertEqual((row["status"], row["gaps"]), ("BLOCKED", [reason]))
                     self.assertIsNone(row["prior"])
             self.assertIsNone(
-                producer.produce(
-                    home, settings, dict(session, session_date="2026-04-01"), AT, "fixture"
-                )
+                producer.produce(home, settings, dict(session, session_date="2026-04-01"), AT, "fixture")
             )
             stamps = iter((et(DAY, "09:29:59"), et(DAY, "09:30")))
-            crossed = producer.produce(
-                home, settings, session, AT, "fixture", clock=stamps.__next__
-            )
+            crossed = producer.produce(home, settings, session, AT, "fixture", clock=stamps.__next__)
             self.assertEqual(crossed["gaps"], ["PRIOR_CLOCK"])
             source = home / "prior-originals/original.json"
             source.write_bytes(private_read(source) + b" ")

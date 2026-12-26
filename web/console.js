@@ -695,6 +695,28 @@ function currentCost(a,check,now){
   if(!check||m?.cost_bps==null||Date.parse(receipt?.valid_until)>now)return m;
   return {...m,cost_bps:null,direction:"NONE",cost:{outcome:"UNKNOWN",direction:"NONE"}};
 }
+function dayFresh(d,now){
+  if(!d||d.mode!=="local"||!d.selection)return true;
+  const stamp=Date.parse(d.as_of);
+  if(!(stamp<=now))return false;
+  if(d.market?.refresh_at)return now<Date.parse(d.market.refresh_at);
+  // A still running older desktop service may not provide a calendar deadline.
+  const zone=new Intl.DateTimeFormat("en-CA",{timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  const section=time=>{
+    const p=Object.fromEntries(zone.formatToParts(time).map(v=>[v.type,v.value]));
+    const timeET=Number(p.hour)*60+Number(p.minute);
+    const limits=d.market?.session_type==="closed"?[1439]:[510,540,570,d.market?.session_type==="early_close"?780:960,1439];
+    return [p.year,p.month,p.day,limits.filter(x=>timeET>=x).length].join("/");
+  };
+  return section(now)===section(stamp);
+}
+function dayVersion(d){
+  const a=d?.approved;
+  return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
+    d?.prepared,d?.market,d?.prior_drafts,d?.study_card,d?.daily_refresh?.at,d?.research?.at,
+    d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.[0]?.labeled],
+    (k,v)=>k==="as_of"?undefined:v);
+}
 function refreshTrial(now=Date.now()){
   const changed=currentTrial(state?.research,now,lastSeen);
   lastSeen=now;
@@ -708,7 +730,7 @@ function refreshTrial(now=Date.now()){
 function checkClock(){
   const now=Date.now(),rollback=now<lastSeen;
   const changed=refreshTrial(now);
-  if(state&&(changed||rollback)){
+  if(state&&(changed||rollback||page==="day"&&!mode&&!dayFresh(state,now))){
     resetPast();forgetPoint();
     screen(empty("正在核对时效…"));
     reload();
@@ -800,7 +822,7 @@ function render(){
   if(!d.selection&&page!=="report"){screen(panel("开始研究",p("先选择关注股票、市场与板块基准。"),button("设置股票",()=>setup())));return;}
   ({research,day:daily,live,report:assessment,log:logPage})[page](d);
   clearTimeout(expiryTimer);
-  const deadlines=[page==="live"&&d.live?.valid?d.live.prediction.expires_at:null,
+  const deadlines=[page==="day"&&!mode?d.market?.refresh_at:null,page==="live"&&d.live?.valid?d.live.prediction.expires_at:null,
     ...(d.prior_drafts||[]).map(x=>x.valid_until),
     d.research.archive?.valid_until,...(d.research.old_changes||[]).map(x=>x.valid_until),
     page==="live"?d.approved?.live?.expires_at:null,
@@ -812,7 +834,7 @@ function render(){
     expiryTimer=setTimeout(()=>{refreshTrial();if($("settings").open)trial();screen(empty("正在核对时效…"));reload()},Math.min(2147483600,Date.parse(deadline)-Date.now()+10));
   }
 }
-async function reload(){
+async function reload(quietDay=false){
   if(archivedPoint){
     if(mode||location.hash!=="#live")forgetPoint(true);
     else pointCurrent(Date.now());
@@ -830,7 +852,15 @@ async function reload(){
   try{
     let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(10000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
-    state=d;refreshTrial();if($("settings").open)trial();message();render();
+    if(!mode&&location.hash==="#day"&&!dayFresh(d,Date.now())){
+      screen(empty("当日资料已过时，等待本机时钟与版本重新对齐。"));
+      $("health").textContent="重新核验";
+      return;
+    }
+    const unchanged=quietDay===true&&page==="day"&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&dayVersion(state)===dayVersion(d);
+    state=d;refreshTrial();if($("settings").open)trial();
+    if(unchanged)return;
+    message();render();
   }catch(err){
     if(id!==epoch)return;
     resetPast();forgetPoint();$("refresh").disabled=false;
@@ -844,11 +874,13 @@ async function reload(){
 }
 window.addEventListener("hashchange",()=>{slot="";reload()});
 window.addEventListener("pageshow",e=>{if(e.persisted){refreshTrial();resetPast();forgetPoint();screen(empty("正在重新核验资料…"));reload();}});
-document.addEventListener("visibilitychange",()=>{if(checkClock())return;if(!document.hidden&&page==="live"){resetPast();forgetPoint();screen(empty("正在重新核验时格…"));reload();}});
+document.addEventListener("visibilitychange",()=>{if(checkClock())return;if(!document.hidden&&!mode&&["live","day"].includes(page)){resetPast();forgetPoint();screen(empty("正在重新核验时段和版本…"));reload();}});
 setInterval(()=>{
   if(checkClock())return;
   if(pastPanel)pastCurrent(Date.now());
   if(archivedPoint)pointCurrent(Date.now());
-  if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload();
+  if(!document.hidden&&!mode&&page==="day"&&!$("refresh").disabled){
+    if(state?.prior_drafts?.length||state?.market?.phase==="before"||Date.now()-Date.parse(state?.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
+  }else if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload();
 },5000);
 reload();

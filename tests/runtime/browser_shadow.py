@@ -60,6 +60,26 @@ def exercise(port, scenario):
             expect(out).to_contain_text(f"{price-mu:.5f}")
             expect(out).to_contain_text("成本未知")
             expect(out).to_contain_text("同版先验实际进入 4 个预测")
+            expect(out).to_contain_text("签发时市场 β 基准")
+            if scenario == "review":
+                (note,) = read["training"]
+                assert note["decision"] == "RETAIN" and note["complete"] == 0
+                assert read["review"]["pairs"]["market"]["n"] == 1
+                expect(out).to_contain_text("计划 192 格，发出 4 格")
+                expect(out).to_contain_text("收盘核对样本 1")
+                expect(out).to_contain_text("上个交易日没有完整样本")
+                expect(out).to_contain_text("保留原模型 " + read["daily"]["model_digest"][:12])
+                expect(out).to_contain_text(note["version"][:12])
+                page.reload()
+                expect(out).to_contain_text("有效 0 / 1 个交易日")
+                assert not failures and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(
+                    w,
+                    "registered market pair, training exclusion, retained version and reload",
+                    flush=True,
+                )
+                page.close()
+                continue
             expect(page.get_by_text("隔离测试 · 核准影子预测", exact=True)).to_be_visible()
             sl = page.get_by_label("核准影子时格时间", exact=True)
             sl.select_option("3")
@@ -124,6 +144,9 @@ def serve(driver, auto):
                     b.close()
                     b = Book(root / "fixture", "fixture")
                     app.reopen(b)
+            if auto:
+                app.e.execute(app.jobs["review", ""])
+                app.e.execute(app.jobs["prepare", "v1"])
             before = b.verify()
             now = instant(et(DAY, "09:38:09").isoformat())
             service = server(
@@ -139,7 +162,12 @@ def serve(driver, auto):
             Thread(target=service.serve_forever, daemon=True).start()
             try:
                 scenarios = (
-                    (("draft", "08:46"), ("auto", "09:38:09"), ("missing", "09:44:08"))
+                    (
+                        ("draft", "08:46"),
+                        ("auto", "09:38:09"),
+                        ("missing", "09:44:08"),
+                        ("review", "23:59:05"),
+                    )
                     if auto
                     else (("manual", "09:38:09"),)
                 )

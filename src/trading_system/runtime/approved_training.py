@@ -1,0 +1,256 @@
+"""Nightly training on checked, complete M3 sessions. No activation authority."""
+from __future__ import annotations
+
+from ..core import check, instant
+from ..slots import Window, MINUTE, HORIZON
+from . import approved_source as src, signal_training as train
+from .approved_feedback import REVIEW, PANEL
+from .approved_settlement import check_day
+from .approved_shadow import DAY
+from .outcomes import bind
+from .signal_checks import validate_trials
+from .signal_factors import scope
+from .signal_kernel import branch, drift
+from .signal_plan import complete_day
+from .signal_review import factor_watch
+
+TOPIC = "approved_training"
+
+
+def _batch(day, panel, session, cutoff):
+    """Use the normalization, prior, variance and contributions frozen at each issue."""
+    p = day["prior"]
+    regime = p["regime"]
+    card = dict(
+        mu_id=p["mu_id_bps"],
+        sigma_day=p["sigma_day_bps"],
+        q_sigma=p["q_sigma"],
+        regime=dict(trend=regime["trend"], range=regime["range_bound"], event=regime["event"]),
+        version=p["prior_card_id"],
+    )
+    opening, close = instant(session["open_at"]), instant(session["close_at"])
+    duration = (close - opening) // MINUTE
+    selection = scope(day["settings"])
+    check(selection[3] == 2 and close <= instant(panel["at"]) <= cutoff, "SHADOW_TRAIN_CLOCK")
+    points = []
+    for i, row in enumerate(panel["points"]):
+        end, issued, ready = (instant(row[k]) for k in ("end", "issued", "ready"))
+        check(
+            i == row["slot"]
+            and opening + (i + 1) * 2 * MINUTE == end
+            and end <= issued < end + HORIZON <= close
+            and end + HORIZON <= ready <= instant(panel["at"])
+            and sorted(row["terms"]) == sorted(row["z"]) == panel["factors"],
+            "SHADOW_TRAIN_POINT",
+        )
+        win = Window(
+            row["end"], (end + HORIZON).isoformat(), row["fraction"], row["sigma"], row["sigma"] * 0.5
+        )
+        check(drift(win, card["mu_id"], row["realized"]) == row["drift"], "SHADOW_TRAIN_DRIFT")
+        cost = row["cost"]
+        features = dict(
+            scope=selection,
+            duration=duration,
+            available_at=row["issued"],
+            ofi_mode=row["ofi_mode"],
+            digest=row["feature_ref"],
+            quality=dict(restart_minute=0, cost_receipt=cost),
+        )
+        pred = dict(
+            day=day["day"],
+            slot=i,
+            issued_at=row["issued"],
+            mean_bps=row["mean"],
+            sigma_bps=row["sigma"],
+            features_digest=row["feature_ref"],
+            model_version=day["model_digest"],
+            contributions=row["terms"],
+            forecast_id=row["forecast"],
+        )
+        pred["digest"] = bind(pred)
+        points.append(
+            dict(
+                day=day["day"],
+                slot=i,
+                end=end,
+                issued=issued,
+                ready=ready,
+                win=win,
+                card=card,
+                probs=regime,
+                key=branch(card, regime, row["major"]),
+                major=row["major"],
+                realized=row["realized"],
+                cost=cost["round_trip_bps"] if cost else None,
+                y=row["y"],
+                market=row["market"],
+                z=row["z"],
+                drift=row["drift"],
+                row=dict(features=features, prediction=pred),
+            )
+        )
+    check(complete_day(points), "SHADOW_TRAIN_PARTIAL")
+    return points
+
+
+def _panels(b, settings, dates, through, cutoff, root):
+    """Keep calendar holes, never trade incomplete days for older successful ones."""
+    panel, versions, excluded = {}, {}, {}
+    latest = None
+    for d, session in reversed(dates.items()):
+        if d > through:
+            continue
+        r = b.read(REVIEW, d)
+        if not r or instant(r["at"]) > cutoff or r["settings"] != bind(settings):
+            continue
+        if not r.get("panel"):
+            excluded[d] = "INCOMPLETE_DAY"
+            continue
+        try:
+            row = b.read(DAY, d)
+            check_day(row)
+            doc = b.read(PANEL, r["panel"])
+            check(
+                bind(doc) == r["panel"]
+                and doc["day"] == row["day"] == r["day"] == d
+                and doc["symbol"] == row["symbol"] == r["symbol"] == settings["symbol"]
+                and doc["settings"] == r["settings"]
+                and row["settings"] == settings
+                and doc["prior"] == row["prior"]["prior_card_id"]
+                and doc["at"] == r["at"]
+                and doc["model"] == row["model_digest"] == r["model"]
+                and doc["feeds"] == bind(row["feeds"]) == bind(root["feeds"])
+                and doc["rule"] == row["rule_version"] == root["rule_version"]
+                and doc["factors"]
+                == sorted(x["factor_id"] for x in root["frozen_model"]["coefficients"]["trend"])
+                and len(doc["points"]) == r["issued"] == r["planned"] == r["metrics"]["n"]
+                and not r["missing"],
+                "SHADOW_TRAIN_SCOPE",
+            )
+            points = _batch(row, doc, session, cutoff)
+            if latest is None:
+                latest = doc
+            check(doc["factors"] == latest["factors"], "SHADOW_TRAIN_SCOPE")
+            panel[d] = points
+            versions[d] = r["panel"]
+        except src.ERRORS as exc:
+            excluded[d] = src.reason(exc)
+    return {d: panel.get(d, []) for d in dates}, versions, excluded
+
+
+def _learn(rows, days, names, settings, at, weekly):
+    dates = list(days)
+    params = train.parameters(settings)
+    fitted = None
+    train_dates = dates[-train.TRAIN - train.EMBARGO : -train.EMBARGO]
+    eligible = train.eligible(rows, train_dates, names, as_of=at)
+    count = len({p["day"] for p in eligible})
+    if weekly and count >= 2 and names:
+        fitted = train.fit_model(eligible, names, params, gated=True)
+    # Only compare models on the same rows. The live path cannot promote
+    # its own refit. Missing execution and order flow stay absent.
+    watch = factor_watch(rows, names, dates, at)
+    specs = {
+        "without/"
+        + x: dict(before=[k for k in names if k != x], after=names, gate=False, base_gate=False)
+        for x in names
+    }
+    specs["gate_lookup"] = dict(before=names, after=names, gate=True, base_gate=False)
+    reports = {}
+    if weekly and names and len(dates) >= train.TRAIN + train.EMBARGO + train.TEST:
+        _, reports = validate_trials(specs, days, rows, params, at)
+    return dict(
+        train_days=count,
+        train_observations=len(eligible),
+        training_window=train.TRAIN,
+        embargo=train.EMBARGO,
+        required_oos=train.OOS,
+        parameters=params,
+        study=fitted,
+        study_id=bind(fitted) if fitted else None,
+        watch=watch,
+        trials=reports,
+    )
+
+
+def prepare(e, task):
+    """Use only the exact cutoff and target of the shared Friday or night job."""
+    cutoff = task.when.isoformat()
+    settings = e.b.latest("selection", cutoff)
+    previous = e.dates[task.target]["previous_session"]
+    last = e.b.read(DAY, previous)
+    if (
+        not last
+        or last["settings"] != settings
+        or not last["slot_ready"]
+        or instant(last["at"]) > task.when
+    ):
+        return None
+    check_day(last)
+    days, target = train.schedule(e.calendar, cutoff)
+    check(target == task.target and previous == next(reversed(days)), "SHADOW_TRAIN_CALENDAR")
+    weekly = task.part == "friday"
+    findings = e.b.read("learning", task.key)
+    proposals = [x["candidate_id"] for x in findings["cards"]] if findings else []
+    note = dict(
+        source_day=previous,
+        symbol=last["symbol"],
+        settings=bind(settings),
+        at=e.b.at,
+        cutoff=cutoff,
+        model=last["model_digest"],
+        target=task.target,
+        revision=task.part,
+        weekly=weekly,
+        decision="RETAIN",
+        orders=False,
+        production=False,
+        day_credit=0,
+    )
+    try:
+        first = next(
+            (r["day"] for _, r, _ in e.b.rows(REVIEW, cutoff) if r["settings"] == bind(settings)),
+            previous,
+        )
+        days = {d: s for d, s in days.items() if d >= first}
+        names = sorted(x["factor_id"] for x in last["frozen_model"]["coefficients"]["trend"])
+        panel, versions, excluded = _panels(e.b, settings, days, previous, task.when, last)
+        stats = _learn(panel, days, names, settings, task.when, weekly)
+        reasons = []
+        if previous not in versions:
+            reasons.append("NO_COMPLETE_SESSION")
+        if len(versions) < train.TRAIN + train.EMBARGO + train.OOS:
+            reasons.append("S31_S34_WARMUP")
+        if not proposals:
+            reasons.append("NO_ELIGIBLE_NEW_EVIDENCE")
+        decisions = []
+        for candidate in proposals:
+            why = "ALREADY_ACTIVE" if candidate in names else "NO_SIGNED_FACTOR_HISTORY"
+            if candidate == "gate_lookup":
+                trial = stats["trials"].get(candidate)
+                messages = (
+                    ["AWAIT_FRESH_OOS"]
+                    if not trial
+                    else trial["reasons"] or ["REQUIRES_INDEPENDENT_REVIEW"]
+                )
+            else:
+                messages = [why]
+            decisions.append(dict(candidate=candidate, status="RETAIN", reasons=messages))
+        if not reasons:
+            reasons.append("NO_APPROVED_CHANGE")
+        note.update(
+            stats,
+            factors=names,
+            panels=versions,
+            excluded=excluded,
+            closed=len(days),
+            complete=len(versions),
+            points=sum(len(v) for v in panel.values()),
+            reasons=reasons,
+            decisions=decisions,
+        )
+    except src.ERRORS as exc:
+        note.update(reasons=[src.reason(exc)], decision="UNAVAILABLE")
+    note["version"] = bind(note)
+    e.b.send(TOPIC, task.key, note)
+    return dict(decision=note["decision"], review=note["version"], gaps=note["reasons"])

@@ -42,13 +42,38 @@ def _prefix(e, ctx, settings, end, at):
         for key, role, kind in zip(ids, ROLES, ("equity", "market_index", "sector_index"))
     ]
     with _directory(root) as fd:
+        plan = sessions = None
         for i in range(n):
             moment = opened + (i + 1) * MINUTE
             proof, stored, packets = minute_bridge._proof(fd, moment, pin, fixture, instant(at))
+            allowed = proof["allowed"]
+            # Halt and resume packets deliberately have no permitted stock price.
+            # Replay the original three-leg receiver decision to recover only a
+            # verified discontinuity, never reinterpret withheld OHLC as trading.
+            if stamps[ids[0]][i].get("halt_status") in ("halted", "resumed"):
+                if plan is None:
+                    plan, sessions = minute_bridge.intake._approved(fd, root, pin, instant(at))
+                recovered, status = minute_bridge._bars(
+                    fd,
+                    moment,
+                    pin,
+                    plan,
+                    sessions,
+                    ids,
+                    (proof, stored, packets),
+                    instant(stamps[ids[0]][i]["available_at"]),
+                )
+                check(
+                    status == "HALTED"
+                    and recovered[0]["halt_status"] == stamps[ids[0]][i]["halt_status"],
+                    "SHADOW_MINUTE_CHANGED",
+                )
+                check(i < n - 2, "HALTED_OR_WARMUP")
+                allowed = {r["symbol"]: r["bar_hash"] for r in recovered}
             for ticker, role, tape in zip(ids, ROLES, tapes):
                 row = stamps[ticker][i]
                 check(
-                    row["bar_hash"] == proof["allowed"][ticker]
+                    row["bar_hash"] == allowed.get(ticker)
                     and row["decision"] == bind(proof)
                     and row["receipt"] == proof["receipt"]
                     and instant(row["end"]) == moment
@@ -132,24 +157,32 @@ def _updates(e, settings, opening, end):
     if not e.feed.marker(before)[1]:
         return [], {}
     state = intraday_flag(
-        settings=settings, at=before, calendar=e.calendar, records=e.feed.records("news", before)
+        settings=settings,
+        at=before,
+        calendar=e.calendar,
+        records=e.feed.records("news", before),
+        include_events=True,
     )
     check(not state["blocked"], "INACTIVE_TARGET")
-    if not state["major"]:
-        return [], {}
-    approved = instant(state["available_at"])
-    known = instant(state["first_known_at"])
-    if known < opening or known + 10 * MINUTE <= end:
-        return [], {}
-    moment = next_slot(approved, opening, 2)
-    check(known <= approved and moment <= end, "FLAG_CLOCK")
-    item = dict(
-        flag=state["event_id"],
-        review_ref=state["version"],
-        approved_at=state["available_at"],
-        effective_from=moment.isoformat(),
-    )
-    return [item], {state["version"]: [bind(item), state["first_known_at"], state["intensity"]]}
+    items, refs = [], {}
+    for event in state["reviewed_events"]:
+        approved = instant(event["assessment_visible_at"])
+        known = instant(event["first_known_at"])
+        if known < opening or known + 10 * MINUTE <= end:
+            continue
+        moment = next_slot(approved, opening, 2)
+        check(known <= approved < end and moment <= end, "FLAG_CLOCK")
+        ref = event["version"]
+        item = dict(
+            flag=event["event_id"],
+            review_ref=ref,
+            approved_at=event["assessment_visible_at"],
+            effective_from=moment.isoformat(),
+        )
+        check(ref not in refs, "DUPLICATE_EVENT")
+        refs[ref] = [bind(item), event["first_known_at"], event["intensity"]]
+        items.append(item)
+    return items, refs
 
 
 def _write(path, raw):

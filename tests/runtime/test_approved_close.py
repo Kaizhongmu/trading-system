@@ -84,6 +84,28 @@ class ApprovedClose(unittest.TestCase):
                 intraday = 10000 * log(140.8 / 100)
                 self.assertAlmostEqual(result["realized"]["intraday"], intraday)
                 self.assertAlmostEqual(result["errors"]["intraday"], intraday - card["mu_id_bps"])
+                after = sample.jobs["review", ""]
+                sample.e.execute(after)
+                stamp = after.when.isoformat()
+                recap = approved_view.project(book, stamp, slot=0, **scope)["review"]
+                self.assertEqual((recap["metrics"]["n"], recap["planned"], recap["issued"]), (2, 192, 2))
+                self.assertEqual(recap["pairs"]["market"]["n"], 2)
+                self.assertIsNone(recap["pairs"]["ofi"]["delta_log_score"])
+                self.assertEqual(recap["missing"], {"INCOMPLETE_DAY": 190})
+                self.assertIsNone(recap["panel"])
+                self.assertNotIn("review", approved_view.project(book, at, slot=0, **scope))
+                overnight = sample.jobs["prepare", "v1"]
+                sample.e.execute(overnight)
+                midnight = overnight.when.isoformat()
+                late = approved_view.project(book, midnight, slot=0, **scope)
+                (note,) = late["training"]
+                self.assertEqual(note["decision"], "RETAIN", note)
+                self.assertEqual(note["model"], late["daily"]["model_digest"])
+                self.assertIn("NO_COMPLETE_SESSION", note["reasons"])
+                self.assertEqual((note["points"], note["train_days"], note["complete"]), (0, 0, 0))
+                self.assertEqual(note["excluded"], {DAY: "INCOMPLETE_DAY"})
+                self.assertNotIn("training", approved_view.project(book, stamp, slot=0, **scope))
+                self.assertFalse(sample.e.execute(overnight))
                 ledger = book.verify()
                 self.assertEqual((ledger["imports"], ledger["inputs"]), (390, 1170))
 

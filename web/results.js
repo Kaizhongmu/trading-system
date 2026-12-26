@@ -233,6 +233,7 @@ function journalPicker(rows,intraday,approved=false){
 }
 
 const shadowReasons={
+  PRIOR_INPUT_REVOKED:"该版输入已撤回，需重新核定",PRIOR_DRAFT_MISSING:"待复核原件缺失",PRIOR_DRAFT_CONFLICT:"待核草案或原始输入已更改，已撤下",
   PRIOR_CONFIG:"日卡原件或保管目录配置不合格",PRIOR_PROFILE_MISSING:"缺少盘前授权输入配置",
   PRIOR_DATE_MISSING:"当日尚无盘前输入",PRIOR_V1_MISSING:"缺少当日 v1 的原件配置",PRIOR_CLOCK:"原件尚不可用或超过时限",
   PRIOR_INPUT_MISSING:"周包或日频增量原件未到",PRIOR_INPUT_PIN:"原件不匹配",PRIOR_VERSION:"版本不符或未到截止时间",
@@ -243,6 +244,7 @@ const shadowReasons={
   DAILY_ARCHIVE_UNAVAILABLE:"缺少已审核的日卡原件",NO_VALIDATED_SLOT_MODEL:"缺已验证的盘中模型",
   SHADOW_ROSTER:"股票、同业或指数与获准名单不符",SHADOW_SELECTION:"所选组合与锁定版本不符",
   WAITING_FOR_SLOT:"等待本日首个已闭合时格",NO_SLOT_REVIEW:"缺本格的独立回执",NO_FEATURE_DELIVERY:"缺本格特征原件",
+  HALTED_OR_WARMUP:"停牌或复牌预热中，需连续两根已闭合分钟线",
   SHADOW_MINUTE_GAP:"缺同一时格的三路完整行情",SHADOW_MINUTE_MISMATCH:"分钟行情与受验原件不一致",
   SHADOW_RECEIPT_CLOCK:"实收或复核时间不在准入窗口",SHADOW_SLOT_REVIEW:"本格独立回执未通过",
   SHADOW_MODEL_CLOCK:"模型尚未生效",LATE_COMPUTE:"本格计算已超过十秒",SHADOW_CODE_CHANGED:"盘中程序版本变化",
@@ -282,9 +284,43 @@ function verifiedIssue(r,d){
     table(["主要贡献","对数基点"],[["先验漂移",num(f.drift_bps,5)],...f.contributions.slice().sort((a,b)=>
       Math.abs(b.contribution_bps)-Math.abs(a.contribution_bps)).map(c=>[c.factor_id,num(c.contribution_bps,5)])]),
     p("签发 "+hm(f.issued_at)+" ET　·　日卡 "+short(f.prior_card_id)+"　·　模型版本 "+d.model_version+"　·　订单流 "+(f.ofi_mode==="MISSING"?"缺失":tr(f.ofi_mode)),"note"),
+    r.market_control?p("签发时市场 β 基准 "+num(r.market_control.mean_bps,5)+" bp　·　已收盘两分钟市场变动 "+num(r.market_control.observed_bps,5)+" bp × β "+num(r.market_control.beta,5)+"。","note"):
+      p("原格没有预存市场 β 基准。","note"),
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
-       view({输入截至:r.input_cutoff,特征:r.features,待核特征:r.feature_delivery,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+       view({输入截至:r.input_cutoff,特征:r.features,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+  return out;
+}
+function shadowReview(x){
+  const review=x.review,out=box("block",node("h4","收盘复盘与训练"));
+  if(!review){out.append(p("尚无当日收盘复盘，保留已签发的逐格记录。","note"));return out;}
+  out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
+  if(review.pairs){
+    out.append(p("计划 "+review.planned+" 格，发出 "+review.issued+" 格。"+
+        (review.panel?"全日样本已交给夜间训练。":"全日样本不完整，本日不参与训练。"),"note"),
+       table(["同窗基准","配对数","平均对数得分差"],Object.entries(review.pairs).map(([key,v])=>
+        [key==="drift"?"只用漂移":scoreLabels[key]||key,v.n,v.n?num(v.delta_log_score,5):"无可比资料"])),
+       p("得分差为原预测减基准。缺少的订单流和成交成本不计分。","note"));
+  }
+  for(const note of x.training||[]){
+    const names={NO_COMPLETE_SESSION:"上个交易日没有完整样本",S31_S34_WARMUP:"训练或样本外交易日不足",
+      NO_ELIGIBLE_NEW_EVIDENCE:"本期没有新候选",NO_APPROVED_CHANGE:"本期没有获准变更",
+      ALREADY_ACTIVE:"本版已使用",NO_SIGNED_FACTOR_HISTORY:"没有同窗核准特征",AWAIT_FRESH_OOS:"等待新样本外交易日",
+      REQUIRES_INDEPENDENT_REVIEW:"需独立复核"};
+    const why=items=>items.map(x=>names[x]||tr(x)).join("，");
+    const line=note.revision==="friday"?"周五复估":"夜间审核";
+    out.append(node("h4",line+" · "+local(note.cutoff)+" ET"),
+        p((note.decision==="RETAIN"?"保留原模型 ":"未完成训练，保留原模型 ")+short(note.model)+"。"+why(note.reasons)+"。"));
+    if(note.decision==="RETAIN"){
+      out.append(p("有效 "+note.complete+" / "+note.closed+" 个交易日，共 "+note.points+" 格。隔离最近 "+note.embargo+
+        " 日后可拟合 "+note.train_days+" 日，所需样本外交易日 "+note.required_oos+"。","note"));
+      if(note.study_id)out.append(p("研究拟合 "+short(note.study_id)+"，尚未启用。"));
+      if(note.decisions.length)out.append(table(["候选","本期处理"],note.decisions.map(c=>[c.candidate,why(c.reasons)])));
+      if(note.watch.length)out.append(table(["现用因子","观测日","原版减移除后得分"],note.watch.map(v=>[v.factor,v.day_count,v.day_count?num(v.gain_nats,5):"待观察"])));
+    }
+    out.append(details("核对版本、样本和训练依据 "+short(note.version),view(note)));
+  }
+  if(!x.training?.length)out.append(p("尚无本日之后的夜间训练结论。","note"));
   return out;
 }
 function approvedResult({symbol,day,slot}){
@@ -314,7 +350,7 @@ function approvedResult({symbol,day,slot}){
             p("同窗市场实际 "+bp(z.realized.market)+"，板块实际 "+bp(z.realized.sector)+"。","note"));
       }
       out.append(p("同版先验实际进入 "+x.uses+" 个预测。"+(x.uses?"首末格 "+hm(x.first)+" 至 "+hm(x.last)+" ET。":"")));
-      if(x.review)out.append(p("收盘核对样本 "+x.review.metrics.n+"　·　平均绝对误差 "+bp(x.review.metrics.mae_bps)));
+      out.append(shadowReview(x));
       const n=x.next;
       out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+
           (n.first?"　首次实际使用 "+hm(n.first)+" ET。":"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));

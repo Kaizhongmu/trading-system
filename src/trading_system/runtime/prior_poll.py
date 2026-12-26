@@ -12,6 +12,48 @@ from .outcomes import bind
 TOPIC = "prior_draft"
 
 
+def _draft(loc, day, symbol, version):
+    return Path(loc["outbox"]) / (day + "." + symbol + "." + version + ".json")
+
+
+def _visible(home, v):
+    if v["status"] != "REVIEW_REQUIRED":
+        return v
+    try:
+        day, version = v["day"], v["version"]
+        config = connections.private_config(home, prior_producer.CONFIG)
+        check(version in config.get(day, {}), "PRIOR_INPUT_REVOKED")
+        loc = config[day][version]
+        check(bind(loc) == v["config_ref"] and loc["input_pin"] == v["input_pin"], "PRIOR_INPUT_REVOKED")
+        source.private_read(Path(loc["source"]), v["input_pin"])
+        packet = source._read(
+            _draft(loc, day, v["symbol"], version), v["draft_pin"], missing="PRIOR_DRAFT_MISSING"
+        )
+        check(
+            packet["prior"] == v["prior"]
+            and packet["sources"] == v["sources"]
+            and packet["input_pin"] == v["input_pin"]
+            and packet["version"] == version
+            and packet["envelope"]["generated_at"] == v["at"],
+            "PRIOR_DRAFT_CONFLICT",
+        )
+        return v
+    except source.ERRORS as exc:
+        reason = source.reason(exc)
+        return dict(
+            v,
+            status="BLOCKED",
+            prior=None,
+            prior_card_id=None,
+            sources=None,
+            gaps=[
+                reason
+                if reason in ("PRIOR_INPUT_REVOKED", "PRIOR_DRAFT_MISSING")
+                else "PRIOR_DRAFT_CONFLICT"
+            ],
+        )
+
+
 def _state(p):
     try:
         r = p.lstat()
@@ -51,8 +93,7 @@ class PriorPoll:
             missing = "PRIOR_CONFIG" if _state(path) else "PRIOR_PROFILE_MISSING"
         output = []
         for version in ("v1", "v2") if now >= et(day, "08:30") else ("v1",):
-            if version == "v2" and version not in choices:
-                continue
+            removed = version == "v2" and version not in choices
             seen_at = e.clock().astimezone(ET) if e.clock else now
             if seen_at >= et(day, "09:00"):
                 break
@@ -65,7 +106,22 @@ class PriorPoll:
                     v = loc.get(name)
                     if type(v) is str and v.startswith("/") and "\x00" not in v:
                         signature.append(_state(Path(v)))
+                        if name == "outbox":
+                            signature.append(_state(_draft(loc, day, settings["symbol"], version)))
             if self.seen.get(identity) == signature:
+                continue
+            previous = next(
+                (
+                    v
+                    for _, v, _ in e.b.rows(
+                        TOPIC, at, descending=True, after=et(day, "00:00").isoformat()
+                    )
+                    if (v["day"], v["version"], v["selection"]) == identity
+                ),
+                None,
+            )
+            if removed and not previous:
+                self.seen[identity] = signature
                 continue
             proposal = None
             if version in choices:
@@ -73,7 +129,7 @@ class PriorPoll:
                     self.home, settings, e.dates[day], at, e.b.mode, clock=e.clock, version=version
                 )
             if not proposal:
-                gap = "PRIOR_V1_MISSING" if choices else missing
+                gap = "PRIOR_INPUT_REVOKED" if removed else "PRIOR_V1_MISSING" if choices else missing
                 proposal = dict(
                     symbol=settings["symbol"],
                     day=day,
@@ -96,23 +152,14 @@ class PriorPoll:
             record = dict(
                 proposal,
                 selection=identity[2],
+                config_ref=bind(loc) if isinstance(loc, dict) else None,
                 observed_at=finished.isoformat(),
                 orders=False,
                 valid_until=et(day, "09:00").isoformat(),
             )
-            previous = next(
-                (
-                    v
-                    for _, v, _ in e.b.rows(
-                        TOPIC, record["observed_at"], descending=True, after=et(day, "00:00").isoformat()
-                    )
-                    if (v["day"], v["version"], v["selection"]) == identity
-                ),
-                None,
-            )
             if previous and all(
                 previous.get(k) == record.get(k)
-                for k in ("status", "gaps", "input_pin", "draft_pin", "prior_card_id")
+                for k in ("status", "gaps", "input_pin", "draft_pin", "prior_card_id", "config_ref")
             ):
                 continue
             key = bind([identity, record])
@@ -135,4 +182,4 @@ def current(book, settings, day, at):
             and instant(v["at"]) <= instant(v["observed_at"]) <= instant(at) < instant(v["valid_until"])
         ):
             choices.setdefault(v["version"], v)
-    return [choices[k] for k in sorted(choices)]
+    return [_visible(book.root.parent, choices[k]) for k in sorted(choices)]

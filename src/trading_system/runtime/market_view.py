@@ -6,7 +6,7 @@ from functools import lru_cache
 from ..core import decode, instant
 from ..trading_clock import calendar_rows
 from ..observations import log_bps
-from .clock import SCHEDULE_NOTICE, date_at
+from .clock import SCHEDULE_NOTICE, date_at, et
 from .inputs import utc, names, validate_bar
 from .integrity import price_scope, scope_ok
 
@@ -104,8 +104,23 @@ def snapshot(book, settings, at):
                 )
                 for d, x in zip(days, bars)
             ]
+    # The desk may stay open through a weekend, an early close or a new
+    # activation. Retire that view on the real exchange clock, including DST.
+    day = current["session_date"]
+    times = [et(day, "23:59"), et((date.fromisoformat(day) + timedelta(days=1)).isoformat(), "00:00")]
+    if opens:
+        times.extend(
+            [
+                et(day, "08:30"),
+                et(day, "09:00"),
+                instant(opens),
+                instant(current["close_at"]),
+                instant(current["close_at"]) + timedelta(minutes=1),
+            ]
+        )
     return dict(
         as_of=at,
+        refresh_at=min(t for t in times if t > now).isoformat(),
         last_close=days[-1],
         phase=phase,
         session_type=current["session_type"],

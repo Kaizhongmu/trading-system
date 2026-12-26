@@ -141,3 +141,7 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT35 | 到期缺价与窗口未结束均显示等待 | 查询逐格核同一窗口，缺价、口径不符、中断、待结算和已有标签分开显示，不写账。`test_approved_shadow`、`browser_shadow.py --auto` |
 | QA26 | 到期前发出、到期后抵达的试阅资料仍上屏 | 收到、切页、试算、挂起恢复及过期时重新核对。`test_console.cjs` |
 | QA27 | 当格签发后任一路停牌，或墙钟回拨到签发前，旧值仍显示 | 用当日锁定组合核中断，区分历史和当前值。`test_refresh`、`test_console.cjs` |
+| RT36 | 原件有停牌和复牌标记，第一对完整分钟仍读不到 | 逐件重建收件决定，仅保留已核个股中断标记。复牌后按真实因子窗口预热。`test_approved_resumption` 以连续导出、重启和成熟标签核对，跨中断的原格拒绝结算 |
+| RT37 | 晚审旧事件盖住仍在有效期内的新事件 | 每个获准版本独立检查首知、批准时钟和下一格，保留全部有效引用。`test_feature_overlap` 直接通过 Feed 传给盘中判别 |
+| RT38、QA28 | 盘前草案原地改件或配置撤回仍可见 | 盘前轮询和页面按版本检查原件与状态，旧卡不再展示。`test_prior_poll` |
+| QA29 | 从休眠恢复后过期的候选卡仍在每日页 | 按交易日历的下一截止、回拨和页面恢复主动刷新。`test_console.cjs`、`test_refresh` |

@@ -88,9 +88,7 @@ def _compute(raw, input_pin, *, settings, session, reviewer, version, mode, at):
         "PRIOR_REVIEWER",
     )
     args = h["daily_args"]
-    check(
-        args.get("signed") and args.get("review") and args.get("inputs"), "SIGNED_REVIEW_REQUIRED"
-    )
+    check(args.get("signed") and args.get("review") and args.get("inputs"), "SIGNED_REVIEW_REQUIRED")
     delivery = args["delivery_inputs"]
     check(
         all(
@@ -352,9 +350,7 @@ def handoff(
     market = decode(daily["handoff"]["daily_args"]["delivery_inputs"]["calendar"].raw)
     approved_daily._delivery(dict(daily=daily, **delivery), result, market, clock, at)
     weekly = dict(inputs["weekly"], **archive._weekly_inputs(daily["handoff"]))
-    return archive.dump(
-        weekly=weekly, daily=daily, article_sources=inputs["article_sources"], **delivery
-    )
+    return archive.dump(weekly=weekly, daily=daily, article_sources=inputs["article_sources"], **delivery)
 
 
 def _now(at, mode, clock, session):

@@ -93,6 +93,7 @@ def _slot_view(rec):
             "end",
             "input_cutoff",
             "cost_proof",
+            "market_control",
             "feature_delivery",
             "forecast",
             "anchors",
@@ -136,6 +137,8 @@ def project(book, at, *, symbol, day, slot=None):
         ok = scoring.checked(row, rec)
         if rec.get("cost_proof"):
             src.verify_cost(feed, row, rec, rec["input_cutoff"])
+        if rec.get("market_control"):
+            check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
         check(ok or not label, "STOPPED_LABEL")
         if label:
             check(
@@ -177,6 +180,17 @@ def project(book, at, *, symbol, day, slot=None):
     review = book.read("approved_review", day)
     if review and instant(review["at"]) <= instant(at):
         payload["review"] = review
+    for key, note, _ in book.rows(
+        "approved_training", at, after=et(day, "00:00").isoformat(), descending=True
+    ):
+        if note["source_day"] == day and note["settings"] == bind(row["settings"]):
+            check(
+                note["model"] == row["model_digest"]
+                and note["version"] == bind({k: v for k, v in note.items() if k != "version"})
+                and _read(book, "approved_training", key, at) == note,
+                "SHADOW_TRAIN_CHANGED",
+            )
+            payload.setdefault("training", []).append(note)
     nxt = None
     for _, later, _ in book.rows(DAY, at, after=et(day, "00:00").isoformat()):
         if later["day"] > day and later["settings"] == row["settings"] and later["slot_ready"]:
@@ -300,6 +314,8 @@ def current(b, at, *, enabled):
         check(plan["minute_pin"] == approval, "SHADOW_MINUTE_PIN")
         with src._directory(root) as fd:
             src.minute_intake._approved(fd, root, approval, instant(at))
+        if rec.get("market_control"):
+            check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
         visible = _slot_view(rec)
         if rec.get("cost_proof"):
             from ..costs import cost_display

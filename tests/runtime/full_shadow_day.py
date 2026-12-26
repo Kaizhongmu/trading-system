@@ -89,6 +89,28 @@ def full_day():
             prior = project(book, at, **scope)
             assert prior["uses"] == 192 and prior["status"] == "mature", prior["uses"]
             assert prior["review"]["metrics"]["n"] == 192, prior["review"]
+            assert prior["review"]["panel"] and not prior["review"]["missing"], prior["review"]["missing"]
+            assert (
+                prior["review"]["pairs"]["market"]["n"] == 192
+                and not prior["review"]["pairs"]["ofi"]["n"]
+            )
+            (note,) = prior["training"]
+            assert note["decision"] == "RETAIN", note
+            assert note["panels"] == {DAY: prior["review"]["panel"]} and note["points"] == 192, note
+            assert (
+                note["train_days"] == 0 and note["complete"] == 1 and note["watch"][0]["day_count"] == 1
+            )
+            assert (
+                note["study"] is None and note["day_credit"] == 0 and note["model"] == day["model_digest"]
+            )
+            print(
+                "reviewed",
+                prior["review"]["panel"],
+                "training",
+                note["version"],
+                note["reasons"],
+                flush=True,
+            )
             assert canonical(book.read("approved_forecast", DAY + "/0")) == first
             for i in (0, 95, 191):
                 read = project(book, at, slot=i, **scope)

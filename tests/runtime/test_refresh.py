@@ -389,6 +389,9 @@ class Daily(TestCase):
             after = project(self.b, at=notice.isoformat())["live"]
             self.assertFalse(after["valid"])
             self.assertIn(gap, after["prediction"]["gaps"])
+            history = project(self.b, at=notice.isoformat(), day=monday, slot=0)["live"]
+            self.assertFalse(history["valid"])
+            self.assertEqual(history["prediction"], issued["prediction"])
             self.assertIsNone(after["prediction"]["mean_bps"])
             self.assertEqual(self.b.read("slot", monday + "/0"), issued)
         self.b.verify()

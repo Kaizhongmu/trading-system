@@ -276,31 +276,26 @@ class Opening:
                     and instant(bar["end"]) == moment
                     and instant(bar["start"]) == moment - MINUTE
                     and instant(bar["upstream_at"]) <= instant(item["frozen_at"]) <= cutoff
-                    and instant(bar["available_at"]) <= verified
-                    and not restrictions.interrupted(bar),
+                    and instant(bar["available_at"]) <= verified,
                     "SHADOW_MINUTE_MISMATCH",
                 )
                 # The book may also hold manually supplied, unreviewed prices.
                 # An M3 import receipt, not a self-declared source field, is mandatory.
                 original = decode(item["raw"].encode())
-                check(
-                    all(
-                        bar[k] == original[k]
-                        for k in (
-                            "open",
-                            "high",
-                            "low",
-                            "close",
-                            "volume",
-                            "vwap",
-                            "spread_bps",
-                            "currency",
-                            "venue_scope",
-                            "adjustment_version",
-                            "price_basis",
-                            "halt_status",
-                        )
+                fields = ("currency", "venue_scope", "adjustment_version", "price_basis", "halt_status")
+                prices = ("open", "high", "low", "close", "volume", "vwap", "spread_bps")
+                if restrictions.interrupted(bar):
+                    check(
+                        role == "equity"
+                        and bar["halt_status"] in ("halted", "resumed")
+                        and not any(k in bar for k in prices),
+                        "SHADOW_MINUTE_MISMATCH",
                     )
+                    check(i < len(rows) - 2, "HALTED_OR_WARMUP")
+                else:
+                    fields += prices
+                check(
+                    all(bar[k] == original[k] for k in fields)
                     and original["source_ref"] == bar["source"],
                     "SHADOW_MINUTE_CHANGED",
                 )
@@ -376,6 +371,77 @@ def verify_cost(feed, row, rec, at):
         _cost(stock, row["symbol"], rec["slot"], end, instant(proof["cutoff"])) == proof,
         "SHADOW_COST_CHANGED",
     )
+
+
+def market_control(row, index, start, stop, forecast, at):
+    """D244/Q33 market comparison. The two market observations precede the forecast horizon."""
+    from ..observations import log_bps
+
+    opening = index == 0
+    end = instant(forecast["slot_end"])
+    beta = row["weekly"]["baseline"]["beta_market"]["estimate"]
+    instrument = row["settings"]["market"]
+    check(
+        all(
+            start[k] == stop[k]
+            for k in (
+                "symbol",
+                "source",
+                "price_basis",
+                "adjustment_version",
+                "venue_scope",
+                "currency",
+                "approval",
+            )
+        )
+        and stop["symbol"] == instrument
+        and stop["approval"] == row["minute_pin"]
+        and instant(start["end"]) == end - (1 if opening else 2) * MINUTE
+        and instant(stop["end"]) == end
+        and all(instant(p["available_at"]) <= instant(at) for p in (start, stop)),
+        "SHADOW_MARKET_BASIS",
+    )
+    first = start["open" if opening else "close"]
+    value = log_bps(first, stop["close"])
+    return dict(
+        schema="market-beta/1",
+        market=instrument,
+        source=start["source"],
+        day=row["day"],
+        slot=index,
+        at=forecast["issued_at"],
+        begin=(end - 2 * MINUTE).isoformat(),
+        end=forecast["slot_end"],
+        basis=start["price_basis"],
+        currency=start["currency"],
+        venue=start["venue_scope"],
+        adjustment=start["adjustment_version"],
+        start_price=first,
+        stop_price=stop["close"],
+        first_kind="open" if opening else "close",
+        start_ref=start["bar_hash"],
+        stop_ref=stop["bar_hash"],
+        observed_bps=value,
+        beta=beta,
+        baseline_id=row["prior"]["baseline_id"],
+        model=row["model_digest"],
+        mean_bps=beta * value,
+        sigma_bps=forecast["sigma_6min_bps"],
+        forecast_id=forecast["forecast_id"],
+    )
+
+
+def market_from_feed(feed, row, rec):
+    """Read only the first known prices and the immutable market beta at issue."""
+    from .approved_settlement import _bar
+
+    i = rec["slot"]
+    end = instant(rec["end"])
+    symbol = row["settings"]["market"]
+    at = rec["input_cutoff"]
+    a = _bar(feed, row, symbol, end - (1 if i == 0 else 2) * MINUTE, at)
+    b = _bar(feed, row, symbol, end, at)
+    return market_control(row, i, a, b, rec["forecast"], at)
 
 
 def anchor(row):

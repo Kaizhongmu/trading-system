@@ -11,7 +11,6 @@ from . import approved_source as source, restrictions
 from .approved_shadow import DAY, SLOT, _message
 from .clock import et
 from .inputs import names
-from .metrics import scores
 from .outcomes import bind
 
 
@@ -116,6 +115,23 @@ def checked(row, rec):
         and instant(features["slot_end"]) == start,
         "SHADOW_SNAPSHOT",
     )
+    if "market_control" in rec:
+        control = rec["market_control"]
+        check(
+            control["schema"] == "market-beta/1"
+            and control["forecast_id"] == f["forecast_id"]
+            and control["slot"] == rec["slot"]
+            and control["at"] == f["issued_at"]
+            and control["end"] == f["slot_end"]
+            and control["sigma_bps"] == f["sigma_6min_bps"]
+            and control["baseline_id"] == row["prior"]["baseline_id"]
+            and control["beta"] == row["weekly"]["baseline"]["beta_market"]["estimate"]
+            and control["stop_ref"] == rec["anchors"]["market"]["bar_hash"]
+            and control["stop_price"] == rec["anchors"]["market"]["close"]
+            and control["observed_bps"] == log_bps(control["start_price"], control["stop_price"])
+            and control["mean_bps"] == control["beta"] * control["observed_bps"],
+            "SHADOW_MARKET_CHANGED",
+        )
     value = f["drift_bps"] + sum(x["contribution_bps"] for x in f["contributions"])
     cost = f["cost"]
     cost_proof = rec.get("cost_proof")
@@ -206,6 +222,10 @@ def minute_label(feed, row, rec, at):
         "drift": f["drift_bps"],
         "unit_gate": f["drift_bps"] + sum(v["contribution_bps"] / f["g"] for v in f["contributions"]),
     }
+    if "market_control" in rec:
+        frozen = rec["market_control"]
+        check(source.market_from_feed(feed, row, rec) == frozen, "SHADOW_MARKET_CHANGED")
+        controls["market"] = frozen["mean_bps"]
     sigma = f["sigma_6min_bps"]
     return dict(
         schema=source.VERSION,
@@ -299,24 +319,7 @@ def settle(e, at, day, job):
         except source.ERRORS as exc:
             gaps.add(source.reason(exc))
     if job == "review":
-        triples = [
-            (v["actual_bps"], r["forecast"]["r_hat_bps"], r["forecast"]["sigma_6min_bps"])
-            for _, r, v in b.rows(SLOT, at, labeled=True, after=begin)
-            if r["day"] == day
-        ]
-        b.send(
-            "approved_review",
-            day,
-            dict(
-                day=day,
-                symbol=row["symbol"],
-                at=at,
-                metrics=scores(triples),
-                model=row.get("model_digest"),
-                day_credit=0,
-                gaps=sorted(gaps),
-                orders=False,
-                production=False,
-            ),
-        )
+        from .approved_feedback import REVIEW, review
+
+        b.send(REVIEW, day, review(e, row, at, gaps))
     return dict(matured=n, settlement_gaps=sorted(gaps))
