@@ -21,6 +21,9 @@ ROLES = ("equity", "market", "sector")
 
 
 def _prefix(e, ctx, settings, end, at):
+    gap = e.restored_minutes.gap(settings, at, ctx.plan["day"], end, preview=True)
+    if gap:
+        raise ValueError(gap)
     opened = instant(ctx.daily["session"]["open_at"])
     ids = names(settings)[:3]
     fixture = e.b.mode == "fixture"

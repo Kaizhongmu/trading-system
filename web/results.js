@@ -378,7 +378,7 @@ function pointCurrent(now){
   archivedPoint.seen=now;return true;
 }
 const pointMessages={
-  SHORT_WINDOW:"开盘后尚不足 30 分钟，等待完整窗口。",GAP_SLOTS:"近期分钟行情不连续，须等完整窗口。",
+  SHORT_WINDOW:"开盘后尚不足 30 分钟，等待完整窗口。",GAP_SLOTS:"本日行情曾断档，后续格未发。请改选较早的已发格或其他日期。",
   NO_ISSUED_SLOT:"当日没有可核的已发时格。",MISSING_SIX_MINUTES:"目标窗口缺行情，实际值与误差留缺。",
   SYMBOL_OUT_OF_SCOPE:"股票不在这批已核样本中。",DAY_OUT_OF_SCOPE:"日期不在这批已核样本中。",
   SLOT_OUT_OF_SCOPE:"时格超出交易时段。",END_OF_DEVELOPMENT:"已到开发段边界。",NO_UPDATE:"本轮没有新版本。",

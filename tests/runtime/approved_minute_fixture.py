@@ -125,9 +125,9 @@ def _wrap(item, plan, pin, session, symbol, end):
     return name, payload, envelope
 
 
-def deliver(root, pin, feed, settings, evaluation):
+def deliver(root, pin, feed, settings, evaluation, *, expected="MINUTE_ONLY"):
     """Advance to this slot with original closed minutes. Repeats return no new reports."""
-    check(feed.book.mode == "fixture", "FIXTURE_ONLY")
+    check(feed.book.mode == "fixture" and expected in ("MINUTE_ONLY", "PARTIAL_MINUTE"), "FIXTURE_ONLY")
     plan = decode(private_read(root / "approval.json", pin))
     check(plan["run_id"] == "fixture-only", "FIXTURE_ONLY")
     symbols = bridge._selection(plan, settings)
@@ -177,8 +177,8 @@ def deliver(root, pin, feed, settings, evaluation):
             received = bridge.receive(
                 _receiver(root, pin), end=end.isoformat(), verified_packets=pins, fixture=True
             )
-        check(received["status"] == "MINUTE_ONLY", "FIXTURE_RECEIVE")
+        check(received["status"] == expected, "FIXTURE_RECEIVE")
         report = bridge.pull(feed, root, at=end.isoformat(), settings=settings, approval_pin=pin)
-        check(report["status"] == "MINUTE_ONLY" and report["rows"] == 3, "FIXTURE_IMPORT")
+        check(report["status"] == expected and report["rows"] == 3, "FIXTURE_IMPORT")
         reports.append(report)
     return reports

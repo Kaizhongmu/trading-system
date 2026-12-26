@@ -1,0 +1,141 @@
+"""A previous receiver wrote the bars, but the slot had not yet been issued."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from trading_system.runtime import approved_view, desk, minute_bridge as bridge
+from trading_system.runtime.book import Book
+from trading_system.runtime.engine import Engine
+from trading_system.runtime.result import project
+
+from approved_slot_fixture import (
+    DAY as APPROVED_DAY,
+    SETTINGS as APPROVED_SETTINGS,
+    Sample,
+    stocks,
+    original as slot_inputs,
+)
+import test_minute_stream as source
+from test_minute_stream import base, et, DAY, END, SECOND, MINUTE, SETTINGS
+
+
+class Recovery(TestCase):
+    def legacy(self, symbol):
+        stream = source.Stream()
+        self.addCleanup(stream.doCleanups)
+        opening = {"global": None, "instruments": {symbol: ["PRESERVED_HOLD"]}}
+        original = base.Producer.configure
+        with patch.object(base.Producer, "configure", lambda c: original(c, guard=opening)):
+            stream.setUp()
+        c = stream.c
+        c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
+        base.fill(c.engine, n=0)
+        c.engine.run(through=et(DAY, "09:30").isoformat())
+        with patch.object(bridge.intake, "_index_held", return_value=False):
+            for t in (END, END + MINUTE):
+                result = stream.deliver(t)
+                self.assertEqual(result["status"], "PARTIAL_MINUTE")
+        self.assertIsNone(c.book.read("slot", DAY + "/0"))
+        self.assertEqual(c.book.verify()["imports"], 2)
+        stream.reopen()
+        return c
+
+    def dispatch(self, c):
+        t = END + MINUTE
+        self.assertIsNone(c.poll(t, 5))
+        before = c.book.verify()
+        now = (t + 8 * SECOND).isoformat()
+        c.engine.run(through=now)
+        rec = c.book.read("slot", DAY + "/0")
+        result = project(c.book, now, symbol="AAA", day=DAY, slot=0)
+        after = c.book.verify()
+        for key in ("imports", "inputs"):
+            self.assertEqual(before[key], after[key])
+        self.assertIsNotNone(rec)
+        c.book.close()
+        c.open()
+        c.engine.run(through=now)
+        self.assertEqual(c.book.verify(), after)
+        self.assertEqual(project(c.book, now, symbol="AAA", day=DAY, slot=0), result)
+        return rec, result, now
+
+    def test_existing_minute_receipt_cannot_let_an_index_hold_into_a_new_slot(self):
+        for key in ("BBB", "CCC", "ZZZ"):
+            with self.subTest(key=key):
+                c = self.legacy(key)
+                rec, out, now = self.dispatch(c)
+                if key == "ZZZ":
+                    self.assertEqual(out["status"], "pending")
+                    self.assertIsNotNone(rec["prediction"]["mean_bps"])
+                    continue
+                self.assertEqual(out["status"], "stopped")
+                for side in ("prediction", "frozen"):
+                    if rec[side]:
+                        self.assertIn("MARKET_MINUTE_GUARD", rec[side]["gaps"])
+                        self.assertIsNone(rec[side].get("mean_bps"))
+                self.assertEqual(c.book.verify()["pending"], 0)
+                self.assertEqual(c.book.latest("incident", now)["scope"], "ALL")
+                v = desk.project(c.book, at=now)
+                self.assertIsNone(v["series"][0][2])
+
+    def test_lost_or_changed_old_evidence_stops_both_minutes_without_reimport(self):
+        for suffix in (".decision", ".receipt", ".batch", ".bar", "approval.json"):
+            with self.subTest(suffix=suffix):
+                c = self.legacy("ZZZ")
+                path = next(c.root.glob("*" + suffix))
+                path.write_bytes(path.read_bytes() + b" ")
+                rec, out, _ = self.dispatch(c)
+                self.assertEqual(out["status"], "stopped")
+                self.assertIn("MARKET_MINUTE_EVIDENCE", rec["prediction"]["gaps"])
+
+    def shadow(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name).resolve()
+        book = Book(home / "fixture", "fixture")
+        self.addCleanup(book.close)
+        s = Sample(book, event="current")
+        self.assertTrue(s.activate()["slot_ready"])
+        return s
+
+    def test_approved_slot_also_checks_legacy_guard_without_a_poll_job(self):
+        s = self.shadow()
+        # Use the original signed partial verdict, with no minute_pull summary.
+        stocks._receiver(s.root, s.pin).guard._trip("SC", ("PAUSED",))
+        with patch.object(bridge.intake, "_index_held", return_value=False):
+            _, _, evaluation = slot_inputs(0, s.event)
+            stocks.deliver(
+                s.root, s.pin, s.e.feed, APPROVED_SETTINGS, evaluation, expected="PARTIAL_MINUTE"
+            )
+        s.deliver(0, prices=False)
+        book = s.e.b
+        s.reopen(book)
+        s.e.shadow.prime(s.e, et(APPROVED_DAY, "09:32") + 4 * SECOND)
+        rec = s.slot(0)
+        self.assertIn("MARKET_MINUTE_GUARD", rec["forecast"]["reason_codes"])
+        self.assertNotEqual(rec["forecast"]["kind"], "PREDICTION")
+        self.assertIsNone(approved_view.current(book, rec["at"], enabled=True).get("live"))
+        self.assertEqual(book.verify()["imports"], 2)
+
+    def test_prime_does_not_freeze_permission_before_dispatch(self):
+        s = self.shadow()
+        s.deliver(0)
+        s.reopen(s.e.b)
+        s.e.shadow.prime(s.e, et(APPROVED_DAY, "09:32") + 4 * SECOND)
+        path = next(s.root.glob("*.batch"))
+        path.write_bytes(path.read_bytes() + b" ")
+        rec = s.slot(0)
+        self.assertIn("MARKET_MINUTE_EVIDENCE", rec["forecast"]["reason_codes"])
+
+    def test_historical_replay_never_opens_live_m3_documents(self):
+        with TemporaryDirectory() as d:
+            book = Book(Path(d).resolve() / "replay", "replay")
+            try:
+                engine = Engine(book, DAY, DAY)
+                with patch(
+                    "trading_system.runtime.minute_resume.minute_source", side_effect=AssertionError
+                ):
+                    self.assertIsNone(engine.restored_minutes.gap(SETTINGS, END.isoformat(), DAY, END))
+            finally:
+                book.close()

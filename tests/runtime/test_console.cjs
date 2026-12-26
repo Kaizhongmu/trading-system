@@ -459,6 +459,12 @@ test("a running service distinguishes minute source, review, expiry and collecti
   assert.match(text(),/所选个股暂停收件/);
   Object.assign(row,{status:"PARTIAL_MINUTE",rows:3,reason_codes:[]});
   assert.match(text(),/最近已核收件.*仅核当前三路/);
+  data.live={day,end,prediction:{gaps:["MARKET_MINUTE_GUARD"]}};
+  assert.match(text(),/全部标的暂停收件.*旧批次/);
+  data.live.prediction.gaps=["MARKET_MINUTE_EVIDENCE"];
+  assert.match(text(),/旧收件凭据无法核实/);
+  data.live.day="2026-11-25";
+  assert.match(text(),/最近已核收件/);
   data.as_of=clock("09:32:10");
   assert.match(text(),/回执已过期/);
   data.day="2026-11-30";

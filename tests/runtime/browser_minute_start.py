@@ -22,7 +22,7 @@ def exercise(ports):
             before = None
             try:
                 for port, state in zip(
-                    ports, ("盘前独立核验未就绪", "等待首根闭合分钟柱", "待独立核验", "最近已核收件", "最近已核收件", "最近已核收件")
+                    ports[:6], ("盘前独立核验未就绪", "等待首根闭合分钟柱", "待独立核验", "最近已核收件", "最近已核收件", "最近已核收件")
                 ):
                     url = f"http://127.0.0.1:{port}/#live"
                     latest = None
@@ -80,7 +80,7 @@ def exercise(ports):
                 expect(page.locator(".minute-receipt")).to_contain_text("已核 3 路")
                 # Keep the same tab. A held index cannot leave the healthy result on screen.
                 with page.expect_response(lambda r: "/api/result?" in r.url) as refused:
-                    page.goto(f"http://127.0.0.1:{ports[-1]}/#live")
+                    page.goto(f"http://127.0.0.1:{ports[-2]}/#live")
                 expect(page.locator(".minute-receipt")).to_contain_text("全部标的暂停收件")
                 assert refused.value.json()["status"] == "stopped"
                 expect(page.locator("body")).to_contain_text("已停报 · " + before["day"])
@@ -88,6 +88,16 @@ def exercise(ports):
                 expect(page.locator("body")).not_to_contain_text("16.13 bp")
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 print(width, "held index", "stopped", flush=True)
+                with page.expect_response(lambda r: "/api/result?" in r.url) as rejected:
+                    page.goto(f"http://127.0.0.1:{ports[-1]}/#live")
+                assert rejected.value.json()["status"] == "stopped"
+                expect(page.locator(".slot-notice")).to_contain_text("旧收件记录含未解除")
+                panel = page.locator(".minute-receipt")
+                expect(panel).to_contain_text("旧批次")
+                expect(panel).not_to_contain_text("最近已核收件")
+                expect(page.locator(".outcome")).to_have_count(0)
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(width, "old minutes never reach new dispatch", flush=True)
                 assert not errors, errors
             except Exception:
                 print(errors, page.locator("body").inner_text()[:1250], flush=True)
@@ -100,6 +110,9 @@ def exercise(ports):
 def serve(driver):
     from test_desktop_minute import run_clock, STREAM, END, SECOND, MINUTE, source
     from trading_system.runtime import desk
+    from trading_system.runtime.book import Book
+    from trading_system.core import instant
+    from test_minute_resume import Recovery
 
     sample = source.Stream()
     sample.setUp()
@@ -114,6 +127,19 @@ def serve(driver):
         clean.callback(held.doCleanups)
         locked = run_clock(held, STREAM)
         assert held.c.book.verify()["imports"] == 0
+        old = Recovery()
+        clean.callback(old.doCleanups)
+        previous = old.legacy("BBB")
+        _, stopped, at = old.dispatch(previous)
+        assert stopped["status"] == "stopped"
+        # The M3 producer test uses "book". A browser fixture uses "fixture".
+        snapshot = Book(previous.home / "fixture", "fixture")
+        previous.book.conn.backup(snapshot.conn)
+        snapshot.close()
+        prior = source.Stream()
+        prior.c = previous
+        now = instant(at)
+        earlier = {now: dict(frames[max(frames)], minute_notice=None)}
         ports = []
         for worker, history, moment in [
             (sample, frames, END - MINUTE - 10 * SECOND),
@@ -122,6 +148,7 @@ def serve(driver):
             (sample, frames, END + MINUTE + 8 * SECOND),
             (sample, frames, max(frames)),
             (held, locked, max(locked)),
+            (prior, earlier, now),
         ]:
             app = desk.server(
                 worker.c.home,
@@ -138,7 +165,7 @@ def serve(driver):
             clean.callback(app.shutdown)
             ports.append(str(app.server_port))
         subprocess.run(
-            [driver, "-B", str(Path(__file__).resolve()), "--ports", *ports[:-1], ports[-2], ports[-1]],
+            [driver, "-B", str(Path(__file__).resolve()), "--ports", *ports[:-2], ports[-3], *ports[-2:]],
             check=True,
             timeout=95,
         )
@@ -146,7 +173,7 @@ def serve(driver):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ports", nargs=7)
+    parser.add_argument("--ports", nargs=8)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.ports:

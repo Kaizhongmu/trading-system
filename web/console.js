@@ -56,6 +56,8 @@ const words={
   NO_STOCK_PRE:"缺个股盘前价",NO_SECTOR_PRE:"缺板块盘前价",NO_MARKET_PRE:"缺市场盘前价",
   INSUFFICIENT_CALIBRATION_ID:"日内校准样本不足",INSUFFICIENT_CALIBRATION_ON:"隔夜校准样本不足",INSUFFICIENT_CALIBRATION_CLOSE:"收盘校准样本不足",
   INSUFFICIENT_ERROR_MONITOR:"误差监测样本不足",INSUFFICIENT_RESIDUAL_MONITOR:"残差监测样本不足",
+  MARKET_MINUTE_GUARD:"旧收件记录含未解除的全局或指数停报",SYMBOL_MINUTE_GUARD:"旧收件记录中该股仍在停报",
+  MARKET_MINUTE_EVIDENCE:"无法核实重启前三路分钟的原始收件决定，须核对该日许可、原件与回执",
   SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
   SLOT_DEADLINE:"已错过时格时限",LATE_COMPUTE:"计算超过格末十秒",ISSUE_INTERRUPTION:"签发时交易中断",SLOT_CANCEL:"本格已取消",
   WAIT_NEW_SLOT:"原时格曾中断，等下一合格时格",HOLD_PART2:"盘中停报",HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
@@ -757,6 +759,10 @@ function minuteText(d){
   if(pending&&seen>=end+10000)return line("收件已过截止，等待最终回执",stamp+"不能用上一分钟的回执替代。");
   if(pending)return line(witness?"待独立核验":"等待完整三路原件",stamp+"格末十秒内仍须收齐并通过核验。");
   if(row.status==="NO_APPROVED_MINUTE_SOURCE")return line("未找到可核准的分钟源",stamp+"核对当日配置、来源许可与盘前原件。");
+  const restored=d.live?.day===d.day&&Date.parse(d.live.end)>=end?d.live.prediction?.gaps||[]:[];
+  if(restored.includes("MARKET_MINUTE_EVIDENCE"))return line("旧收件凭据无法核实",stamp+"保留原账，暂停使用。请核对当日许可和三路原件。");
+  if(restored.includes("MARKET_MINUTE_GUARD"))return line("全部标的暂停收件",stamp+"旧批次含未解除的全局或指数停报，不能用于新预测。");
+  if(restored.includes("SYMBOL_MINUTE_GUARD"))return line("所选个股暂停收件",stamp+"该股原有故障尚未解除，不能用于新预测。");
   if(reasons.includes("GLOBAL_GUARD"))return line("全部标的暂停收件",stamp+"核对全局停报及获准清单中各指数的状态。独立解除前不得恢复，已过时格不补签。");
   if(reasons.includes("EQUITY_GUARD"))return line("所选个股暂停收件",stamp+"须独立核实该股的故障和解除凭据，已过时格不补签。");
   if(["MINUTE_ONLY","PARTIAL_MINUTE"].includes(row.status)&&(row.rows===3||row.duplicate)){

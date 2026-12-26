@@ -287,6 +287,8 @@ class Session:
         row = e.b.read(DAY, day)
         if not row or not row["slot_ready"]:
             return
+        if e.restored_minutes.gap(row["settings"], now.isoformat(), day, end, preview=True):
+            return
         try:
             if not self.loaded or self.loaded[0] != day:
                 self._restore(e, row, now.isoformat())
@@ -392,11 +394,14 @@ class Session:
 
         gap = self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None
         memo, self._flow_warm = self._flow_warm, None
-        observation = flow.inspect(e, row, index, end, at, gap)
+        restored_gap = e.restored_minutes.gap(settings, at, day, end)
+        observation = None if restored_gap else flow.inspect(e, row, index, end, at, gap)
         signal = Signal(symbol, day, settings["minutes"], end.isoformat(), rec["run"])
         circuit = Guard({})
         state = []
         try:
+            if restored_gap:
+                raise ValueError(restored_gap)
             check(row["code"] == self.code, "SHADOW_CODE_CHANGED")
             check(row["issued"] and row["slot_ready"], (row["gaps"] or ["NO_APPROVED_ACTIVATION"])[0])
             check(settings == row["settings"] and instant(row["at"]) <= instant(at), "SHADOW_SELECTION")

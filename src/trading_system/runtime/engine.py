@@ -17,6 +17,9 @@ class Engine:
     def __init__(self, book, first, last, *, intake=None, clock=None, initialization=None, shadow=None):
         self.b = book
         self.feed = Feed(book)
+        from .minute_resume import RestoredMinutes
+
+        self.restored_minutes = RestoredMinutes(self.feed)
         self.first, self.last = first, last
         self.initialization = initialization or {}
         self.price_study = self.initialization.get("price_study")
@@ -761,7 +764,8 @@ class Engine:
         if row:
             settings = row["settings"]
         matured = outcomes.settle_minutes(self.b, self.feed, at, day=day)
-        minutes = self.feed.minutes(settings, at, day, end.isoformat())
+        recovered_gap = self.restored_minutes.gap(settings, at, day, end)
+        minutes = {} if recovered_gap else self.feed.minutes(settings, at, day, end.isoformat())
         before = (end - timedelta(microseconds=1)).isoformat()
         event = self._flag(settings, before)
         inactive = self._inactive(event, at) or restrictions.blocked(self.feed, settings, at)
@@ -770,7 +774,19 @@ class Engine:
 
         def predict(card, model):
             context = dict(settings=settings, at=at, session=session, card=card, model=model)
-            features = signal.features(**context, minutes=minutes)
+            if recovered_gap:
+                features = dict(
+                    slot=slot,
+                    slot_end=end.isoformat(),
+                    available_at=at,
+                    day=day,
+                    cost_bps=None,
+                    raw={},
+                    gaps=[recovered_gap],
+                    quality={},
+                )
+            else:
+                features = signal.features(**context, minutes=minutes)
             gaps = list(features["gaps"])
             gaps.extend(guard.slot_holds(self.b, settings["symbol"], at, gaps))
             if guard.outstanding(self.b, at, settings["symbol"], "PART1"):
