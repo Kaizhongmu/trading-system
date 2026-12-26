@@ -95,6 +95,36 @@ function eventWindows(events,windows,area="day"){
   }
   return out;
 }
+function openingHistory(plan,version){
+  if(!plan?.rows?.length)return box("");
+  const chosen=plan.rows.find(r=>r.selected&&r.version===plan.picked);
+  if(version&&chosen?.version!==version)return p("未能核对这张卡的盘前选版，保留原卡。","warn");
+  const label=k=>({friday:"周五预估",initial:"周末初估",initialization:"回放初估",v1:"原版 v1",v2:"盘前 v2"})[k]||k;
+  const status=chosen?(plan.activated?"已启用 ":"按当前资料拟用 ")+label(chosen.revision)+" · "+short(chosen.version):
+    plan.rows.some(x=>x.revision==="v1"||x.revision==="initialization")?"暂不启用":"尚待 v1";
+  const flag=plan.rows.some(r=>r.revision==="v2");
+  const why=chosen?.revision==="v1"&&flag?"盘前 v2 未采用。"+plan.reasons.map(tr).join(" · "):
+    chosen?.revision==="v2"?"盘前资料已齐，保留原版 v1。":
+    chosen?"":plan.reasons.map(tr).join(" · ");
+  const action=x=>x.selected?(plan.activated?"已启用":"待启用"):
+    !x.eligible?"不合格":x.revision==="v2"?"未采用":x.revision==="v1"?"原版保留":"仅估计";
+  const b=x=>Number.isFinite(x)?num(x,4)+" bp":"—";
+  const body=box("opening-history",
+    p(plan.target+" · "+status),
+    why?p(why,chosen?.revision==="v1"||!chosen?"warn":"note"):box(""),
+    eventTable(["版本","截止 ET","日内预期","隔夜预期","日内波动","选用状态","日卡"],plan.rows.map(x=>
+      [label(x.revision),local(x.at),b(x.id),b(x.on),b(x.sigma),action(x),short(x.version)])));
+  if(chosen&&!plan.activated)body.append(p("最终以启用任务的复核和当日实际记录为准。","note"));
+  return body;
+}
+function missingDaily(rows,at){
+  const out=box("opening-missing");
+  for(const item of rows||[]){
+    const codes=item.symbols.length?item.symbols.join("、")+" 的":"";
+    out.append(p((at?"截至 "+local(at)+" ET，":"")+"缺少 "+item.day+" "+codes+"合格日线。补齐后在下一次估计使用，已过时点不补签。","warn"));
+  }
+  return out;
+}
 function dailyTerms(r){
   const a=r.attribution;
   if(!a||a.version!==r.card_version||a.symbol!==r.symbol||a.target!==r.day)
@@ -361,6 +391,7 @@ function pricingResult(r){
   if(r.status==="missing"||r.status==="stopped"){
     const blocked=box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
       gaps(r.gaps||[r.reason]),p("只显示该日已落账的结果，缺失时格不重新签发。","note"));
+    if(r.status==="stopped")blocked.append(openingHistory(r.opening),missingDaily(r.missing,r.cutoff));
     if(r.status==="stopped"&&r.slot==null)blocked.append(closingFacts(r));
     return blocked;
   }
@@ -391,6 +422,7 @@ function pricingResult(r){
   out.append(p("输入截止 "+local(isSlot?r.input_cutoff:r.cutoff)+" ET　·　日卡 "+short(r.card_version)+"　·　盘中参数 "+short(r.model_version),"note"));
   if(isSlot)out.append(issueDetails(r,item.model));
   if(r.candidate)out.append(candidateComparison(r.candidate,item.actual_bps));
+  if(r.opening)out.append(details("盘前各版与实际启用记录",openingHistory(r.opening,r.card_version)));
   if(!isSlot)out.append(dailyTerms(r));
   if(r.basis)out.append(linkedResearch(r));
   const evidence=box("",r.input_bars.some(Boolean)?box("",table(["代码","交易日","终点","开盘","收盘","成交量","资料来源","可知时间 ET"],

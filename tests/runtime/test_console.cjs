@@ -589,3 +589,23 @@ test("a broken or different worker cannot fall back to a different view",async()
   assert.equal(refused.shown.length,0);
   assert.deepEqual(refused.requests,["/api/status","/api/desk?view=current"]);
 });
+
+test("an interrupted last read on pagehide cannot report a failure in the departing view",async()=>{
+  let listener, reject, warnings=0;
+  const ctx=vm.createContext({
+    window:{addEventListener:(key,f)=>{if(key==="pagehide")listener=f}},
+    URLSearchParams,AbortSignal,mode:"",day:"",slot:"",state:null,page:"live",location:{hash:"#live"},
+    reading:0,archivedPoint:null,pastPanel:null,epoch:0,openingStudy:null,expiryTimer:0,updateTimer:0,
+    clearTimeout(){},console:{warn(){warnings++}},fetch:()=>new Promise((_,r)=>{reject=r})
+  });
+  vm.runInContext(code.slice(code.indexOf("async function soleStudy("),code.indexOf('window.addEventListener("popstate"'))+
+    code.slice(code.indexOf('window.addEventListener("pagehide"'),code.indexOf('window.addEventListener("pageshow"')),ctx);
+  const pending=ctx.reload();
+  assert.equal(ctx.reading,1);
+  listener();
+  reject(new TypeError("navigation"));
+  await pending;
+  assert.equal(ctx.reading,0);
+  assert.equal(ctx.epoch,2);
+  assert.equal(warnings,0);
+});

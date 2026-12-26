@@ -443,7 +443,19 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
 
     study_card = daily_shadow.research_card(book, locked_settings, day, at) if active else None
     market = None
+    from .result import locked_steps, missing_days
+
     prepared = preview_basis = None
+    lock_changed = False
+    opening = (
+        locked_steps(book, daily) if daily and with_basis and (active or not daily["issued"]) else None
+    )
+    day_missing = (
+        missing_days(book, daily["settings"], daily["card"])
+        if daily and not daily["issued"] and daily.get("card")
+        else []
+    )
+    trial_missing = []
     if settings and book.mode == "local" and day == date_at(wall) and slot is None:
         from .market_view import snapshot
 
@@ -451,6 +463,14 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         # The result of an off-session preparation is visible immediately. Only
         # activation can turn a scheduled v1/v2 into the intraday input.
         future = book.latest("checkpoint", at)
+        lock_changed = bool(
+            future
+            and market
+            and future["target"] == market["next_market"]
+            and future["revision"] in ("v1", "v2")
+            and (future["target"] > day or (market["phase"] == "before" and daily is None))
+            and future["settings"] != settings
+        )
         if (
             future
             and market
@@ -496,18 +516,48 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
                 card=item,
             )
         if prepared or preview_card:
-            from .result import prepared_basis
+            from .result import prepared_basis, opening_steps
+            from .engine import base_checkpoint
+
+            if preview_card and not preview_card.get("sigma_day"):
+                trial_missing = missing_days(book, settings, preview_card)
 
             # Both pages must agree on eligibility. Only the daily page ships
             # the original inputs and the full explanation to the browser.
-            if prepared and prepared["card"] and not prepared["holds"]:
+            if prepared:
                 try:
-                    evidence = prepared_basis(book, settings, prepared["card"], at, checkpoint=future)
-                    if with_basis:
-                        prepared["evidence"] = evidence
+                    plan = opening_steps(book, settings, future["target"], at, holds=prepared["holds"])
+                    check(plan and not plan["changed"], "CHECKPOINT_SCOPE")
+                    if prepared["card"] and not prepared["holds"]:
+                        evidence = prepared_basis(book, settings, prepared["card"], at, checkpoint=future)
+                        if with_basis:
+                            prepared["evidence"] = evidence
+                    else:
+                        prepared["missing"] = missing_days(
+                            book,
+                            settings,
+                            dict(at=future["at"], target=future["target"], gaps=prepared["gaps"]),
+                        )
+                    # A complete amendment may replace v1. An incomplete one
+                    # remains available for comparison beside the actual choice.
+                    if plan["picked"] and plan["picked"] != (prepared.get("card") or {}).get("version"):
+                        base = base_checkpoint(book, future["target"], at)
+                        fallback = book.read("prior", base["card"])
+                        check(
+                            future["revision"] == "v2"
+                            and base["revision"] == "v1"
+                            and fallback["version"] == plan["picked"],
+                            "OPENING_CHOICE",
+                        )
+                        original = prepared_basis(book, settings, fallback, at, checkpoint=base)
+                        prepared["fallback"] = dict(card=fallback, revision=base["revision"])
+                        if with_basis:
+                            prepared["fallback"]["evidence"] = original
+                    prepared["opening"] = plan
                 except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
                     prepared["holds"].append("PRIOR_INPUTS_UNAVAILABLE")
                     prepared["card"] = None
+                    prepared.pop("evidence", None)
             if preview_card and preview_card.get("sigma_day"):
                 try:
                     check(
@@ -596,6 +646,11 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
     return dict(
         market=market,
         prepared=prepared,
+        lock_changed=lock_changed,
+        opening=opening,
+        day_missing=day_missing,
+        day_cutoff=(daily and daily.get("card") or {}).get("at"),
+        provisional_missing=trial_missing,
         as_of=at,
         mode=book.mode,
         selection=settings,

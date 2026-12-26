@@ -13,6 +13,38 @@ from .outcomes import bind
 from .signal_kernel import stopped, finish_issue
 
 
+def base_checkpoint(book, day, at):
+    available = [
+        cp
+        for cp in book.history("checkpoint", at, 12)
+        if cp["target"] == day and cp["revision"] in ("v1", "initialization")
+    ]
+    return next((cp for cp in available if cp["revision"] == "v1"), available[0] if available else None)
+
+
+def opening_choice(book, day, at):
+    """Resolve only the scheduled version. Live holds are checked again at activation."""
+    base = base_checkpoint(book, day, at)
+    if not base or base["revision"] != "v1":
+        return base, []
+    amendments = book.history("memory/" + bind(base["settings"]), at, 12)
+    revision = next((x for x in amendments if x["target"] == day and x["revision"] == "v2"), None)
+    if not revision:
+        return base, []
+    if revision.get("parent") != base["card"] or revision["settings"] != base["settings"]:
+        return base, ["REVISION_NEEDS_V1"]
+    # A withdrawal overrides v1. Incomplete price data alone does not.
+    if revision["holds"]:
+        return revision, list(revision["holds"])
+    if not base["eligible"]:
+        return base, ["V1_NOT_ELIGIBLE"]
+    if not revision["eligible"]:
+        return base, ["V2_NOT_ELIGIBLE"]
+    card = book.read("prior", revision["card"])
+    missing = [gap for gap in card["gaps"] if gap.endswith("_PRE")]
+    return (base, missing) if missing else (revision, [])
+
+
 class Engine:
     def __init__(self, book, first, last, *, intake=None, clock=None, initialization=None, shadow=None):
         self.b = book
@@ -59,14 +91,7 @@ class Engine:
         return scheduled
 
     def _base(self, day, at):
-        checkpoints = [
-            cp
-            for cp in self.b.history("checkpoint", at, 12)
-            if cp["target"] == day and cp["revision"] in ("v1", "initialization")
-        ]
-        return next(
-            (cp for cp in checkpoints if cp["revision"] == "v1"), checkpoints[0] if checkpoints else None
-        )
+        return base_checkpoint(self.b, day, at)
 
     def run(self, *, through=None, stop=None, on_day=None):
         check(self.b.mode in ("fixture", "replay"), "NOT_REPLAY")
@@ -662,22 +687,9 @@ class Engine:
 
     def activate(self, task, settings, at):
         day = task.target
-        choice = self._base(day, at)
+        choice, _ = opening_choice(self.b, day, at)
         if choice:
             settings = choice["settings"]
-        scope = bind(settings)
-        candidates = [x for x in self.b.history("memory/" + scope, at, 12) if x["target"] == day]
-        by = {x["revision"]: x for x in reversed(candidates)}
-        # v2 is a revision only. Never let an unavailable revision replace a usable v1.
-        rev = by.get("v2")
-        if rev and choice and choice["revision"] == "v1" and rev.get("parent") == choice["card"]:
-            revision = self.b.read("prior", rev["card"])
-            if rev["holds"] or (
-                choice["eligible"]
-                and rev["eligible"]
-                and not any(gap.endswith("_PRE") for gap in revision["gaps"])
-            ):
-                choice = rev
         withdrawn = self._inactive(self._flag(settings, at), at) or restrictions.blocked(
             self.feed, settings, at
         )

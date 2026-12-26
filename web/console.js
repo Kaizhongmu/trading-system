@@ -21,6 +21,8 @@ const title=(label,heading,detail)=>box("title",box("label",label),node("h2",hea
 const weightKeys=ResearchRank.keys;
 const dims=["技术壁垒","增速","盈利能力","成熟度","需求契合","Rule of 40"];
 const words={
+  V1_NOT_ELIGIBLE:"原版 v1 未通过，不能单独启用 v2",V2_NOT_ELIGIBLE:"盘前版本不合格",REVISION_NEEDS_V1:"缺少匹配的原版 v1",
+  SELECTION_FROZEN:"当天设置已锁定，变更留至下轮",REVISION_NEEDS_BASELINE:"缺少可沿用的原版基线",
   PRIOR_INPUTS_UNAVAILABLE:"日卡依据未能核实，请核对制卡时的原始收件和基线",
   CANDIDATE_EXPIRED_OR_FUTURE:"公司试阅已过期或尚未生效，需有效原件",
   MARKET_HALT_STATUS:"市场指数出现交易中断",SECTOR_HALT_STATUS:"板块指数出现交易中断",SYMBOL_HALTED_OR_WARMUP:"个股停牌或复牌后预热",
@@ -380,6 +382,9 @@ function study(d){
   const draft=d.provisional;
   const usable=c=>c?.sigma_day>0&&c.symbol===d.selection.symbol&&c.target===expected;
   if(pending?.holds?.length)return null;
+  if(usable(pending?.fallback?.card)&&pending.opening?.picked===pending.fallback.card.version)
+    return {card:pending.fallback.card,label:"待启用版本 v1",evidence:pending.fallback.evidence};
+  if(pending?.revision==="v2"&&pending.opening&&!pending.opening.picked)return null;
   if(usable(pending?.card))
     return {card:pending.card,label:pending.revision==="friday"?"周五预估":pending.revision==="initial"?"周末初估":pending.revision==="v2"?"盘前修订候选 v2":"待启用版本 "+pending.revision};
   return usable(draft)?{card:draft,label:"非定时试算"}:null;
@@ -413,6 +418,15 @@ function marketBlock(d,expanded=false){
     group.append(graph,p("日线与成交量　绿色为收高，红色为收低。原价可能受拆股、分红影响，缺日保留空位。","note"));
     requestAnimationFrame(()=>candles(graph,x.prices));
   }
+  if(!expanded&&!active){
+    if(d.prepared?.missing?.length)group.append(missingDaily(d.prepared.missing,d.prepared.at));
+    else if(!part&&d.provisional_missing?.length)group.append(missingDaily(d.provisional_missing,d.provisional?.at));
+    const blocked=[...new Set([...(d.prepared?.holds||[]),...(d.provisional_holds||[])])];
+    if(blocked.length)group.append(p(x.symbol+" · "+blocked.map(tr).join(" · "),"warn"));
+  }
+  if(!expanded&&d.prepared?.fallback?.card&&part===d.prepared.fallback.card)
+    group.append(p("盘前 v2 未采用，拟沿用 v1。"+d.prepared.opening.reasons.map(tr).join(" · "),"note"));
+  if(!expanded&&d.lock_changed)group.append(p("当天设置已锁定，新选择仅作试算。","note"));
   if(absent.length)group.append(details("各证券最近有效记录 · 按历史交易日查看",priceTable(m)));
   else group.append(expanded?priceTable(m):details("比较关注股、同业和基准",priceTable(m)));
   if(d.daily_refresh?.archive_gaps?.length)group.append(details("以前的行情文件异常",gaps(d.daily_refresh.archive_gaps)));
@@ -423,10 +437,16 @@ function studyVersions(c){
   return p("日卡 "+short(c.version)+"　·　研究 "+short(c.research_version)+"　·　基线 "+short(c.baseline_version)+"　·　价格 "+short(c.panel_version),"note");
 }
 function studyPanel(d){
-  const trial=study(d);
+  const trial=study(d),scheduled=d.prepared;
+  const unavailable=scheduled&&!scheduled.card&&!scheduled.fallback;
+  const missing=()=>box("",gaps([...(scheduled.holds||[]),...(scheduled.gaps||[])]),
+    missingDaily(scheduled.missing,scheduled.at));
   if(!trial){
-    if(d.prepared?.holds?.length)return panel("下一交易日 · 暂缓启用",gaps(d.prepared.holds),gaps(d.prepared.gaps));
-    if(d.provisional_holds?.length)return panel("非定时试算 · 暂停",gaps(d.provisional_holds));
+    if(scheduled)return panel(d.selection.symbol+" · "+scheduled.target+" · 先验卡暂未启用",openingHistory(scheduled.opening),missing(),
+      d.provisional?.gaps?.length?details("非定时试算也未制卡",box("",gaps(d.provisional.gaps),missingDaily(d.provisional_missing,d.provisional.at))):box(""));
+    if(d.provisional_holds?.length)return panel(d.selection.symbol+" · 非定时试算 · 暂停",gaps(d.provisional_holds));
+    if(d.provisional?.gaps?.length)return panel(d.selection.symbol+" · 非定时试算 · 资料不足",gaps(d.provisional.gaps),
+      missingDaily(d.provisional_missing,d.provisional.at));
     return null;
   }
   const c=trial.card;
@@ -436,7 +456,10 @@ function studyPanel(d){
       ["收盘至收盘",ret(c.mu_close),bp(c.mu_close)],["日内波动",bp(c.sigma_day),tr(c.rv_basis)]]),
     table(["市场 β","板块 β","趋势","震荡","事件","参考前收","隐含收盘价"],[[num(c.beta_market),num(c.beta_sector),
       pct(c.regime?.trend),pct(c.regime?.range),pct(c.regime?.event),money(c.previous_close),money(c.implied_close)]]),
-    trialInputs(c,c===d.provisional?d.provisional_basis:d.prepared?.evidence),
+    unavailable?box("",p("同日定时准备尚未通过。当前仅为非定时试算。","warn"),missing()):
+      openingHistory(scheduled?.opening,scheduled?.opening?.picked?c.version:null),
+    trialInputs(c,trial.evidence||(c===d.provisional?d.provisional_basis:scheduled?.evidence)),
+    scheduled?.fallback&&scheduled.card?details("盘前 v2 未采用 · 查看候选版依据",trialInputs(scheduled.card,scheduled.evidence)):box(""),
     volumeEffect(c.risk),details("估计使用的价格与缺项",gaps(c.gaps)),
     c!==d.provisional&&d.provisional?.target===c.target&&d.provisional?.symbol===c.symbol&&d.provisional.sigma_day>0?
       details("比较最新非定时试算",box("",p("最近读取于 "+local(d.provisional.at)+" ET，未覆盖已登记的准备版本。"),studyVersions(d.provisional),
@@ -589,16 +612,19 @@ function daily(d){
   const approved=shadowArea(d,false);
   if(approved)out.append(approved);
   if(d.approved?.enabled)out.append(node("h3","本机日频研究"));
+  if(d.lock_changed)out.append(p("下一交易日已按原设置准备 v1。当前选择仅作试算，不能替换原设置的开盘先验。","note"));
   if(d.activated&&c?.sigma_day){
     out.append(stats([["隔夜预期",ret(c.mu_on),bp(c.mu_on)],["日内预期",ret(c.mu_id),bp(c.mu_id)],
       ["日内波动",bp(c.sigma_day),tr(c.rv_basis)],["隐含收盘价",num(c.implied_close),c.previous_close?"参考前收 "+num(c.previous_close):"前收尚不可得"]]));
     out.append(panel("先验卡 · "+d.revision,p(local(c.at)+"　/　版本 "+short(c.version)+"　/　数据截至 "+c.window_end),
       table(["趋势","震荡","事件","市场 β","板块 β","90% 日内区间"],[[pct(c.regime.trend),pct(c.regime.range),pct(c.regime.event),
       num(c.beta_market),num(c.beta_sector),c.bands?.id?.["90"]?.map(bp).join(" 至 ")||"样本不足"]]),gaps(c.gaps),
+      openingHistory(d.opening,c.version),
       volumeEffect(c.risk),details("估计与校准",view({风险:c.risk,响应:c.events,校准:c.calibration,波动份额:c.shares,弱项:c.weak})),
       details("周度基线与复核",view(d.baseline))));
   }else {
     const trial=studyPanel(d);
+    if(d.day_missing?.length)out.append(missingDaily(d.day_missing,d.day_cutoff));
     if(trial)out.append(trial);
     else out.append(empty("当期先验卡未启用。"+(d.day_gaps?.map(tr).join(" · ")||"等待夜间任务或有效数据。")));
     const draft=d.provisional;
@@ -606,8 +632,9 @@ function daily(d){
       table(["日线截至","隔夜预期","日内预期","日内波动"],[[draft.window_end,ret(draft.mu_on),ret(draft.mu_id),bp(draft.sigma_day)]]),gaps(draft.gaps)));
   }
   if(d.market){
-    if(d.activated&&d.market.phase==="after"&&study(d)){
-      out.append(studyPanel(d));
+    if(d.activated&&d.market.phase==="after"){
+      const next=studyPanel(d);
+      if(next)out.append(next);
     }
     if(d.activated&&s.symbol!==d.selection.symbol)out.append(p("当日先验仍绑定 "+s.symbol+"，下方收盘资料使用新选择 "+d.selection.symbol+"。","note"));
     out.append(marketBlock(d,true));
@@ -1023,7 +1050,7 @@ function dayFresh(d,now){
 function dayVersion(d){
   const a=d?.approved;
   return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
-    d?.prepared,d?.provisional?.version,d?.provisional_holds,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
+    d?.prepared,d?.lock_changed,d?.day_missing,d?.opening,d?.provisional_missing,d?.provisional?.version,d?.provisional_holds,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
     d?.counts?.settlement,d?.research?.event_tracking?.windows,d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.map(x=>[x.day,x.labeled])],
     (k,v)=>k==="as_of"?undefined:v);
 }
@@ -1390,6 +1417,9 @@ window.addEventListener("popstate",e=>{
   reload();
 });
 window.addEventListener("hashchange",()=>{slot="";reload()});
+// A full navigation aborts outgoing fetches. Retire their request ids
+// before an abort can mark the departing workspace as unavailable.
+window.addEventListener("pagehide",()=>{epoch++;reading=0;clearTimeout(expiryTimer);clearTimeout(updateTimer)});
 window.addEventListener("pageshow",e=>{if(e.persisted){refreshTrial();resetPast();forgetPoint();screen(empty("正在重新核验资料…"));reload();}});
 document.addEventListener("visibilitychange",()=>{if(checkClock())return;if(!document.hidden&&!mode&&page==="research"&&!reading&&!$("settings").open)reload(true);else if(!document.hidden&&!mode&&["live","day"].includes(page)){resetPast();forgetPoint();screen(empty("正在重新核验时段和版本…"));reload();}});
 setInterval(()=>{

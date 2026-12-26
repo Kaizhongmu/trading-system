@@ -180,6 +180,9 @@ def exercise(page, width, destination, port):
     if missing["reason"] == "NO_ISSUED_SLOT":
         assert not missing["point"] and not missing["day_review"]
         assert "没有可核的已发时格" in panel.inner_text()
+    # Leave during a real poll. The outgoing request may be canceled by
+    # navigation, unlike a read failure on the newly loaded page.
+    page.wait_for_event("request", predicate=lambda q: "/api/desk?view=current" in q.url)
     with page.expect_response(lambda r: "/api/history-point?" in r.url) as pending:
         page.reload()
     again = pending.value.json()

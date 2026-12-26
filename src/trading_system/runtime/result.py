@@ -585,6 +585,110 @@ def prepared_basis(book, settings, card, at, *, checkpoint=None, trial=None, pre
     )
 
 
+def missing_days(book, settings, card):
+    """Report the constituents absent at the actual estimate cutoff only."""
+    gaps = card.get("gaps", [])
+    days = [code.split(":", 1)[1] for code in gaps if code.startswith("MISSING_DAILY_SESSION:")]
+    if not days:
+        return []
+    keys = names(settings)
+    if "BASELINE_BLOCKED" not in gaps:
+        keys = keys[:3]
+    panel = Feed(book).panel(settings, card["at"], card["target"], only=keys, since=min(days))
+    return [
+        dict(day=d, symbols=[k for k in keys if k not in panel.get(d, {})]) for d in sorted(set(days))
+    ]
+
+
+def opening_steps(book, settings, target, at, *, activated=None, holds=()):
+    """Reconstruct the scheduled choices observable before the day was locked."""
+    from .engine import opening_choice
+    from .daily_data import pin
+
+    choice, reasons = opening_choice(book, target, at)
+    if choice and choice["settings"] != settings:
+        return dict(target=target, changed=True, rows=[], picked=None, reasons=["SELECTION_FROZEN"])
+    if activated:
+        check(
+            choice == activated["checkpoint"]
+            and choice
+            and activated["day"] == target
+            and choice["revision"] == activated["revision"]
+            and choice["card"] == pin(activated["card"]),
+            "ACTIVATION_BINDING",
+        )
+    sequence = [
+        x
+        for x in reversed(book.history("checkpoint", at, 12))
+        if x["target"] == target and x["settings"] == settings
+    ]
+    if not sequence:
+        return None
+    blocked = bool(holds or (choice and (choice["holds"] or not choice["eligible"])))
+    rows = []
+    picked = None
+    for cp in sequence:
+        prior = book.read("prior", cp["card"])
+        check(
+            prior
+            and pin(prior) == cp["card"]
+            and pin({k: v for k, v in prior.items() if k != "version"}) == prior["version"]
+            and prior["symbol"] == settings["symbol"]
+            and prior["target"] == target
+            and prior["at"] == cp["at"]
+            and instant(cp["at"]) <= instant(at),
+            "CHECKPOINT_SCOPE",
+        )
+        usable = not blocked and cp["eligible"] and not cp["holds"] and prior.get("sigma_day") is not None
+        selected = bool(usable and cp == choice)
+        if selected:
+            picked = prior["version"]
+        rows.append(
+            dict(
+                revision=cp["revision"],
+                at=cp["at"],
+                version=prior["version"],
+                selected=selected,
+                eligible=cp["eligible"],
+                gaps=list(dict.fromkeys(cp["holds"] + cp["prior_gaps"])),
+                on=prior["mu_on"] if usable else None,
+                id=prior["mu_id"] if usable else None,
+                sigma=prior["sigma_day"] if usable else None,
+            )
+        )
+    if choice:
+        check(choice in sequence and (blocked or picked), "CHECKPOINT_MISSING")
+    issues = [*holds, *reasons]
+    if choice and not choice["eligible"]:
+        issues.extend(choice["holds"] + choice["prior_gaps"])
+    return dict(
+        target=target,
+        changed=False,
+        picked=picked,
+        rows=rows,
+        reasons=list(dict.fromkeys(issues)),
+        activated=bool(activated and activated["issued"]),
+    )
+
+
+def locked_steps(book, row):
+    if not row.get("checkpoint"):
+        return None
+    try:
+        return opening_steps(
+            book,
+            row["settings"],
+            row["day"],
+            row["at"],
+            activated=row,
+            holds=[] if row["issued"] else row["gaps"] or ["NO_USABLE_PRIOR"],
+        )
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError):
+        # The immutable activation remains readable without the optional
+        # preparation history, e.g. after restoring an older journal.
+        return None
+
+
 def _base(book, row, at):
     cp = row["checkpoint"]
     card = row["card"]
@@ -603,6 +707,7 @@ def _base(book, row, at):
     )
     return dict(
         card_version=card["version"],
+        opening=locked_steps(book, row),
         revision=row["revision"],
         cutoff=card["at"],
         activated_at=row["at"],
@@ -1158,7 +1263,16 @@ def project(book, at, *, symbol, day, slot=None):
     check(row["symbol"] == symbol == row["settings"]["symbol"] and row["day"] == day, "WRONG_SELECTION")
     if not row["issued"]:
         extra = _unissued_close(book, row, at) if slot is None else {}
-        return dict(scope, status="stopped", gaps=row["gaps"], **extra)
+        card = row.get("card") or {}
+        return dict(
+            scope,
+            status="stopped",
+            gaps=row["gaps"],
+            opening=locked_steps(book, row),
+            cutoff=card.get("at"),
+            missing=missing_days(book, row["settings"], card),
+            **extra,
+        )
     feed = Feed(book)
     base = _base(book, row, at)
     detail = (
