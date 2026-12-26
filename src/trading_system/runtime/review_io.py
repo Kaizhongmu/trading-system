@@ -217,7 +217,7 @@ def _recovery(book, at, issue, row, *, changes):
     )
     withdrawn = book.read("recovery_change", key)
     if withdrawn and instant(withdrawn["at"]) <= instant(at):
-        return dict(item, stage="CHANGED", changed_at=withdrawn["at"]), None
+        return dict(item, stage=withdrawn.get("stage", "CHANGED"), changed_at=withdrawn["at"]), None
     if changes is not None:
         fresh = _pin(book, row, at, capture=False)
         if pin and (not fresh or pin["source"] != fresh["source"]):
@@ -258,7 +258,8 @@ def pending_responses(book, feed, at, open_issues, used, symbol, *, changes=None
         return {}
     rows = _unique_receipts(feed, at)
     reviews = Counter(r["review_ref"] for _, r in rows)
-    candidates = {}
+    received = []
+    counts = Counter()
     for seen, row in rows:
         key = row.get("incident")
         if (
@@ -274,20 +275,28 @@ def pending_responses(book, feed, at, open_issues, used, symbol, *, changes=None
         item, pin = info
         item["health_seen"] = seen
         refs = [item[k] for k in ("review_ref", "health_ref", "mu_approval_ref") if k in item]
-        if reviews[row["review_ref"]] != 1 or len(set(refs)) != len(refs) or used.intersection(refs):
+        received.append((key, item, pin, refs))
+        counts.update(set(refs))
+
+    # A second valid response for one fault must not conceal an overlapping proof for another.
+    candidates = {}
+    for key, item, pin, refs in received:
+        common = sorted({r for r in refs if counts[r] > 1})
+        if (
+            item["stage"] == "REUSED"
+            or common
+            or reviews[item["review_ref"]] != 1
+            or len(set(refs)) != len(refs)
+            or used.intersection(refs)
+        ):
+            if common and changes is not None and not book.read("recovery_change", item["receipt"]):
+                # Retain the conflict after a different response resolves the other incident.
+                changes[item["receipt"]] = dict(
+                    at=at, incident=key, receipt=item["receipt"], stage="REUSED", reused=common
+                )
             item = dict(stage="REUSED")
             pin = None
         priority = {"READY": 3, "MU": 2, "REVIEW": 1, "REUSED": 0, "CHANGED": 0}
         if key not in candidates or priority[item["stage"]] >= priority[candidates[key][0]["stage"]]:
             candidates[key] = (item, pin)
-    # Two pending faults must never consume the same receipt on the same tick.
-    count = Counter(
-        v[k]
-        for v, _ in candidates.values()
-        for k in ("review_ref", "health_ref", "mu_approval_ref")
-        if k in v
-    )
-    for key, (item, pin) in list(candidates.items()):
-        if any(count[item[k]] > 1 for k in ("review_ref", "health_ref", "mu_approval_ref") if k in item):
-            candidates[key] = (dict(stage="REUSED"), None)
     return candidates

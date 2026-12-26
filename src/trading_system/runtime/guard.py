@@ -84,6 +84,9 @@ def _issues(book, at, symbol):
             and instant(issue["at"]) <= instant(at)
         ):
             closed[key] = dict(issue, ref=key, clearance=result)
+    if active:
+        for _, item, _ in book.rows("recovery_change", at):
+            used.update(item.get("reused", []))
     return active, closed, used
 
 

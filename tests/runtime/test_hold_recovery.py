@@ -357,6 +357,28 @@ class Recover(TestCase):
         self.e.run(through=stamp("09:32:08"))
         self.assertIn("HOLD_AAA", self.status("09:32:08")["live"]["prediction"]["gaps"])
 
+    def test_alternate_response_cannot_hide_reused_evidence_for_another_part(self):
+        self.setup_day()
+        k2 = trigger(self.e, stamp("09:31"))
+        k1 = trigger(self.e, stamp("09:31:01"), part="PART1", reason="T16_COVERAGE")
+        for i in range(5):
+            k = k2 if i in (0, 1, 2) else k1
+            t = lambda offset: stamp(f"09:31:{10*i+2+offset:02d}")
+            item = Receipt(self.e, k, t(1), review_ref=f"r{i}", health_ref=f"h{i if i!=3 else 0}")
+            item.review(t(2)).approved(t(3), mu_approval_ref=f"m{i if i!=4 else 1}")
+        self.e.run(through=stamp("09:32:08"))
+        state = self.status("09:32:08")
+        self.assertEqual([x["clearance"]["review_ref"] for x in state["clearances"]], ["r2"])
+        self.assertEqual(state["incidents"][0]["ref"], k1)
+        self.assertEqual(state["incidents"][0]["progress"]["stage"], "REUSED")
+        self.assertIn("HOLD_PART1", state["live"]["prediction"]["gaps"])
+        self.reopen()
+        self.assertFalse(self.receive("09:33"))
+        self.assertEqual(self.status("09:33")["incidents"][0]["progress"]["stage"], "REUSED")
+        Receipt(self.e, k1, stamp("09:33:01")).review(stamp("09:33:02")).approved(stamp("09:33:03"))
+        self.e.run(through=stamp("09:34:08"))
+        self.assertIsNotNone(self.status("09:34:08")["live"]["prediction"]["mean_bps"])
+
     def test_unavailable_or_changed_review_requires_fresh_evidence_across_restart(self):
         self.setup_day()
         key = trigger(self.e, stamp("09:30"))
