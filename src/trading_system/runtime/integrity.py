@@ -123,6 +123,11 @@ def adjustment_kind(row):
     return row.get("adjustment") or row.get("price_basis")
 
 
+def raw_action(row):
+    """An explicit corporate action breaks raw cross-session price comparisons."""
+    return bool(row and row.get("corporate_action") and adjustment_kind(row) != "adjusted")
+
+
 def missing_adjustment_version(row):
     """Raw diagnostics are separate. Adjusted prices must name their edition."""
     code = row.get("adjustment_version")

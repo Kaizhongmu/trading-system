@@ -574,7 +574,7 @@ def _usage(book, row, at, base):
 
 def _unissued_close(book, row, at):
     """A missing forecast cannot earn a label. A separate first closing print may still be shown."""
-    from .restrictions import interrupted_day
+    from .restrictions import interrupted_day, window_interrupted
     from .research_market import closing_observations
     from .research_policy import ResearchPolicy
     from .integrity import price_scope
@@ -590,7 +590,21 @@ def _unissued_close(book, row, at):
         return dict(close_reason="DAILY_CLOSE_MISSING")
     cutoff = price["available_at"]
     prev = feed.price(symbol, session["previous_session"], cutoff, scope=price_scope(price))
-    return dict(closing=closing_observations(feed, symbol, day, cutoff, price, prev, ResearchPolicy()))
+    if prev and window_interrupted(
+        feed,
+        symbol,
+        day,
+        at,
+        instant(_session(session["previous_session"])["close_at"]),
+        instant(session["open_at"]),
+        row["settings"]["peers"],
+    ):
+        prev = None
+    return dict(
+        closing=closing_observations(
+            feed, symbol, day, cutoff, price, prev, ResearchPolicy(), issued=False
+        )
+    )
 
 
 def _daily(book, row, at, feed, base):
@@ -628,7 +642,14 @@ def _daily(book, row, at, feed, base):
             **{k: config[k] for k in ("sigma_days", "close_tail", "confidence_strength")}
         )
         closing = closing_observations(
-            feed, row["symbol"], row["day"], cutoff, actual, prev if prices["previous"] else None, policy
+            feed,
+            row["symbol"],
+            row["day"],
+            cutoff,
+            actual,
+            prev if prices["previous"] else None,
+            policy,
+            issued=True,
         )
     points = [
         _forecast(key, _point(row["card"], field), values[key])

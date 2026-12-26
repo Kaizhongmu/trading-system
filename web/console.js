@@ -70,6 +70,7 @@ const words={
   direct_transmission_conflict:"直接与传导来源待分辨",origin_clock_conflict:"首发时钟冲突",STALE_EVENT_ASSESSMENT:"旧投票或重复事件",
   DISPUTED_EVENT_LINK:"事件归因待复核",DISPUTED_OVERLAP:"同一收益段含争议事件",INVALID_EVENT_REPLACEMENT:"事件前版无法核实",relation:"影响方式",attributions:"分项来源",direct:"直接影响",transmitted:"间接传导",transmission:"传导说明",
   VERIFY_COMPANY_MEMBERSHIP:"待核公司业务方向与资格",delisted:"已退市",invalid:"资料冲突",
+  RAW_CORPORATE_ACTION:"日线估计窗口包含公司行动，需要同版复权行情或新的完整可比窗口",
   SEARCH_NOT_CONNECTED:"逐题搜索未连接",subscription_web:"低频订阅检索",SOURCE_MATERIAL_REQUIRED:"待核原件",NO_CONTROL_REVIEW:"缺少独立复核件",
   SHADOW_CONTROL_REVIEW:"复核件已失效或与原件不符",FLOW_NO_ANCHOR:"本格没有开格前盘口",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
 };
@@ -334,6 +335,7 @@ function marketBlock(d,expanded=false){
   group.append(stats([[x.symbol+" 收盘",up?money(x.close):"—",info],["当日涨跌",up?ret(x.return_1):"—",up?bp(x.return_1):"待当日日线"],
     ["成交量",up?count(x.volume):"—",up?x.source:"未收到可用日线"],
     c?[(active?"日卡":a.label)+" · 日内",ret(c.mu_id),c.target+" · 波动 "+bp(c.sigma_day)]:["20 日涨跌",up?ret(x.return_20):"—","仅同口径完整窗口"]]));
+  for(const row of m.instruments)if(row.action_days?.length)group.append(p(row.symbol+" 在 "+row.action_days.join("、")+" 有公司行动，跨越该日的原价涨跌暂不显示。","warn"));
   const missingEdition=m.instruments.filter(row=>row.edition_missing).map(row=>row.symbol);
   if(missingEdition.length)group.append(p(missingEdition.join("、")+" 缺有效复权版本，仅展示单日行情，不能核对跨日涨跌。","warn"));
   const absent=m.instruments.filter(row=>row.state!=="current").map(row=>row.symbol);

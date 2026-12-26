@@ -11,7 +11,7 @@ from ..candles import _atr, _patterns, _shape
 from ..core import ET, check, instant
 from ..observations import historical_match, log_bps, ma_distance, range_position, volume_ratio
 from .daily_data import safe_fields, same_session_volumes
-from .integrity import adjustment_kind, missing_adjustment_version, price_scope, scope_ok
+from .integrity import adjustment_kind, missing_adjustment_version, price_scope, raw_action, scope_ok
 from .source_rules import subjects
 from .outcomes import _adjusted, _residual_fit
 from .research_evidence import ERRORS, number, ref, text
@@ -98,7 +98,12 @@ def _comparable(rows, i, count):
     if missing_adjustment_version(rows[i]):
         return [None] * min(i, count) + [rows[i]]
     identity = price_scope(rows[i])
-    return [v if v and price_scope(v) == identity else None for v in rows[max(0, i - count) : i + 1]]
+    values = [v if v and price_scope(v) == identity else None for v in rows[max(0, i - count) : i + 1]]
+    cut = max((j + 1 for j, v in enumerate(values) if raw_action(v)), default=0)
+    if cut:
+        n = min(cut, len(values) - 1)
+        values[:n] = [None] * n
+    return values
 
 
 def _history_volume(i, rows, days, dates):
@@ -197,6 +202,14 @@ def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
                 adjustment=adjustment_kind(r),
                 edition=None if missing_adjustment_version(r) else r.get("adjustment_version"),
                 edition_missing=missing_adjustment_version(r),
+                action_days=[
+                    d
+                    for d, v in zip(
+                        days[max(0, i - max(20, policy.sigma_days)) : i + 1],
+                        rows[max(0, i - max(20, policy.sigma_days)) : i + 1],
+                    )
+                    if raw_action(v) and price_scope(v) == price_scope(r)
+                ],
                 previous_close=prev,
                 previous_day=days[i - 1] if prev else None,
                 **{k: r[k] for k in ("open", "high", "low", "close", "volume")},
@@ -280,7 +293,7 @@ def observation_inputs(feed, analysis):
     return evidence
 
 
-def closing_observations(feed, symbol, day, cutoff, current, previous, policy):
+def closing_observations(feed, symbol, day, cutoff, current, previous, policy, *, issued):
     """Post-close facts only. Use first prints in the settlement series, including its exact pair."""
     from collections import Counter
     from .clock import calendar
@@ -316,7 +329,7 @@ def closing_observations(feed, symbol, day, cutoff, current, previous, policy):
         at=cutoff,
         days=pair,
         inputs=inputs,
-        inferences=_structure(pair, policy),
+        inferences=_structure(pair, policy) if issued else [],
     )
 
 

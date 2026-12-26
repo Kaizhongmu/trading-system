@@ -39,6 +39,93 @@ def raw_close(engine, when):
 
 
 class ReceivedClose(TestCase):
+    def test_announced_action_blocks_raw_cross_day_facts_and_estimates_only(self):
+        from unittest.mock import patch
+        from test_application import FIRST, LAST, SETTINGS, fill
+        from trading_system.runtime.market_view import snapshot
+
+        for adjusted, action_day in [(False, FIRST), (False, "prev"), (True, FIRST)]:
+            with self.subTest(adjusted=adjusted, action=action_day), TemporaryDirectory() as tmp:
+                book = Book(Path(tmp).resolve() / "fixture", "fixture")
+                try:
+                    book.select(et(FIRST, "00:00").isoformat(), **SETTINGS)
+                    e = Engine(book, FIRST, LAST)
+                    prev = e.dates[FIRST]["previous_session"]
+                    action = prev if action_day == "prev" else action_day
+                    put = e.feed.put
+
+                    def inject(x):
+                        if x["kind"] == "daily":
+                            if not adjusted:
+                                x["adjustment"] = "raw"
+                                x.pop("adjustment_version")
+                            if x["day"] == action and x["symbol"] == "AAA":
+                                x["corporate_action"] = True
+                        return put(x)
+
+                    with patch.object(e.feed, "put", side_effect=inject):
+                        fill(e, n=2)
+                    stamp = et(LAST, "16:10").isoformat()
+                    e.run(through=stamp)
+                    x = result.project(book, stamp, symbol="AAA", day=FIRST)
+                    m = snapshot(book, SETTINGS, et(FIRST, "13:01").isoformat())["instruments"][0]
+                    fact = x["closing"]["days"][-1]
+                    self.assertIsNotNone(fact["close_position"])
+                    if adjusted:
+                        self.assertIn("return_1", m)
+                        self.assertIsNotNone(fact["return_bps"])
+                        self.assertIsNotNone(book.read("daily", LAST)["card"]["mu_id"])
+                    else:
+                        self.assertEqual(m["action_days"], [action])
+                        self.assertNotIn("return_1", m)
+                        for k in ("gap_bps", "return_bps", "ma_distance_sigma", "volume_ratio"):
+                            self.assertIsNone(fact[k])
+                        self.assertIn("RAW_CORPORATE_ACTION", book.read("daily", LAST)["gaps"])
+                        self.assertFalse(book.read("daily", LAST)["issued"])
+                        if action == FIRST:
+                            self.assertEqual(x["status"], "mature")
+                            self.assertIsNotNone(x["points"][1]["actual_bps"])
+                            self.assertIsNone(x["points"][0]["actual_bps"])
+                        else:
+                            self.assertEqual(x["status"], "stopped")
+                finally:
+                    book.close()
+
+    def test_unissued_streak_returns_no_inference(self):
+        from test_application import FIRST, LAST, SETTINGS
+
+        with TemporaryDirectory() as tmp:
+            book = Book(Path(tmp).resolve() / "fixture", "fixture")
+            self.addCleanup(book.close)
+            book.select(et(FIRST, "00:00").isoformat(), **SETTINGS)
+            e = Engine(book, FIRST, LAST)
+            at = et(LAST, "16:01").isoformat()
+            for day, high in zip([e.dates[FIRST]["previous_session"], FIRST, LAST], [12, 13, 14]):
+                e.feed.put(
+                    dict(
+                        kind="daily",
+                        fixture=True,
+                        symbol="AAA",
+                        day=day,
+                        source="fixture",
+                        available_at=at,
+                        open=high - 1,
+                        low=high - 2,
+                        high=high,
+                        close=high,
+                        volume=125,
+                        adjustment="adjusted",
+                        adjustment_version="one",
+                    )
+                )
+            e.run(through=at)
+            x = result.project(book, at, symbol="AAA", day=LAST)
+            self.assertEqual(x["status"], "stopped")
+            self.assertEqual(x["closing"]["inferences"], [])
+            for row in x["closing"]["days"]:
+                self.assertGreater(row["return_bps"], 0)
+                self.assertEqual(row["close_position"], 1)
+
     def test_unissued_session_has_post_close_facts_only_after_first_valid_receipt(self):
         from test_application import FIRST, LAST, SETTINGS
 

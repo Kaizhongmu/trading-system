@@ -243,6 +243,7 @@ function marketFacts(row,linked){
       const why=y.volume_count<20?"此前 20 日仅 "+y.volume_count+" 日有同口径、同时长的成交量"+(other?"，其中 "+other+" 日时长不同":""):"此前 20 日均量为零";
       basis.append(p(x.day+" · "+why+"，量比留空。","note"));
     }
+    if(y.action_days?.length)basis.append(p(x.day+" · "+y.action_days.join("、")+" 有公司行动，跨越该日的原价指标留空。","warn"));
     if(y.edition_missing)basis.append(p(x.day+" · 复权版本未核，无法跨日比较。","warn"));
     const basisName=y.edition_missing?"复权版本未核":({raw:"原价",adjusted:"复权价"})[y.adjustment]||"复权未核";
     source.append(node("h4",x.day+" · "+basisName+" · "+y.source),

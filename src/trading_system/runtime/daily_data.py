@@ -5,7 +5,7 @@ from datetime import date
 from math import fsum, isclose, log, sqrt
 
 from ..baseline import _levels, _number
-from .integrity import missing_adjustment_version, scope_ok
+from .integrity import missing_adjustment_version, raw_action, scope_ok
 from .inputs import latest_pre
 from ..core import ET, canonical, check, decode, digest, instant
 from ..desk_inputs import settings as run_settings
@@ -247,6 +247,7 @@ def history(panel, names, calendar, at, count):
             break
     check(len(selected) == count, "SHORT_DAILY_WINDOW")
     for s in names:
+        check(not any(raw_action(x[s]) for x in selected.values()), "RAW_CORPORATE_ACTION")
         for key in (
             "source",
             "currency",

@@ -9,7 +9,7 @@ from ..observations import log_bps
 from .clock import SCHEDULE_NOTICE, date_at, et
 from .inputs import utc, names, validate_bar
 from .daily_refresh import close_checks
-from .integrity import adjustment_kind, missing_adjustment_version, price_scope, scope_ok
+from .integrity import adjustment_kind, missing_adjustment_version, price_scope, raw_action, scope_ok
 
 
 @lru_cache(maxsize=16)
@@ -93,8 +93,9 @@ def snapshot(book, settings, at):
             volume=bar.get("volume"),
             sessions=sum(x is not None for x in bars),
         )
+        base["action_days"] = [d for d, v in zip(days, bars) if raw_action(v)]
         for n in (1, 5, 20):
-            if ix >= n and all(bars[ix - n : ix + 1]):
+            if ix >= n and all(bars[ix - n : ix + 1]) and not any(map(raw_action, bars[ix - n : ix + 1])):
                 base["return_" + str(n)] = log_bps(bars[ix - n]["close"], bar["close"])
         if index == 0:
             base["prices"] = [
