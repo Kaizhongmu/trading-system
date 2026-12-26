@@ -767,7 +767,8 @@ class SourceTests(TestCase):
         c = article(article_id="other-issuer", body_sha256=ref("different"), publisher="fixture alt")
         opposite = event([c], available_at=clock("14:00"))
         for v in opposite["ballots"]:
-            v["direction"] = -0.3
+            # Each conflicting report has a distinct assessment, prior to its delivery.
+            v.update(direction=-0.3, at=clock("13:55"))
         source = checked(a) + checked(b) + checked(c) + checked(company([a, b]))
         r = run(source + checked(event([a])) + checked(opposite))
         self.assertEqual(len(r["event_ledger"]), 1)

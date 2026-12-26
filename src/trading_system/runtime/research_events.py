@@ -64,6 +64,18 @@ def _poll(job, articles):
     )
 
 
+def _vote_keys(votes):
+    """A judge cannot cast two votes on one story at the same instant.
+
+    Legacy imports had no receipt. Use the same normalized identity and UTC
+    instant on both paths so adding fields does not mint a second vote.
+    """
+    for vote in votes:
+        yield ref(["judge_at", principal(vote["judge"]), instant(vote["at"]).isoformat()])
+        if vote.get("receipt"):
+            yield ref(["receipt", principal(vote["receipt"])])
+
+
 def _assessment(job, history, dates):
     symbol, kind = ticker(job["symbol"]), job["type"]
     check(
@@ -132,7 +144,7 @@ def _assessment(job, history, dates):
         current=job["current"],
         _retired=job.get("support_retired_at"),
         _replaces=job.get("replaces_assessment"),
-        _witnesses=tuple(principal(v["receipt"]) if poll else ref(v) for v in job["ballots"]),
+        _witnesses=tuple(_vote_keys(job["ballots"])),
         _poll_id=principal(poll) if poll else None,
         _voted=min((v["at"] for v in job["ballots"]), key=instant),
         **ratings,
@@ -166,13 +178,9 @@ def _successor_valid(known, item, timeline):
             return False
         if instant(item["_voted"]) <= instant(known["_retired"]):
             return False
-        if set(item["_witnesses"]) & set(known["_witnesses"]):
-            return False
     elif same:
         # Re-sending the same material cannot extend a live ten-minute window.
-        if set(known["article_refs"]) == set(item["article_refs"]) or not set(
-            known["_witnesses"]
-        ).isdisjoint(item["_witnesses"]):
+        if set(known["article_refs"]) == set(item["article_refs"]):
             return False
         if any(known[k] != item[k] for k in ("direction", "intensity", "surprise")):
             return False
@@ -191,11 +199,7 @@ def _consolidate(rows, timeline, errors):
     polls, witnesses, replaced = set(), set(), set()
     for item in rows:
         poll = item["_poll_id"]
-        if (
-            (polls and not poll)
-            or poll in polls
-            or (poll and not witnesses.isdisjoint(item["_witnesses"]))
-        ):
+        if (polls and not poll) or poll in polls or not witnesses.isdisjoint(item["_witnesses"]):
             errors["STALE_EVENT_ASSESSMENT"] += 1
             continue
         primary = timeline[item["source_ref"]]
@@ -220,17 +224,14 @@ def _consolidate(rows, timeline, errors):
             errors["INVALID_EVENT_REPLACEMENT"] += 1
             continue
         if any(
-            instant(item["_voted"]) <= instant(v["_retired"])
-            and (
-                v["source_ref"] in item["article_refs"] or set(item["_witnesses"]) & set(v["_witnesses"])
-            )
+            instant(item["_voted"]) <= instant(v["_retired"]) and v["source_ref"] in item["article_refs"]
             for v in expired
         ):
             errors["STALE_EVENT_ASSESSMENT"] += 1
             continue
         if poll:
             polls.add(poll)
-            witnesses.update(item["_witnesses"])
+        witnesses.update(item["_witnesses"])
         if known:
             replaced.add(known["assessment_ref"])
         accepted[item["assessment_ref"]] = item

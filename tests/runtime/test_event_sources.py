@@ -109,7 +109,11 @@ class Attribution(TestCase):
             + checked(event([later]))
         )
         before = run(base)
-        current = run(base + checked(event([earlier], available_at=clock("13:21"))), previous=before)
+        followup = event([earlier], available_at=clock("13:21"))
+        # The second source has its own assessment rather than reusing 13:17 votes.
+        for v in followup["ballots"]:
+            v["at"] = clock("13:20")
+        current = run(base + checked(followup), previous=before)
         self.assertFalse(current["events"])
         self.assertEqual(current["event_versions"][0], before["events"][0])
         self.assertIn("origin_clock_conflict", current["event_ledger"][0]["exclusions"])
@@ -268,3 +272,39 @@ class Attribution(TestCase):
             after = run(recovered, previous=state, at=clock("12:40"))
             self.assertEqual(after["event_versions"][:-1], state["event_versions"])
             self.assertEqual(after["events"][0]["revision"], 3)
+
+    def test_all_import_formats_check_the_whole_chain_including_single_legacy_votes(self):
+        from datetime import datetime, timezone
+
+        a, b = article(**timed(1)), article(APPLE, **timed(1))
+        common = (
+            checked(a)
+            + checked(b)
+            + checked(company([a], quarters=[], basis={}, available_at=clock("12:09")))
+        )
+        for sources, next_sources in (([a], [a, b]), ([a, b], [a])):
+            first = voted(sources, "12:10", "12:11")
+            second = voted(next_sources, "12:12", "12:13")
+            base = common + checked(first) + checked(second)
+            previous = run(base, at=clock("12:28"))
+            self.assertEqual(len(previous["event_versions"]), 2)
+            self.assertFalse(flag(base, "12:28")["major"])
+            fresh = voted(sources, "12:29", "12:30")
+            one = deepcopy(fresh)
+            one["ballots"][1] = deepcopy(first["ballots"][1])
+            edited = deepcopy(one)
+            v = edited["ballots"][1]
+            v["at"] = datetime.fromisoformat(v["at"]).astimezone(timezone.utc).isoformat()
+            v["judge"] = v["judge"].upper()
+            bound = deepcopy(one)
+            for i, vote in enumerate(bound["ballots"], 1):
+                vote.update(poll="new", seat=i, receipt=ref(i))
+            for stale in (dict(first, available_at=clock("12:30")), one, edited, bound):
+                data = base + checked(stale)
+                self.assertFalse(flag(data, "12:31")["major"])
+                now = run(data, at=clock("12:31"), previous=previous)
+                self.assertEqual(now["event_versions"], previous["event_versions"])
+                self.assertEqual(now["quality"]["errors"]["STALE_EVENT_ASSESSMENT"], 1)
+            valid = base + checked(fresh)
+            self.assertTrue(flag(valid, "12:31")["major"])
+            self.assertEqual(len(run(valid, at=clock("12:31"))["event_versions"]), 3)

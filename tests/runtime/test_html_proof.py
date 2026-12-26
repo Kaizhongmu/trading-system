@@ -112,3 +112,12 @@ class StaticEvidence(TestCase):
             body("EPS <span hidden>0.61</span>", css), body("EPS <span hidden>0.55</span>", css)
         )
         self.assertEqual(body("EPS<span hidden>stale</span>"), body("EPS"))
+
+    def test_line_break_resets_column_within_preformatted_statements(self):
+        def column(before, separator, after):
+            return body("<pre>Q1       Q2" + before + separator + after + "10</pre>")
+
+        for separator in ("<br>", "<br/>", "<br />", "<BR>", "<div></div>", "<p></p>"):
+            self.assertNotEqual(column("         ", separator, ""), column("", separator, "         "))
+        self.assertEqual(column("", "<br>", "    "), column("", "\n", "    "))
+        self.assertEqual(body("10<br>5"), body("10 5"))

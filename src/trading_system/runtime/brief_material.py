@@ -101,7 +101,14 @@ class TextProof(HTMLParser):
 
     def _boundary(self, tag, params=None):
         if tag in self.BLOCK:
-            self.content.append(" ")
+            pre = any(t in ("pre", "textarea") for t, _ in self.stack)
+            if pre and tag != "pre":
+                # A line break resets the cell position in a monospaced report.
+                self.content.append(
+                    "\n" if tag == "br" else ("break", tag, "open" if params is not None else "close")
+                )
+            else:
+                self.content.append(" ")
         if tag in self.SEMANTIC:
             if params is None:
                 self.content.append(("end", tag))
