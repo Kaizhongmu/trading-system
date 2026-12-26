@@ -226,13 +226,15 @@ def prepare(e, task):
     weekly = task.part == "friday"
     from . import approved_execution as execution
 
+    sealed = None
     if "execution" in last.get("controls", {}) and execution.active(e, previous, task.when):
         errors = execution.capture(e, last, cutoff)
-        execution.summarize(e, last, cutoff, "night", errors)
+        sealed = execution.summarize(e, last, cutoff, "night", errors)
     findings = e.b.read("learning", task.key)
     proposals = [x["candidate_id"] for x in findings["cards"]] if findings else []
     note = dict(
         source_day=previous,
+        execution_review=sealed and sealed["version"],
         symbol=last["symbol"],
         settings=bind(settings),
         at=e.b.at,

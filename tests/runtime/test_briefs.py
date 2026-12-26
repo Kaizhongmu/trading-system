@@ -237,6 +237,18 @@ class Packets(TestCase):
         self.row(key, "13:14")
         self.assertEqual(self.b.verify(), previous)
 
+    def test_rejected_visible_lead_stays_closed_outside_queue_page(self):
+        key = self.send("agent1")
+        self.material()
+        self.material(1)
+        packet = self.row(key, "13:07")["packet"]
+        self.review(packet, decision="rejected", complete_originals=False)
+        self.assertEqual(self.row(key, "13:12")["status"], "rejected")
+        current = briefs.queue(self.b, clock("13:12"), limit=0, lead_refs=self.articles)
+        self.assertEqual(current["rows"], [])
+        self.assertEqual([(x["draft"], x["status"]) for x in current["linked"]], [(key, "rejected")])
+        self.assertFalse(briefs.queue(self.b, clock("13:12"), limit=0, lead_refs=["other"])["linked"])
+
     def test_company_uses_four_independent_quarters_and_reuses_prior_article_receipts(self):
         key = self.send("agent1")
         self.material()

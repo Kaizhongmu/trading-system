@@ -94,12 +94,13 @@ def _daily_point(card, key):
 
 
 def _daily(feed, book, row, label, session, values):
+    cutoff = label.get("input_cutoff", label["available_at"])
     card = row["card"]
     cp = row["checkpoint"]
     check(
         row["issued"]
         and instant(card["at"]) <= instant(row["at"]) < instant(session["open_at"])
-        and instant(session["close_at"]) <= instant(label["available_at"]),
+        and instant(session["close_at"]) <= instant(cutoff) <= instant(label["available_at"]),
         "AUDIT_DAILY_CLOCK",
     )
     check(
@@ -117,14 +118,14 @@ def _daily(feed, book, row, label, session, values):
             "AUDIT_FROZEN_CARD",
         )
     day = row["day"]
-    bar = feed.price(row["symbol"], day, label["available_at"])
-    old = feed.price(row["symbol"], session["previous_session"], label["available_at"])
+    bar = feed.price(row["symbol"], day, cutoff)
+    old = feed.price(row["symbol"], session["previous_session"], cutoff)
     from .integrity import price_scope, scope_ok
     from .restrictions import crosses, trade_spans
 
     check(
         not crosses(
-            trade_spans(feed, row["symbol"], day, label["available_at"], row["settings"]["peers"]),
+            trade_spans(feed, row["symbol"], day, cutoff, row["settings"]["peers"]),
             instant(session["open_at"]),
             instant(session["close_at"]),
         ),
@@ -162,6 +163,7 @@ def _daily(feed, book, row, label, session, values):
 
 
 def _minute(feed, book, row, label, values):
+    cutoff = label.get("input_cutoff", label["available_at"])
     p, z = row["prediction"], row["features"]
     t = instant(row["end"])
     check(
@@ -177,7 +179,7 @@ def _minute(feed, book, row, label, values):
             not p.get("shadow")
             or instant(p["shadow"].get("issued_at", p["issued_at"])) == instant(row["at"])
         )
-        and t + timedelta(minutes=6) <= instant(label["available_at"]),
+        and t + timedelta(minutes=6) <= instant(cutoff) <= instant(label["available_at"]),
         "AUDIT_SLOT_CLOCK",
     )
     check(
@@ -188,9 +190,7 @@ def _minute(feed, book, row, label, values):
         "AUDIT_FEATURE",
     )
     bars = [
-        feed.price(
-            row["symbol"], row["day"], label["available_at"], end=(t + timedelta(minutes=n)).isoformat()
-        )
+        feed.price(row["symbol"], row["day"], cutoff, end=(t + timedelta(minutes=n)).isoformat())
         for n in range(1, 7)
     ]
     from .integrity import basis, scope_ok
@@ -201,7 +201,7 @@ def _minute(feed, book, row, label, values):
             intervals(
                 feed,
                 row["symbol"],
-                label["available_at"],
+                cutoff,
                 book.read("daily", row["day"])["settings"]["peers"],
             ),
             t,

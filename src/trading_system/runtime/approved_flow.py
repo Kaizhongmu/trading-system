@@ -152,6 +152,17 @@ def _value(obs):
     )
 
 
+def withdrawal(book, row, obs):
+    """The immutable tape has already been checked. Reopen the external receipt at release."""
+    try:
+        _, verifier, pin, _ = src._profile(book.root.parent, row["day"], book.mode)
+        check(pin == row["opening_pin"], "SHADOW_APPROVAL_CHANGED")
+        proof = src._read(verifier / ("flow-" + str(obs["slot"]) + ".json"), missing="NO_CONTROL_REVIEW")
+        check(bind(proof) == bind(obs["proof"]), "FLOW_CHANGED")
+    except src.ERRORS as exc:
+        return src.reason(exc)
+
+
 def retain(book, row, obs):
     """A raw receipt is not a usable history point until the slot rechecks it."""
     i = obs["slot"]

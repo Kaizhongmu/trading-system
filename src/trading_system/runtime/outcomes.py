@@ -16,6 +16,15 @@ def bind(record):
     return digest(canonical(record))
 
 
+def _record(book, topic, key, label):
+    """A late scheduler tick cannot move the input cutoff or backdate a new label."""
+    cutoff = label["available_at"]
+    check(instant(cutoff) <= instant(book.at), "LABEL_FROM_FUTURE")
+    if instant(cutoff) < instant(book.at):
+        label = dict(label, input_cutoff=cutoff, available_at=book.at)
+    book.label(topic, key, label)
+
+
 def _residual_fit(rows, prior):
     """Bivariate ridge about a separate peer center. No unregularized stock fit."""
     y, x, z = zip(*rows)
@@ -223,7 +232,7 @@ def settle_events(book, feed, dates, at):
         origin = book.read("event_origin", item["origin"])
         label, reason = _event_label(feed, dates, traded, item, origin, at)
         if label:
-            book.label("event_window", key, label)
+            _record(book, "event_window", key, label)
             n += 1
         else:
             gaps[reason] = gaps.get(reason, 0) + 1
@@ -293,7 +302,7 @@ def settle_daily(book, feed, dates, at):
             observed_at=bar["available_at"],
             available_at=at,
         )
-        book.label("daily", key, outcome)
+        _record(book, "daily", key, outcome)
         n += 1
     return n
 
@@ -327,7 +336,8 @@ def settle_minutes(book, feed, at, *, day=None):
         reference = book.read("slot", key)["features"]["quality"]["feeds"]["symbol"]
         if any(x["source"] != reference["source"] or list(basis(x)) != reference["basis"] for x in bars):
             continue
-        book.label(
+        _record(
+            book,
             "slot",
             key,
             dict(

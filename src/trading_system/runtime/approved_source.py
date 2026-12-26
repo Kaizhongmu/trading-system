@@ -355,6 +355,13 @@ class Opening:
         )
 
 
+def confirm_slot(opening, index, proof):
+    name = str(index) + ".json"
+    current = _read(opening.verifier / name, missing="NO_SLOT_REVIEW")
+    check(canonical(current) == canonical(proof), "SHADOW_SLOT_CHANGED")
+    private_read(opening.delivery / name, proof["payload"])
+
+
 def _cost(stock, symbol, index, end, cutoff):
     """An S36 reference is a locator, never the sample or approval itself."""
     from .signal_factors import _get_cost

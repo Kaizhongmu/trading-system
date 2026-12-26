@@ -484,6 +484,15 @@ class Session:
                     for leg in ("symbol", "market", "sector")
                     for span in restrictions.intervals(e.feed, settings[leg], sent, settings["peers"])
                 )
+                # Veto only. The original input cutoff remains frozen, and
+                # time reading the final receipts counts against the deadline.
+                ctx.current(self.home, settings, sent, e.b.mode)
+                source.confirm_slot(ctx, index, proof)
+                if observation and "raw" in observation:
+                    reason = flow.withdrawal(e.b, row, observation["raw"])
+                    if reason:
+                        observation = None
+                        rec["ofi_control"] = dict(mode="MISSING", mean_bps=None, reason=reason)
                 release = now()
                 actual = instant(release)
                 check(actual >= t, "SHADOW_CLOCK")
@@ -510,7 +519,8 @@ class Session:
         e.b.advance(rec["at"])
         e.b.send(SLOT, key, rec)
         if observation and observation["mode"] == flow.TRUE:
-            flow.retain(e.b, row, observation["raw"])
+            if issue["kind"] == "PREDICTION" or not flow.withdrawal(e.b, row, observation["raw"]):
+                flow.retain(e.b, row, observation["raw"])
         return dict(
             issued=issue["kind"] == "PREDICTION", at=rec["at"], gaps=issue.get("reason_codes", [])
         )

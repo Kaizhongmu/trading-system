@@ -239,6 +239,7 @@ def summarize(e, row, at, revision, errors):
     sources = _records(e.feed, symbol, day, at)
     limits = _spans(e, row, at)
     reasons = Counter()
+    excluded_tapes = {}
     slots = {}
     skipped = {}
     issues = 0
@@ -257,25 +258,32 @@ def summarize(e, row, at, revision, errors):
             if overlap:
                 skipped[str(i)] = "OVERLAP"
             if proof:
-                src.verify_cost(e.feed, row, rec, rec["input_cutoff"])
-                doc = _on_file(b, ident, at)
-                if doc:
-                    check(i in sources, "SHADOW_EXECUTION_CONFLICT")
-                    ready, original = sources[i]
-                    check(
-                        _witness(b, row, i, original, at) == doc["proof"]
-                        and doc["record"] == bind(original)
-                        and doc["received_at"] == ready
-                        and doc["forecast"] == f["forecast_id"]
-                        and doc["cost_ref"] == proof["digest"]
-                        and doc["outcome"]
-                        == _unpack(row, rec, original, session, ready, doc["proof"], limits),
-                        "SHADOW_EXECUTION_CHANGED",
-                    )
-                    admitted[day, i] = original
-                    slots[str(i)] = doc["version"]
-                elif not overlap and f["cost"]["direction"] != "NONE":
-                    reasons[errors.get(str(i), "NO_VERIFIED_EXECUTION")] += 1
+                try:
+                    src.verify_cost(e.feed, row, rec, rec["input_cutoff"])
+                    doc = _on_file(b, ident, at)
+                    if doc:
+                        check(i in sources, "SHADOW_EXECUTION_CONFLICT")
+                        ready, original = sources[i]
+                        check(
+                            _witness(b, row, i, original, at) == doc["proof"]
+                            and doc["record"] == bind(original)
+                            and doc["received_at"] == ready
+                            and doc["forecast"] == f["forecast_id"]
+                            and doc["cost_ref"] == proof["digest"]
+                            and doc["outcome"]
+                            == _unpack(row, rec, original, session, ready, doc["proof"], limits),
+                            "SHADOW_EXECUTION_CHANGED",
+                        )
+                        admitted[day, i] = original
+                        slots[str(i)] = doc["version"]
+                    elif not overlap and f["cost"]["direction"] != "NONE":
+                        reasons[errors.get(str(i), "NO_VERIFIED_EXECUTION")] += 1
+                except src.ERRORS as exc:
+                    # An occupied position cannot open again. Losing that
+                    # counterfactual removes its tape only, never an actual fill.
+                    if not overlap:
+                        raise
+                    excluded_tapes[str(i)] = src.reason(exc)
             cost = proof["round_trip_bps"] if proof else None
             data = dict(
                 issued_at=rec["at"],
@@ -307,6 +315,8 @@ def summarize(e, row, at, revision, errors):
         at=b.at,
         cutoff=at,
         revision=revision,
+        job=b.job,
+        excluded_tapes=excluded_tapes,
         opening=row["opening_pin"],
         model=row["model_digest"],
         issues=issues,
@@ -330,7 +340,7 @@ def attach_training(book, day, points, cutoff):
     from .inputs import Feed
 
     d = day["day"]
-    summary = selection(book, d, cutoff, day)
+    summary = selection(book, d, cutoff, day, training=True)
     if not summary:
         return
     raw = _records(Feed(book), day["symbol"], d, summary["cutoff"])
@@ -351,10 +361,23 @@ def attach_training(book, day, points, cutoff):
             point["row"]["features"]["quality"]["approved_execution"] = item["record"]
 
 
-def selection(book, day, at, row):
+def selection(book, day, at, row, *, training=False):
     for name in ("night", "close"):
         item = book.read(SUMMARY, day + "/" + name)
-        if item and instant(item["at"]) <= instant(at):
+        if not item:
+            continue
+        # A scheduled job can start milliseconds after its data cutoff. Its
+        # just-written night summary uses that cutoff and is visible inside
+        # this transaction only. Historical requests keep their original clock.
+        same_job = (
+            training
+            and book.job
+            and name == "night"
+            and item.get("job") == book.job
+            and item["at"] == book.at
+            and instant(item["cutoff"]) == instant(at)
+        )
+        if same_job or instant(item["at"]) <= instant(at):
             check(
                 item["version"] == bind({k: v for k, v in item.items() if k != "version"})
                 and item["symbol"] == row["symbol"]
@@ -370,7 +393,11 @@ def visible(book, row, at, rec=None):
     summary = selection(book, row["day"], at, row)
     if not summary:
         return {}
-    result = dict(executions={k: v for k, v in summary.items() if k not in ("slots", "skipped")})
+    result = dict(
+        executions={k: v for k, v in summary.items() if k not in ("slots", "skipped", "excluded_tapes")}
+    )
+    if rec and str(rec["slot"]) in summary.get("excluded_tapes", {}):
+        result["excluded_tape"] = summary["excluded_tapes"][str(rec["slot"])]
     if rec and str(rec["slot"]) in summary.get("skipped", {}):
         result["excluded_execution"] = summary["skipped"][str(rec["slot"])]
     if rec and str(rec["slot"]) in summary["slots"]:

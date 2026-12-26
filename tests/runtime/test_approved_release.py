@@ -48,6 +48,31 @@ class Release(TestCase):
 
         return patch.object(obj, method, side_effect=delayed)
 
+    def test_withdrawn_feature_proof_during_dispatch(self):
+        self.s.deliver(0)
+        old = approved_shadow._message
+        path = self.s.verifier / "0.json"
+
+        def transit(*args, **kwargs):
+            data = old(*args, **kwargs)
+            if path.exists():
+                path.rename(self.s.verifier / "retired.snapshot")
+                self.now += timedelta(milliseconds=2)
+            return data
+
+        self.s.e.clock = lambda: self.now
+        with patch.object(approved_shadow, "_message", side_effect=transit):
+            r = self.s.slot(0)
+        self.assertEqual(r["forecast"]["reason_codes"], ["NO_SLOT_REVIEW"])
+        self.assertFalse(approved_settlement.checked(self.day, r))
+
+    def test_final_review_read_counts_against_the_delivery_deadline(self):
+        self.s.deliver(0)
+        with self.shift(src, "confirm_slot", 2001):
+            rec = self.s.slot(0)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["LATE_COMPUTE"])
+        self.assertFalse(approved_settlement.checked(self.day, rec))
+
     def test_rollback_during_last_quote_lookup(self):
         self.s.deliver(0)
         with self.shift(src, "market_from_feed", -2):

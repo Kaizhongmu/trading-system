@@ -327,10 +327,12 @@ def _status(book, key, at, data, previous):
     book.once("research/status/" + identity, at, lambda: book.send("research_status", identity, row))
 
 
-def queue(book, at, limit=100):
+def queue(book, at, limit=100, *, lead_refs=()):
     states = {r["draft"]: r for _, r, _ in book.rows("research_status", at)}
     completed = {key: x for key, x, _ in book.rows("research_delivery", at)}
     rows = []
+    linked = []
+    focus = set(lead_refs)
     revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
     counts = Counter()
     for key, draft, _ in book.rows("research_draft", at, descending=True):
@@ -341,20 +343,24 @@ def queue(book, at, limit=100):
         if key in revisions:
             info = dict(status="superseded", replacement=revisions[key]["replacement"])
         counts[info["status"]] += 1
-        if len(rows) < limit:
-            rows.append(
+        refs = [x["lead"] for x in draft["references"]]
+        # The page is bounded, but terminal decisions about visible articles
+        # must remain in force after unrelated drafts push them off it.
+        if len(rows) < limit or not focus.isdisjoint(refs):
+            section = rows if len(rows) < limit else linked
+            section.append(
                 dict(
                     info,
                     draft=key,
                     role=draft["role"],
                     kind=draft["kind"],
                     symbol=draft["symbol"],
-                    lead_refs=[x["lead"] for x in draft["references"]],
+                    lead_refs=refs,
                     created=draft["at"],
                     at=revisions.get(key, completed.get(key, state))["at"],
                 )
             )
-    return dict(counts=dict(counts), rows=rows)
+    return dict(counts=dict(counts), rows=rows, linked=linked)
 
 
 def advance(book, at):

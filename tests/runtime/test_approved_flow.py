@@ -239,6 +239,29 @@ class Flow(TestCase):
         self.assertEqual(self.b.read("approved_review", DAY)["pairs"]["ofi"]["n"], 1)
         self.b.verify()
 
+    def test_withdrawal_between_computing_and_publication(self):
+        from unittest.mock import patch
+        from trading_system.runtime import approved_shadow
+
+        s = self.s
+        row = s.activate()
+        old = approved_shadow._message
+        path = s.verifier / "flow-1.json"
+
+        def transit(*args, **kwargs):
+            data = old(*args, **kwargs)
+            if path.exists():
+                path.rename(s.verifier / "withdrawn.snapshot")
+                s.e.clock = lambda: s.jobs["slot", "1"].when + timedelta(milliseconds=2)
+            return data
+
+        with patch.object(approved_shadow, "_message", side_effect=transit):
+            r = deliver(s, 1)
+        self.assertEqual(r["forecast"]["kind"], "PREDICTION")
+        self.assertEqual(r["ofi_control"]["reason"], "NO_CONTROL_REVIEW")
+        self.assertFalse(list(self.b.rows(flow._topic(row, 1), r["at"], labeled=True)))
+        self.b.verify()
+
     def test_only_rechecked_quotes_warm_future_days(self):
         from trading_system.runtime.engine import Engine
         from trading_system.runtime.clock import et

@@ -138,7 +138,7 @@ function pendingLeads(r,notes,queue){
          a.channel!=="Web Search"||a.title!==it.title||a.title!==review.title||a.publisher!==it.publisher||
          a.reference?.url!==it.url||Date.parse(a.first_seen_at)!==Date.parse(note.at)||review.at!==note.at||
          note.role!==review.role||review.status!=="awaiting_source_check")continue;
-      const related=(queue?.rows||[]).filter(x=>(x.lead_refs||[]).includes(a.ref));
+      const related=[...(queue?.rows||[]),...(queue?.linked||[])].filter(x=>(x.lead_refs||[]).includes(a.ref));
       if(related.some(x=>["rejected","superseded","delivered"].includes(x.status)))continue;
       pending.set(a.ref,{at:note.at,role:note.role,action:review.action,
         finding:it.finding,limitation:it.limitation,related});
@@ -750,7 +750,7 @@ function dayVersion(d){
 function frontVersion(d){
   if(page!=="research")return dayVersion(d);
   return JSON.stringify([dayVersion(d),d.research?.version,d.research?.updates_pending,
-    d.briefs?.rows,d.financials?.map(x=>x.version),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
+    d.briefs?.rows,d.briefs?.linked,d.financials?.map(x=>x.version),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
 }
 function refreshTrial(now=Date.now()){
   const changed=currentTrial(state?.research,now,lastSeen);
@@ -836,8 +836,16 @@ $("refresh").onclick=async()=>{
     trackRefresh(await post("/api/refresh",{}),"");
   }catch{$("refresh").disabled=false;message("本机服务不可用。")}
 };
-$("environment").onchange=e=>{mode=e.target.value;day="";slot="";reload()};
-$("day").onchange=e=>{day=e.target.value;slot="";reload()};
+function switchView(){
+  clearTimeout(expiryTimer);
+  screen(empty("正在读取所选日期和版本…"));
+  $("health").textContent="重新核验"; $("time").textContent="—";
+  $("change").hidden=true;
+  $("categories").replaceChildren();$("trial").replaceChildren();
+  state=null;slot="";reload();
+}
+$("environment").onchange=e=>{mode=e.target.value;day="";filter="";lane="";switchView()};
+$("day").onchange=e=>{day=e.target.value;switchView()};
 function render(){
   const d=state;page=location.hash.slice(1);
   if(!["research","day","live","report","log"].includes(page))page="research";

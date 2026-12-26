@@ -302,6 +302,11 @@ def project(book, *, at, day=None, slot=None, archive=None):
     locked_settings = daily["settings"] if daily else settings
     study = daily_shadow.summary(book, locked_settings, at) if locked_settings else None
     from .briefs import queue
+
+    notes = book.history("research_notes", at, 4)
+    lead_refs = {
+        x["article_ref"] for note in notes for x in note.get("checks", []) if x.get("article_ref")
+    }
     from .financials import current as financials
 
     study_card = daily_shadow.research_card(book, locked_settings, day, at) if active else None
@@ -418,8 +423,8 @@ def project(book, *, at, day=None, slot=None, archive=None):
         usage=book.history("usage", at, 12),
         provider_block=book.latest("provider_block", at),
         usage_notes=book.history("usage_note", at, 12),
-        notes=book.history("research_notes", at, 4),
-        briefs=queue(book, at),
+        notes=notes,
+        briefs=queue(book, at, lead_refs=lead_refs),
         financials=financials(book, at),
         material_receipts=book.history("material_attempt", at, 16),
         production=False,

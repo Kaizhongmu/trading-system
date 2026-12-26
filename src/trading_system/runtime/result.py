@@ -152,10 +152,126 @@ def _session(day):
     return calendar_rows(d, d, available_at=SCHEDULE_NOTICE)[0]
 
 
+def _research_basis(book, row, baseline):
+    """Recover the two research snapshots used by estimation and the locked card."""
+    from .daily_data import analysis, pin, verify
+    from .research_companies import reweight
+
+    cp, card, settings = row["checkpoint"], row["card"], row["settings"]
+    cutoff = instant(card["at"])
+    verify(baseline, settings, row["day"], cutoff)
+    check(
+        pin(baseline) == cp["baseline"] and baseline["version"] == card["baseline_version"],
+        "BASELINE_BINDING",
+    )
+    cohort = baseline["cohort"]
+    check(pin({k: v for k, v in cohort.items() if k != "version"}) == cohort["version"], "COHORT_BINDING")
+    needed = {card["research_version"], baseline["research_version"]}
+    docs = {}
+    for key, source, _ in book.rows("research", row["at"], after=baseline["at"], descending=True):
+        if source.get("version") not in needed:
+            continue
+        check(pin(source) == key, "RESEARCH_BINDING")
+        docs[source["version"]] = key, source
+        if needed == docs.keys():
+            break
+    check(needed == docs.keys(), "RESEARCH_UNAVAILABLE")
+    ref, current = docs[card["research_version"]]
+    original, fitted = docs[baseline["research_version"]]
+    check(ref == cp["research"] and current["rank"] == card["rank"], "RESEARCH_RANK")
+    analysis(current, settings, row["day"], cutoff)
+    if fitted is not current:
+        analysis(fitted, settings, baseline["target"], instant(baseline["at"]))
+
+    def company(source):
+        companies = reweight(source["companies"], settings["weights"])
+        (one,) = [c for c in companies if c["symbol"] == row["symbol"]]
+        check(
+            one["rank"] == source["rank"] and (one["total"] if one["rank"] else None) == source["score"],
+            "SCORE_BINDING",
+        )
+        fields = (
+            "category",
+            "status",
+            "score_source",
+            "score_version",
+            "scores",
+            "weights",
+            "contributions",
+            "missing_fields",
+            "reasons",
+            "covered_weight",
+            "rank",
+            "provisional_interval",
+        )
+        return dict(
+            {k: one.get(k) for k in fields},
+            symbol=row["symbol"],
+            at=source["at"],
+            assessed_at=source["assessment_at"],
+            version=source["version"],
+            ranked=sum(c["rank"] is not None for c in companies),
+            score=source["score"],
+            review=source["review"]["status"],
+        )
+
+    selected = company(current)
+    prior = company(fitted) if fitted is not current else selected
+    weighting = baseline["score_weighting"]
+    check(weighting["score"] == prior["score"], "WEIGHT_BINDING")
+    events = {pin(event): event for event in current["events"]}
+    effects = []
+    refs = {ref for reason in selected["reasons"].values() for ref in reason.get("article_refs", [])}
+    for effect in card["events"]["impacts"]:
+        event = events[effect["version"]]
+        check(
+            event["event_id"] == effect["event_id"]
+            and row["symbol"] in event["symbols"]
+            and instant(event["available_at"]) <= cutoff,
+            "EFFECT_BINDING",
+        )
+        refs.update(event["article_refs"])
+        effects.append(
+            dict(
+                effect,
+                kind=event["type"],
+                first_known_at=event["first_known_at"],
+                available_at=event["available_at"],
+                sources=event["article_refs"],
+            )
+        )
+    titles = [
+        {k: x.get(k) for k in ("ref", "title", "channel", "publisher", "first_seen_at", "reviewed_at")}
+        for x in current["news"]
+        if x["ref"] in refs
+    ]
+    return dict(
+        company=selected,
+        fitted_company=prior,
+        fitted_research=original,
+        fitted_at=baseline["at"],
+        coefficient_inputs={
+            k: weighting[k] for k in ("mapping", "score", "original", "multiplier", "discounted")
+        },
+        cohort={
+            k: cohort[k] for k in ("peers", "start", "end", "method", "effective_sessions", "version")
+        },
+        precision=baseline["precision"],
+        events=effects,
+        titles=titles,
+        article_count=len(current["news"]),
+        registered=current["quality"]["registered"],
+        gaps=current["gaps"],
+        weak=card["weak"],
+        risk=card["risk"],
+    )
+
+
 def _base(book, row, at):
     cp = row["checkpoint"]
     card = row["card"]
     model = book.read("model", cp["model"])
+    baseline = book.read("baseline", cp["baseline"])
     check(
         cp["eligible"]
         and cp["settings"] == row["settings"]
@@ -178,11 +294,86 @@ def _base(book, row, at):
         baseline_version=card["baseline_version"],
         prior_ref=cp["card"],
         research_ref=cp["research"],
-        parameters=book.read("baseline", cp["baseline"])["parameters"],
+        parameters=baseline["parameters"],
+        basis=_research_basis(book, row, baseline),
         regime=card["regime"],
         calibration_errors=cp["matured_errors"],
         direction_allowed=False,
     )
+
+
+def _event_results(book, feed, row, at, decisions):
+    """Join only a registered residual for the locked event, benchmark pair and trading day."""
+    from .clock import calendar
+    from .outcomes import _event_label, bind
+
+    if not decisions:
+        return []
+    day, symbol = row["day"], row["symbol"]
+    dates = {s["session_date"]: s for s in calendar(day, day)}
+    trading_days = [d for d, s in dates.items() if s["open_at"]]
+    close = instant(dates[day]["close_at"])
+    results = []
+    for e in decisions:
+        origin_key = bind([symbol, e["event_id"]])
+        key = origin_key + "/" + str(e["k"])
+        item = book.read("event_window", key)
+        origin = book.read("event_origin", origin_key)
+        info = dict(event_id=e["event_id"], version=e["version"], k=e["k"], day=day)
+        if not item or not origin:
+            results.append(dict(info, status="unavailable", reason="MISSING_EVENT_WINDOW"))
+            continue
+        if (
+            bind(origin["event"]) != e["version"]
+            or origin["symbol"] != symbol
+            or any(origin[k] != row["settings"][k] for k in ("market", "sector"))
+        ):
+            results.append(dict(info, status="unavailable", reason="DIFFERENT_EVENT_EDITION"))
+            continue
+        check(item == dict(origin=origin_key, day=day, k=e["k"]), "EVENT_WINDOW_SCOPE")
+        if not origin.get("beta"):
+            results.append(dict(info, status="unavailable", reason="NO_PRE_EVENT_BETA"))
+            continue
+        if instant(at) < close:
+            results.append(dict(info, status="pending", reason="BEFORE_CLOSE"))
+            continue
+        label = _label(book, "event_window", key, at)
+        observed = label.get("input_cutoff", label["available_at"]) if label else at
+        check(close <= instant(observed) <= instant(at), "EVENT_TARGET_CLOCK")
+        value, gap = _event_label(feed, dates, trading_days, item, origin, observed)
+        if not label:
+            results.append(dict(info, status="pending", reason=gap or "PENDING_EVENT_RECEIPT"))
+            continue
+        check(
+            instant(observed) <= instant(label["available_at"]) and value and not gap,
+            "EVENT_TARGET_SOURCE",
+        )
+        expected = (
+            dict(value, input_cutoff=observed, available_at=label["available_at"])
+            if "input_cutoff" in label
+            else value
+        )
+        check(expected == label, "EVENT_TARGET_MISMATCH")
+        results.append(
+            dict(
+                info,
+                status="mature",
+                input_cutoff=observed,
+                label_at=label["available_at"],
+                on_bps=label["on_bps"],
+                id_bps=label["id_bps"],
+                partial=label["partial"],
+                gap=label["gap"],
+                volume_ratio=label["volume_ratio"],
+                source=label["source"],
+                beta=label["beta"],
+                market_beta=origin["beta"]["market"],
+                sector_beta=origin["beta"]["sector"],
+                beta_cutoff=origin["beta"]["cutoff"],
+                first_trade_ref=label["first_trade_ref"],
+            )
+        )
+    return results
 
 
 def _usage(book, row, at, base):
@@ -218,9 +409,10 @@ def _daily(book, row, at, feed, base):
         for tag, key in (("intraday", "id"), ("overnight", "on"), ("close", "close")):
             if values[tag]:
                 values[tag][0] = (label[key], *values[tag][0][1:])
-        actual = _source(feed, row["symbol"], row["day"], label["available_at"])
+        cutoff = label.get("input_cutoff", label["available_at"])
+        actual = _source(feed, row["symbol"], row["day"], cutoff)
         prev = (
-            _source(feed, row["symbol"], session["previous_session"], label["available_at"])
+            _source(feed, row["symbol"], session["previous_session"], cutoff)
             if label["on"] is not None
             else None
         )
@@ -235,6 +427,7 @@ def _daily(book, row, at, feed, base):
         status="mature" if label else "pending",
         points=points,
         label_at=label and label["available_at"],
+        label_cutoff=label and label.get("input_cutoff", label["available_at"]),
         source=label and label["source"],
         prices=prices,
         start=session["open_at"],
@@ -275,7 +468,13 @@ def _minute(book, row, at, feed, base, slot):
         evaluation._minute(feed, book, sample, label, values)
         prices = dict(
             base=features["close"],
-            last=_source(feed, row["symbol"], row["day"], label["available_at"], p["horizon_end"]),
+            last=_source(
+                feed,
+                row["symbol"],
+                row["day"],
+                label.get("input_cutoff", label["available_at"]),
+                p["horizon_end"],
+            ),
         )
         if values["six_minutes"]:
             values["six_minutes"][0] = (label["actual_bps"], *values["six_minutes"][0][1:])
@@ -289,6 +488,7 @@ def _minute(book, row, at, feed, base, slot):
     return dict(
         status="mature" if label else "pending",
         label_at=label and label["available_at"],
+        label_cutoff=label and label.get("input_cutoff", label["available_at"]),
         start=sample["end"],
         end=p["horizon_end"],
         source=label and label["source"],
@@ -332,7 +532,8 @@ def project(book, at, *, symbol, day, slot=None):
     detail = (
         _daily(book, row, at, feed, base) if slot is None else _minute(book, row, at, feed, base, slot)
     )
-    return dict(scope, **base, **detail)
+    observations = _event_results(book, feed, row, at, base["basis"]["events"])
+    return dict(scope, **base, **detail, event_results=observations)
 
 
 def navigation(book, at, *, approved=False):

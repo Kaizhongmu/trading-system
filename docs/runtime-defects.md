@@ -158,3 +158,9 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | QA34 | 盘口见证在预热与签发间失效，次日归一仍计入 | 签发时再取原件，验证通过的原始观测才可作后续历史。`test_approved_flow` |
 | RT43 | 升级代码后旧进程首次读新版影子模块导入失败，端口仍报在线 | 启动时一并载入读取模块。启动和查询状态均核同一实例的首页。停机不依赖首页。`test_cli_status` |
 | RT44 | 订阅检索的待核摘要无法从新闻档案找到 | 展示同一来源、标题、时间和版本的摘要与限制，按复核状态撤下，隔离回放。`test_console.cjs`、`browser_research.py --leads` |
+| QA33 复查 | 23:59 的准备任务实际晚 398 毫秒，同页夜审与训练取到两个不同版本 | 同一事务按作业号、原截止和实际登记时刻读取本次夜审。既有历史查询只取当时已写入的修订。`test_approved_execution` |
+| RT41 复查 | 仅撤销重叠窗口的可选成交却阻断单仓净值 | 剔除该格独立执行带，保留持仓重叠判定。必要成交仍须完整 |
+| QA34 复查 | 消息封装中撤回主见证或盘口，仍发主值或入后续预热 | 末端重读已锁定的主件与凭证。主件失效停报，盘口失效仅撤盘口。耗时计入十秒。`test_approved_release`、`test_approved_flow` |
+| QA35 | 无关草稿挤出最近一页后，已驳回摘要再次出现 | 保留页面关联线索在列表外的终审，状态改变触发刷新。切换环境和日期立即撤下旧结果。`test_briefs`、`test_console.cjs` |
+| RT45 | 从日卡或六分钟复盘不能核对当次排名、个股收缩和事件标签 | 分别读取当日交接和基线估计所用原版，按当时权重重算。独立标签按事件、标的和同日时段复核。`test_company_handoff`、`browser_ranking.py` |
+| RT46 | 计划截止与实际登记差几毫秒，标签时间不一致致复盘无法打开 | 延时到达时保留独立输入截止。收盘标签、事件标签和六分钟标签均按实际写入时刻可见，复算只用原截止的行情。`test_event_prior_residual_and_late_night_registration_are_separate` |

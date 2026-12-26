@@ -83,3 +83,17 @@ QA02 修复后，周末估计和每日重用旧基线均核对目标与每家指
 | `diagnostic_review` | `subject_kind`、`source_sha256`、`reviewer`、`review_ref`、`decision=approved`、`available_at`。与被审记录逐件配对。作者不得自审，复核编号不得复用，不采纳缺件、冲突、撤回、时间倒序或不同配置的材料 |
 
 `selection_ref` 为生效配置摘要，`source_sha256` 为被审内层 `record` 摘要。两者均由 `core.digest(core.canonical(value))` 计算。摘要只校验内容关联。复核者真实身份与材料使用权须由独立资料提供方核验。S13 仅在确实只能使用单一保留比例且原记录提供已核原因引用 `single_value_ref` 时使用 45%。比较文献折后值和本机估计的绝对值，两倍边界相等不会触发。无来源时保留 `NO_REVIEWED_COEFFICIENT_PRIORS`，两类缺样本分列。以上接入已用匿名夹具覆盖，尚无真实同业预测和系数复核联验。
+
+## 查一张卡实际使用的证据
+
+在「每日跟踪」或「盘中预测」找到已存的本机研究或回放记录，选择日期和时格，展开「当日公司评分与先验依据」。查看六项分数、当时权重、名次和评分版。估计时的评分与本次日卡分开展示。缺少完整评分时，精度倍率保持中性。研究试阅材料不进入先验。
+
+该处还可核对同类估计窗口与成员、个股收缩前后数值、事件响应和来源引用。独立事件标签要等匹配的原始事件、版本、交易日、复权行情和事前估计齐备才会显示。市场与板块调整后的残差仍可能包含其他信息，不能当作单条消息的因果效应。历史查询保留登记时间，计划任务晚启动时不会把新到行情倒填回截止时点。
+
+隔离环境可用下面的命令检查调权、同一日卡传递和事件成熟。浏览器驱动须有 Playwright 和 Chrome，路径作为 `--driver` 参数传入。
+
+```sh
+PYTHONPATH=.:src:tests/runtime .venv/bin/python -B -m unittest test_company_handoff
+PYTHONPATH=.:src:tests/runtime .venv/bin/python -B tests/runtime/browser_ranking.py --driver "$DRIVER"
+PYTHONPATH=.:src:tests/runtime .venv/bin/python -B tests/runtime/browser_ranking.py --driver "$DRIVER" --settle
+```

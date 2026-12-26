@@ -111,6 +111,8 @@ test("pending evidence requires exact source, time, current version and no final
   const note={at,status,role,usable:false,items:[item],checks:[check]};
   const select=(change={},n={},draft="pending",t=at)=>ctx.pendingLeads({at:t,news:[{...a,...change}]},
     [{...note,...n}],{rows:[{lead_refs:[a.ref],status:draft},{lead_refs:["unrelated"],status:"rejected"}]});
+  const prior={rows:[],linked:[{lead_refs:["hash"],status:"rejected"}]};
+  assert.equal(ctx.pendingLeads({at,news:[a]},[note],prior).size,0);
   const active=select().get("hash");
   assert.equal(active.finding,"reported");assert.equal(active.related.length,1);
   for(const change of [{ref:"v2"},{first_seen_at:at.replace("08:","07:")},{usable:true},{latest:false},

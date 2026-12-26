@@ -1,0 +1,185 @@
+"""Exercise company weights, saved choices, daily prior and intraday use in a private fixture."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+
+
+def exercise(port, width, output, settle):
+    from playwright.sync_api import sync_playwright, expect
+
+    with sync_playwright() as client:
+        chrome = client.chromium.launch(channel="chrome", headless=True)
+        page = chrome.new_page(
+            viewport=dict(width=width, height=920 if width > 500 else 844), locale="zh-CN"
+        )
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.set_default_timeout(25000)
+        try:
+            with page.expect_response(lambda r: "/api/desk?" in r.url) as response:
+                page.goto(f"http://127.0.0.1:{port}/#research")
+            initial = response.value.json()["research"]
+            assert initial["rank"] == 6 and initial["score"] == 3.15, initial["rank"]
+            page.locator("#change").click()
+            row = page.locator("#trial tr").filter(has_text="UNIT")
+            expect(row).to_contain_text("3.15")
+            controls = page.locator("#weights input")
+            assert controls.count() == 6
+            for field in controls.all():
+                field.fill("100" if field.get_attribute("name") == "barrier" else "0")
+            expect(row).to_contain_text("5.00")
+            assert row.locator("td").all_text_contents() == ["UNIT", "1", "5.00"]
+            with page.expect_response(lambda r: "/api/selection" in r.url) as saved:
+                page.locator("#setup [type=submit]").click()
+            assert saved.value.ok and saved.value.json()["settings"]["weights"]["barrier"] == 100
+            with page.expect_response(
+                lambda r: "/api/desk?" in r.url and r.ok and r.json()["activated"], timeout=60000
+            ) as updated:
+                pass
+            assert updated.value.json()["research"]["rank"] == 1
+            with page.expect_response(
+                lambda r: "/api/result?" in r.url and "slot=" not in r.url
+            ) as response:
+                page.locator('nav a[href="#day"]').click()
+            daily = response.value.json()
+            assert (
+                daily["downstream"]["count"] == 4
+                and daily["basis"]["coefficient_inputs"]["multiplier"] == 1.2
+            )
+            card = daily["card_version"]
+            if settle:
+                assert daily["event_results"][0]["status"] == "mature" and daily["status"] == "mature"
+                assert abs(daily["event_results"][0]["id_bps"] - 23.7613985979) < 1e-8
+            else:
+                assert (
+                    daily["event_results"][0]["reason"] == "BEFORE_CLOSE" and daily["status"] == "pending"
+                )
+            for context in ("day", "live", "reload"):
+                if context != "day":
+                    with page.expect_response(
+                        lambda r: "/api/result?" in r.url and "slot=" in r.url
+                    ) as slot:
+                        if context == "live":
+                            page.locator('nav a[href="#live"]').click()
+                        else:
+                            page.reload()
+                    body = slot.value.json()
+                    if context == "live" and body["slot"] != 0:
+                        assert settle and body["slot"] == 1
+                        assert body["status"] == "mature"
+                        assert body["label_cutoff"] != body["label_at"]
+                        with page.expect_response(
+                            lambda r: "/api/result?" in r.url and "slot=0" in r.url
+                        ) as slot:
+                            page.get_by_label("本机研究时格时间", exact=True).select_option("0")
+                        body = slot.value.json()
+                    assert body["slot"] == 0 and body["event_results"] == daily["event_results"]
+                    assert body["status"] == "mature" and body["card_version"] == card
+                    assert body["basis"] == daily["basis"]
+                view = page.locator(".outcome")
+                view.locator("summary").filter(has_text="当日公司评分与先验依据").first.click()
+                area = view.locator(".linked-scores")
+                expect(area).to_be_visible()
+                for value in (
+                    "第 1 / 6 名",
+                    "精度倍率 1.2000",
+                    ("冷启动衰减" if settle else "缺少获准幅度"),
+                    "同业 OTHERA",
+                    "技术壁垒",
+                    "100.00%",
+                ):
+                    expect(area).to_contain_text(value)
+                for expected in ("0.90 bp", "23.76 bp", "391.37 bp", "已成熟") if settle else ("尚未收盘",):
+                    expect(area).to_contain_text(expected)
+                if settle and context == "day":
+                    expect(view).to_contain_text("398 毫秒后登记")
+                expect(view).to_contain_text(card[:12])
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                if output:
+                    area.scroll_into_view_if_needed()
+                    page.screenshot(path=str(output / f"rank{context}{width}{int(settle)}.png"))
+            assert not errors, errors
+            print(
+                width,
+                "6 -> 1, 3.15 -> 5.00, precision 1.2, daily and first mature slot",
+                card[:12],
+                flush=True,
+            )
+        except Exception:
+            print("page errors", errors, page.locator("body").inner_text()[:500], flush=True)
+            raise
+        finally:
+            chrome.close()
+
+
+def serve(driver, output, settle):
+    from test_company_handoff import prepared, scheduled, day, lab, et, desk, close_and_settle
+
+    for width in (1360, 390):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            e = prepared(root, amplitude=settle)
+            arrived = Event()
+            now = et(lab.DAY, "17:00")
+            status = dict(status="ready", refreshed_at=lab.clock("14:01"))
+            web = desk.server(
+                root,
+                0,
+                mode="fixture",
+                archive=None,
+                clock=lambda: now,
+                stopped=Event(),
+                notify=arrived,
+                runtime=status,
+            )
+            Thread(target=web.serve_forever, daemon=True).start()
+            cmd = [
+                driver,
+                "-B",
+                str(Path(__file__).resolve()),
+                "--inspect",
+                str(web.server_port),
+                "--width",
+                str(width),
+            ]
+            if settle:
+                cmd += ["--settle"]
+            if output:
+                cmd += ["--output", str(output)]
+            child = subprocess.Popen(cmd)
+            try:
+                for _ in range(90):
+                    if arrived.wait(0.5) or child.poll() is not None:
+                        break
+                assert arrived.is_set(), "no posted weight change"
+                settings = e.b.latest("selection", now.isoformat())
+                preview = scheduled(e, settings)
+                assert preview["research"]["rank"] == 1
+                now = close_and_settle(e, settings, delayed=True) if settle else et(day, "09:38:08")
+                status["refreshed_at"] = now.isoformat()
+                assert child.wait(timeout=100) == 0
+                e.b.verify()
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait()
+                web.shutdown()
+                web.server_close()
+                e.b.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--inspect", type=int)
+    parser.add_argument("--width", type=int)
+    parser.add_argument("--settle", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--driver", default=sys.executable)
+    args = parser.parse_args()
+    if args.inspect:
+        exercise(args.inspect, args.width, args.output, args.settle)
+    else:
+        serve(args.driver, args.output, args.settle)

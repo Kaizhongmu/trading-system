@@ -294,6 +294,70 @@ class Execution(TestCase):
         execution.attach_training(self.b, self.day, [point], et(DAY, "23:59").isoformat())
         self.assertNotIn("execution", point["row"])
 
+    def test_late_night_job_uses_its_own_summary_without_moving_the_cutoff(self):
+        from trading_system.runtime import approved_training
+        from unittest.mock import patch
+
+        s = self.s
+        first = evidence(s, self.r, at="16:00:20")
+        r2 = costs(s, 1, spread=0.01)
+        second = evidence(s, r2, at="17:00:20")
+        s.e.execute(s.jobs["review", ""])
+        (s.verifier / "execution-0.json").rename(s.verifier / "withdrawn.snapshot")
+        execution.poll(s.e, et(DAY, "17:01"), True)
+        task = s.jobs["prepare", "v1"]
+        s.e.clock = lambda: task.when + timedelta(milliseconds=398)
+
+        def points():
+            return [
+                dict(
+                    slot=i,
+                    row=dict(
+                        features=dict(quality=dict(cost_receipt=r["cost_proof"])),
+                        prediction=dict(forecast_id=r["forecast"]["forecast_id"]),
+                    ),
+                )
+                for i, r in enumerate((self.r, r2))
+            ]
+
+        inside = points()
+        previous = approved_training._panels
+
+        def probe(book, settings, dates, through, cutoff, root):
+            execution.attach_training(book, root, inside, cutoff.isoformat())
+            return previous(book, settings, dates, through, cutoff, root)
+
+        with patch.object(approved_training, "_panels", side_effect=probe):
+            s.e.execute(task)
+        self.assertEqual([x["row"].get("execution") for x in inside], [None, second])
+        historical = points()
+        execution.attach_training(self.b, self.day, historical, task.when.isoformat())
+        self.assertEqual([x["row"].get("execution") for x in historical], [first, None])
+        night = self.b.read(execution.SUMMARY, DAY + "/night")
+        self.assertEqual(self.b.read("approved_training", task.key)["execution_review"], night["version"])
+        self.assertEqual(instant(night["at"]), s.e.clock())
+        self.assertEqual(instant(night["cutoff"]), task.when)
+
+    def test_only_overlap_receipt_withdrawn(self):
+        s = self.s
+        evidence(s, self.r, at="16:00:20")
+        evidence(s, costs(s, 1, spread=0.01), at="16:00:20")
+        s.e.execute(s.jobs["review", ""])
+        (s.verifier / "execution-1.json").rename(s.verifier / "withdrawn.snapshot")
+        s.e.execute(s.jobs["prepare", "v1"])
+
+        def show(stamp):
+            return view.project(self.b, et(DAY, stamp).isoformat(), symbol="AA", day=DAY, slot=1)
+
+        first = show("16:02")
+        second = show("23:59")
+        self.assertIn("execution", first)
+        self.assertNotIn("execution", second)
+        self.assertEqual(second["excluded_tape"], "NO_CONTROL_REVIEW")
+        self.assertEqual(second["excluded_execution"], "OVERLAP")
+        self.assertEqual(first["executions"]["execution"], second["executions"]["execution"])
+        self.assertEqual(first["executions"]["execution"]["counts"]["overlap_skipped"], 1)
+
     def test_two_channels_with_same_symbol_and_slot(self):
         from trading_system.runtime import review_io, signal_checks
 

@@ -29,6 +29,25 @@ def exercise(page, width, destination, port):
     group.scroll_into_view_if_needed()
     if destination:
         page.screenshot(path=str(destination / ("actual" + str(width) + ".png")))
+    group.locator("summary").filter(has_text="当日公司评分与先验依据").first.click()
+    panel = group.locator(".linked-scores")
+    panel.wait_for()
+    basis = row["basis"]
+    assert basis["company"]["version"][:12] in panel.inner_text()
+    assert basis["fitted_company"]["version"][:12] in panel.inner_text()
+    assert basis["cohort"]["end"] in panel.inner_text()
+    chosen = basis["precision"]["alpha_id_bps"]
+    p = 1 / chosen["prior_variance"]
+    q = basis["coefficient_inputs"]["multiplier"] / chosen["data_variance"]
+    estimate = (chosen["prior"] * p + chosen["local"] * q) / (p + q)
+    assert math.isclose(estimate, row["parameters"]["alpha_id_bps"]["estimate"], abs_tol=1e-8)
+    assert f"{estimate:.2f} bp" in panel.inner_text()
+    if basis["company"]["score"] is None:
+        assert "暂无完整排名" in panel.inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    if destination:
+        panel.scroll_into_view_if_needed()
+        page.screenshot(path=str(destination / ("basis" + str(width) + ".png")))
     select = page.get_by_label("核对交易日", exact=True).first
     if select.locator("option").count() > 1:
         with page.expect_response(lambda r: "/api/result?" in r.url) as pending:
