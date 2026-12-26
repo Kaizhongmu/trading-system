@@ -61,6 +61,63 @@ class Stream(TestCase):
         self.assertEqual(result["rows"], 3, result)
         return result
 
+    def test_before_first_close_checks_admission_without_reading_bars_or_claiming_receipt(self):
+        c = self.c
+        t = END - MINUTE
+
+        def opening(at, settings=SETTINGS):
+            c.m3.now.return_value = at
+            self.assertIsNone(c.poller.tick(c.engine, at, settings))
+            return c.poller.notice
+
+        with patch.object(minute_stream, "_tail", side_effect=AssertionError("premature stream read")):
+            early = opening(t - 2 * MINUTE)
+            self.assertEqual(early["reason_codes"], ["PRODUCER_OPENING"])
+            ready = opening(t)
+            self.assertEqual(ready["stage"], "waiting_bars")
+            self.assertEqual(ready["missing"], [])
+            self.assertEqual(ready["reason_codes"], [])
+            wrong = opening(t + SECOND, dict(SETTINGS, sector="DDD"))
+            self.assertEqual(wrong["reason_codes"], ["MINUTE_SELECTION"])
+            self.assertEqual(opening(t + 2 * SECOND)["stage"], "waiting_bars")
+            self.assertFalse(self.path.exists())
+            self.assertIsNone(c.book.latest("minute_pull", t.isoformat()))
+            self.assertEqual(c.book.verify()["imports"], 0)
+        self.assertEqual(self.deliver(END)["rows"], 3)
+
+    def test_preopen_missing_witness_can_recover_and_an_earlier_success_does_not_authorize_intake(self):
+        c = self.c
+        opening = c.verifier / "opening.json"
+        moved = c.verifier / "waiting"
+        t = END - MINUTE
+        opening.rename(moved)
+        c.m3.now.return_value = t
+        c.poller.tick(c.engine, t, SETTINGS)
+        self.assertEqual(c.poller.notice["stage"], "opening")
+        self.assertIn("PRODUCER_OPENING_MISSING_OR_UNSAFE", c.poller.notice["reason_codes"])
+        moved.rename(opening)
+        c.m3.now.return_value = t + 5 * SECOND
+        c.poller.tick(c.engine, t + 5 * SECOND, SETTINGS)
+        self.assertEqual(c.poller.notice["stage"], "waiting_bars")
+        opening.write_bytes(b"{}")
+        self.append(*self.lines(END))
+        refused = c.poll(END)
+        self.assertEqual(refused["reason_codes"], ["PRODUCER_OPENING_PIN"])
+        self.assertEqual(c.book.verify()["imports"], 0)
+
+    def test_bridge_checks_the_actual_approval_pin_before_reporting_readiness(self):
+        c = self.c
+        t = END - MINUTE
+        c.m3.now.return_value = t
+        poll = base.MinutePoll(c.home)
+        poll.tick(c.engine, t, SETTINGS)
+        self.assertEqual(poll.notice["stage"], "waiting_bars")
+        (c.root / "approval.json").write_bytes(b"{}")
+        poll.tick(c.engine, t + 6 * SECOND, SETTINGS)
+        self.assertEqual(poll.notice["stage"], "approval")
+        self.assertEqual(poll.notice["reason_codes"], ["APPROVAL_PIN"])
+        self.assertFalse(self.path.exists())
+
     def test_synchronized_lines_feed_visible_prediction_and_same_window_error(self):
         self.c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
         base.fill(self.c.engine, n=0)

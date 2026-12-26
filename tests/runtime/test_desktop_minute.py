@@ -48,7 +48,9 @@ def cold_start(name, home):
     return serve.call_args
 
 
-def run_clock(sample, name, *, witness=True, missing=False, cross=False, late=False):
+def run_clock(
+    sample, name, *, witness=True, missing=False, cross=False, late=False, recover_opening=False
+):
     """Only source traffic and wall time are supplied here. The service drives every tick."""
     c = sample.c
     home = c.home
@@ -63,8 +65,16 @@ def run_clock(sample, name, *, witness=True, missing=False, cross=False, late=Fa
     c.engine.run(through=et(DAY, "09:30").isoformat())
     now = END - MINUTE
     frames = {}
+    if recover_opening:
+        opening = c.verifier / "opening.json"
+        waiting = c.verifier / "waiting"
+        opening.rename(waiting)
+        now -= 10 * SECOND
 
     def arrivals():
+        if recover_opening:
+            waiting.rename(opening)
+            yield END - MINUTE
         for i in range(8):
             end = END + i * MINUTE
             sample.append(*sample.lines(end))
@@ -184,6 +194,7 @@ class Desktop(TestCase):
     def test_minute_start_writes_prediction_and_mature_label_only_after_independent_receipt(self):
         frames = run_clock(self.sample, STREAM)
         self.assertEqual(frames[END - MINUTE]["minute_notice"]["missing"], [])
+        self.assertEqual(frames[END - MINUTE]["minute_notice"]["stage"], "waiting_bars")
         self.assertEqual(
             frames[END + SECOND]["minute_notice"]["reason_codes"], ["MINUTE_VERIFICATION_PENDING"]
         )
@@ -205,6 +216,15 @@ class Desktop(TestCase):
         self.assertAlmostEqual(
             point["model"]["error_bps"], point["actual_bps"] - point["model"]["mean_bps"], places=9
         )
+
+    def test_normal_desktop_refresh_recovers_the_opening_before_first_close(self):
+        frames = run_clock(self.sample, STREAM, recover_opening=True)
+        before = frames[END - MINUTE - 10 * SECOND]["minute_notice"]
+        self.assertEqual(before["reason_codes"], ["PRODUCER_OPENING_MISSING_OR_UNSAFE"])
+        self.assertEqual(frames[END - MINUTE]["minute_notice"]["stage"], "waiting_bars")
+        self.assertEqual(self.c.book.verify()["imports"], 8)
+        result = project(self.c.book, max(frames).isoformat(), symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(result["status"], "mature")
 
     def test_service_crossing_slot_after_last_poll_reads_the_actual_receipt(self):
         frames = run_clock(self.sample, STREAM, cross=True)

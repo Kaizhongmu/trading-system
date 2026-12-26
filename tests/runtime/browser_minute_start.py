@@ -20,7 +20,9 @@ def exercise(ports):
             page.on("pageerror", lambda e: errors.append(str(e)))
             before = None
             try:
-                for port, state in zip(ports, ("等待首根闭合分钟柱", "待独立核验", "最近已核收件", "最近已核收件", "最近已核收件")):
+                for port, state in zip(
+                    ports, ("盘前独立核验未就绪", "等待首根闭合分钟柱", "待独立核验", "最近已核收件", "最近已核收件", "最近已核收件")
+                ):
                     url = f"http://127.0.0.1:{port}/#live"
                     latest = None
                     if state == "最近已核收件":
@@ -37,6 +39,10 @@ def exercise(ports):
                     panel = page.locator(".minute-receipt")
                     expect(panel).to_contain_text(state)
                     expect(panel).to_contain_text("逐行三路行情")
+                    if state == "等待首根闭合分钟柱":
+                        expect(panel).to_contain_text("当日来源范围已核，尚未收件")
+                    if state == "盘前独立核验未就绪":
+                        expect(panel).to_contain_text("opening.json")
                     if latest:
                         expect(panel).to_contain_text("已核 3 路")
                         expect(panel).to_contain_text("8.000 秒" if before is None else "3.000 秒")
@@ -88,9 +94,15 @@ def serve(driver):
     sample.setUp()
     with contextlib.ExitStack() as clean:
         clean.callback(sample.doCleanups)
-        frames = run_clock(sample, STREAM, cross=True)
+        frames = run_clock(sample, STREAM, cross=True, recover_opening=True)
         ports = []
-        for moment in (END - MINUTE, END + SECOND, END + MINUTE + 8 * SECOND, max(frames)):
+        for moment in (
+            END - MINUTE - 10 * SECOND,
+            END - MINUTE,
+            END + SECOND,
+            END + MINUTE + 8 * SECOND,
+            max(frames),
+        ):
             app = desk.server(
                 sample.c.home,
                 0,
@@ -114,7 +126,7 @@ def serve(driver):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ports", nargs=5)
+    parser.add_argument("--ports", nargs=6)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.ports:

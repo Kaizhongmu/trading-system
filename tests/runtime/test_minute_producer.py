@@ -367,8 +367,20 @@ class Producer(TestCase):
         self.assertEqual(self.tick(delay=10.001)["reason_codes"], ["LATE_MINUTE"])
         self.assertEqual(self.book.verify()["inputs"], 0)
 
+    def test_preopen_authorization_must_outlive_the_first_close(self):
+        self.m3.plan["valid_until"] = END.isoformat()
+        self.m3.approve()
+        self.pin = self.m3.pin
+        self.configure(approval=self.pin)
+        self.assertIsNone(self.poll(END - MINUTE, 0))
+        self.assertEqual(self.poller.notice["reason_codes"], ["MINUTE_EXPIRY"])
+        self.assertEqual(self.book.verify()["imports"], 0)
+
     def test_opening_guard_cannot_be_cleared_by_restart(self):
         self.configure(guard={"global": ["OFFLINE"], "instruments": {}})
+        self.assertIsNone(self.poll(END - MINUTE, 0))
+        self.assertEqual(self.poller.notice["reason_codes"], ["OPENING_HOLD"])
+        self.assertNotIn("OFFLINE", str(self.poller.notice))
         self.assertEqual(self.deliver()["reason_codes"], ["GLOBAL_GUARD"])
         self.book.close()
         self.open()

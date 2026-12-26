@@ -734,7 +734,16 @@ function minuteText(d){
   if(phase==="closed")return line("休市","下一交易日核对当日配置。");
   if(info?.day===d.day&&info.status==="PREOPEN"){
     if(info.missing?.length)return line("当日来源配置缺失或无法核实","请核对 "+info.missing.join("、")+" 的权限、日期及来源。");
-    return line("等待首根闭合分钟柱","已找到当日配置，来源许可及三路原件将在收件时核对。");
+    const why=info.reason_codes?.[0];
+    if(why==="MINUTE_SELECTION")return line("三路标的与许可不符","核对本日锁定的个股、市场指数和板块指数。");
+    if(why==="MINUTE_EXPIRY"||why==="APPROVAL_TIME")return line("来源许可时间不符","核对交易日期、生效时间及首根闭合时的有效期。");
+    if(why==="OPENING_HOLD")return line("盘前仍有未解除的停报","按原流程独立核实并解除故障，不能跳过首根分钟柱。");
+    if(info.stage==="opening")return line("盘前独立核验未就绪","核对独立 opening.json、三处目录和开盘前的核验时刻。");
+    if(info.stage==="approval")return line("当日来源许可未核实","核对 approval.json、当日批准摘要与三路来源范围。");
+    const age=Date.parse(d.as_of)-Date.parse(info.as_of);
+    if(info.stage==="waiting_bars"&&age>=0&&age<15000&&Date.parse(d.as_of)<Date.parse(info.until))
+      return line("等待首根闭合分钟柱","当日来源范围已核，尚未收件。每分钟仍需独立核验。");
+    return line("等待核实当日来源","首根闭合前核对当日许可，收件时重新核实。");
   }
   const seen=Date.parse(d.as_of);
   const pending=info?.day===d.day&&info.status==="WAITING"&&Date.parse(info.end)<=seen&&(!v?.end||Date.parse(v.end)<Date.parse(info.end));

@@ -156,24 +156,72 @@ class MinutePoll:
         self.notice = None
         self.prechecked = None
 
-    def _before_first_close(self, day, current):
-        """Surface missing settings before 09:31. This never approves or opens a stream."""
-        if self.prechecked and timedelta(0) <= current - self.prechecked < timedelta(seconds=15):
-            return
-        self.prechecked = current
-        checks = ["minutes.json"]
+    def _before_first_close(self, engine, current, requested):
+        """Use the actual intake gates without touching any bars or making a receipt."""
+        from contextlib import ExitStack
+        from .. import minute_intake as intake
+        from ..health import Guard
+        from ..market_feed import _directory
+        from ..shadow_exchange import private_dir
+        from .minute_bridge import _selection
+        from .minute_producer import _code
+        from .minute_producer_source import channels
+
+        day = current.date().isoformat()
+        locked = engine.b.read("daily", day)
+        settings = locked["settings"] if locked else requested
+        selection = tuple(settings.get(k) for k in ("symbol", "market", "sector"))
+        if self.prechecked:
+            last, scope = self.prechecked
+            if scope == selection and timedelta(0) <= current - last < timedelta(seconds=5):
+                return
+        self.prechecked = (current, selection)
+        notice = self.notice = dict(
+            status="PREOPEN",
+            day=day,
+            missing=[],
+            as_of=current.isoformat(),
+            stage="approval",
+            reason_codes=[],
+        )
+        try:
+            root, pin = minute_source(self.home, day)
+        except intake._ERRORS:
+            notice["missing"].append("minutes.json")
         if self.producer is not None:
-            checks.append("minute-producer.json")
-        missing = []
-        for name in checks:
             try:
-                if name == "minutes.json":
-                    minute_source(self.home, day)
-                else:
-                    check(day in private_config(self.home, name), "MINUTE_DATE_MISSING")
-            except (ValueError, KeyError, OSError, TypeError, OverflowError, RecursionError):
-                missing.append(name)
-        self.notice = dict(status="PREOPEN", day=day, missing=missing, as_of=current.isoformat())
+                check(day in private_config(self.home, "minute-producer.json"), "MINUTE_DATE_MISSING")
+            except intake._ERRORS:
+                notice["missing"].append("minute-producer.json")
+        if notice["missing"]:
+            return
+        try:
+            check(engine.b.mode in ("local", "fixture"), "COPY_SEALED_OBSERVATIONS")
+            now = instant(current.isoformat())
+            with ExitStack() as context:
+                root = private_dir(root)
+                fd = context.enter_context(_directory(root))
+                plan, sessions = intake._approved(fd, root, pin, now)
+                ids = _selection(plan, settings)
+                opening = instant(sessions[ids[0]]["open_at"])
+                check(instant(plan["valid_until"]) > opening + timedelta(minutes=1), "MINUTE_EXPIRY")
+                if self.producer is not None:
+                    notice.update(stage="opening")
+                    _, _, _, start = channels(
+                        self.home, day, pin, engine.b.mode == "fixture", opening, context, root
+                    )
+                    check(
+                        instant(plan["approved_at"]) <= instant(start["verified_at"]) <= now,
+                        "PRODUCER_OPENING",
+                    )
+                    held = Guard(start["guard"]).snapshot()
+                    check(
+                        not held.get("global") and set(ids).isdisjoint(held.get("instruments", {})),
+                        "OPENING_HOLD",
+                    )
+                notice.update(stage="waiting_bars", until=plan["valid_until"])
+        except intake._ERRORS as exc:
+            notice["reason_codes"] = [_code(exc, "OPENING_UNAVAILABLE")]
 
     def tick(self, engine, current, requested):
         from .minute_bridge import pull
@@ -187,7 +235,7 @@ class MinutePoll:
         opening = instant(session["open_at"])
         end = current.replace(second=0, microsecond=0)
         if end <= opening:
-            self._before_first_close(day, current)
+            self._before_first_close(engine, current, requested)
             return
         self.prechecked = None
         if end > instant(session["close_at"]) or end == self.completed:
