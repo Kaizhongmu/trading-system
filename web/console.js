@@ -147,7 +147,9 @@ function referenceLink(ref){
   if(!ref||typeof ref.url!=="string")return null;
   try{
     const u=new URL(ref.url);
-    if(u.protocol!=="https:"||u.search||u.hash||u.username||u.password||u.host!==ref.host)return null;
+    if(u.protocol!=="https:"||u.search||u.hash||u.username||u.password||u.host!==ref.host||
+      /(?:^|\/)(?:login|logout|signin|auth|token|password|account|private)(?:\/|$)/i.test(u.pathname)||
+      /[%@;=]|\/\//.test(u.pathname))return null;
     const a=node("a","查看来源 · "+u.host+" ↗","reference");
     a.href=u.href;a.target="_blank";a.rel="noopener noreferrer nofollow";a.referrerPolicy="no-referrer";
     return a;
@@ -180,6 +182,7 @@ function sources(r,d,actions={}){
     const rows=(r.news||[]).filter(x=>(!lane||x.channel===lane)&&[x.ref,x.title,x.publisher,...(x.domains||[]),pending.get(x.ref)?.finding||""].join(" ").toLowerCase().includes(filter.toLowerCase()));
     feed.replaceChildren(p("共 "+rows.length+" 条档案 · 仅经复核的正文可以支持研究判断"));
     for(const a of rows){
+      if(a.method==="web_search"&&a.status==="lead"&&a.reference&&!referenceLink(a.reference))continue;
       const depth=a.evidence_level==="body"?tr(a.coverage)+"正文":tr(a.evidence_level);
       let node0=details(a.title,view({channel:a.channel,published_at:a.published_at,observed_at:a.observed_at,
         首次可知:a.first_knowable_at,本机收件:a.transport_at,核验后可用:a.available_at,读取方式:a.method,
@@ -370,7 +373,7 @@ function webIndex(data,lookup){
       content.append(card);
     }
     if(t.gaps.length)content.append(p(t.gaps.map(tr).join("　·　"),"warn"));
-    if(t.unlinked?.length)content.append(details("仅存索引标题 · "+t.unlinked.length,box("",...t.unlinked.map(x=>p(x)))));
+    if(data.path_rules===2&&t.unlinked?.length)content.append(details("仅存索引标题 · "+t.unlinked.length,box("",...t.unlinked.map(x=>p(x)))));
     const info=t.status==="index"?"返回 "+t.hits+" 项 · 本轮 "+
       t.results.filter(row=>row.in_window===true).length+" 条 · 档案直链 "+t.results.length+" 条":states[t.status];
     group.append(details(title,content,info));

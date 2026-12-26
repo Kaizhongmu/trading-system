@@ -181,6 +181,9 @@ def reference(url, channel=WEB):
             and not host.endswith(
                 (".local", ".internal", ".test", ".invalid", ".localhost", ".onion", ".lan", ".arpa")
             )
+            and not re.search(
+                r"(?:^|/)(?:login|logout|signin|auth|token|password|account|private)(?:/|$)", u.path, re.I
+            )
             and not any(
                 token in u.path.lower()
                 for token in (
@@ -190,11 +193,6 @@ def reference(url, channel=WEB):
                     ";",
                     "=",
                     "%",
-                    "/token/",
-                    "/auth/",
-                    "/login/",
-                    "/signin/",
-                    "/logout/",
                 )
             )
             and re.fullmatch(r"[A-Za-z0-9_./~+-]*", u.path),

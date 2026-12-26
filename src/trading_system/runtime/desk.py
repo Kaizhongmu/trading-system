@@ -211,7 +211,9 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
                 "event_delta",
             )
         }
-        visible["news"] = analysis.get("news", [])
+        from .search_index import visible_news
+
+        visible["news"] = list(visible_news(analysis.get("news", [])))
         if book.mode == "local":
             visible["updates_pending"] = bool(
                 book.conn.execute(

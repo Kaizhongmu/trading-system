@@ -104,16 +104,10 @@ def _hit(hit, hosts):
     except UnicodeError:
         return None, "SEARCH_SITE_MISMATCH"
     simple = "".join("x" if not c.isascii() and c.isprintable() else c for c in path)
-    if (
-        not sources.reference("https://" + host + simple)
-        or re.search(
-            r"(?:^|/)(?:login|logout|signin|auth|token|password|account|private)(?:/|$)", path, re.I
-        )
-        or re.search(
-            r"(?:^|[&;])[^&;=]*(?:token|auth|password|session|secret|signature|key|cookie|credential|email|login)[^&;=]*=",
-            query,
-            re.I,
-        )
+    if not sources.reference("https://" + host + simple) or re.search(
+        r"(?:^|[&;])[^&;=]*(?:token|auth|password|session|secret|signature|key|cookie|credential|email|login)[^&;=]*=",
+        query,
+        re.I,
     ):
         return None, "SEARCH_SITE_MISMATCH"
     link = sources.reference(hit["url"])
@@ -262,6 +256,7 @@ def receive(feed, path, *, clock):
             dict(
                 batch=ref,
                 original=digest(raw),
+                path_rules=2,
                 at=at,
                 topics=parts,
                 unique=len(unique),
@@ -280,6 +275,51 @@ def receive(feed, path, *, clock):
     return dict(batch=ref, rows=len(rows), status="received")
 
 
+def _legacy_titles(book, receipt):
+    """Old receipts included no URL for unlinked headlines. Check the matching
+    original private bytes or leave these headlines undisclosed.
+    """
+    folder = book.root.parent / "inbox"
+    if folder.is_symlink() or not folder.is_dir():
+        return set()
+    try:
+        for path in folder.glob("*" + SUFFIX):
+            try:
+                raw = read_private(path, limit=1024 * 1024, cutoff=receipt["at"])
+                if digest(raw) != receipt.get("original"):
+                    continue
+                batch = decode(raw)
+                if digest(canonical(batch)) != receipt["batch"]:
+                    continue
+                allowed = set()
+                for reply in batch["replies"]:
+                    hosts = _request(reply, receipt["at"])
+                    for hit in reply["hits"]:
+                        if _hit(hit, hosts)[1] == "NO_DIRECT_LINK":
+                            allowed.add((reply["topic"], digest(canonical(hit)), hit["title"]))
+                return allowed
+            except (KeyError, TypeError, ValueError, OverflowError, OSError, RecursionError):
+                continue
+    except OSError:
+        pass
+    return set()
+
+
+def visible_news(news):
+    """Suppress protected paths when serving snapshots written before path checks."""
+    for row in news:
+        if (
+            row.get("method") == "web_search"
+            and row.get("channel") == WEB
+            and row.get("status") == "lead"
+        ):
+            existing = row.get("reference")
+            if not existing or sources.reference(existing.get("url")) != existing:
+                row = dict(row, title="受限网址，未展示索引标题")
+                row.pop("reference", None)
+        yield row
+
+
 def display(book, at, news):
     """Resolve only matching visible headlines; unverified text stays out of model inputs."""
     receipt = book.latest(TOPIC, at)
@@ -288,6 +328,13 @@ def display(book, at, news):
     visible = {
         row["ref"]: row for row in news if row.get("method") in LEADS and row.get("channel") == WEB
     }
+    legacy = receipt.get("path_rules") != 2
+    allowed = (
+        _legacy_titles(book, receipt)
+        if legacy
+        and any(h.get("reason") == "NO_DIRECT_LINK" for p in receipt["topics"] for h in p["links"])
+        else set()
+    )
     by = {}
     used = set()
     for part in receipt["topics"]:
@@ -299,6 +346,7 @@ def display(book, at, news):
             if (
                 row
                 and row.get("reference")
+                and sources.reference(row["reference"].get("url")) == row["reference"]
                 and row["status"] == "lead"
                 and row["latest"]
                 and not row["usable"]
@@ -328,11 +376,14 @@ def display(book, at, news):
             unlinked=[
                 hit["title"]
                 for hit in part["links"]
-                if hit.get("reason") == "NO_DIRECT_LINK" and hit.get("title")
+                if hit.get("reason") == "NO_DIRECT_LINK"
+                and hit.get("title")
+                and (not legacy or (topic, hit.get("proof"), hit["title"]) in allowed)
             ],
         )
     return dict(
         at=receipt["at"],
+        path_rules=2,
         batch=receipt["batch"],
         attempted=len(by),
         hits=sum(x["hits"] for x in by.values()),

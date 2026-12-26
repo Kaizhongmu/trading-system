@@ -263,3 +263,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT76-B | 相同原稿在订阅和逐题检索中存在不同出版方名称，沿新编号修订被挡 | 沿用唯一旧线索和已核版次的出版方检查。test_search_index 验证原稿和换版交接、多身份阻断 |
 | RT76-C | 正文链接误作标题，异常长度的标题还可能阻断其他七题 | collect.js 只认完整的宿主标识，异常长度单题留缺口。test_collect 核四个合法题头与夹杂正文 |
 | RT76-D | 同题无法按编号定位，不安全网址仍露标题，过窗的旧批次与本轮混淆 | 直接跳至同号档案。隔离危险路径，按原研究窗口区分直链和历史。test_search_index、browser_search 核对 |
+| RT76-E | 升级后旧批仍有受限路径和标题 | 直链在来源、工作台和网页重新判定。未留网址的旧标题只凭同摘要原文件核对。test_search_index 覆盖不改旧账、重复件和无原件，离线浏览器复验两个屏宽 |

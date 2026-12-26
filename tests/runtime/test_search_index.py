@@ -279,3 +279,58 @@ class Index(TestCase):
         self.assertIsNone(b.latest("fault", now.isoformat()))
         self.assertEqual(len(list(b.rows(search_index.TOPIC, now.isoformat()))), 1)
         b.verify()
+
+    def test_legacy_index_requires_proof_to_keep_unlinked_titles_and_screened_urls(self):
+        from trading_system.core import canonical, digest
+
+        hidden = dict(title="Restricted", url="https://example.org/login/secret")
+        valid = dict(title="Index only", url="https://example.org/list?page=1")
+        sensitive = dict(title="Profile", url="https://example.org/account/notice")
+        hits = [hidden, valid, sensitive]
+        response = reply(details=hits)
+        bundle = dict(schema="web-search/1", engine="Web Search", replies=[response], fixture=True)
+        key = digest(canonical(bundle))
+        rows = [
+            dict(title=item["title"], reason="NO_DIRECT_LINK", proof=digest(canonical(item)))
+            for item in hits[:2]
+        ]
+        rows.append(dict(lead="legacy", added=True))
+        part = dict(
+            topic="SEC",
+            links=rows,
+            gaps=["NO_DIRECT_LINK"],
+            status="index",
+            started_at=clock("13:07"),
+            observed_at=clock("13:09"),
+        )
+        old = dict(batch=key, at=clock("13:10"), original=key, unique=1, added=1, topics=[part])
+        self.book.once(
+            "web-search/" + key, old["at"], lambda: self.book.send(search_index.TOPIC, key, old)
+        )
+        article = dict(
+            ref="legacy",
+            method="web_search",
+            channel="Web Search",
+            title=sensitive["title"],
+            status="lead",
+            latest=True,
+            usable=False,
+            reference=dict(url=sensitive["url"], host="example.org"),
+        )
+        public = list(search_index.visible_news([article]))
+        self.assertNotIn("reference", public[0])
+        self.assertNotIn("Profile", str(public))
+        self.assertIn("reference", article)
+        view = lambda: search_index.display(self.book, clock("13:20"), [article])
+        self.assertEqual(view()["visible"], 0)
+        self.assertEqual(view()["topics"][0]["unlinked"], [])
+        path = write(self.folder / ("original" + search_index.SUFFIX), bundle)
+        self.assertEqual(view()["topics"][0]["unlinked"], ["Index only"])
+        self.assertEqual(
+            search_index.receive(self.feed, path, clock=lambda: clock("13:20"))["status"], "duplicate"
+        )
+        self.assertNotIn("Restricted", str(view()))
+        path.chmod(0o644)
+        self.assertFalse(view()["topics"][0]["unlinked"])
+        self.assertEqual(self.book.latest(search_index.TOPIC, clock("13:20")), old)
+        self.book.verify()
