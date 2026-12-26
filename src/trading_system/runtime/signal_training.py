@@ -370,6 +370,33 @@ def _weighted_fit(rows, names, weights, params):
     return dict(zip(names, beta)), dict(zip(names, se))
 
 
+def verified_flow(point):
+    """Independent comparator values must not come from a proxy or the main model."""
+    return (
+        point.get("comparison_mode") == "TRUE_OFI"
+        and bool(point.get("comparison_ref"))
+        and number(point.get("z", {}).get("ofi"))
+    )
+
+
+def complete_flow_batches(panel, dates, first, as_of, *, names=(), keys=None):
+    """All or none, including the full ledger before the fixed comparison window."""
+    batches = []
+    for day in dates:
+        points = panel[day]
+        expected = [p for p in points if p["slot"] >= first]
+        if not expected or not complete_day(points) or any(p["ready"] > as_of for p in points):
+            continue
+        eligible_day = [
+            p
+            for p in eligible(panel, [day], names, as_of=as_of)
+            if p["slot"] >= first and (keys is None or (p["day"], p["slot"]) in keys)
+        ]
+        if len(eligible_day) == len(expected) and all(verified_flow(p) for p in eligible_day):
+            batches.append(eligible_day)
+    return batches
+
+
 def ofi_fit(rows, params):
     valid = [
         (p["z"]["ofi"], p["y"])

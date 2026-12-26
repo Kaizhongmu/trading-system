@@ -4,7 +4,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 
-def exercise(page, port, width, where):
+def exercise(page, port, width, where, leads):
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.set_default_timeout(15000)
@@ -16,6 +16,34 @@ def exercise(page, port, width, where):
     history = r["history"]
     rows = history["directions"]
     assert rows and not history["approved_for_prediction"]
+    if leads:
+        note = next(n for n in data["notes"] if n["role"] == "agent1" and n.get("checks"))
+        source = page.get_by_label("检索新闻", exact=True)
+        route = page.get_by_label("新闻来源", exact=True)
+        source.wait_for()
+        route.select_option("Web Search")
+        for i, item in enumerate(note["items"]):
+            ref = note["checks"][i]["article_ref"]
+            record = next(x for x in r["news"] if x["ref"] == ref)
+            assert not record["usable"] and record["reference"]["url"] == item["url"]
+            source.fill(item["finding"][:17])
+            line = page.locator(".feed details").filter(has_text=item["title"]).first
+            line.locator("summary").click()
+            expect(line).to_contain_text("待核线索 · 未供预测")
+            expect(line).to_contain_text(item["finding"])
+            expect(line).to_contain_text(item["limitation"])
+            expect(line.locator("a")).to_have_attribute("href", item["url"])
+            expect(line.locator("a")).to_have_attribute("referrerpolicy", "no-referrer")
+            expect(line).to_contain_text("关联草稿")
+            if i == 0 and where:
+                line.scroll_into_view_if_needed()
+                page.screenshot(path=str(where / f"lead{width}.png"))
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        route.select_option("Apple News")
+        assert not page.locator(".feed .lead-note").count()
+        source.fill("")
+        route.select_option("")
+        print(width, len(note["items"]), "live lead references, preview and limits OK", flush=True)
     direction = page.get_by_label("历史研究方向", exact=True)
     direction.wait_for()
     first = next(x for x in rows if x["selected"])
@@ -75,6 +103,10 @@ def exercise(page, port, width, where):
     page.locator("#environment").select_option(index=1)
     page.get_by_label("选择观察日").wait_for()
     assert not old.count()
+    if leads:
+        page.locator('nav a[href="#research"]').click()
+        page.get_by_label("检索新闻", exact=True).wait_for()
+        assert not page.locator(".feed .lead-note").count()
     assert not errors, errors
     print(
         width,
@@ -90,13 +122,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8769)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--leads", action="store_true")
     args = parser.parse_args()
     with sync_playwright() as client:
         browser = client.chromium.launch(channel="chrome", headless=True)
         for w, h in ((1360, 920), (390, 844)):
             page = browser.new_page(viewport=dict(width=w, height=h), locale="zh-CN")
             try:
-                exercise(page, args.port, w, args.output)
+                exercise(page, args.port, w, args.output, args.leads)
             finally:
                 page.close()
         browser.close()

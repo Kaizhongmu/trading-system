@@ -11,7 +11,7 @@ from .outcomes import bind
 from .signal_checks import validate_trials
 from .signal_factors import scope
 from .signal_kernel import branch, drift
-from .signal_plan import complete_day
+from .signal_plan import complete_day, first_slot
 from .signal_review import factor_watch
 
 TOPIC = "approved_training"
@@ -165,15 +165,40 @@ def _learn(rows, days, names, settings, at, weekly):
         for x in names
     }
     specs["gate_lookup"] = dict(before=names, after=names, gate=True, base_gate=False)
+    # The anchor precedes a two-minute quote interval. The first slot is still
+    # required in each primary ledger, but never has a same-session anchor.
+    start = max(first_slot(k, 2) for k in ["ofi", *names])
+    common_plan = dict(
+        policy="reviewed-ofi/1",
+        first_slot=start,
+        anchor=first_slot("ofi", 2),
+        regular=192 - start,
+        early_close=102 - start,
+        reason="FLOW_NO_ANCHOR",
+    )
+    for spec in specs.values():
+        spec["comparison_plan"] = common_plan
     reports = {}
     if weekly and names and len(dates) >= train.TRAIN + train.EMBARGO + train.TEST:
         _, reports = validate_trials(specs, days, rows, params, at)
     return dict(
         train_days=count,
         train_observations=len(eligible),
+        # Input coverage before the embargo. Simulated trading counts only
+        # non-overlapping positions, while alternative models need all tapes.
+        coverage=dict(
+            cost=sum(p.get("cost") is not None for batch in rows.values() for p in batch),
+            execution=sum(
+                bool(p["row"]["features"]["quality"].get("approved_execution"))
+                for batch in rows.values()
+                for p in batch
+            ),
+            flow=sum(train.verified_flow(p) for batch in rows.values() for p in batch),
+        ),
         training_window=train.TRAIN,
         embargo=train.EMBARGO,
         required_oos=train.OOS,
+        comparison_plan=common_plan,
         parameters=params,
         study=fitted,
         study_id=bind(fitted) if fitted else None,

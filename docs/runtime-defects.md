@@ -152,3 +152,9 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | QA32 补充 | 同一时刻的美东和 UTC 文本触发市场错配。成本、资格和签发时钟可能在封装时变化 | 比较绝对时间并保持原件拼写，最终重读时钟。过期成本撤方向，超时、回拨和失格留停报。`test_approved_release` |
 | RT40 | 盘后补件等到夜间截止才核验，次日收盘任务可能误触昨日执行窗口 | 收盘后在计算循环核验，截止后和非交易日无签发。撤回见证、冲突原件和跨中断不可用。`test_approved_execution`、`test_approved_flow` |
 | RT41 | 单一持仓已经排除的重叠时格仍提示缺少执行原件 | 日汇总和逐格页分别注明重叠、无退出窗口和缺少原件。`test_overlapping_positions_do_not_create_missing_fills` |
+| RT42 | 开盘首格缺前序盘口，历史验证永远凑不齐共同日 | 主面板保持全日，历史比较预先固定共同窗口，训练期须至少 60 个完整盘口日。`test_approved_training` |
+| QA32 复查 | 最后一次签发取钟时新到停牌或资格变更 | 按签发时刻再次判停，不能回填。`test_approved_release` |
+| QA33 | 时格收盘后撤销成交凭证，夜审仍入模，或本机和核准成交相互串用 | 新修订重新核对见证和范围，保留原修订。按路径分开匹配，交付对应预测及独立摘要。`test_approved_execution` |
+| QA34 | 盘口见证在预热与签发间失效，次日归一仍计入 | 签发时再取原件，验证通过的原始观测才可作后续历史。`test_approved_flow` |
+| RT43 | 升级代码后旧进程首次读新版影子模块导入失败，端口仍报在线 | 启动时一并载入读取模块。启动和查询状态均核同一实例的首页。停机不依赖首页。`test_cli_status` |
+| RT44 | 订阅检索的待核摘要无法从新闻档案找到 | 展示同一来源、标题、时间和版本的摘要与限制，按复核状态撤下，隔离回放。`test_console.cjs`、`browser_research.py --leads` |

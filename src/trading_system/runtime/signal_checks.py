@@ -14,7 +14,15 @@ from .clock import et
 from .signal_factors import number, pin
 from .signal_kernel import estimate, verified
 from .signal_plan import planned
-from .signal_training import OOS, eligible, fit_model, folds, ofi_fit
+from .signal_training import (
+    OOS,
+    complete_flow_batches,
+    eligible,
+    fit_model,
+    folds,
+    ofi_fit,
+    verified_flow,
+)
 
 CONTROLS = ("zero", "market", "ofi", "without")
 GAINS = CONTROLS + ("net_increment", "net", "stress", "unit_gate")
@@ -33,6 +41,17 @@ def _execution(p, issued, close, as_of):
         return None
     f = p["row"]["features"]
     try:
+        from .review_io import reviewed_fill
+
+        accepted = f["quality"].get("approved_execution")
+        if accepted is not None or reviewed_fill(evidence):
+            check(
+                accepted == pin(evidence)
+                and instant(evidence["issued_at"]) == issued
+                and instant(f["available_at"]) == issued
+                and all(evidence[k] for k in ("forecast_id", "opening_pin", "minute_ref", "venue_scope")),
+                "SHADOW_EXECUTION_SCOPE",
+            )
         symbol = f["scope"][0]
         check(
             evidence["verified_ref"].strip()
@@ -133,6 +152,8 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
     """Fit each side on one common row set, then issue before scoring."""
     names = list(dict.fromkeys([*spec["before"], *spec["after"]]))
     allowed = set(spec["allowed_models"]) if "allowed_models" in spec else None
+    plan = spec.get("comparison_plan")
+    start = plan["first_slot"] if plan else 0
     daily, trace = {}, []
     for part in partitions:
         if spec.get("after_day") and part["test_dates"][0] <= spec["after_day"]:
@@ -140,8 +161,16 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
         batch = [
             p
             for p in eligible(panel, part["train_dates"], names, as_of=part["fit_at"])
-            if (p["day"], p["slot"]) in part["train_keys"]
+            if (p["day"], p["slot"]) in part["train_keys"] and p["slot"] >= start
         ]
+        if plan:
+            flow_days = complete_flow_batches(
+                panel, part["train_dates"], start, part["fit_at"], names=names, keys=part["train_keys"]
+            )
+            # Partial coverage can describe available controls, never a pass.
+            # A paired fold uses one identical population for both fits and OFI.
+            if len(flow_days) >= OOS:
+                batch = [p for group in flow_days for p in group]
         dates = part["test_dates"]
         n = len({p["day"] for p in batch})
         trace.append(
@@ -157,6 +186,10 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
                 deferred=part["deferred"],
             )
         )
+        if plan:
+            trace[-1].update(
+                plan=plan, ofi_train_days=len(flow_days), ofi_observations=sum(map(len, flow_days))
+            )
         if n < OOS:
             continue
         baseline = fit_model(batch, spec["before"], params, gated=spec["base_gate"])
@@ -164,11 +197,15 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
         if spec["base_gate"] and spec["gate"] and model:
             model["gate"] = baseline["gate"]
         trace[-1].update(before_model=pin(baseline), after_model=pin(model))
-        beta = None if ablation_only else ofi_fit(batch, params)
+        beta = None if ablation_only or plan and len(flow_days) < OOS else ofi_fit(batch, params)
         for day in dates:
             cutoff = review_cutoff(day, at)
-            test = [p for p in eligible(panel, [day], names, as_of=cutoff) if planned(p, names)]
-            if not test or len(test) != sum(planned(p, names) for p in panel[day]):
+            test = [
+                p
+                for p in eligible(panel, [day], names, as_of=cutoff)
+                if p["slot"] >= start and planned(p, names)
+            ]
+            if not test or len(test) != sum(p["slot"] >= start and planned(p, names) for p in panel[day]):
                 continue
             if allowed is not None and not all(
                 issued_under_rule(p, allowed, spec["before"]) for p in test
@@ -181,7 +218,9 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
                 (
                     _issued(p, model),
                     _issued(p, baseline),
-                    beta * p["z"]["ofi"] if beta is not None and "ofi" in p["z"] else None,
+                    beta * p["z"]["ofi"]
+                    if beta is not None and "ofi" in p["z"] and (not plan or verified_flow(p))
+                    else None,
                 )
                 for p in test
             ]

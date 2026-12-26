@@ -13,11 +13,20 @@ import re
 from ..core import canonical, check, decode, digest, instant
 
 
-def executions(feed, symbol, at):
+def reviewed_fill(record):
+    """Partial or invalid shadow credentials are never legacy fill evidence."""
+    return bool(
+        {"opening_pin", "forecast_id", "issued_at", "minute_ref", "venue_scope"}.intersection(record)
+    )
+
+
+def executions(feed, symbol, at, *, reviewed=False):
     unique, conflicts = {}, set()
     from .signal_checks import review_cutoff
 
     for ready, row in feed.envelopes("execution", at):
+        if reviewed_fill(row) != reviewed:
+            continue
         if instant(ready) > review_cutoff(row["day"], instant(at)):
             continue
         if row.get("symbol") != symbol or row.get("instrument_id") != symbol:

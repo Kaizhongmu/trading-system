@@ -180,7 +180,7 @@ def main():
     if action in ("start", "stop", "restart", "status"):
         url = f"http://127.0.0.1:{port}/"
         expected = digest(str(home.resolve()).encode())
-        active = contact(port, workspace=expected)
+        active = contact(port, workspace=expected, ready=action in ("status", "start"))
         if action == "status":
             return show(dict(url=url, status=active or "stopped"))
         if action in ("stop", "restart"):
@@ -244,7 +244,7 @@ def main():
             for _ in range(150):
                 time.sleep(0.1)
                 check(process.poll() is None, "SEE_PRIVATE_SERVICE_LOG")
-                active = contact(port, workspace=expected)
+                active = contact(port, workspace=expected, ready=True)
                 if active:
                     break
             check(active, "START_TIMEOUT")
@@ -579,6 +579,7 @@ def failure(exc):
     guidance = {
         "LOCAL_SERVICE_ACCESS_DENIED": "当前环境禁止访问本机端口。请在允许访问本机回环地址的终端重试 ./trade status，服务状态未知。",
         "LOCAL_SERVICE_TIMEOUT": "工作台未及时响应。请检查本机 service.log，稍后重试 ./trade status。",
+        "DESK_UNAVAILABLE": "服务端口已连接，首页未能读取结果。请检查本机 service.log，核对原启动选项，避开正在签发的时格后用 ./trade restart 加原选项重启。",
         "LOCAL_SERVICE_INTERRUPTED": "本机连接中断，未确认服务状态。请重试 ./trade status。",
         "DIFFERENT_WORKSPACE": "这个端口对应另一工作目录。请核对 --root 和 --port，保留原实例。",
         "PORT_OCCUPIED": "端口已被其他程序占用。请通过 --port 指定另一个本机端口。",

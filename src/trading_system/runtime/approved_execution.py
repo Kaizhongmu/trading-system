@@ -94,7 +94,7 @@ def _unpack(row, rec, original, session, seen, proof, spans):
 
 
 def _records(feed, symbol, day, at):
-    admitted = review_io.executions(feed, symbol, at)
+    admitted = review_io.executions(feed, symbol, at, reviewed=True)
     ready = {}
     for t, item in feed.envelopes("execution", at):
         key = (item.get("day"), item.get("slot"))
@@ -147,6 +147,14 @@ def poll(e, current, changed=False):
         return capture(e, row, current.isoformat())
 
 
+def _witness(book, row, slot, original, at):
+    _, verifier, pin, _ = src._profile(book.root.parent, row["day"], book.mode)
+    check(pin == row["opening_pin"], "SHADOW_APPROVAL_CHANGED")
+    return src.control_proof(
+        row, verifier, book.mode, "execution", slot, original, original["verified_ref"], at
+    )
+
+
 def capture(e, row, at):
     """Capture independent settlement proofs by the review cutoff, before nightly use."""
     if not row or "execution" not in row.get("controls", {}):
@@ -163,7 +171,12 @@ def capture(e, row, at):
     limits = _spans(e, row, at)
     for slot, (ready, original) in sources.items():
         ident = day + "/" + str(slot)
-        if b.read(TRADE, ident):
+        doc = b.read(TRADE, ident)
+        if doc:
+            try:
+                check(_witness(b, row, slot, original, at) == doc["proof"], "SHADOW_EXECUTION_CHANGED")
+            except src.ERRORS as exc:
+                gaps[str(slot)] = src.reason(exc)
             continue
         rec = b.read(SLOT, ident)
         if not rec or not rec.get("cost_proof"):
@@ -171,11 +184,7 @@ def capture(e, row, at):
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
             src.verify_cost(e.feed, row, rec, rec["input_cutoff"])
-            _, verifier, pin, _ = src._profile(b.root.parent, day, b.mode)
-            check(pin == row["opening_pin"], "SHADOW_APPROVAL_CHANGED")
-            proof = src.control_proof(
-                row, verifier, b.mode, "execution", slot, original, original["verified_ref"], at
-            )
+            proof = _witness(b, row, slot, original, at)
             result = _unpack(row, rec, original, e.dates[day], ready, proof, limits)
             finish = e.clock().isoformat() if e.clock else at
             check(instant(at) <= instant(finish) <= deadline, "SHADOW_EXECUTION_LATE")
@@ -254,7 +263,8 @@ def summarize(e, row, at, revision, errors):
                     check(i in sources, "SHADOW_EXECUTION_CONFLICT")
                     ready, original = sources[i]
                     check(
-                        doc["record"] == bind(original)
+                        _witness(b, row, i, original, at) == doc["proof"]
+                        and doc["record"] == bind(original)
                         and doc["received_at"] == ready
                         and doc["forecast"] == f["forecast_id"]
                         and doc["cost_ref"] == proof["digest"]
@@ -277,7 +287,10 @@ def summarize(e, row, at, revision, errors):
                 available_at=rec["at"],
                 cost_bps=cost,
                 scope=names(row["settings"])[:3],
-                quality=dict(cost_receipt=proof),
+                quality=dict(
+                    cost_receipt=proof,
+                    approved_execution=bind(admitted[day, i]) if (day, i) in admitted else None,
+                ),
             )
             ledger.record(dict(day=day, symbol=symbol, slot=i, prediction=data, features=feature))
         except src.ERRORS as exc:
@@ -335,6 +348,7 @@ def attach_training(book, day, points, cutoff):
             and item["cost_ref"] == point["row"]["features"]["quality"]["cost_receipt"]["digest"]
         ):
             point["row"]["execution"] = raw[i][1]
+            point["row"]["features"]["quality"]["approved_execution"] = item["record"]
 
 
 def selection(book, day, at, row):

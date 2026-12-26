@@ -128,6 +128,7 @@ def trained(book, s, *, full=False):
                 )
                 obs["version"] = bind(obs)
                 book.send(flow._topic(row, j), day + "/" + str(j), obs)
+                flow.retain(book, row, obs)
 
         book.once("raw/" + day, dates[day]["close_at"], add)
     friday = max(d for d in dates if instant(dates[d]["close_at"]).weekday() == 4)
@@ -236,4 +237,32 @@ class Flow(TestCase):
         )
         s.e.execute(s.jobs["review", ""])
         self.assertEqual(self.b.read("approved_review", DAY)["pairs"]["ofi"]["n"], 1)
+        self.b.verify()
+
+    def test_only_rechecked_quotes_warm_future_days(self):
+        from trading_system.runtime.engine import Engine
+        from trading_system.runtime.clock import et
+
+        s = self.s
+        trained(self.b, s)
+        row = s.activate()
+        self.assertEqual(deliver(s, 1, withdraw=True)["ofi_control"]["reason"], "NO_CONTROL_REVIEW")
+        s.deliver(2, review=False)
+        _, sig, ev = original(2, s.event)
+        seen = flow_packet(s, 2, sig, ev)
+        s.e.shadow.prime(s.e, seen)
+        self.assertEqual(s.slot(2)["forecast"]["kind"], "NO_PREDICTION")
+        self.b.close()
+        self.b = Book(self.path, "fixture")
+        nxt = "2026-04-01"
+        engine = Engine(self.b, nxt, nxt)
+        current = dict(row, day=nxt, at=et(nxt, "09:00").isoformat())
+        for i, expected in ((1, 251), (2, 1)):
+            old = self.b.read(flow._topic(row, i), DAY + "/" + str(i))
+            end = et(nxt, "09:30") + (i + 1) * 2 * MINUTE
+            newer = dict(old, day=nxt, at=(end + timedelta(seconds=6)).isoformat(), end=end.isoformat())
+            norm = flow._normalize(engine, current, newer)
+            self.assertEqual(norm["observations"], expected)
+            self.assertIsNone(norm["value"])
+            self.assertEqual(norm["reason"], "MISSING_OR_WARMUP")
         self.b.verify()

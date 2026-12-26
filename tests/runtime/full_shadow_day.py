@@ -88,9 +88,9 @@ def full_day(controls=False):
                     assert c0["mode"] == ("TRUE_OFI" if i else "MISSING"), c0
                     if i:
                         assert c0["mean_bps"] is not None, c0
-                    if i < 191 and i % 4 == 0:
-                        # The first fill follows the decision clock by two seconds.
-                        # Scheduled slots inside the existing holding time are skipped.
+                    if i < 191:
+                        # Every executable counterfactual has a distinct receipt.
+                        # Only non-overlapping trades may count in the book.
                         evidence(s, r, level=102 + i / 5 + 1 / 60)
                 if i == 0:
                     first = canonical(r)
@@ -127,6 +127,8 @@ def full_day(controls=False):
                 summary = prior["executions"]
                 rounds = summary["execution"]
                 print("fixture execution", rounds, summary["net_return"], flush=True)
+                exact = book.read("approved_execution_review", DAY + "/night")
+                assert len(exact["slots"]) == 191, len(exact["slots"])
                 assert rounds["completed"] == 48 and not rounds["gaps"]
                 assert rounds["counts"]["overlap_skipped"] == 143 and summary["reasons"] == {
                     "NO_EXIT_WINDOW": 1
@@ -145,6 +147,10 @@ def full_day(controls=False):
                 assert before["executions"]["net_return"] is None
             (note,) = prior["training"]
             assert note["decision"] == "RETAIN", note
+            print("coverage before embargo", note["coverage"], flush=True)
+            assert note["coverage"] == (
+                dict(cost=192, execution=191, flow=191) if controls else dict(cost=0, execution=0, flow=0)
+            ), note["coverage"]
             assert note["panels"] == {DAY: prior["review"]["panel"]} and note["points"] == 192, note
             assert (
                 note["train_days"] == 0 and note["complete"] == 1 and note["watch"][0]["day_count"] == 1

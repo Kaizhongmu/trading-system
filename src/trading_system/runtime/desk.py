@@ -10,6 +10,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..core import ET, canonical, check, decode, instant
 from .book import Book, WEIGHTS, selection
+
+# Bind core and the shadow reader together at launch. An old listener must
+# never import a newer shadow implementation on its first page request.
+from .approved_view import current as shadow_current, historical as shadow_outcome
 from .clock import date_at, day_tasks, et, SCHEDULE_NOTICE
 from ..trading_clock import calendar_rows
 from .inputs import utc
@@ -473,8 +477,6 @@ def display(home, params, archive, clock, mode, *, approved=False):
         value["report_error"] = report_error
         if mode != "replay" and not day and slot is None:
             from .result import navigation
-            from .approved_view import current as shadow_current
-
             from .prior_poll import current as draft_current
 
             value["prior_drafts"] = draft_current(book, value["selection"], date_at(at), at)
@@ -562,8 +564,6 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                         200, historical(archive, lambda: clock().astimezone(ET).isoformat())
                     )
                 if url.path == "/api/shadow-result":
-                    from .approved_view import historical as shadow_outcome
-
                     params = parse_qs(
                         url.query, max_num_fields=3, keep_blank_values=True, strict_parsing=True
                     )

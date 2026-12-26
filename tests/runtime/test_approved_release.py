@@ -137,3 +137,35 @@ class Release(TestCase):
             r = self.s.slot(0)
         self.assertEqual(r["forecast"]["reason_codes"], ["LATE_COMPUTE"])
         self.assertFalse(approved_settlement.checked(self.day, r))
+
+    def test_newly_observed_halt_while_checks_finish(self):
+        self.s.deliver(0)
+        self.s.e.clock = lambda: self.now
+        end = self.now - timedelta(seconds=8)
+        self.s.e.feed.put(
+            dict(
+                fixture=True,
+                kind="minute",
+                symbol="AA",
+                day=DAY,
+                source="notice",
+                start=(end - timedelta(minutes=1)).isoformat(),
+                end=end.isoformat(),
+                available_at=(self.now + timedelta(milliseconds=1)).isoformat(),
+                halt_status="halted",
+            )
+        )
+        fn = approved_shadow.restrictions.interruption_since
+        seen = []
+
+        def transit(*args, **kwargs):
+            result = fn(*args, **kwargs)
+            seen.append(args[-1])
+            if len(seen) == 3:
+                self.now += timedelta(milliseconds=2)
+            return result
+
+        with patch.object(approved_shadow.restrictions, "interruption_since", side_effect=transit):
+            r = self.s.slot(0)
+        self.assertEqual(r["forecast"]["reason_codes"], ["ISSUE_INTERRUPTION"])
+        self.assertFalse(approved_settlement.checked(self.day, r))

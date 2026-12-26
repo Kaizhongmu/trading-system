@@ -59,3 +59,5 @@
 ```sh
 PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest test_briefs test_financials test_apple_material test_sec_facts test_connections
 ```
+
+「新闻档案」可按检索摘要过滤。展开标题可查当时记录的来源、收件时间、待核内容、资料限制、复核任务和相关草稿。只适用于本机仍待核的同版本检索。切换到隔离回放、原件已换版、复核驳回或已完成交付时不再列作待核线索。研究页在前台时自动检查更新。线索本身没有投票权重。

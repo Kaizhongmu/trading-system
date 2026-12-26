@@ -348,6 +348,15 @@ function shadowReview(x){
     if(note.decision==="RETAIN"){
       out.append(p("有效 "+note.complete+" / "+note.closed+" 个交易日，共 "+note.points+" 格。隔离最近 "+note.embargo+
         " 日后可拟合 "+note.train_days+" 日，所需样本外交易日 "+note.required_oos+"。","note"));
+      if(note.coverage)out.append(p("完整日入库资料（隔离前） · 成本 "+note.coverage.cost+" 格，真实盘口 "+
+        note.coverage.flow+" 格，独立可执行价格 "+note.coverage.execution+" 格。可执行价格包括重叠窗口，净值只计不重叠的模拟成交。","note"));
+      const plan=note.comparison_plan;
+      if(plan){
+        out.append(p("主预测仍需完整交易日。历史盘口对照从第 "+(plan.first_slot+1)+" 格起配对，常规日 "+
+          plan.regular+" 格，提前收盘日 "+plan.early_close+" 格。首格缺少前一笔盘口。","note"));
+        if(Object.keys(note.trials||{}).length)out.append(table(["历史配对","检验日","共同有效日","最近一折盘口训练日"],
+          Object.entries(note.trials).map(([name,t])=>[name,t.sessions,t.common_sessions,t.folds.at(-1)?.ofi_train_days])));
+      }
       if(note.study_id)out.append(p("研究拟合 "+short(note.study_id)+"，尚未启用。"));
       if(note.decisions.length)out.append(table(["候选","本期处理"],note.decisions.map(c=>[c.candidate,why(c.reasons)])));
       if(note.watch.length)out.append(table(["现用因子","观测日","原版减移除后得分"],note.watch.map(v=>[v.factor,v.day_count,v.day_count?num(v.gain_nats,5):"待观察"])));

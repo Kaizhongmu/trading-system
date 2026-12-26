@@ -99,3 +99,36 @@ test("the current card and history render the shrunk beta estimates",()=>{
   context.verifiedDay({issued:true,prior:{regime:{}},weekly:{baseline:{beta_market:{estimate:2.155144},beta_sector:{estimate:-1.346061}}}});
   assert.equal(data[0][3],"2.1551");assert.equal(data[0][4],"-1.3461");
 });
+
+test("pending evidence requires exact source, time, current version and no final review",()=>{
+  const ctx=vm.createContext({});
+  vm.runInContext(code.slice(code.indexOf("function pendingLeads("),code.indexOf("function sources(")),ctx);
+  const at="2026-01-01T08:00:00-05:00",status="awaiting_source_check",role="agent1";
+  const item={title:"sample",url:"https://example.invalid/source",publisher:"Press",finding:"reported",limitation:"partial"};
+  const a={ref:"hash",first_seen_at:at,latest:true,usable:false,status:"lead",title:item.title,
+    publisher:item.publisher,reference:{url:item.url},method:"subscription_web",channel:"Web Search"};
+  const check={article_ref:"hash",title:item.title,status,role,at};
+  const note={at,status,role,usable:false,items:[item],checks:[check]};
+  const select=(change={},n={},draft="pending",t=at)=>ctx.pendingLeads({at:t,news:[{...a,...change}]},
+    [{...note,...n}],{rows:[{lead_refs:[a.ref],status:draft},{lead_refs:["unrelated"],status:"rejected"}]});
+  const active=select().get("hash");
+  assert.equal(active.finding,"reported");assert.equal(active.related.length,1);
+  for(const change of [{ref:"v2"},{first_seen_at:at.replace("08:","07:")},{usable:true},{latest:false},
+    {status:"accepted"},{method:"other"},{channel:"Apple News"},{publisher:"other"},{reference:{url:"other"}}]){
+    assert.equal(select(change).size,0);
+  }
+  assert.equal(select({},{checks:[{...check,role:"agent2"}]}).size,0);
+  assert.equal(select({},{usable:true}).size,0);
+  assert.equal(select({},{},"pending",at.replace("08:","07:")).size,0);
+  for(const v of ["delivered","rejected","superseded"])assert.equal(select({},{},v).size,0);
+});
+test("research refresh reacts to newly captured evidence and draft review",()=>{
+  const ctx=vm.createContext({page:"research"});
+  vm.runInContext(code.slice(code.indexOf("function dayVersion("),code.indexOf("function refreshTrial(")),ctx);
+  const data={day:"2026-01-01",notes:[],briefs:{rows:[]}};
+  const initial=ctx.frontVersion(data);
+  data.notes.push({at:"2026-01-01T08:00:00-05:00"});
+  const received=ctx.frontVersion(data);
+  assert.notEqual(initial,received);
+  data.briefs.rows.push({status:"rejected"});assert.notEqual(received,ctx.frontVersion(data));
+});

@@ -15,7 +15,7 @@ from .engine import Engine
 from .workspace import inbox, intake, lock, now, private, snapshot, stamp
 
 
-def contact(port, stop=False, *, workspace=None):
+def contact(port, stop=False, *, workspace=None, ready=False):
     """Only a refused connection means stopped. Verify the workspace again before POST."""
     conn = HTTPConnection("127.0.0.1", port, timeout=3)
     try:
@@ -35,6 +35,27 @@ def contact(port, stop=False, *, workspace=None):
             "PORT_OCCUPIED",
         )
         check(workspace is None or data["workspace"] == workspace, "DIFFERENT_WORKSPACE")
+        if ready and not stop:
+            # This is the same read the landing page performs. A healthy
+            # control port alone cannot detect a broken result reader.
+            conn.close()
+            conn = HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                conn.request("GET", "/api/desk?")
+                desk = conn.getresponse()
+                check(desk.status == 200, "DESK_UNAVAILABLE")
+                page = decode(desk.read(32 * 1024 * 1024))
+                check(
+                    page.get("token") == token
+                    and page.get("mode") == data["mode"]
+                    and page["service"]["workspace"] == data["workspace"]
+                    and isinstance(page["research"], dict)
+                    and instant(page["as_of"]),
+                    "DESK_UNAVAILABLE",
+                )
+                data["desk_read_at"] = page["as_of"]
+            except (OSError, HTTPException, TypeError, KeyError, ValueError) as exc:
+                raise ValueError("DESK_UNAVAILABLE") from exc
         if stop:
             conn.close()
             conn.request(

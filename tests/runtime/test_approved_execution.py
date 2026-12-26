@@ -255,3 +255,82 @@ class Execution(TestCase):
         self.assertEqual(report["excluded_execution"], "OVERLAP")
         self.assertEqual(report["executions"]["reasons"], {})
         self.assertEqual(report["executions"]["execution"]["counts"]["overlap_skipped"], 1)
+
+    def test_overlapping_tapes_for_alternative_models_do_not_double_count(self):
+        evidence(self.s, self.r)
+        second = costs(self.s, 1, spread=0.01)
+        evidence(self.s, second)
+        self.s.e.execute(self.s.jobs["prepare", "v1"])
+        report = view.project(self.b, et(DAY, "23:59").isoformat(), symbol="AA", day=DAY, slot=1)
+        self.assertEqual(report["excluded_execution"], "OVERLAP")
+        self.assertEqual(report["execution"]["forecast"], second["forecast"]["forecast_id"])
+        self.assertEqual(report["executions"]["execution"]["completed"], 1)
+        self.assertEqual(report["executions"]["execution"]["counts"]["overlap_skipped"], 1)
+
+    def test_withdrawal_changes_next_revision_and_training_only(self):
+        s = self.s
+        evidence(s, self.r, at="16:00:20")
+        s.e.execute(s.jobs["review", ""])
+        first = self.read("16:02")
+        self.assertEqual(first["execution"]["outcome"]["status"], "MEASURED")
+        (s.verifier / "execution-0.json").rename(s.verifier / "withdrawn.snapshot")
+        self.b.close()
+        self.b = Book(self.path, "fixture")
+        s.reopen(self.b)
+        self.assertEqual(execution.poll(s.e, et(DAY, "17:00"), True), {"0": "NO_CONTROL_REVIEW"})
+        s.e.execute(s.jobs["prepare", "v1"])
+        report = self.read("23:59")
+        self.assertEqual(self.read("16:02"), first)
+        self.assertNotIn("execution", report)
+        self.assertEqual(report["executions"]["reasons"], {"NO_CONTROL_REVIEW": 1})
+        self.assertEqual(report["executions"]["execution"]["completed"], 0)
+        point = dict(
+            slot=0,
+            row=dict(
+                features=dict(quality=dict(cost_receipt=self.r["cost_proof"])),
+                prediction=dict(forecast_id=self.r["forecast"]["forecast_id"]),
+            ),
+        )
+        execution.attach_training(self.b, self.day, [point], et(DAY, "23:59").isoformat())
+        self.assertNotIn("execution", point["row"])
+
+    def test_two_channels_with_same_symbol_and_slot(self):
+        from trading_system.runtime import review_io, signal_checks
+
+        original = evidence(self.s, self.r, at="16:00:20")
+        feed = self.s.e.feed
+        at = et(DAY, "17:00").isoformat()
+        self.assertFalse(review_io.executions(feed, "AA", at))
+        f = dict(
+            scope=["AA", "MB", "SC", 2],
+            available_at=self.r["at"],
+            quality=dict(cost_receipt=self.r["cost_proof"]),
+        )
+        p = dict(day=DAY, slot=0, cost=0.03, row=dict(execution=original, features=f))
+        self.assertIsNone(
+            signal_checks._execution(
+                p, instant(self.r["at"]) - timedelta(seconds=1), et(DAY, "16:00"), instant(at)
+            )
+        )
+        reserved = {"opening_pin", "forecast_id", "issued_at", "minute_ref", "venue_scope"}
+        local = dict({k: v for k, v in original.items() if k not in reserved}, verified_ref="local")
+        for k in reserved:
+            self.assertTrue(review_io.reviewed_fill(dict(local, **{k: None})))
+        feed.put(
+            dict(
+                kind="execution", fixture=True, record=local, available_at=et(DAY, "16:00:25").isoformat()
+            )
+        )
+        self.assertEqual(review_io.executions(feed, "AA", at), {(DAY, 0): local})
+        self.s.e.execute(self.s.jobs["review", ""])
+        self.assertEqual(self.read("16:02")["executions"]["execution"]["completed"], 1)
+
+    def test_withdrawn_before_close_review(self):
+        e = self.s.e
+        evidence(self.s, self.r, at="16:00:20")
+        execution.poll(e, et(DAY, "16:00:40"), True)
+        path = self.s.verifier / "execution-0.json"
+        path.rename(self.s.verifier / "former.snapshot")
+        e.execute(self.s.jobs["review", ""])
+        self.assertEqual(self.read("16:02")["executions"]["reasons"], {"NO_CONTROL_REVIEW": 1})
+        self.assertNotIn("execution", self.read("16:02"))

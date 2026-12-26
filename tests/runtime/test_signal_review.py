@@ -17,8 +17,8 @@ from trading_system.trading_clock import calendar_rows
 HAS_TEST_DEPS = all(find_spec(name) for name in ("jsonschema", "rfc3986_validator", "mpmath"))
 
 
-def example(d, session, j):
-    end = instant(session["open_at"]) + 2 * MINUTE
+def example(d, session, j, *, index=0):
+    end = instant(session["open_at"]) + (index + 1) * 2 * MINUTE
     known = end + timedelta(seconds=2)
     entry = known + timedelta(seconds=1)
     exit_ = entry + HORIZON
@@ -34,7 +34,7 @@ def example(d, session, j):
     prev = (end - 30 * MINUTE).isoformat()
     common = dict(
         instrument_id="TEST",
-        time_bucket="0",
+        time_bucket=str(index),
         spread_bps=0.1,
         as_of=prev,
         entry_slippage_bps=0.1,
@@ -54,7 +54,7 @@ def example(d, session, j):
         dict(
             id="x",
             instrument_id="TEST",
-            time_bucket="0",
+            time_bucket=str(index),
             available_at=prev,
             entry_slippage_bps=0.1,
             exit_slippage_bps=0.1,
@@ -64,7 +64,7 @@ def example(d, session, j):
         verified_ref="test",
         instrument_id="TEST",
         day=d,
-        slot=0,
+        slot=index,
         adjustment="adjusted",
         interruptions=[],
         available_at=exit_.isoformat(),
@@ -82,7 +82,7 @@ def example(d, session, j):
     )
     return dict(
         day=d,
-        slot=0,
+        slot=index,
         probs=probabilities(card),
         key="unclassified",
         card=card,

@@ -362,6 +362,10 @@ class Session:
             day_credit=0,
         )
         fallback = rec.copy()
+        from . import approved_flow as flow
+
+        gap = self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None
+        observation = flow.inspect(e, row, index, end, at, gap)
         signal = Signal(symbol, day, settings["minutes"], end.isoformat(), rec["run"])
         circuit = Guard({})
         state = []
@@ -413,24 +417,13 @@ class Session:
             )
             cost_proof = source.slot_cost(e.feed, settings, day, index, end, at, inputs)
             market = source.market_from_feed(e.feed, row, rec) if not prepared.stop else None
-            independent = None
-            if not prepared.stop and row.get("controls"):
-                from .approved_flow import estimate, freeze
-
-                independent = estimate(
-                    e,
-                    row,
-                    index,
-                    end,
-                    at,
-                    self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None,
-                )
+            independent = flow.estimate(e, row, observation) if not prepared.stop else None
             issue = dispatch_slot(signal, clock=now, prepared=prepared, cost_proof=cost_proof)
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
                 comparison = source.bind_market(market, issue)
                 if independent is not None:
-                    rec["ofi_control"] = freeze(independent, issue)
+                    rec["ofi_control"] = flow.freeze(independent, issue)
                 if issue["cost"]["outcome"] != "UNKNOWN":
                     rec["cost_proof"] = cost_proof
                 rec.update(
@@ -453,6 +446,21 @@ class Session:
         rec.update(at=issue.get("issued_at") or max((now(), floor), key=instant), forecast=issue)
         if issue["kind"] == "NO_PREDICTION":
             issue["observed_at"] = rec["at"]
+        # A valid raw quote can warm future days even if the primary model
+        # is unavailable. A withdrawn proof cannot enter either calculation.
+        if observation and "raw" in observation:
+            verified = flow.inspect(e, row, index, end, at)
+            if verified != observation:
+                observation = None
+                if "ofi_control" in rec:
+                    rec["ofi_control"] = flow.freeze(
+                        dict(
+                            mode="MISSING",
+                            mean_bps=None,
+                            reason=(verified or {}).get("reason", "FLOW_CHANGED"),
+                        ),
+                        issue,
+                    )
         rec["envelope"] = _message(row, rec, code=self.code)
         if issue["kind"] == "PREDICTION":
             # Check against the time *after* validating the transport and comparison.
@@ -482,6 +490,15 @@ class Session:
                 check(actual <= end + timedelta(seconds=10), "LATE_COMPUTE")
                 check(actual < expires, "SHADOW_EXPIRED")
                 check(not restrictions.crosses(limits, t, actual), "ISSUE_INTERRUPTION")
+                if actual > t:
+                    # Recheck new notices through the chosen release instant.
+                    # The model still sees only the original input cutoff.
+                    check(
+                        not restrictions.interruption_since(e.feed, settings, day, sent, release),
+                        "ISSUE_INTERRUPTION",
+                    )
+                    for part in ("PART1", "PART2"):
+                        check(not guard.outstanding(e.b, release, symbol, part), "HOLD_" + part)
                 _release(row, rec, signal, release)
             except source.ERRORS as exc:
                 observed = max((now(), floor, rec["at"]), key=instant)
@@ -492,6 +509,8 @@ class Session:
             guard.slot_holds(e.b, symbol, rec["at"], ["LATE_COMPUTE"])
         e.b.advance(rec["at"])
         e.b.send(SLOT, key, rec)
+        if observation and observation["mode"] == flow.TRUE:
+            flow.retain(e.b, row, observation["raw"])
         return dict(
             issued=issue["kind"] == "PREDICTION", at=rec["at"], gaps=issue.get("reason_codes", [])
         )

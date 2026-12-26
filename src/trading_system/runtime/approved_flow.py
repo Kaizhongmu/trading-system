@@ -152,6 +152,12 @@ def _value(obs):
     )
 
 
+def retain(book, row, obs):
+    """A raw receipt is not a usable history point until the slot rechecks it."""
+    i = obs["slot"]
+    book.label(_topic(row, i), _key(obs, i), dict(version=obs["version"], accepted=True))
+
+
 def _normalize(e, row, obs):
     ref = obs["series"]
     fit = row["at"]
@@ -169,11 +175,14 @@ def _normalize(e, row, obs):
     pins = []
     if same:
         allowed = set(same)
-        for key, old, _ in e.b.rows(_topic(row, obs["slot"]), fit, after=e.dates[same[0]]["open_at"]):
+        for key, old, verdict in e.b.rows(
+            _topic(row, obs["slot"]), fit, labeled=True, after=e.dates[same[0]]["open_at"]
+        ):
             if old["day"] not in allowed or old["series"] != ref:
                 continue
             check(
                 _pinned(old)
+                and verdict == dict(version=old["version"], accepted=True)
                 and key == _key(old, old["slot"])
                 and old["mode"] == TRUE
                 and old["symbol"] == obs["symbol"]
@@ -235,7 +244,7 @@ def load_model(b, row, at):
         return doc
 
 
-def estimate(e, row, i, end, at, gap=None):
+def inspect(e, row, i, end, at, gap=None):
     if not ({QUOTE, "trade"} & row.get("controls", {}).keys()):
         return None
     empty = dict(mode="MISSING", mean_bps=None)
@@ -255,6 +264,7 @@ def estimate(e, row, i, end, at, gap=None):
             "FLOW_CHANGED",
         )
         bar = e.feed.minutes(row["settings"], at, row["day"], obs["end"])[row["symbol"]][-1]
+        src.check_import(e.feed, row["settings"], row["minute_pin"], end, bar, at)
         tape = bar.get("flow_evidence")
         check(
             tape
@@ -275,6 +285,16 @@ def estimate(e, row, i, end, at, gap=None):
         )
         if obs["mode"] != TRUE:
             return dict(mode=PROXY, raw=obs, reason="PROXY_ONLY", mean_bps=None)
+        return dict(mode=TRUE, raw=obs)
+    except src.ERRORS as exc:
+        return dict(empty, reason=src.reason(exc))
+
+
+def estimate(e, row, observation):
+    if not observation or observation["mode"] != TRUE:
+        return observation
+    obs = observation["raw"]
+    try:
         norm = _normalize(e, row, obs)
         model = row.get("ofi_model")
         value = norm["value"]
@@ -290,7 +310,7 @@ def estimate(e, row, i, end, at, gap=None):
             reason=norm["reason"] or ("NO_OFI_MODEL" if not model else None),
         )
     except src.ERRORS as exc:
-        return dict(empty, reason=src.reason(exc))
+        return dict(mode="MISSING", mean_bps=None, reason=src.reason(exc))
 
 
 def freeze(data, forecast):
@@ -392,13 +412,7 @@ def refit(b, root, days, panel, params, *, fit_at, target):
     dates = list(days)[-train.TRAIN - train.EMBARGO : -train.EMBARGO]
     # Discard the entire day if a comparator was missing on an applicable
     # closed slot. The leading quote-anchor gap stays visible on the first slot.
-    batches = []
-    for d in dates:
-        rows = panel.get(d, [])
-        expected = train.eligible(panel, [d], [], as_of=instant(fit_at))
-        need = [p for p in expected if p["slot"] >= first_slot("ofi", 2)]
-        if rows and len(need) == len(rows) - 1 and all(p.get("comparison_mode") == TRUE for p in need):
-            batches.append(need)
+    batches = train.complete_flow_batches(panel, dates, first_slot("ofi", 2), instant(fit_at))
     points = [p for batch in batches for p in batch]
     beta = train.ofi_fit(points, params) if len(batches) >= train.OOS else None
     if beta is None:

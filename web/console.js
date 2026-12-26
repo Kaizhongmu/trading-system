@@ -65,7 +65,8 @@ const words={
   direct_transmission_conflict:"直接与传导来源待分辨",origin_clock_conflict:"首发时钟冲突",STALE_EVENT_ASSESSMENT:"旧投票或重复事件",
   DISPUTED_EVENT_LINK:"事件归因待复核",DISPUTED_OVERLAP:"同一收益段含争议事件",INVALID_EVENT_REPLACEMENT:"事件前版无法核实",relation:"影响方式",attributions:"分项来源",direct:"直接影响",transmitted:"间接传导",transmission:"传导说明",
   VERIFY_COMPANY_MEMBERSHIP:"待核公司业务方向与资格",delisted:"已退市",invalid:"资料冲突",
-  SEARCH_NOT_CONNECTED:"搜索会话未连接",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
+  SEARCH_NOT_CONNECTED:"逐题搜索未连接",subscription_web:"低频订阅检索",SOURCE_MATERIAL_REQUIRED:"待核原件",NO_CONTROL_REVIEW:"缺少独立复核件",
+  SHADOW_CONTROL_REVIEW:"复核件已失效或与原件不符",FLOW_NO_ANCHOR:"本格没有开格前盘口",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
 };
 function tr(v){
   if(Object.hasOwn(words,v))return words[v];
@@ -127,12 +128,31 @@ function referenceLink(ref){
     return a;
   }catch{return null;}
 }
-function sources(r){
+function pendingLeads(r,notes,queue){
+  const pending=new Map(),records=new Map((r.news||[]).map(x=>[x.ref,x]));
+  for(const note of notes||[]){
+    if(note.usable!==false||note.status!=="awaiting_source_check"||!(Date.parse(note.at)<=Date.parse(r.at)))continue;
+    for(const [i,review] of (note.checks||[]).entries()){
+      const a=records.get(review.article_ref),it=note.items?.[i];
+      if(!a||!it||a.usable!==false||!a.latest||a.status!=="lead"||a.method!=="subscription_web"||
+         a.channel!=="Web Search"||a.title!==it.title||a.title!==review.title||a.publisher!==it.publisher||
+         a.reference?.url!==it.url||Date.parse(a.first_seen_at)!==Date.parse(note.at)||review.at!==note.at||
+         note.role!==review.role||review.status!=="awaiting_source_check")continue;
+      const related=(queue?.rows||[]).filter(x=>(x.lead_refs||[]).includes(a.ref));
+      if(related.some(x=>["rejected","superseded","delivered"].includes(x.status)))continue;
+      pending.set(a.ref,{at:note.at,role:note.role,action:review.action,
+        finding:it.finding,limitation:it.limitation,related});
+    }
+  }
+  return pending;
+}
+function sources(r,d){
+  const pending=mode?new Map():pendingLeads(r,d.notes,d.briefs);
   const feed=box("feed"),find=node("input"),route=node("select");
-  find.placeholder="搜索标题、媒体或领域";find.value=filter;find.type="search";find.setAttribute("aria-label","检索新闻");
+  find.placeholder="搜索标题、媒体、领域或待核摘要";find.value=filter;find.type="search";find.setAttribute("aria-label","检索新闻");
   route.setAttribute("aria-label","新闻来源");selectOptions(route,[["","全部来源"],["Apple News","Apple News"],["Web Search","Web Search"]],lane);
   function load(){
-    const rows=(r.news||[]).filter(x=>(!lane||x.channel===lane)&&[x.title,x.publisher,...(x.domains||[])].join(" ").toLowerCase().includes(filter.toLowerCase()));
+    const rows=(r.news||[]).filter(x=>(!lane||x.channel===lane)&&[x.title,x.publisher,...(x.domains||[]),pending.get(x.ref)?.finding||""].join(" ").toLowerCase().includes(filter.toLowerCase()));
     feed.replaceChildren(p("共 "+rows.length+" 条档案 · 仅经复核的正文可以支持研究判断"));
     for(const a of rows){
       const depth=a.evidence_level==="body"?tr(a.coverage)+"正文":tr(a.evidence_level);
@@ -141,6 +161,15 @@ function sources(r){
         status:a.status,claim_type:a.claim_type,domains:a.domains,revision:a.revision,来源摘要:a.ref,
         summary:a.usable?a.summary:"仅供核对线索",facts:a.facts,观点归属:a.attributed_opinions}),
         [a.publisher,a.channel,depth,tr(a.status),local(a.observed_at)].join(" · "));
+      const w=pending.get(a.ref);
+      if(w){
+        const note=box("lead-note",pill("待核线索 · 未供预测",true),
+          p(w.finding||"没有可核对的摘要。"),p("资料限制　"+(w.limitation||"尚未核对原件。"),"note"),
+          p("复核任务　"+w.action+"　·　"+w.role+"　·　"+local(w.at)+" ET","note"));
+        if(w.related.length)note.append(p("关联草稿 "+w.related.length+" 份　·　"+
+          [...new Set(w.related.map(x=>tr(x.reason)||tr(x.status)))].join("，"),"note"));
+        node0.querySelector("summary").after(note);
+      }
       const link=referenceLink(a.reference);
       if(link)node0.append(link);
       feed.append(node0);
@@ -149,6 +178,7 @@ function sources(r){
   find.oninput=()=>{filter=find.value;load()};route.onchange=()=>{lane=route.value;load()};load();
   const archive=r.quality?.origin_archive;
   const out=panel("新闻档案",box("row block",find,route),feed);
+  if(pending.size)feed.before(p("最近订阅检索有 "+pending.size+" 条待核摘要。展开标题可查出处与限制。","note"));
   if(archive?.count)out.append(details("上游取证原档 · "+archive.count+" 条",box("",
     p("仅供溯源，不并入本期覆盖、评分或事件。"),
     table(["登记时间","路径","来源","标题","完整度","旧用途"],archive.items.map(x=>[local(x.registered_at),x.channel,x.publisher,x.title,tr(x.coverage),x.consumer])))));
@@ -178,7 +208,7 @@ function pendingResearch(d){
     details("公开原文收件 · 夜间自动读取"+(d.service?.collect_originals?"已开启":"已关闭"),view(d.material_receipts||[])));
   if(rows.length){
     entry.append(p(Object.entries(stat).map(([k,n])=>(names[k]||k)+" "+n).join("　·　")),
-      table(["岗位","研究对象","内容","状态","最近变化"],rows.map(x=>[x.role,x.symbol,tr(x.kind),names[x.status]||x.status,local(x.at)])),
+      table(["岗位","当次关注股","内容","状态","最近变化"],rows.map(x=>[x.role,x.symbol,tr(x.kind),names[x.status]||x.status,local(x.at)])),
       details("逐项摘要与缺口",view(rows)));
   }else entry.append(p("暂无结构化草稿。新闻档案可查来源摘要。"));
   for(const x of cards){
@@ -433,7 +463,7 @@ function research(d){
     marketBlock(d),
     stats([["关注股票",d.selection.symbol,"基准与同业可编辑"],["本机新闻",r.news?.length??0,"全部可见版本"],["已核依据",q.registered??0,"可用于研判"],["在列公司",(r.companies||[]).filter(x=>x.rank).length,"评分完整且可排名"]]),
     r.at?p((r.updates_pending?"有更新待处理，以下是上一份研究快照。":"")+"研究资料截至 "+local(r.at)+" ET",r.updates_pending?"warn":""):box(""),
-    box("split",box("",left,trends),sources(r)),trendHistory(r),coveragePanel(r),companies((r.companies||[]).filter(c=>c.symbol),"公司研究与排名"),
+    box("split",box("",left,trends),sources(r,d)),trendHistory(r),coveragePanel(r),companies((r.companies||[]).filter(c=>c.symbol),"公司研究与排名"),
     (r.companies||[]).some(c=>!c.symbol)?companies(r.companies.filter(c=>!c.symbol),"未上市标杆 · 不计排名"):box(""),!mode?pendingResearch(d):p("回放仅读取截至当时已经复核交付的依据。"),
     archive?.companies?.length?companies(archive.companies,"既有公司深研 · 试阅",true):gaps(archive?.gaps),
     panel("复核与补件",details("查看处理清单（"+(r.review?.tasks?.length||0)+"）",view(r.review?.tasks||[])))));
@@ -717,6 +747,11 @@ function dayVersion(d){
     d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.[0]?.labeled],
     (k,v)=>k==="as_of"?undefined:v);
 }
+function frontVersion(d){
+  if(page!=="research")return dayVersion(d);
+  return JSON.stringify([dayVersion(d),d.research?.version,d.research?.updates_pending,
+    d.briefs?.rows,d.financials?.map(x=>x.version),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
+}
 function refreshTrial(now=Date.now()){
   const changed=currentTrial(state?.research,now,lastSeen);
   lastSeen=now;
@@ -730,7 +765,7 @@ function refreshTrial(now=Date.now()){
 function checkClock(){
   const now=Date.now(),rollback=now<lastSeen;
   const changed=refreshTrial(now);
-  if(state&&(changed||rollback||page==="day"&&!mode&&!dayFresh(state,now))){
+  if(state&&(changed||rollback||["day","research"].includes(page)&&!mode&&!dayFresh(state,now))){
     resetPast();forgetPoint();
     screen(empty("正在核对时效…"));
     if(!reading||rollback)reload();
@@ -822,7 +857,7 @@ function render(){
   if(!d.selection&&page!=="report"){screen(panel("开始研究",p("先选择关注股票、市场与板块基准。"),button("设置股票",()=>setup())));return;}
   ({research,day:daily,live,report:assessment,log:logPage})[page](d);
   clearTimeout(expiryTimer);
-  const deadlines=[page==="day"&&!mode?d.market?.refresh_at:null,page==="live"&&d.live?.valid?d.live.prediction.expires_at:null,
+  const deadlines=[["day","research"].includes(page)&&!mode?d.market?.refresh_at:null,page==="live"&&d.live?.valid?d.live.prediction.expires_at:null,
     ...(d.prior_drafts||[]).map(x=>x.valid_until),
     d.research.archive?.valid_until,...(d.research.old_changes||[]).map(x=>x.valid_until),
     page==="live"?d.approved?.live?.expires_at:null,
@@ -835,9 +870,10 @@ function render(){
   }
 }
 function retryDay(id,delay){
-  if(mode||location.hash!=="#day")return;
+  const entry=location.hash;
+  if(mode||!["","#day","#research"].includes(entry))return;
   setTimeout(()=>{
-    if(id===epoch&&!mode&&location.hash==="#day")reload();
+    if(id===epoch&&!mode&&location.hash===entry)reload();
   },delay);
 }
 async function reload(quietDay=false){
@@ -859,13 +895,13 @@ async function reload(quietDay=false){
   try{
     let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(10000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
-    if(!mode&&location.hash==="#day"&&!dayFresh(d,Date.now())){
+    if(!mode&&["","#day","#research"].includes(location.hash)&&!dayFresh(d,Date.now())){
       screen(empty("当日资料已过时，等待本机时钟与版本重新对齐。"));
       $("health").textContent="重新核验";
       retryDay(id,1000);
       return;
     }
-    const unchanged=quietDay===true&&page==="day"&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&dayVersion(state)===dayVersion(d);
+    const unchanged=quietDay===true&&["day","research"].includes(page)&&state&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&frontVersion(state)===frontVersion(d);
     state=d;refreshTrial();if($("settings").open)trial();
     if(unchanged)return;
     message();render();
@@ -883,13 +919,15 @@ async function reload(quietDay=false){
 }
 window.addEventListener("hashchange",()=>{slot="";reload()});
 window.addEventListener("pageshow",e=>{if(e.persisted){refreshTrial();resetPast();forgetPoint();screen(empty("正在重新核验资料…"));reload();}});
-document.addEventListener("visibilitychange",()=>{if(checkClock())return;if(!document.hidden&&!mode&&["live","day"].includes(page)){resetPast();forgetPoint();screen(empty("正在重新核验时段和版本…"));reload();}});
+document.addEventListener("visibilitychange",()=>{if(checkClock())return;if(!document.hidden&&!mode&&page==="research"&&!reading&&!$("settings").open)reload(true);else if(!document.hidden&&!mode&&["live","day"].includes(page)){resetPast();forgetPoint();screen(empty("正在重新核验时段和版本…"));reload();}});
 setInterval(()=>{
   if(checkClock())return;
   if(pastPanel)pastCurrent(Date.now());
   if(archivedPoint)pointCurrent(Date.now());
   if(reading)return;
-  if(!document.hidden&&!mode&&page==="day"&&!$("refresh").disabled){
+  if(!document.hidden&&!mode&&page==="research"&&!$("refresh").disabled&&!$("settings").open){
+    if(!state||Date.now()-Date.parse(state.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
+  }else if(!document.hidden&&!mode&&page==="day"&&!$("refresh").disabled){
     if(state?.prior_drafts?.length||state?.market?.phase==="before"||Date.now()-Date.parse(state?.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
   }else if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload();
 },5000);

@@ -43,6 +43,39 @@ class Control(TestCase):
                 contact(1234, True, workspace="first")
         self.assertEqual({v.args[0] for v in conn.request.call_args_list}, {"GET"})
 
+    @patch("trading_system.runtime.service.HTTPConnection")
+    def test_start_checks_the_same_page_and_instance_even_with_a_healthy_port(self, client):
+        conn = client.return_value
+        reply = conn.getresponse.return_value
+        reply.status = 200
+        live = dict(service="trading-research", workspace="w", token="4" * 64, mode="local")
+        page = dict(
+            as_of="2026-03-02T11:20:00Z",
+            token=live["token"],
+            service={"workspace": "w"},
+            mode="local",
+            research={},
+        )
+        status = json.dumps(live).encode()
+        for desk in (
+            ConnectionResetError,
+            b"{}",
+            b"invalid",
+            json.dumps(dict(page, token="wrong")).encode(),
+        ):
+            reply.read.side_effect = [status, desk]
+            with self.assertRaisesRegex(ValueError, "DESK_UNAVAILABLE"):
+                contact(1234, workspace="w", ready=True)
+        reply.read.side_effect = [status, json.dumps(page).encode()]
+        actual = contact(1234, workspace="w", ready=True)
+        self.assertEqual(actual["desk_read_at"], page["as_of"])
+        self.assertNotIn("token", actual)
+        self.assertNotIn("research", actual)
+        self.assertEqual(conn.request.call_args.args, ("GET", "/api/desk?"))
+        # An unreadable page must not prevent a graceful, authenticated restart.
+        reply.read.side_effect = [status, b'{"stopping":true}']
+        self.assertEqual(contact(1234, True, workspace="w")["workspace"], "w")
+
     def test_file_paths_and_private_values_never_appear_in_guidance(self):
         for exc in (
             PermissionError("/private/example"),
