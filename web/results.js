@@ -470,15 +470,30 @@ function pricingResult(r){
   }else out.append(p(n?n.day+" 未启用日卡。":"当前范围尚无下一次同配置启用记录。","note"));
   return keepResultPlace(out,["research",r.run,r.symbol,r.day,r.slot,r.card_version,r.prediction_ref]);
 }
+// Poll visible journal entries even when the live tiles have not changed.
+// The last projection is held only by this DOM instance, never by navigation.
+const journalChecks=new WeakMap();
+function pollJournals(root){
+  for(const item of root.querySelectorAll("[data-journal]"))journalChecks.get(item)?.();
+}
+function journalRevision(entry){
+  // Top-level as_of is the query clock. Nested cutoffs belong to the result.
+  return JSON.stringify({...entry,as_of:undefined});
+}
 function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=false}){
   const heading=slot!=null?"历史时格与六分钟实际值":stopped?"当日未发卡 · 收盘后核对":"历史日卡与实际值";
   const out=panel(heading,p((run?"隔离回放 · "+run:"本机记录")+"　·　单独查看事后结果，原预测不变。","note"));
   const body=box("block");
-  let serial=0;
-  async function show(date){
+  let serial=0,reading=false,version=null;
+  async function show(date,background=false){
+    if(background&&reading)return;
     const stamp=++serial;
-    reserveResultSpace(body,["research",run,symbol,date,slot]);
-    body.replaceChildren(p("正在读取 "+symbol+" 的 "+date+" 记录…","note"));
+    reading=true;
+    if(!background){
+      version=null;
+      reserveResultSpace(body,["research",run,symbol,date,slot]);
+      body.replaceChildren(p("正在读取 "+symbol+" 的 "+date+" 记录…","note"));
+    }
     const params=new URLSearchParams({symbol,day:date});
     if(run)params.set("run",run);
     if(slot!=null)params.set("slot",slot);
@@ -488,13 +503,20 @@ function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=
       const value=await resp.json();
       if(stamp!==serial)return;
       if(value.symbol!==symbol||value.day!==date||value.slot!==slot||(value.run||"")!==run)throw Error();
+      const next=journalRevision(value);
+      if(next===version)return;
       body.replaceChildren(pricingResult(value));
+      version=next;
     }catch{
-      if(stamp===serial)body.replaceChildren(p("无法核对同一标的和窗口的记录。","warn"),button("重读该日",()=>show(date)));
+      if(stamp===serial){
+        version=null;
+        body.replaceChildren(p("无法核对同一标的和窗口的记录。","warn"),button("重读该日",()=>show(date)));
+      }
     }finally{
-      if(stamp===serial)body.style.minHeight="";
+      if(stamp===serial){reading=false;body.style.minHeight="";}
     }
   }
+  if(auto&&!choices.length)journalChecks.set(body,()=>show(day,true));
   if(choices.length)out.append(stampedSelector("核对交易日",choices.map(d=>[d,symbol+" · "+d]),day,show));
   out.append(body);
   if(auto)show(day);else body.append(button(stopped?"查看事后收盘行情":"查看事后结果与后续模型",()=>show(day)));
@@ -877,7 +899,10 @@ function shadowReview(x){
 function approvedResult({symbol,day,slot}){
   const out=box("shadow-result",p("正在核对原件和事后标签…","note"));
   reserveResultSpace(out,["approved",symbol,day,slot]);
+  let version=null,reading=false;
   async function load(){
+    if(reading)return;
+    reading=true;
     const query=new URLSearchParams({symbol,day});
     if(slot!=null)query.set("slot",slot);
     try{
@@ -885,6 +910,8 @@ function approvedResult({symbol,day,slot}){
       if(!response.ok)throw Error();
       const x=await response.json();
       if(x.day!==day||x.symbol!==symbol||x.slot!==slot||x.schema!=="reviewed-shadow/1"||x.production!==false||x.day_credit!==0)throw Error();
+      const next=journalRevision(x);
+      if(version===next)return;
       const z=x.label;
       out.replaceChildren(p((x.mode==="fixture"?"隔离测试":"本机影子")+" · 历史记录　"+day+"　"+symbol,"note"),
         slot==null?verifiedDay(x.daily):verifiedIssue(x.issue,x.daily));
@@ -908,12 +935,16 @@ function approvedResult({symbol,day,slot}){
       out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+
           (n.first?"　首次实际使用 "+hm(n.first)+" ET。":"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));
       keepResultPlace(out,["approved",symbol,day,slot,x.daily?.prior?.prior_card_id,x.issue?.forecast?.forecast_id]);
+      version=next;
     }catch{
+      version=null;
       out.replaceChildren(p("未能核准这条记录，已撤下预测。","warn"),button("重新核对",load));
     }finally{
+      reading=false;
       out.style.minHeight="";
     }
   }
+  journalChecks.set(out,load);
   load();
   return out;
 }

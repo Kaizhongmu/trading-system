@@ -749,6 +749,9 @@ test("manual refresh discards the point and study before waiting, then rechecks 
     code.slice(code.indexOf('$("refresh").onclick='),code.indexOf("function studyLocation(")),ctx);
   const click=nodes.refresh.onclick();
   assert.equal(clears,2);
+  // An older desk poll completed before the refresh acknowledgement.
+  ctx.progressRefresh({service:{status:"online",refreshed_at:"2025-02-04T05:00:01Z"}});
+  assert.ok(nodes.refresh.disabled);
   assert.equal(reads,0);
   release({requested_at:"2025-02-04T05:01:00Z"});
   await click;
@@ -759,4 +762,48 @@ test("manual refresh discards the point and study before waiting, then rechecks 
   ctx.progressRefresh({service:{status:"online",refreshed_at:"2025-02-04T05:01:01Z"}});
   assert.ok(!nodes.refresh.disabled);
   assert.equal(vm.runInContext("awaitingRefresh",ctx),null);
+});
+
+test("idle ticks keep the panel but expiries, selection and late labels invalidate it",()=>{
+  const ctx=vm.createContext({minuteText:d=>d.service.tick});
+  vm.runInContext(code.slice(code.indexOf("function liveRevision("),code.indexOf("function live(d,")),ctx);
+  const pivot=Date.parse("2025-02-04T15:00:00Z");
+  const data={token:"desk",mode:"local",selection:{symbol:"A",minutes:2},market:{phase:"during"},
+    service:{workspace:"one",minute_bridge:true,tick:"pending"},
+    approved:{daily:{valid_until:new Date(pivot+22000).toISOString()},
+      live:{at:new Date(pivot-10000).toISOString(),expires_at:new Date(pivot+15000).toISOString(),
+        cost_proof:{valid_until:new Date(pivot+5000).toISOString()}}},
+    live:{prediction:{expires_at:new Date(pivot+7000).toISOString()},
+      quality:{cost_receipt:{valid_until:new Date(pivot+2000).toISOString()}}},
+    slot_status:{end:new Date(pivot-109000).toISOString()},local_history:[{slots:[[0,"09:32",true,false]]}]};
+  const key=(ms=0)=>ctx.liveRevision(data,pivot+ms);
+  const old=key();
+  data.as_of=new Date(pivot+1000).toISOString();
+  assert.equal(key(1000),old);
+  for(const t of [2000,5000,7000,11000,15000,22000])assert.notEqual(key(t-1),key(t));
+  for(const change of [
+    ()=>data.local_history[0].slots[0][3]=true,()=>data.service.tick="late",
+    ()=>data.selection.symbol="B",()=>data.approved.gaps=["INACTIVE_TARGET"],
+    ()=>data.token="changed",()=>data.market.phase="closed"
+  ]){
+    const previous=key();change();assert.notEqual(key(),previous);
+  }
+});
+
+test("history rechecks ignore query time alone, never evidence times or follow-up values",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx=vm.createContext({});
+  vm.runInContext(src.slice(src.indexOf("function journalRevision("),src.indexOf("function resultBlock(")),ctx);
+  const value={as_of:"now",basis:{as_of:"then"},points:[{actual_bps:null}]};
+  const start=ctx.journalRevision(value);
+  value.as_of="later";
+  assert.equal(ctx.journalRevision(value),start);
+  value.basis.as_of="new evidence";
+  assert.notEqual(ctx.journalRevision(value),start);
+  const changed=ctx.journalRevision(value);
+  value.points[0].actual_bps=0;
+  assert.notEqual(ctx.journalRevision(value),changed);
+  const matured=ctx.journalRevision(value);
+  value.training={decision:"RETAIN"};
+  assert.notEqual(ctx.journalRevision(value),matured);
 });

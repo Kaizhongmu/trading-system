@@ -667,7 +667,7 @@ function historyPanel(){
   return group;
 }
 
-let awaitingRefresh=null;
+let awaitingRefresh=null,postingRefresh=false;
 function trackRefresh(result,label){
   // A desk poll may have completed while the manual request was in flight.
   if(page==="live"){resetPast();forgetPoint();}
@@ -677,6 +677,11 @@ function trackRefresh(result,label){
 function progressRefresh(d){
   clearTimeout(updateTimer);
   const passive=Boolean(mode)||page==="report",service=d.service||{};
+  if(postingRefresh&&!passive){
+    $("refresh").disabled=true;
+    $("refresh").textContent="更新中…";
+    return;
+  }
   if(passive)awaitingRefresh=null;
   const behind=awaitingRefresh&&!(Date.parse(service.refreshed_at)>=awaitingRefresh.at);
   const busy=!passive&&(behind||service.refreshing_daily||service.status==="refresh");
@@ -955,7 +960,29 @@ function minutePanel(d){
   area.classList.add("minute-receipt");
   return area;
 }
-function live(d){
+// For a timer tick, compare what the live panel would display, including
+// clock-driven withdrawals. User requests and navigation always rebuild it.
+const livePanels=new WeakMap();
+function liveRevision(d,now){
+  const session=d.service||{},a=d.live,shadow=d.approved,slot=d.slot_status;
+  const end=Date.parse(slot?.end)+(d.active_settings||d.selection)?.minutes*60000;
+  const deadlines=[a?.at,a?.prediction?.expires_at,a?.quality?.cost_receipt?.valid_until,
+    shadow?.daily?.at,shadow?.daily?.valid_until,shadow?.live?.at,
+    shadow?.live?.expires_at,shadow?.live?.cost_proof?.valid_until];
+  return JSON.stringify([d.token,d.mode,d.day,d.selection,d.active_settings,d.live,
+    d.day_gaps,slot,d.incidents,d.clearances,d.series,d.local_history,d.approved,
+    d.market?.phase,d.market?.next_market,d.price_study,session.workspace,
+    typeof session.minute_bridge==="boolean"?minuteText(d):null,
+    deadlines.map(t=>now>=Date.parse(t)),now>=end]);
+}
+function live(d,poll=false){
+  const root=body.firstElementChild;
+  const revision=mode?null:liveRevision(d,Date.now());
+  const historyReady=d.mode!=="local"||!d.market||(archivedPoint?.node.isConnected&&pastPanel?.isConnected);
+  if(poll&&!mode&&!postingRefresh&&!awaitingRefresh&&historyReady&&livePanels.get(root)===revision){
+    pollJournals(root);
+    return;
+  }
   if(d.price_study){
     screen(panel(d.selection.symbol+" · 本次未运行盘中预测",p(priceStudyLine(d.price_study)),
       p("查看六分钟结果需选择含分钟研究的回放或本机研究，并取得已核准的个股、市场和板块分钟数据。"),
@@ -1003,11 +1030,12 @@ function live(d){
     const journal=journalPicker(d.local_history||[],true);
     if(journal)out.append(journal);
     if(d.market&&d.mode==="local"){
-      if(awaitingRefresh)out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
+      if(postingRefresh||awaitingRefresh)out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
       else out.append(historyPoint(),historyPanel());
     }
   }
   if(d.series.length)out.append(panel(s.symbol+" · "+d.day+" 最近时格 · 历史",table(["格末","预测","上涨概率","波动","状态"],d.series.slice(-12).reverse().map(x=>[hm(x[1]),ret(x[2]),pct(x[4]),bp(x[3]),x[2]==null?"停报":"研究记录"]))));
+  if(!mode&&!postingRefresh&&!awaitingRefresh)livePanels.set(out,revision);
   screen(out);
 }
 function assessment(d){
@@ -1307,7 +1335,7 @@ function trial(){
   }catch{target.replaceChildren(p("六项权重须合计 100%，当前合计 "+num(Object.values(w).reduce((x,y)=>x+y,0))+"%。","warn"));return false;}
 }
 async function post(path,body){
-  const reply=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Desk-Token":state.token},body:JSON.stringify(body)});
+  const reply=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Desk-Token":state.token},body:JSON.stringify(body),signal:path==="/api/refresh"?AbortSignal.timeout(25000):undefined});
   if(!reply.ok)throw Error("请求未通过检查");return reply.json();
 }
 $("setup").onsubmit=async e=>{
@@ -1337,9 +1365,12 @@ $("refresh").onclick=async()=>{
   try{
     if(mode||page==="report"){await reload();return;}
     $("refresh").disabled=true;
+    postingRefresh=true;
     if(page==="live"){resetPast();forgetPoint();}
-    trackRefresh(await post("/api/refresh",{}),"");
-  }catch{$("refresh").disabled=false;message("本机服务不可用。")}
+    const receipt=await post("/api/refresh",{});
+    postingRefresh=false;
+    trackRefresh(receipt,"");
+  }catch{postingRefresh=false;$("refresh").disabled=false;message("本机服务不可用。")}
 };
 // Only the verified response can activate a named study. The URL carries a local
 // lookup key and historical cursor, with no company identifiers or credentials.
@@ -1407,7 +1438,7 @@ function switchView(tab){
 }
 $("environment").onchange=e=>{mode=e.target.value;day="";filter="";lane="";switchView()};
 $("day").onchange=e=>{day=e.target.value;switchView()};
-function render(){
+function render(poll=false){
   const d=state;page=location.hash.slice(1);
   if(!["research","day","live","report","log"].includes(page))page="research";
   if(page!=="live"||mode||d.mode!=="local"){resetPast();forgetPoint(true);}
@@ -1428,7 +1459,8 @@ function render(){
   $("day").hidden=!mode||!["live","day","research"].includes(page);
   selectOptions($("day"),d.days.map(k=>[k,k]),d.day);
   if(!d.selection&&page!=="report"){screen(panel("开始研究",p("先选择关注股票、市场与板块基准。"),button("设置股票",()=>setup())));return;}
-  ({research,day:daily,live,report:assessment,log:logPage})[page](d);
+  if(page==="live")live(d,poll);
+  else ({research,day:daily,report:assessment,log:logPage})[page](d);
   clearTimeout(expiryTimer);
   const deadlines=[["day","research","live"].includes(page)&&!mode?d.market?.refresh_at:null,page==="live"&&d.live?.valid?d.live.prediction.expires_at:null,
     ...(d.prior_drafts||[]).map(x=>x.valid_until),
@@ -1530,7 +1562,7 @@ async function reload(quietDay=false){
     const unchanged=quietDay===true&&["day","research"].includes(page)&&state&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&frontVersion(state)===frontVersion(d);
     state=d;refreshTrial();if($("settings").open)trial();
     if(unchanged)return;
-    message();render();syncStudyAddress(d);
+    message();render(quietDay===true&&page==="live");syncStudyAddress(d);
   }catch(err){
     if(id!==epoch)return;
     resetPast();forgetPoint();$("refresh").disabled=false;
@@ -1568,6 +1600,6 @@ setInterval(()=>{
     if(!state||Date.now()-Date.parse(state.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
   }else if(!document.hidden&&!mode&&page==="day"&&!$("refresh").disabled){
     if(state?.prior_drafts?.length||state?.market?.phase==="before"||Date.now()-Date.parse(state?.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
-  }else if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload();
+  }else if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload(page==="live");
 },5000);
 reload();

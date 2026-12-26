@@ -102,6 +102,20 @@ def exercise(port, scenario):
             expect(out).to_contain_text("成本未知")
             expect(out).to_contain_text("同版先验实际进入 4 个预测")
             expect(out).to_contain_text("签发时市场 β 基准")
+            if scenario == "manual":
+                before = out.locator("table").first.element_handle()
+                with page.expect_response(lambda r: "/api/shadow-result?" in r.url) as refreshed:
+                    pass
+                assert refreshed.value.json() == read
+                expect(out).to_contain_text(f"{price-mu:.5f}")
+                assert before.is_visible(), "poll detached unchanged approved result"
+                page.route(
+                    "**/api/shadow-result?*", lambda route: route.fulfill(status=503, body=""), times=1
+                )
+                expect(out).to_contain_text("已撤下预测", timeout=13000)
+                assert f"{price-mu:.5f}" not in out.inner_text()
+                out.get_by_role("button", name="重新核对").click()
+                expect(out).to_contain_text(f"{price-mu:.5f}")
             if scenario == "no-review":
                 assert "review" not in read and read["training"][0]["decision"] == "RETAIN"
                 expect(out).to_contain_text("尚无当日收盘复盘")

@@ -101,14 +101,33 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                 )
             for context in ("day", "live", "reload"):
                 if context != "day":
-                    with page.expect_response(
-                        lambda r: "/api/result?" in r.url and "slot=" in r.url
-                    ) as slot:
-                        if context == "live":
-                            page.locator('nav a[href="#live"]').click()
-                        else:
-                            page.reload()
-                    body = slot.value.json()
+                    # A poll from the previous document may finish while Chrome
+                    # navigates. Only examine a query sent by the next document.
+                    fresh = []
+
+                    def capture(request):
+                        if request.is_navigation_request() and request.frame == page.main_frame:
+                            fresh.clear()
+                            fresh.append(request)
+                        elif fresh and "/api/result?" in request.url:
+                            fresh.append(request)
+
+                    if context == "reload":
+                        page.on("request", capture)
+                    try:
+                        with page.expect_response(
+                            lambda r: "/api/result?" in r.url
+                            and "slot=" in r.url
+                            and (context == "live" or r.request in fresh)
+                        ) as slot:
+                            if context == "live":
+                                page.locator('nav a[href="#live"]').click()
+                            else:
+                                page.reload()
+                        body = slot.value.json()
+                    finally:
+                        if context == "reload":
+                            page.remove_listener("request", capture)
                     if context == "live" and body["slot"] != 0:
                         assert settle and body["slot"] == 1
                         assert body["status"] == "mature"
