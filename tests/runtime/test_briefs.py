@@ -631,6 +631,39 @@ class Packets(TestCase):
         self.assertNotIn("earlier_topics", later)
         self.assertTrue(later["support"][1]["reading"]["inherited"])
 
+    def test_blocked_draft_can_complete_its_references_but_not_replace_them(self):
+        bad = report("agent1")
+        for item in bad["readings"]:
+            item["domains"] = ["example.org"]
+        orig = self.send("agent1", bad)
+        self.material()
+        self.assertEqual(self.row(orig, "13:06")["reason"], "SUBJECT_MISMATCH")
+        self.material(1, "13:07")
+        self.assertEqual(self.row(orig, "13:07")["at"], clock("13:06"))
+        fixed = self.send("agent1", when="13:08")
+        self.row(fixed, "13:09")
+        self.assertEqual(
+            briefs.queue(self.b, clock("13:09"), show_readings=True)["rows"][0]["earlier_topics"], [orig]
+        )
+        self.material(1, "13:10", "changed")
+        self.row(fixed, "13:11")
+        self.assertNotIn(
+            "earlier_topics", briefs.queue(self.b, clock("13:11"), show_readings=True)["rows"][0]
+        )
+
+    def test_same_clock_replacement_after_rejection_cannot_replace_first_edition(self):
+        bad = report("agent1")
+        bad["readings"][0]["domains"] = ["example.org"]
+        orig = self.send("agent1", bad)
+        self.material()
+        self.material(1)
+        self.assertEqual(self.row(orig, "13:06")["reason"], "SUBJECT_MISMATCH")
+        self.material(1, "13:06", "amended")
+        fixed = self.send("agent1", when="13:08")
+        self.row(fixed, "13:09")
+        v = briefs.queue(self.b, clock("13:09"), show_readings=True)["rows"][0]
+        self.assertNotIn("earlier_topics", v)
+
     def test_only_changed_editions_offer_fresh_summaries_after_a_decision(self):
         key = self.send("agent1")
         self.material()

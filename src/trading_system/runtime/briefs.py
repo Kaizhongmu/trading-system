@@ -370,6 +370,42 @@ def _edition(material):
     return material["channel"], material["source_url"], material.get("edition", material["id"])
 
 
+def _blocked_editions(book, at, rows, current):
+    """Bind each citation by message order. A first rejection may precede another source."""
+    targets = {
+        row["draft"]
+        for row in rows
+        if row.get("reason") == "SUBJECT_MISMATCH"
+        and any(src["host_in_topics"] for src in row.get("support", []))
+    }
+    if not targets:
+        return set()
+    histories, stops = {}, {}
+    for seq, topic, data in book.conn.execute(
+        "SELECT seq,topic,body FROM messages WHERE topic IN ('research_status','research_material') "
+        "AND at<=? ORDER BY seq",
+        (instant(at).isoformat(timespec="microseconds"),),
+    ):
+        msg = decode(data)
+        if topic == "research_material" and msg["mode"] == book.mode:
+            histories.setdefault(msg["lead"], []).append((seq, _edition(msg)))
+        elif msg.get("draft") in targets and msg["state"].get("reason") == "SUBJECT_MISMATCH":
+            stops.setdefault(msg["draft"], seq)
+
+    def matches(lead, stop):
+        entries = histories.get(lead)
+        if not entries or lead not in current:
+            return False
+        anchor = next((edition for seq, edition in reversed(entries) if seq < stop), entries[0][1])
+        return _edition(current[lead]) == anchor
+
+    return {
+        row["draft"]
+        for row in rows
+        if row["draft"] in stops and all(matches(lead, stops[row["draft"]]) for lead in row["lead_refs"])
+    }
+
+
 def _topic_family(draft, row):
     """Same proposal, citations, findings and claims. Only domain labels may differ."""
     from .brief_material import published_time
@@ -378,8 +414,6 @@ def _topic_family(draft, row):
     for item, src in zip(draft["references"], row["support"]):
         try:
             pub = instant(src["published"])
-            if instant(src["received"]) > instant(row["at"]):
-                return None
             if item.get("reported_date") and instant(published_time(item["reported_date"])) != pub:
                 return None
         except ERRORS:
@@ -400,7 +434,7 @@ def _topic_family(draft, row):
     )
 
 
-def _review_display(rows, drafts, active, closed, at):
+def _review_display(rows, drafts, active, closed, at, originals_matched):
     """Read submitted summaries from the exact open Web packet, never from the raw body."""
     from ..news_routes import WEB
     from .research_evidence import _claims
@@ -408,9 +442,7 @@ def _review_display(rows, drafts, active, closed, at):
 
     older = {}
     for row in rows:
-        if row.get("reason") == "SUBJECT_MISMATCH" and any(
-            src["host_in_topics"] for src in row.get("support", [])
-        ):
+        if row["draft"] in originals_matched:
             identity = _topic_family(drafts[row["draft"]], row)
             if identity:
                 older.setdefault(identity, []).append(row)
@@ -567,7 +599,9 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
     from .result import paper_citations
 
     if show_readings and book.mode in ("local", "fixture"):
-        _review_display(rows, view_drafts, active, closed, at)
+        _review_display(
+            rows, view_drafts, active, closed, at, _blocked_editions(book, at, rows, originals)
+        )
     papers = pending_papers(book, at, originals, latest, assigned, limit)
     paper_citations(book, papers, at)
     return dict(counts=dict(counts), rows=rows, linked=linked, papers=papers)
