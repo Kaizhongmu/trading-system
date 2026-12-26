@@ -86,6 +86,36 @@ def _training_model(book, item, cp):
     return state
 
 
+def _paper_number(url):
+    if type(url) is not str:
+        return None
+    match = re.fullmatch(r"https://arxiv\.org/(?:pdf|abs)/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?", url)
+    return "arXiv:" + match[1] if match else None
+
+
+def _same_citation(s, item, key, at):
+    # A version suffix is significant. Never match by title or factor alone.
+    try:
+        return (
+            s.get("work") == item["title"]
+            and type(s.get("evidence_key")) is str
+            and s["evidence_key"].split("/", 1)[0] == key
+            and ("source_url" not in s or _paper_number(s["source_url"]) == key)
+            and s.get("applicability_checked") is True
+            and type(s.get("factor")) is str
+            and s["factor"].strip()
+            and type(s.get("verified_ref")) is str
+            and s["verified_ref"].strip()
+            and instant(item["first_seen"])
+            == instant(s["first_known_at"])
+            <= instant(s.get("original_verified_at", s["verified_at"]))
+            <= instant(s["verified_at"])
+            <= instant(at)
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def paper_citations(book, papers, at):
     """Show a separately verified citation, never identity with a later PDF."""
     if not papers:
@@ -94,31 +124,10 @@ def paper_citations(book, papers, at):
     records = feed.records("learning", at)
     settings = book.latest("selection", at)
     for item in papers:
-        link = re.fullmatch(
-            r"https://arxiv\.org/(?:pdf|abs)/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?",
-            item["reference"]["url"],
-        )
-        if not link:
+        key = _paper_number(item["reference"]["url"])
+        if not key:
             continue
-        # A version suffix is significant. Never match by title or factor alone.
-        key = "arXiv:" + link[1]
-        matches = [
-            s
-            for s in records
-            if s.get("work") == item["title"]
-            and s.get("first_known_at") == item["first_seen"]
-            and type(s.get("evidence_key")) is str
-            and s["evidence_key"].split("/", 1)[0] == key
-            and s.get("applicability_checked") is True
-            and type(s.get("factor")) is str
-            and s["factor"].strip()
-            and type(s.get("verified_ref")) is str
-            and s["verified_ref"].strip()
-            and instant(s["first_known_at"])
-            <= instant(s.get("original_verified_at", s["verified_at"]))
-            <= instant(s["verified_at"])
-            <= instant(at)
-        ]
+        matches = [s for s in records if _same_citation(s, item, key, at)]
         if len(matches) != 1:
             item["citation_count"] = len(matches)
             continue
@@ -168,8 +177,7 @@ def _paper_decisions(book, settings, source, at):
     for key, row, _ in book.rows("training", at, after=source["verified_at"]):
         if not instant(source["verified_at"]) <= instant(row["at"]) <= instant(at):
             continue
-        cp = book.read("checkpoint", key)
-        entry = book.read("learning", key)
+        cp, entry = book.training_parts(key)
         if (
             not cp
             or cp.get("settings") != settings
@@ -249,7 +257,7 @@ def _last_decision(book, settings, through):
     for key, entry, _ in book.rows("training", through, descending=True):
         if not entry.get("decisions") or instant(entry["at"]) > instant(through):
             continue
-        cp = book.read("checkpoint", key)
+        cp, _ = book.training_parts(key)
         if not cp or cp["settings"] != settings:
             continue
         state = _training_model(book, entry, cp)
@@ -356,7 +364,7 @@ def _post(book, row, label, at):
             break
     training = None
     for k, item, _ in book.rows("training", at, after=row["at"]):
-        cp = book.read("checkpoint", k)
+        cp, learning = book.training_parts(k)
         if not cp or cp["settings"] != row["settings"] or cp["target"] <= day:
             continue
         training = {
@@ -376,7 +384,6 @@ def _post(book, row, label, at):
         training.update(training_view(book, item, cp, day=day))
         training["label_known"] = bool(label and instant(label["available_at"]) <= instant(item["at"]))
         training["errors_used"] = cp["matured_errors"]
-        learning = book.read("learning", k) or {}
         training["learning_reason"] = learning.get("reason")
         training["new_candidates"] = len(learning.get("cards") or [])
         break

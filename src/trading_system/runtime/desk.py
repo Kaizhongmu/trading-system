@@ -399,10 +399,10 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
 
     training = learning = None
     for key, item, _ in book.rows("training", at, descending=True):
-        checkpoint = book.read("checkpoint", key)
+        checkpoint, entry = book.training_parts(key)
         if checkpoint and checkpoint["settings"] == settings:
             training = dict(item, **training_view(book, item, checkpoint))
-            learning = book.read("learning", key)
+            learning = entry
             break
     if training and (len(canonical(training)) > 150000):
         overview = training.get("review") or {}

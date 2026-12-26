@@ -209,6 +209,62 @@ class Handoff(TestCase):
         self.assertEqual(view["briefs"]["papers"], [])
         self.b.verify()
 
+    def test_equal_first_seen_instants_have_the_same_disposition_but_nearby_instants_do_not(self):
+        self.lead(legacy=True)
+        self.prior(first_known_at=instant(END).isoformat(), source_url=URL.replace("/pdf/", "/abs/"))
+        self.prior(first_known_at=et(DAY, "20:07:01").isoformat(), verified_ref="other")
+        self.prior(verified_ref="bad clock", verified_at=AVAILABLE, original_verified_at="?")
+        self.prior(verified_ref="wrong edition", source_url=URL + "v3")
+        engine = Engine(self.b, FIRST, LAST)
+        fill(engine, n=0)
+        engine.run(through=TRAIN)
+        prior = self.papers(TRAIN)[0]["previous"]
+        self.assertEqual(prior["first_known_at"], instant(END).isoformat())
+        self.assertEqual(prior["reference"], "test-check")
+        # Even a broken optional clock in one legacy record cannot hide the desk.
+        view = desk.project(self.b, at=TRAIN)
+        self.assertEqual(view["briefs"]["papers"][0]["previous"], prior)
+
+    def test_cannot_complete_an_earlier_decision_with_a_different_transaction(self):
+        self.lead(legacy=True)
+        self.prior(first_known_at=et(DAY, "20:07").isoformat(timespec="microseconds"))
+        engine = Engine(self.b, FIRST, LAST)
+        fill(engine, n=0)
+        engine.run(through=TRAIN)
+        self.assertEqual(self.papers(TRAIN)[0]["previous"]["decisions"][0]["status"], "PENDING")
+        ((key, _, _),) = self.b.rows("training", TRAIN)
+        cp = self.b.read("checkpoint", key)
+        contents = {
+            t: (i, self.b.read(t, i))
+            for t, i in (
+                ("prior", cp["card"]),
+                ("model", cp["model"]),
+                ("learning", key),
+                ("training", key),
+                ("checkpoint", key),
+            )
+        }
+        for shifted in ("prior", "model", "learning", "checkpoint"):
+            for late in (TRAIN, LATER):
+                with self.subTest(shifted=shifted, when=late):
+                    other = Handoff()
+                    other.setUp()
+                    try:
+                        other.lead(legacy=True)
+                        other.prior(first_known_at=et(DAY, "20:07").isoformat(timespec="microseconds"))
+
+                        def emit(t):
+                            other.b.send(t, *contents[t])
+
+                        other.b.once(key, TRAIN, lambda: [emit(t) for t in contents if t != shifted])
+                        other.b.once(key + "/separate", late, lambda: emit(shifted))
+                        for cutoff in (TRAIN, LATER):
+                            self.assertFalse(other.papers(cutoff)[0]["previous"]["decisions"])
+                            self.assertEqual(other.b.training_parts(key), (None, None))
+                        other.b.verify()
+                    finally:
+                        other.doCleanups()
+
     def test_same_title_and_date_do_not_conflate_arxiv_editions(self):
         self.lead(url=URL + "v2")
         self.prior()

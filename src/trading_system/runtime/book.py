@@ -284,6 +284,31 @@ class Book:
         ).fetchone()
         return decode(row[0]) if row else None
 
+    def training_parts(self, key):
+        """Join the original learning and checkpoint messages at the training receipt.
+
+        A previously stored content-addressed model or prior may be reused.
+        A later job cannot complete the original task, even at the same wall time.
+        """
+        parts = self.conn.execute(
+            """SELECT c.body, l.body, t.at, t.seq FROM messages t
+               JOIN messages c ON c.topic='checkpoint' AND c.id=t.id AND c.job=t.job AND c.at<=t.at
+               JOIN messages l ON l.topic='learning' AND l.id=t.id AND l.job=t.job AND l.at<=t.at
+               WHERE t.topic='training' AND t.id=? AND t.job=t.id""",
+            (key,),
+        ).fetchone()
+        if not parts:
+            return None, None
+        cp, learning, received, seq = parts
+        cp, learning = decode(cp), decode(learning)
+        for topic, field in (("model", "model"), ("prior", "card")):
+            if not self.conn.execute(
+                "SELECT 1 FROM messages WHERE topic=? AND id=? AND at<=? AND (job=? OR seq<?)",
+                (topic, cp.get(field), received, key, seq),
+            ).fetchone():
+                return None, None
+        return cp, learning
+
     def history(self, topic, at, limit=1):
         t = instant(at).isoformat(timespec="microseconds")
         rows = self.conn.execute(
