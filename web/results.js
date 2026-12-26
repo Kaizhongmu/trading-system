@@ -529,6 +529,13 @@ function storePoint(v){
     else sessionStorage.removeItem(pointKey);
   }catch{}
 }
+function requestPoint(v,options){
+  if(!v.symbols.includes(options.symbol)||!v.days.includes(options.day)||
+    options.slot!==undefined&&!v.slots.some(s=>String(s.slot)===options.slot))return false;
+  storePoint({...options,slot:options.slot===undefined?null:Number(options.slot),
+    checked_at:v.checked_at,valid_until:v.valid_until});
+  return true;
+}
 function samePoint(asked,v){
   return (asked.symbol===undefined||asked.symbol===v.symbol)&&v.symbols.includes(v.symbol)&&
     (asked.day===undefined||asked.day===v.day)&&v.days.includes(v.day)&&
@@ -671,14 +678,17 @@ function historyPoint(){
         return;
       }
       if(!samePoint(options,v))throw Error();
+      function choose(query){
+        if(requestPoint(v,query))return select(query);
+      }
       const fields=box("pickers",
-        stampedSelector("复盘股票",v.symbols.map(s=>[s,s]),v.symbol,s=>select({symbol:s,day:v.day})),
-        stampedSelector("复盘日期",v.days.map(d=>[d,d]),v.day,d=>select({symbol:v.symbol,day:d})));
+        stampedSelector("复盘股票",v.symbols.map(s=>[s,s]),v.symbol,s=>choose({symbol:s,day:v.day})),
+        stampedSelector("复盘日期",v.days.map(d=>[d,d]),v.day,d=>choose({symbol:v.symbol,day:d})));
       if(v.slots.length){
         const items=v.slots.map(z=>[String(z.slot),hm(z.end)+(z.issued?"":" · 未发")]);
         if(v.slot==null)items.unshift(["","全天未发"]);
         fields.append(stampedSelector("复盘时格",items,String(v.slot??""),
-          k=>select(k===""?{symbol:v.symbol,day:v.day}:{symbol:v.symbol,day:v.day,slot:k})));
+          k=>choose(k===""?{symbol:v.symbol,day:v.day}:{symbol:v.symbol,day:v.day,slot:k})));
       }
       fields.append(button("回到初始样本",()=>{storePoint(null);select({});}));
       if(v.point&&(!v.evidence?.checked_prices||v.slots.find(a=>a.slot===v.slot)?.end!==v.point.slot_end))throw Error();

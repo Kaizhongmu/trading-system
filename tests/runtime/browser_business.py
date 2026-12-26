@@ -183,7 +183,18 @@ def exercise(page, width, destination, port):
         day_review(readback)
 
     revisit(end)
-    preheat = change("时格", 0)
+    # The last requested record, even if unavailable, takes priority over a
+    # previously returned price. Suppress just that read without changing the server.
+    page.route("**/api/history-point?*", lambda r: r.fulfill(json={}), times=1)
+    field("时格").select_option(index=0)
+    panel.get_by_role("button", name="重新读取", exact=True).wait_for()
+    assert not panel.locator(".history-day").count()
+    with page.expect_response(lambda r: "/api/history-point?" in r.url) as retried:
+        page.reload()
+    preheat = retried.value.json()
+    assert preheat["symbol"] == end["symbol"] and preheat["day"] == end["day"]
+    assert preheat["slot"] == 0 and preheat["status"] == "gap"
+    field("时格").wait_for()
     revisit(preheat)
     assert "不足 30 分钟" in panel.inner_text() and preheat["point"] is None
 

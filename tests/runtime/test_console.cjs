@@ -712,6 +712,19 @@ test("history selection restores the exact cursor, never a forecast or a previou
   assert.deepEqual(reload(saved,now+60000),{});
   assert.deepEqual(reload("["),{});
   assert.deepEqual(reload(JSON.stringify({...JSON.parse(saved),symbol:"A&b=2"})),{});
+  // A reload while the new query is failing or pending must not go back to
+  // previously issued numbers. A stock or day change clears the old slot.
+  const previous={...v,slot:17,point:{},slots:[...v.slots,{slot:17,issued:true}]};
+  ctx.storePoint(previous);
+  assert.ok(ctx.requestPoint(previous,asked));
+  assert.deepEqual(reload(s),asked);
+  assert.ok(!ctx.requestPoint(previous,{...asked,symbol:"OTHER"}));
+  assert.ok(!ctx.requestPoint(previous,{...asked,slot:"2"}));
+  assert.deepEqual(reload(s),asked);
+  const change={symbol:"YY",day:v.day};
+  assert.ok(ctx.requestPoint(previous,change));
+  assert.deepEqual(reload(s),change);
+  assert.deepEqual(reload(s,now+60000),{});
   const outage={...v,slot:null,reason:"NO_ISSUED_SLOT"};
   ctx.storePoint(outage);
   const again=reload(s);
