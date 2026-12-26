@@ -4,32 +4,49 @@ from datetime import date, timedelta
 from math import exp, fsum, log, sin, sqrt
 import unittest
 
-from trading_system.core import canonical, decode, instant
+from trading_system.core import canonical, decode
 from trading_system.trading_clock import calendar_rows
 from trading_system.runtime import daily
 from trading_system.runtime.book import selection
 
 
 def sample(target="2026-12-07", peers=("PD", "PE")):
-    calendar = calendar_rows(date(2026, 1, 1), date(2026, 12, 31),
-                             available_at="2025-12-31T15:00:00-05:00")
+    calendar = calendar_rows(
+        date(2026, 1, 1), date(2026, 12, 31), available_at="2025-12-31T15:00:00-05:00"
+    )
     dates = [r for r in calendar if r["open_at"] and r["session_date"] < target]
-    at = (date.fromisoformat(target)-timedelta(days=1)).isoformat()+"T23:59:00-05:00"
+    at = (date.fromisoformat(target) - timedelta(days=1)).isoformat() + "T23:59:00-05:00"
     settings = selection("AA", "MB", "SC", peers)
     panel = {}
     for j, day in enumerate(dates[-70:]):
         panel[day["session_date"]] = data = {}
         for i, name in enumerate(("AA", "MB", "SC", *peers)):
-            opening = 40 + 3*i + sin((i+1)*j)
-            close = opening * exp(sin(j*(2+i)+.25)*.005)
-            data[name] = dict(open=opening, high=max(opening, close)+.2,
-                              low=min(opening, close)-.2, close=close, volume=1000+j+i,
-                              source="synthetic", pre_bps=2.+i, pre_volume=100,
-                              rv_bps2=80.+j, available_at=day["close_at"])
-    research = dict(at=at, target=target, score=4., rank=2, start=False, events=[],
-                    review=dict(status="ready", allow_prior=True))
-    return dict(panel=panel, settings=settings, calendar=calendar, at=at,
-                target=target, research=research)
+            opening = 40 + 3 * i + sin((i + 1) * j)
+            close = opening * exp(sin(j * (2 + i) + 0.25) * 0.005)
+            data[name] = dict(
+                open=opening,
+                high=max(opening, close) + 0.2,
+                low=min(opening, close) - 0.2,
+                close=close,
+                volume=1000 + j + i,
+                source="synthetic",
+                pre_bps=2.0 + i,
+                pre_volume=100,
+                rv_bps2=80.0 + j,
+                available_at=day["close_at"],
+            )
+    research = dict(
+        at=at,
+        target=target,
+        score=4.0,
+        rank=2,
+        start=False,
+        events=[],
+        review=dict(status="ready", allow_prior=True),
+    )
+    return dict(
+        panel=panel, settings=settings, calendar=calendar, at=at, target=target, research=research
+    )
 
 
 def estimate(args, labels=(), previous=None):
@@ -37,11 +54,30 @@ def estimate(args, labels=(), previous=None):
 
 
 def card(args, b=None, errors=None):
-    return daily.prior(**args, baseline=estimate(args) if b is None else b,
-                       errors=errors if errors is not None else [])
+    return daily.prior(
+        **args, baseline=estimate(args) if b is None else b, errors=errors if errors is not None else []
+    )
 
 
 class DailyTests(unittest.TestCase):
+    def test_future_ancillary_never_changes_premarket_or_card(self):
+        for family, field in (
+            ("iv", "iv_bps"),
+            ("rv", "rv_bps2"),
+            ("pre", "pre_bps"),
+            ("post", "post_bps"),
+        ):
+            with self.subTest(family=family):
+                args = sample()
+                row = args["panel"][max(args["panel"])]["AA"]
+                row[family + "_at"] = "2026-12-07T00:01:00-05:00"
+                before = estimate(args), card(args)
+                row[field] = 1234
+                row[family + "_source"] = "unavailable"
+                self.assertEqual((estimate(args), card(args)), before)
+                if family == "iv":
+                    self.assertEqual(card(args)["iv_mode"], "OFF")
+
     def test_basis_and_precision(self):
         args = sample()
         before = copy.deepcopy(args)
@@ -54,22 +90,25 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(b["cohort"]["peers"], ["PD", "PE"])
         for key, r in b["precision"].items():
             posterior = b["parameters"][key]
-            self.assertAlmostEqual(posterior["estimate"], r["prior"]+r["weight"]*(r["local"]-r["prior"]))
-            self.assertAlmostEqual(1/posterior["posterior_variance"],
-                                   1/r["prior_variance"]+1.1/r["data_variance"])
+            self.assertAlmostEqual(
+                posterior["estimate"], r["prior"] + r["weight"] * (r["local"] - r["prior"])
+            )
+            self.assertAlmostEqual(
+                1 / posterior["posterior_variance"], 1 / r["prior_variance"] + 1.1 / r["data_variance"]
+            )
         loaded = decode(canonical(b))
         c = card(args, loaded)
         self.assertEqual(c["status"], "research", c)
         self.assertEqual(c["checkpoint"], "v1")
         self.assertEqual(c["baseline_version"], b["version"])
         self.assertEqual(c["har"]["rv_basis"], "RV_5MIN")
-        self.assertEqual(c["rv_yesterday_bps2"], 149.)
-        self.assertEqual(c["sigma_yesterday"], sqrt(149.))
+        self.assertEqual(c["rv_yesterday_bps2"], 149.0)
+        self.assertEqual(c["sigma_yesterday"], sqrt(149.0))
         self.assertEqual(c["q_sigma"], None)
-        self.assertAlmostEqual(fsum(c["regime"].values()), 1.)
-        self.assertAlmostEqual(fsum(c["shares"]), 1.)
+        self.assertAlmostEqual(fsum(c["regime"].values()), 1.0)
+        self.assertAlmostEqual(fsum(c["shares"]), 1.0)
         self.assertEqual(len(c["shares"]), 195)
-        self.assertEqual(c["market_on"], b["beta_market"]*3.)
+        self.assertEqual(c["market_on"], b["beta_market"] * 3.0)
         self.assertEqual(loaded, decode(canonical(b)))
         self.assertEqual(args, before)
 
@@ -103,7 +142,7 @@ class DailyTests(unittest.TestCase):
         del args["panel"][days[-4]]["PD"]
         b = estimate(args)
         self.assertEqual(b["status"], "blocked")
-        self.assertIn("MISSING_DAILY_SESSION:"+days[-4], b["gaps"])
+        self.assertIn("MISSING_DAILY_SESSION:" + days[-4], b["gaps"])
 
     def test_unknown_future_cannot_change_forecast(self):
         args = sample()
@@ -141,7 +180,7 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(c["rv_basis"], "RANGE_PROXY")
         self.assertNotIn("rv_1_bps2", c["har"]["levels"])
         row = args["panel"][dates[-1]]["AA"]
-        rv = (10000*log(row["high"]/row["low"]))**2/(4*log(2))
+        rv = (10000 * log(row["high"] / row["low"])) ** 2 / (4 * log(2))
         self.assertAlmostEqual(rv, c["har"]["levels"]["range_1_bps2"])
         row["adjustment"] = "raw"
         self.assertIn("MIXED_PRICE_BASIS", estimate(args)["gaps"])
@@ -151,9 +190,9 @@ class DailyTests(unittest.TestCase):
         for width in (1, 2, 3, 6):
             args["settings"]["minutes"] = width
             c = card(args)
-            self.assertEqual(len(c["shares"]), 210//width)
-            self.assertAlmostEqual(fsum(c["shares"]), 1.)
-            self.assertGreater(c["shares"][0], c["shares"][len(c["shares"])//2])
+            self.assertEqual(len(c["shares"]), 210 // width)
+            self.assertAlmostEqual(fsum(c["shares"]), 1.0)
+            self.assertGreater(c["shares"][0], c["shares"][len(c["shares"]) // 2])
             self.assertEqual(c["shares"][0], c["shares"][-1])
         args["settings"]["daily"] = dict(cohort_days=30)
         self.assertEqual(estimate(args)["budget"]["effective_sessions"], 10)
@@ -163,15 +202,15 @@ class DailyTests(unittest.TestCase):
 
     def test_research_gate_and_endogeneity_hold(self):
         args = sample()
-        args["research"].update(score=5.)
-        m = dict(company_counts=[20]*60, correlation=.4, fdr_q=.20)
+        args["research"].update(score=5.0)
+        m = dict(company_counts=[20] * 60, correlation=0.4, fdr_q=0.20)
         args["research"]["score_monitor"] = dict(available_at=args["at"], residual=m, error=m)
         b = estimate(args)
         self.assertEqual(b["score_weighting"]["multiplier"], 1.1)
         del args["research"]["score_monitor"]
         self.assertEqual(estimate(args, previous=b)["score_weighting"]["endogeneity"], "held")
         args["research"]["provisional"] = True
-        self.assertEqual(estimate(args)["score_weighting"]["multiplier"], 1.)
+        self.assertEqual(estimate(args)["score_weighting"]["multiplier"], 1.0)
         args["research"]["start"] = True
         self.assertIn("START_EXCLUDED", card(args, b)["gaps"])
         args["research"]["start"] = False
@@ -184,13 +223,14 @@ class DailyTests(unittest.TestCase):
         c = card(args, b)
         args["at"] = "2026-12-07T08:30:00-05:00"
         args["panel"][args["target"]] = {
-            name: dict(source="synthetic", available_at=args["at"], pre_bps=-40., pre_volume=120)
-            for name in ("AA", "MB", "SC")}
+            name: dict(source="synthetic", available_at=args["at"], pre_bps=-40.0, pre_volume=120)
+            for name in ("AA", "MB", "SC")
+        }
         revised = card(args, b)
         self.assertEqual(revised["checkpoint"], "v2")
-        self.assertEqual(revised["market_on"], -40.*b["beta_market"])
+        self.assertEqual(revised["market_on"], -40.0 * b["beta_market"])
         self.assertEqual(c["pre_day"], "2026-12-04")
-        self.assertEqual(c["pre"]["AA"]["pre_bps"], 2.)
+        self.assertEqual(c["pre"]["AA"]["pre_bps"], 2.0)
         self.assertNotEqual(c["version"], revised["version"])
         args["panel"][args["target"]]["MB"]["available_at"] = "2026-12-07T08:30:01-05:00"
         self.assertIn("NO_MARKET_PRE", card(args, b)["gaps"])
@@ -219,39 +259,57 @@ class DailyTests(unittest.TestCase):
             bands = c["bands"][target]
             self.assertLess(bands["90"][0], bands["80"][0])
             self.assertGreater(bands["90"][1], bands["80"][1])
-            self.assertAlmostEqual(bands["90"][1]-c["mu_"+target], 108*1.1)
+            self.assertAlmostEqual(bands["90"][1] - c["mu_" + target], 108 * 1.1)
         self.assertGreater(c["price_bands"]["close"]["90"][1], c["implied_close"])
-        extra = dict(day=c["pre_day"], available_at=args["at"], hits={"80":False, "90":False},
-                     error=400.)
-        f = card(args, b, d+[extra])
+        extra = dict(
+            day=c["pre_day"], available_at=args["at"], hits={"80": False, "90": False}, error=400.0
+        )
+        f = card(args, b, d + [extra])
         self.assertEqual(f["calibration"]["id"]["updates"], 1)
-        self.assertLess(f["calibration"]["id"]["rates"]["90"], .1)
+        self.assertLess(f["calibration"]["id"]["rates"]["90"], 0.1)
         bad = dict(extra, day=args["target"])
-        self.assertEqual(card(args, b, d+[bad])["bands"]["id"], c["bands"]["id"])
+        self.assertEqual(card(args, b, d + [bad])["bands"]["id"], c["bands"]["id"])
 
 
-def event(eid, day, *, direction=1., kind="product", intensity=1., parent=None):
-    return dict(event_id=eid, parent_event_id=parent or eid, first_day=day, symbols=["AA"],
-                available_at=day+"T12:00:00+00:00", type=kind, direction=direction,
-                intensity=intensity, credibility=1., surprise="no_baseline")
+def event(eid, day, *, direction=1.0, kind="product", intensity=1.0, parent=None):
+    return dict(
+        event_id=eid,
+        parent_event_id=parent or eid,
+        first_day=day,
+        symbols=["AA"],
+        available_at=day + "T12:00:00+00:00",
+        type=kind,
+        direction=direction,
+        intensity=intensity,
+        credibility=1.0,
+        surprise="no_baseline",
+    )
 
 
 def label(e, session, k, on, intra):
-    return dict(event=e, symbol="AA", day=session["session_date"], k=k, on_bps=on,
-                id_bps=intra, volume_ratio=1., gap=False, available_at=session["close_at"])
+    return dict(
+        event=e,
+        symbol="AA",
+        day=session["session_date"],
+        k=k,
+        on_bps=on,
+        id_bps=intra,
+        volume_ratio=1.0,
+        gap=False,
+        available_at=session["close_at"],
+    )
 
 
 def independent(args, n, *, joint=False, one_parent=False):
     sessions = [s for s in args["calendar"] if s["open_at"] and s["session_date"] < args["target"]]
     labels = []
     for i in range(n):
-        day = sessions[i*11]
+        day = sessions[i * 11]
         d = day["session_date"]
-        a = event("A"+str(i), d, intensity=.5+(i%2)*.5,
-                  parent="shared" if one_parent else None)
-        b = event("B"+str(i), d, kind="guidance", direction=-1.)
-        x, y = a["intensity"], -1. if joint else 0.
-        one = label(a, day, 0, 9*x+2*y, 5*x-3*y)
+        a = event("A" + str(i), d, intensity=0.5 + (i % 2) * 0.5, parent="shared" if one_parent else None)
+        b = event("B" + str(i), d, kind="guidance", direction=-1.0)
+        x, y = a["intensity"], -1.0 if joint else 0.0
+        one = label(a, day, 0, 9 * x + 2 * y, 5 * x - 3 * y)
         labels.append(one)
         if joint:
             labels.append(dict(one, event=b))
@@ -261,14 +319,15 @@ def independent(args, n, *, joint=False, one_parent=False):
 class Responses(unittest.TestCase):
     def setUp(self):
         self.args = sample()
-        self.args["calendar"] = calendar_rows(date(2025, 1, 1), date(2026, 12, 31),
-                                              available_at="2024-12-31T15:00:00-05:00")
+        self.args["calendar"] = calendar_rows(
+            date(2025, 1, 1), date(2026, 12, 31), available_at="2024-12-31T15:00:00-05:00"
+        )
         self.group = "product|positive|no_baseline|unspecified|unspecified"
 
     def test_no_shape_before_10_and_15_and_no_spurious_support(self):
-        for n, reason in ((9,"SHORT_EVENT_LIBRARY"), (14,"NO_IDENTIFIED_CURVE")):
+        for n, reason in ((9, "SHORT_EVENT_LIBRARY"), (14, "NO_IDENTIFIED_CURVE")):
             labels = independent(self.args, n)
-            r = estimate(self.args, labels+labels)["responses"]
+            r = estimate(self.args, labels + labels)["responses"]
             self.assertEqual(r["mature_sessions"], n)
             self.assertIn(reason, r["gaps"])
             self.assertIsNone(r["curves"][self.group]["h_on"][0])
@@ -280,26 +339,26 @@ class Responses(unittest.TestCase):
         for n in (15, 29, 30):
             rows = independent(self.args, n, joint=True)
             r = estimate(self.args, rows)["responses"]
-            self.assertEqual(r["joint_observations"], 2*n)
-            self.assertEqual(r["observations"], 2*n)
+            self.assertEqual(r["joint_observations"], 2 * n)
+            self.assertEqual(r["observations"], 2 * n)
             c = r["curves"][self.group]
-            self.assertAlmostEqual(c["h_on"][0]["raw_bps"], 9.)
-            self.assertAlmostEqual(c["h_id"][0]["raw_bps"], 5.)
-            self.assertAlmostEqual(c["h_on"][0]["increment_bps"], 9.*n/(n+30))
+            self.assertAlmostEqual(c["h_on"][0]["raw_bps"], 9.0)
+            self.assertAlmostEqual(c["h_id"][0]["raw_bps"], 5.0)
+            self.assertAlmostEqual(c["h_on"][0]["increment_bps"], 9.0 * n / (n + 30))
             self.assertIsNone(c["h_id"][1])
             self.assertEqual(c["instrument_events"], n)
             self.assertEqual(c["mode"], "FITTED" if n >= 30 else "POOLED")
-            self.assertAlmostEqual(c["scale"], 1.)
+            self.assertAlmostEqual(c["scale"], 1.0)
             self.assertEqual(r, estimate(self.args, rows[::-1])["responses"])
 
     def test_rebased_overlap_and_source_conflict(self):
         rows = independent(self.args, 16, joint=True)
-        a,b = rows[:2]
+        a, b = rows[:2]
         a.update(source="same", beta="A")
-        b.update(source="same", beta="B", on_bps=-999.)
+        b.update(source="same", beta="B", on_bps=-999.0)
         r = estimate(self.args, rows)["responses"]
         self.assertEqual(r["rebased_observations"], 1)
-        self.assertAlmostEqual(r["curves"][self.group]["h_on"][0]["raw_bps"], 9.)
+        self.assertAlmostEqual(r["curves"][self.group]["h_on"][0]["raw_bps"], 9.0)
         b["source"] = "different"
         r = estimate(self.args, rows)["responses"]
         self.assertEqual(r["exclusions"]["OVERLAP_RETURN_CONFLICT"], 2)
@@ -308,7 +367,7 @@ class Responses(unittest.TestCase):
     def test_singular_overlaps_are_unidentified(self):
         rows = independent(self.args, 15, joint=True)
         for row in rows:
-            row["event"]["intensity"] = 1.
+            row["event"]["intensity"] = 1.0
         r = estimate(self.args, rows)["responses"]
         self.assertIn("NO_IDENTIFIED_CURVE", r["gaps"])
         self.assertIsNone(r["curves"][self.group]["h_on"][0])
@@ -319,13 +378,23 @@ class Responses(unittest.TestCase):
         e.update(available_at=self.args["at"])
         self.args["research"]["events"] = [e, e]
         c = card(self.args, b)
-        self.assertAlmostEqual(c["events"]["on"], 9*.5)
-        self.assertAlmostEqual(c["events"]["id"], 5*.5)
+        self.assertAlmostEqual(c["events"]["on"], 9 * 0.5)
+        self.assertAlmostEqual(c["events"]["id"], 5 * 0.5)
         self.assertEqual(len(c["events"]["impacts"]), 1)
-        on = (b["parameters"]["alpha_on_bps"]["estimate"]+c["market_on"]+
-              b["beta_sector"]*4.+9*.5+c["market_on"])/2
-        intra = (b["parameters"]["alpha_id_bps"]["estimate"]-.15*on+
-                 5*.5+c["weak"]["id"]+c["market_id"])/2
+        on = (
+            b["parameters"]["alpha_on_bps"]["estimate"]
+            + c["market_on"]
+            + b["beta_sector"] * 4.0
+            + 9 * 0.5
+            + c["market_on"]
+        ) / 2
+        intra = (
+            b["parameters"]["alpha_id_bps"]["estimate"]
+            - 0.15 * on
+            + 5 * 0.5
+            + c["weak"]["id"]
+            + c["market_id"]
+        ) / 2
         self.assertAlmostEqual(c["mu_on"], on)
         self.assertAlmostEqual(c["mu_id"], intra)
         self.assertFalse("labels" in b or "labels" in c)
@@ -341,11 +410,17 @@ class Responses(unittest.TestCase):
         self.assertIn("NO_COLD_AMPLITUDE", c["gaps"])
         self.assertIsNone(c["events"]["impacts"][0]["on"])
         self.args["research"]["event_priors"] = {
-            self.group: dict(on_bps=12., id_bps=5., source_ref="synthetic", approved=True,
-                             available_at=self.args["at"])}
+            self.group: dict(
+                on_bps=12.0,
+                id_bps=5.0,
+                source_ref="synthetic",
+                approved=True,
+                available_at=self.args["at"],
+            )
+        }
         c = card(self.args, b)
         self.assertEqual(c["events"]["impacts"][0]["k"], 1)
-        self.assertAlmostEqual(c["events"]["on"], 12.*2**(-1/.9))
+        self.assertAlmostEqual(c["events"]["on"], 12.0 * 2 ** (-1 / 0.9))
         e["first_day"] = "2026-12-02"
         self.assertEqual(card(self.args, b)["events"]["impacts"][0]["mode"], "DECAY_EXPIRED")
 
@@ -354,20 +429,26 @@ class Responses(unittest.TestCase):
         c = card(self.args, b)
         self.args["research"]["upcoming"] = [
             dict(symbol="AA", type=k, scheduled_day=self.args["target"], major=True)
-            for k in ("earnings", "macro", "expiry")]
+            for k in ("earnings", "macro", "expiry")
+        ]
         high = card(self.args, b)
-        self.assertEqual(high["regime"]["event"], .8)
-        self.assertAlmostEqual(high["sigma_day"], c["sigma_day"]*2.5)
+        self.assertEqual(high["regime"]["event"], 0.8)
+        self.assertAlmostEqual(high["sigma_day"], c["sigma_day"] * 2.5)
         self.assertEqual(high["mu_on"], c["mu_on"])
         self.assertEqual(high["mu_id"], c["mu_id"])
 
     def test_sigma_rank_requires_real_complete_history(self):
-        days = [d for d in self.args["calendar"] if d["open_at"] and
-                d["session_date"] < self.args["target"]][-252:]
-        errors = dict(sigma=[dict(day=r["session_date"], sigma_day=1.,
-                                  available_at=r["open_at"], rv_basis="RV_5MIN") for r in days])
+        days = [
+            d for d in self.args["calendar"] if d["open_at"] and d["session_date"] < self.args["target"]
+        ][-252:]
+        errors = dict(
+            sigma=[
+                dict(day=r["session_date"], sigma_day=1.0, available_at=r["open_at"], rv_basis="RV_5MIN")
+                for r in days
+            ]
+        )
         c = card(self.args, errors=errors)
-        self.assertEqual(c["q_sigma"], 1.)
+        self.assertEqual(c["q_sigma"], 1.0)
         self.assertEqual(c["regime_basis"], "full")
         self.assertIsNone(c["price_proxy_quantile"])
         errors["sigma"][10]["rv_basis"] = "RANGE_PROXY"
@@ -379,6 +460,7 @@ class Responses(unittest.TestCase):
 class DailyHandoff(unittest.TestCase):
     def test_actual_research_projection_and_tamper(self):
         from trading_system.runtime.research import analyze
+
         args = sample()
         del args["research"]
         args["research"] = analyze(**args, records=[], previous=None)
@@ -419,27 +501,39 @@ class DailyHandoff(unittest.TestCase):
     def test_weak_signals_and_pead_require_eight_observations(self):
         args = sample()
         b = estimate(args)
-        x = dict(source_ref="source", available_at=args["at"], signal_bps=5.,
-                 expected_bps=1., confidence=.6)
-        pead = dict(x, eps_error=8., prior_eps_errors=[-1., 1.]*4)
+        x = dict(
+            source_ref="source", available_at=args["at"], signal_bps=5.0, expected_bps=1.0, confidence=0.6
+        )
+        pead = dict(x, eps_error=8.0, prior_eps_errors=[-1.0, 1.0] * 4)
         args["research"]["observations"] = [
-            dict(symbol="AA", inferences=[dict(direction=-.6, confidence=.5)],
-                 weak=dict(short_interest=x, analyst=x, pead=pead))]
+            dict(
+                symbol="AA",
+                inferences=[dict(direction=-0.6, confidence=0.5)],
+                weak=dict(short_interest=x, analyst=x, pead=pead),
+            )
+        ]
         c = card(args, b)
         weak = c["weak"]["components"]
         self.assertLess(weak["inference"], 0)
-        self.assertAlmostEqual(weak["pead"], c["weak"]["gain"]*4*.6)
+        self.assertAlmostEqual(weak["pead"], c["weak"]["gain"] * 4 * 0.6)
         self.assertEqual(weak["analyst"], weak["short_interest"])
         pead["prior_eps_errors"].pop()
         self.assertNotIn("pead", card(args, b)["weak"]["components"])
 
     def test_review_of_matched_outcomes_and_missing_days(self):
         from trading_system.runtime.metrics import compare
-        points = [(15., 0., 10., dict(market=(14., 10.))) for _ in range(60)]
+
+        points = [(15.0, 0.0, 10.0, dict(market=(14.0, 10.0))) for _ in range(60)]
         result = compare(points, ["market", "zero"])
-        result["conformal"] = {"90": dict(n=60, coverage=.79, width=21.)}
-        rpt = dict(mode="fixture", as_of="2026-12-23T19:00:00-05:00", overnight=result,
-                   intraday=result, close=result, days=[dict(day="2026-12-23", gaps=["LAGGED_DAILY"])])
+        result["conformal"] = {"90": dict(n=60, coverage=0.79, width=21.0)}
+        rpt = dict(
+            mode="fixture",
+            as_of="2026-12-23T19:00:00-05:00",
+            overnight=result,
+            intraday=result,
+            close=result,
+            days=[dict(day="2026-12-23", gaps=["LAGGED_DAILY"])],
+        )
         review = daily.review(report=rpt)
         self.assertEqual(review["shadow"]["authorized_sessions"], 0)
         self.assertFalse(review["shadow"]["promotion"])
@@ -455,33 +549,41 @@ class DailyHandoff(unittest.TestCase):
         args = sample()
         d = list(args["panel"])[-1]
         quote = args["panel"][d]["AA"]
-        quote["rv_buckets_bps2"] = [quote["rv_bps2"]]+[0.]*12
+        quote["rv_buckets_bps2"] = [quote["rv_bps2"]] + [0.0] * 12
         b = estimate(args)
         c = card(args, b)
         self.assertEqual(c["profile_method"], "rv_shrinkage")
         self.assertEqual(b["profiles"]["390"]["sessions"], [d])
         self.assertEqual(b["profiles"]["210"]["sessions"], [])
         self.assertGreater(c["shares"][0], c["shares"][-1])
-        self.assertAlmostEqual(fsum(x*x for x in c["sigma_slots"]), c["sigma_day"]**2)
-        quote["rv_buckets_bps2"][1] = 30.
+        self.assertAlmostEqual(fsum(x * x for x in c["sigma_slots"]), c["sigma_day"] ** 2)
+        quote["rv_buckets_bps2"][1] = 30.0
         self.assertIn("RV_BUCKETS", estimate(args)["gaps"])
 
     def test_joint_multiplier_is_relative_to_unshrunk_shape(self):
         args = sample()
-        args["calendar"] = calendar_rows(date(2025, 1, 1), date(2026, 12, 31),
-                                         available_at="2024-12-31T15:00:00-05:00")
-        for local, other, expected in ((5., 1., 1.3), (1., 5., .7)):
+        args["calendar"] = calendar_rows(
+            date(2025, 1, 1), date(2026, 12, 31), available_at="2024-12-31T15:00:00-05:00"
+        )
+        for local, other, expected in ((5.0, 1.0, 1.3), (1.0, 5.0, 0.7)):
             labels = independent(args, 30)
             expanded = []
             for r in labels:
                 event_data = dict(r["event"], symbols=["PD", "AA"])
                 for factor, name in ((local, "AA"), (other, "PD")):
-                    expanded.append(dict(r, event=event_data, symbol=name,
-                                         on_bps=r["on_bps"]*factor, id_bps=r["id_bps"]*factor))
+                    expanded.append(
+                        dict(
+                            r,
+                            event=event_data,
+                            symbol=name,
+                            on_bps=r["on_bps"] * factor,
+                            id_bps=r["id_bps"] * factor,
+                        )
+                    )
             b = estimate(args, expanded)
-            shape, = b["responses"]["curves"].values()
+            (shape,) = b["responses"]["curves"].values()
             self.assertEqual(shape["group_events"], 30)
-            self.assertAlmostEqual(shape["raw_scale"], local/3.)
+            self.assertAlmostEqual(shape["raw_scale"], local / 3.0)
             self.assertEqual(shape["scale"], expected)
 
     def test_blocked_baseline_propagates_source_gaps(self):
@@ -495,26 +597,32 @@ class DailyHandoff(unittest.TestCase):
     def test_future_fields_are_hidden_from_risk_and_fingerprint(self):
         args = sample()
         row = args["panel"]["2026-12-04"]["AA"]
-        row.update(pre_at="2026-12-07T07:40:00-05:00", iv_at="2026-12-07T07:41:00-05:00",
-                   iv_bps=100)
+        row.update(pre_at="2026-12-07T07:40:00-05:00", iv_at="2026-12-07T07:41:00-05:00", iv_bps=100)
         one = card(args)
-        row.update(pre_bps=10000., pre_volume=10000000., iv_bps=400.)
+        row.update(pre_bps=10000.0, pre_volume=10000000.0, iv_bps=400.0)
         self.assertEqual(one, card(args))
 
     def test_aci_must_wait_for_real_feedback_then_watch_rolling_coverage(self):
         args = sample()
         b = estimate(args)
         dates = [d for d in args["calendar"] if d["open_at"] and d["session_date"] < args["target"]]
-        feedback = [dict(day=r["session_date"], available_at=r["close_at"], error=13.,
-                         hits={"80": False, "90": False}) for r in dates[-60:]]
+        feedback = [
+            dict(
+                day=r["session_date"],
+                available_at=r["close_at"],
+                error=13.0,
+                hits={"80": False, "90": False},
+            )
+            for r in dates[-60:]
+        ]
         self.assertIn("EARLY_ACI_FEEDBACK", card(args, b, feedback)["gaps"])
         base = list(range(120))
-        self.assertNotIn("T16_COVERAGE_ID", card(args, b, base+feedback[:-1])["gaps"])
-        c = card(args, b, base+feedback)
+        self.assertNotIn("T16_COVERAGE_ID", card(args, b, base + feedback[:-1])["gaps"])
+        c = card(args, b, base + feedback)
         self.assertIn("T16_COVERAGE_ID", c["gaps"])
-        self.assertEqual(c["calibration"]["id"]["coverage"]["90"], 0.)
+        self.assertEqual(c["calibration"]["id"]["coverage"]["90"], 0.0)
         feedback[-1]["available_at"] = dates[-1]["open_at"]
-        self.assertIn("IMMATURE_ERROR", card(args, b, base+feedback)["gaps"])
+        self.assertIn("IMMATURE_ERROR", card(args, b, base + feedback)["gaps"])
 
     def test_quarantined_backfill_is_never_an_event_exposure(self):
         args = sample()
@@ -525,8 +633,8 @@ class DailyHandoff(unittest.TestCase):
     def test_membership_and_document_identity_are_not_vote_counts(self):
         args = sample()
         args["research"]["companies"] = [
-            dict(symbol=name, status="active", category="group")
-            for name in ("AA", "PD", "PE")]
+            dict(symbol=name, status="active", category="group") for name in ("AA", "PD", "PE")
+        ]
         b = estimate(args)
         self.assertEqual(b["category"], "group")
         peer = args["research"]["companies"][1]
@@ -542,6 +650,6 @@ class DailyHandoff(unittest.TestCase):
         args["research"]["companies"][0]["category"] = "group"
         labels = independent(args, 15)
         labels[-1]["event"]["document_ref"] = labels[-2]["event"]["document_ref"] = "shared"
-        shape, = estimate(args, labels)["responses"]["curves"].values()
+        (shape,) = estimate(args, labels)["responses"]["curves"].values()
         self.assertEqual(shape["group_events"], 14)
         self.assertIsNone(shape["h_id"][0])

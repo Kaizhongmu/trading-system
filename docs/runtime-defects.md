@@ -1,0 +1,44 @@
+# 工作台缺陷与复验
+
+本轮从 `b0892d7` 接续。总控制作 `eafaf8f`，独立监工退回 RT01–14。独立 QA 另在修订中的工作树退回 QA01–09。此处编号限定在本地集成，历史台账不改号。前一实现的失败现象、责任岗位、修复与可重跑反例列在下表。复验绑定的版本和剩余外部条件见 [PROGRESS](../PROGRESS.md)。没有独立提交复验前不发布。
+
+在开发仓库根目录执行。测试程序位于 [tests/runtime](../tests/runtime)，同名文件前缀为 `test_`。所有篡改、缺行、错序和错时反例均在临时目录，测试行情不参与实钟资格。
+
+```sh
+PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime -v
+PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_policy test_skill
+```
+
+| 编号 | 原触发及影响 | 主责与修复 | 反例所在测试 |
+|---|---|---|---|
+| RT01 | 修改或删除标签、待结算基价，恢复校验未发现 | 总控逐笔封存 SQL 索引、负载、待结算与标签，核对链高和计数 | recovery 的 receipts |
+| RT02 | 未核独立副本就清理过期备份 | 总控只作 30 日到期提示，核独立加密物理盘、回读和完整性，零自动删除 | recovery 的 aged，media |
+| RT03 | 重大事件、成交、独立回执未达计算路径，计天常量 | Agent 3 按可知版本算标记，Training 按时刻与独立证据核共同日，重放无计天 | recovery 的 execution、news_flag，signal_review |
+| RT04 | 选股入口丢失盘中研究参数 | 页面岗和总控逐项核选项并持续保存，越界拒绝 | recovery 的 configuration |
+| RT05 | 截止后的 IV 改写早期日卡 | 日频岗先投影同一时点的选择、盘前和风险输入，再算摘要与风险 | daily 的 future_ancillary、future_fields |
+| RT06 | 次日才可见的盘后值提前出现在观察 | Agent 3 使用相同截止过滤各类附带数值和版本 | research_runtime 的 rt06 |
+| RT07 | 冻结分数使停牌状态延迟，标签混用无效口径 | 公司岗逐次重查资格，数据岗拒绝停牌、未知口径、跨复权版本标签 | research_runtime 的 rt07，recovery 的 halts |
+| RT08 | 无首版也能修订，临开盘改选导致版本丢失 | 总控以日卡目标锁定首版和配置，v2 必须有父版，强制撤回优先 | recovery 的 revision、late_selection、withdrawal |
+| RT09 | 历史游标显示未来训练和新闻 | 页面岗以日末或选中格的实际时钟投影各栏，禁止跨期借用 | recovery 的 late_selection，application 的跨日，audit 的 desk |
+| RT10 | 部署前已知分钟未用于预热 | 总控先跑同一任务流的历史前缀，部署日以前不评分 | recovery 的 prewarm，learn 的 raw_feature |
+| RT11 | 连续区间完全脱靶仍能发卡 | Review 记录 T16–18 及停报范围，跨日延续，只凭独立证据恢复 | recovery 的 coverage、quality，audit 的 movement |
+| RT12 | 未生效成本触发方向、标量 OFI 冒充真值 | 盘中岗逐件验证时钟、原始报价连续性和交易场所，缺证据不出方向 | signal 的 true_flow、s36、best_quote |
+| RT13 | 同档分时读漏后续行、坏行中断下游、缺口未入图 | 数据岗按可见集合去重，事务拒收坏件，独立缺口走新闻收件 | recovery 的 same_news、malformed_transport |
+| RT14 | 晚到标签改变先前量比与标准化 | Training 固定每折的可得时钟，从当时特征重建 | learn 的 late_label，signal_seasonal |
+| QA01 | 指名报告绕过校验，改报告和最新指针可伪造 | 总控比对原账、计划与结果摘要，页面拒绝受损报告 | audit 的 named_and_latest |
+| QA02 | 退市或非法同业进入拟合 | 日频岗对周拟合与日复用都检查全部成员 | daily_diagnostics 的 listing |
+| QA03 | 盘中事件缺首笔证据，首日残差不可达 | 事件岗单收首个可成交的三方复权证据，禁止以分钟收盘替代 | recovery 的 first_eligible |
+| QA04 | 评分内生性监测与文献系数没有生产路径 | 日频诊断从收件箱核截面、来源、独立意见与原单位，送实际周拟合 | daily_diagnostics 的 controller、effective、literature |
+| QA05 | 改权误触发三周重评 | 公司岗隔离原分范围与排序权重，预览与正式准备分存 | recovery 的 reweight，research_runtime 的 complete_scores |
+| QA06 | 撤回后页面还显示波动率 | 页面岗核发卡资格、目标及撤回，撤回卡只列缺口 | audit 的 withdrawn |
+| QA07 | 停复牌记录被批量拒绝，预热路径不可达 | 数据岗保留中断标记，标签不能跨过中断，重新积累连续窗 | audit 的 interruption，minute_bridge 的 halt |
+| QA08 | 缺格后持续停发，季节表无法恢复 | Training 分离原始特征日和成熟预测日，重积满完整行情窗口才恢复 | learn 的 recovery_after_a_gap |
+| QA09 | 迟交数月的成交证据进入历史共同日 | Training 同时核外层接收、证据、独立复核与当日检查截止 | audit 的 real_transport_clock，signal_review 的 late_review |
+
+## 接线时的新反例
+
+- 分钟生产端同步失败曾留下可读取的决定。现在先同步回读终态，再创建摘要绑定的就绪标记。缺标记不收。已封停报的分钟重启不补收。指数缺量只保留原缺失声明。见 [分钟桥接](runtime-minute.md) 的接收和故障测试。
+- 同一公告反复拉取不能形成冲突版本，连续失败要保留原时钟。订阅登录方式、额度触线、调用中断、用量缺失与文献版本错误见 `test_connections.py`。
+- 副本恢复只到新根目录。来源不明、虚拟盘、同盘分区、损坏收据或回读不一致不满足独立性。只在本机做临时备份和恢复验证，不能把匿名盘映射测试算作实物介质验收。
+
+错误的回放保留原名和原账。修改代码、输入或配置后一律新开回放。旧账如有校验失败则隔离并另取已核副本，禁止改写历史结果或把诊断证据转成真实交易许可。

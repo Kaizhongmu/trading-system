@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -14,145 +13,349 @@ from ..core import canonical, check, decode, digest
 from .book import Book, selection
 from .inputs import Feed
 from .service import contact, serve
-from .workspace import (ARCHIVE, DEFAULT_PORT, HOME, child, lock, now, private,
-                        read_report, replay, save, snapshot, stamp)
+from .workspace import (
+    ARCHIVE,
+    DEFAULT_PORT,
+    HOME,
+    child,
+    now,
+    private,
+    read_report,
+    replay,
+    save,
+    snapshot,
+    stamp,
+)
 
 
 def _options():
-    parser = argparse.ArgumentParser(prog="./trade",description="本地研究，不连接券商。")
-    parser.add_argument("action",choices=("start","serve","stop","status","restart","select","replay",
-                                        "resume","report","backup","restore","verify","import"))
-    parser.add_argument("--root",type=Path,default=HOME)
-    parser.add_argument("--archive",type=Path,default=ARCHIVE)
-    parser.add_argument("--port",type=int,default=DEFAULT_PORT)
-    parser.add_argument("--fetch-daily",action="store_true",help="启用免费匿名日线请求")
-    parser.add_argument("--reader",action="store_true",help="仅读取本机已保存的 Apple News 卡片")
-    parser.add_argument("--run",help="回放名称")
-    parser.add_argument("--file",type=Path,action="append",default=[])
+    parser = argparse.ArgumentParser(prog="./trade", description="本地研究，不连接券商。")
+    parser.add_argument(
+        "action",
+        choices=(
+            "start",
+            "serve",
+            "stop",
+            "status",
+            "restart",
+            "select",
+            "replay",
+            "resume",
+            "report",
+            "backup",
+            "restore",
+            "verify",
+            "import",
+            "library",
+            "subscription-status",
+            "research",
+            "capture-apple",
+            "filings",
+            "streak",
+            "daily-evidence",
+            "evaluate",
+        ),
+    )
+    parser.add_argument("--root", type=Path, default=HOME)
+    parser.add_argument("--archive", type=Path, default=ARCHIVE)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--fetch-daily", action="store_true", help="启用免费匿名日线请求")
+    parser.add_argument("--subscription", action="store_true", help="夜间使用已登录的 ChatGPT 订阅研究公开资料，含所选证券代码")
+    parser.add_argument(
+        "--public-filings", action="store_true", help="从私有 sources.json 读取获准的 SEC 和公司公告地址"
+    )
+    parser.add_argument("--minute-bridge", action="store_true", help="从私有 minutes.json 接收已通过核准的分钟流")
+    parser.add_argument("--publisher")
+    parser.add_argument("--title")
+    parser.add_argument("--url")
+    parser.add_argument("--delay", type=int, default=0)
+    parser.add_argument("--role", choices=("agent1", "agent2", "agent3", "learning"))
+    parser.add_argument("--reader", action="store_true", help="仅读取本机已保存的 Apple News 卡片")
+    parser.add_argument("--run", help="回放名称")
+    parser.add_argument("--file", type=Path, action="append", default=[])
     parser.add_argument("--symbol")
     parser.add_argument("--market")
     parser.add_argument("--sector")
-    parser.add_argument("--peers",nargs="*",default=[])
-    parser.add_argument("--category",default="")
-    parser.add_argument("--minutes",type=int,default=2)
-    parser.add_argument("--weeks",type=int,default=3)
-    parser.add_argument("--cohort",type=int,default=21)
-    parser.add_argument("--weights",type=float,nargs=6)
-    parser.add_argument("--config",type=Path)
-    parser.add_argument("--location",type=Path)
+    parser.add_argument("--peers", nargs="*", default=[])
+    parser.add_argument("--category", default="")
+    parser.add_argument("--minutes", type=int, default=2)
+    parser.add_argument("--weeks", type=int, default=3)
+    parser.add_argument("--cohort", type=int, default=21)
+    parser.add_argument("--weights", type=float, nargs=6)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--location", type=Path)
     parser.add_argument("--first")
     parser.add_argument("--last")
     return parser.parse_args()
 
 
 def show(obj):
-    print(json.dumps(obj,ensure_ascii=False,allow_nan=False,indent=2))
+    print(json.dumps(obj, ensure_ascii=False, allow_nan=False, indent=2))
 
 
 def config(args):
     from .book import WEIGHTS
+
     if args.config:
         return selection(**decode(args.config.read_bytes()))
     if args.symbol:
-        return selection(args.symbol,args.market,args.sector,args.peers,
-                         dict(zip(WEIGHTS,args.weights)) if args.weights else None,
-                         args.category,args.minutes,args.weeks,dict(cohort_days=args.cohort))
+        return selection(
+            args.symbol,
+            args.market,
+            args.sector,
+            args.peers,
+            dict(zip(WEIGHTS, args.weights)) if args.weights else None,
+            args.category,
+            args.minutes,
+            args.weeks,
+            dict(cohort_days=args.cohort),
+        )
     return None
 
 
 def main():
     os.umask(0o077)
     args = _options()
+    if args.action == "streak":
+        from .streak_view import summarize
+
+        return show(summarize(args.root.expanduser().absolute(), at=stamp()))
     home = private(args.root.expanduser().absolute())
-    action,port,archive = args.action,args.port,args.archive.absolute()
-    check(1024 <= port < 65536,"PORT")
+    action, port, archive = args.action, args.port, args.archive.absolute()
+    check(1024 <= port < 65536, "PORT")
     if action == "serve":
-        serve(home,port,archive,fetch=args.fetch_daily,reader=args.reader)
+        serve(
+            home,
+            port,
+            archive,
+            fetch=args.fetch_daily,
+            reader=args.reader,
+            subscription=args.subscription,
+            filings=args.public_filings,
+            minutes=args.minute_bridge,
+        )
         return
-    if action in ("start","stop","restart","status"):
+    if action in ("start", "stop", "restart", "status"):
         url = f"http://127.0.0.1:{port}/"
         active = contact(port)
-        check(not active or active["workspace"]==digest(str(home.resolve()).encode()), "DIFFERENT_WORKSPACE")
-        if action=="status":
-            return show(dict(url=url,status=active or "stopped"))
-        if action in ("stop","restart"):
+        check(
+            not active or active["workspace"] == digest(str(home.resolve()).encode()),
+            "DIFFERENT_WORKSPACE",
+        )
+        if action == "status":
+            return show(dict(url=url, status=active or "stopped"))
+        if action in ("stop", "restart"):
             if active:
-                contact(port,True)
+                contact(port, True)
                 for _ in range(120):
-                    time.sleep(.1)
+                    time.sleep(0.1)
                     try:
                         if not contact(port):
                             break
-                    except (OSError,ConnectionError):
+                    except (OSError, ConnectionError):
                         break
                 else:
                     raise ValueError("STOP_TIMEOUT")
                 active = None
-            if action=="stop":
+            if action == "stop":
                 return show(dict(status="stopped"))
         if not active:
-            cmd = [sys.executable,"-B","-m","trading_system.runtime","serve","--root",str(home),
-                   "--archive",str(archive),"--port",str(port)]
+            cmd = [
+                sys.executable,
+                "-B",
+                "-m",
+                "trading_system.runtime",
+                "serve",
+                "--root",
+                str(home),
+                "--archive",
+                str(archive),
+                "--port",
+                str(port),
+            ]
             if args.fetch_daily:
                 cmd.append("--fetch-daily")
             if args.reader:
                 cmd.append("--reader")
-            with (home/"service.log").open("ab") as log:
-                process = subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=log,stderr=log,
-                                           start_new_session=True)
+            if args.subscription:
+                cmd.append("--subscription")
+            if args.public_filings:
+                cmd.append("--public-filings")
+            if args.minute_bridge:
+                cmd.append("--minute-bridge")
+            with (home / "service.log").open("ab") as log:
+                process = subprocess.Popen(
+                    cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True
+                )
             for _ in range(150):
-                time.sleep(.1)
-                check(process.poll() is None,"SEE_PRIVATE_SERVICE_LOG")
+                time.sleep(0.1)
+                check(process.poll() is None, "SEE_PRIVATE_SERVICE_LOG")
                 active = contact(port)
                 if active:
                     break
-            check(active,"START_TIMEOUT")
-        return show(dict(url=url,status=active))
-    if action in ("replay","resume"):
-        choose = config(args)
-        if action=="replay" and not choose:
-            book = Book(home/"local","local")
-            choose = book.latest("selection",stamp())
-            book.close()
-            check(choose,"SELECT_FIRST")
-        check(action!="resume" or args.run,"RUN_REQUIRED")
-        run = args.run or now().strftime("run-%Y%m%d-%H%M%S-%f")
-        result = replay(home,run,settings=choose,archive=archive,reader=args.reader,files=args.file,
-                        start=args.first,end=args.last,resume=action=="resume")
-        return show({k:result[k] for k in ("run","first","last","counts","verified","plan")})
-    if action=="report":
-        return show(read_report(home,args.run))
-    if action=="restore":
-        check(args.location is not None and not (home/"local").exists(),"RESTORE_NEW_ROOT_ONLY")
-        copy = args.location.absolute()
-        meta = decode((copy/"receipt.json").read_bytes())
-        check(meta.get("mode")=="local" and digest((copy/"journal.sqlite3").read_bytes())==meta["digest"],
-              "BACKUP_CHANGED")
-        book = Book(copy,"local")
+            check(active, "START_TIMEOUT")
+        return show(dict(url=url, status=active))
+    if action == "daily-evidence":
+        from .daily_shadow import evidence
+        from .clock import date_at
+
+        book = Book(home / "local", "local", readonly=True)
         try:
-            Feed(book)
-            return show(snapshot(book,home/"local"))
+            at = stamp()
+            day = args.last or date_at(at)
+            record = book.read("daily", day)
+            check(record and day <= date_at(at), "NO_DAILY_ISSUE")
+            book.verify()
+            return show(evidence(book, record["settings"], day, at))
         finally:
             book.close()
-    mode = "replay" if action=="verify" and args.run else "local"
-    folder = child(home/"replays",args.run) if mode=="replay" else home/mode
-    check(mode=="local" or (folder/"journal.sqlite3").exists(),"UNKNOWN_RUN")
-    book = Book(private(folder),mode)
+    if action == "subscription-status":
+        from .subscription import preflight
+
+        return show(preflight())
+    if action in ("replay", "resume"):
+        choose = config(args)
+        if action == "resume":
+            check(
+                not (args.reader or args.first or args.last or args.file or choose), "SEALED_OPTIONS_ONLY"
+            )
+        if action == "replay" and not choose:
+            check((home / "local" / "journal.sqlite3").is_file(), "SELECT_FIRST")
+            book = Book(home / "local", "local", readonly=True)
+            try:
+                book.verify()
+                choose = book.latest("selection", stamp())
+            finally:
+                book.close()
+            check(choose, "SELECT_FIRST")
+        check(action != "resume" or args.run, "RUN_REQUIRED")
+        run = args.run or now().strftime("run-%Y%m%d-%H%M%S-%f")
+        result = replay(
+            home,
+            run,
+            settings=choose,
+            archive=archive,
+            reader=args.reader,
+            files=args.file,
+            start=args.first,
+            end=args.last,
+            resume=action == "resume",
+        )
+        from .evaluation import export
+
+        summary = {k: result[k] for k in ("run", "first", "last", "counts", "verified", "plan")}
+        summary["evaluation"] = export(home, run)["file"]
+        return show(summary)
+    if action == "evaluate":
+        from .evaluation import export
+
+        return show(export(home, args.run))
+    if action == "report":
+        return show(read_report(home, args.run))
+    if action == "restore":
+        check(args.location is not None and not (home / "local").exists(), "RESTORE_NEW_ROOT_ONLY")
+        copy = args.location.absolute()
+        from .media import check_copy
+
+        check_copy(copy)
+        book = Book(copy, "local", readonly=True)
+        try:
+            Feed(book)
+            return show(snapshot(book, home / "local"))
+        finally:
+            book.close()
+    mode = "replay" if action == "verify" and args.run else "local"
+    folder = child(home / "replays", args.run) if mode == "replay" else home / mode
+    check(mode == "local" or (folder / "journal.sqlite3").exists(), "UNKNOWN_RUN")
+    book = Book(private(folder), mode, readonly=action == "verify")
     try:
         feed = Feed(book)
-        if action=="select":
+        if action == "select":
             choose = config(args)
-            check(choose,"SETTINGS_REQUIRED")
-            book.select(stamp(),**choose)
-            save(home/"selection.json",canonical(choose),replace=True)
-            return show(dict(saved=True,effective="next_preparation"))
-        if action=="import":
-            return show(dict(rows=sum(feed.load(path,received=stamp()) for path in args.file)))
-        if action=="backup":
-            check(args.location is not None,"LOCATION_REQUIRED")
-            return show(snapshot(book,args.location))
-        if action=="verify":
-            return show(book.verify())
+            check(choose, "SETTINGS_REQUIRED")
+            book.select(stamp(), **choose)
+            save(home / "selection.json", canonical(choose), replace=True)
+            return show(dict(saved=True, effective="next_preparation"))
+        if action == "filings":
+            from .connections import receive_public
+
+            return show(receive_public(feed, home, stamp()))
+        if action == "capture-apple":
+            from .apple_intake import collect
+
+            check(args.publisher and 0 <= args.delay <= 30, "PUBLISHER_OR_DELAY")
+            rows = collect(
+                enabled=True,
+                publisher=args.publisher,
+                expected_title=args.title,
+                expected_url=args.url,
+                delay_seconds=args.delay,
+            )
+            result = dict(
+                rows=feed.news(rows, ref=digest(canonical(rows)), received=stamp()),
+                gaps=[
+                    dict(reason=r["reason"], recovery=r.get("recovery"))
+                    for r in rows
+                    if r.get("kind") == "gap"
+                ],
+                approved=0,
+                production=False,
+            )
+            return show(result)
+        if action == "research":
+            from . import subscription
+
+            settings = book.latest("selection", stamp())
+            check(settings and args.role, "SETTINGS_AND_ROLE_REQUIRED")
+            book.verify()
+            return show(subscription.run(book, settings, args.role))
+        if action == "library":
+            from .library import register
+            from .learn import propose
+            from .clock import calendar, date_at
+
+            check(len(args.file) == 1, "ONE_BOOK_REQUIRED")
+            info = register(book, args.file[0], stamp)
+            at = stamp()
+            settings = book.latest("selection", at)
+            study = (
+                propose(
+                    settings=settings,
+                    at=at,
+                    calendar=calendar(date_at(at), date_at(at)),
+                    previous=None,
+                    sources=feed.records("learning", at),
+                )
+                if settings
+                else []
+            )
+            return show(
+                dict(
+                    registered_at=info["at"],
+                    chapters=len(info["index"]),
+                    evidence=info["candidates"],
+                    provisional=[p["candidate_id"] for p in study],
+                    production=False,
+                )
+            )
+        if action == "import":
+            return show(dict(rows=sum(feed.load(path, received=stamp()) for path in args.file)))
+        if action == "backup":
+            check(args.location is not None, "LOCATION_REQUIRED")
+            return show(snapshot(book, args.location))
+        if action == "verify":
+            result = book.verify()
+            if mode == "replay":
+                plan = book.read("plan", "plan")
+                check(plan and (folder / "plan.json").read_bytes() == canonical(plan), "PLAN_CHANGED")
+                check(feed.fingerprint() == plan["inputs"], "REPLAY_CHANGED")
+                sealed = book.read("result", "final")
+                if sealed or (folder / "report.json").exists():
+                    read_report(home, args.run)
+                    result["report"] = "verified"
+                else:
+                    result["report"] = "pending"
+            return show(result)
     finally:
         book.close()
 

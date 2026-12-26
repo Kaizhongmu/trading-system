@@ -1,5 +1,7 @@
 # Skill1 问题与复验
 
+[集成工作台反例](../../../../docs/runtime-defects.md)分别记录源端、收件、下游和页面。遇到当期新闻为空，先核两路的真实窗口、文章版本和首次可用时间。没有正文或独立审核就只留线索。重启和调权不改旧评分，盘中撤回独立检查。受影响的市场与板块缺口转数据岗，成本和成交转 Training，标签、回放摘要及影子日交总控。复验 `tests/runtime/test_research_runtime.py`、`test_connections.py`、`test_audit.py`、`test_recovery.py` 和对应的分钟、停报及学习用例。
+
 RUN-01.6。重新处理旧事件前复验原始时段、三票及版本链。复核对象改变、同业误用基准、来源断口和晚到分别交还原责任岗。指数故障按全局，个股按单票，不能用补录结果倒填已停格。复验 tests/m2/test_previous_admission_qa.py、tests/m3/test_factor_delivery.py。
 
 每次发现问题，在这里补充可复用的判断、处理和反例。按[团队规程](../../../../docs/governance/team.md#长期修复流程)向监工报告。原始数据、具体受控引用、时钟和证据只保留在本机交接。对照[工程运行说明](../../../../milestones/M1/build.md)重跑。修复结果以具体提交及独立复验为准。

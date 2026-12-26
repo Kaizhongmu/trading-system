@@ -1,0 +1,56 @@
+"""Optional isolated browser acceptance against a running loopback service."""
+import argparse
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--port", type=int, default=8769)
+parser.add_argument("--output", type=Path)
+parser.add_argument("--replay", action="store_true")
+args = parser.parse_args()
+with sync_playwright() as p:
+    browser = p.chromium.launch(channel="chrome", headless=True)
+    for width, height in ((1360, 920), (390, 844)):
+        page = browser.new_page(viewport=dict(width=width, height=height), locale="zh-CN")
+        failed = []
+        page.on("pageerror", lambda error: failed.append(error.name))
+        page.on(
+            "console", lambda msg: failed.append(msg.type) if msg.type in ("warning", "error") else None
+        )
+        page.goto("http://127.0.0.1:" + str(args.port) + "/")
+        page.locator("#body .stats").first.wait_for(timeout=8000)
+        for key in ("research", "day", "live", "report", "log"):
+            page.locator('nav a[href="#' + key + '"]').click()
+            page.wait_for_function(
+                "() => document.querySelector('nav [aria-current]')?.hash===location.hash"
+            )
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, key)
+            if args.output:
+                page.screenshot(path=str(args.output / (key + str(width) + ".png")))
+            if key == "research":
+                page.locator("#change").click()
+                page.locator("[name=barrier]").fill("10")
+                assert "100%" in page.locator("#trial").inner_text()
+                page.locator("#reset").click()
+                assert "100%" in page.locator("#trial").inner_text()
+                page.locator("#cancel").click()
+            if key == "report" and args.replay:
+                page.locator('[aria-label="评估目标"]').select_option("six_minutes")
+                page.locator('[aria-label="评估目标"]').select_option("intraday")
+                assert page.locator("table").count() >= 3
+        if args.replay:
+            page.locator("#environment").select_option(index=1)
+            page.wait_for_function("()=>document.querySelector('#mode').textContent==='隔离回放'")
+            page.locator('nav a[href="#day"]').click()
+            page.locator("#day").wait_for(state="visible")
+            page.locator("#day").select_option(index=1)
+            page.wait_for_function(
+                "()=>document.querySelector('#body h2').textContent.includes(document.querySelector('#day').value)"
+            )
+            page.locator('nav a[href="#live"]').click()
+            page.locator('[aria-label="查看时格"]').wait_for()
+            assert page.locator('[aria-label="查看时格"] option').count() > 0
+        print("width", width, "failures", failed)
+        assert not failed
+        page.close()
+    browser.close()

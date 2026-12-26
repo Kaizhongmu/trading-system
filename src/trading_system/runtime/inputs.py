@@ -1,7 +1,7 @@
 """Versioned local input adapters. Never infer availability from candle dates."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from math import isfinite
 from pathlib import Path
 import re
@@ -24,73 +24,219 @@ def _positive(x):
     return type(x) in (int, float) and isfinite(x) and x > 0
 
 
+def is_index_bar(row):
+    return (
+        row.get("instrument_kind") in ("market_index", "sector_index")
+        and row.get("price_basis") == "index_points"
+    )
+
+
+def absent_index_volume(row):
+    fields = row.get("upstream_missing")
+    return (
+        is_index_bar(row)
+        and row.get("volume") is None
+        and type(fields) in (list, tuple)
+        and "volume" in fields
+    )
+
+
+BOOK_SUPPLEMENTS = ("flow_evidence", "cost_evidence")
+
+
+def validate_supplement(kind, row, ready):
+    """Attach an independently clocked tape or cost receipt to a closed minute."""
+    record = row["record"]
+    symbol = ticker(record["instrument_id"])
+    end, known = instant(record["slot_end"]), instant(record["available_at"])
+    check(
+        end.second == end.microsecond == 0
+        and end <= known <= instant(ready)
+        and re.fullmatch("[0-9a-f]{64}", row["minute_ref"])
+        and type(record.get("verified_ref")) is str
+        and record["verified_ref"].strip(),
+        "SUPPLEMENT",
+    )
+    if kind == "flow_evidence":
+        check(
+            type(record.get("manifests")) is dict
+            and any(type(record.get(k)) is list and record[k] for k in ("quotes", "trades")),
+            "MISSING_TAPE",
+        )
+    else:
+        check(
+            type(record.get("slot")) is int
+            and record["slot"] >= 0
+            and type(record.get("samples")) in (list, dict)
+            and type(record.get("costs")) is list,
+            "MISSING_COSTS",
+        )
+    return symbol, end.astimezone(ET).date().isoformat(), utc(record["slot_end"])
+
+
 def validate_bar(row):
     symbol, source = ticker(row["symbol"]), row["source"]
     check(type(source) is str and source.strip() and len(source) <= 256, "SOURCE")
     day = date.fromisoformat(row["day"])
     ready = instant(row["available_at"])
-    s, = calendar_rows(day, day, available_at=row["available_at"])
+    (s,) = calendar_rows(day, day, available_at=row["available_at"])
     check(row["day"] == s["session_date"] and s["open_at"], "NOT_SESSION")
     opening, closing = instant(s["open_at"]), instant(s["close_at"])
+    check(
+        not row.get("is_gap")
+        and not row.get("missing_fields")
+        and type(row.get("halted", False)) is bool,
+        "UNTRADABLE",
+    )
+    status = "halted" if row.get("halted") else row.get("halt_status", "trading")
+    check(
+        status == "trading"
+        or row["kind"] == "minute"
+        and (status in ("halted", "resumed") or status == "not_applicable" and is_index_bar(row)),
+        "UNTRADABLE",
+    )
     if row["kind"] == "pre":
-        check(opening-timedelta(hours=5, minutes=30) <= instant(row["observed_at"]) <= ready < opening
-              and type(row["pre_bps"]) in (int,float) and isfinite(row["pre_bps"])
-              and all(k not in row for k in ("open","high","low","close","volume")), "PRE_CLOCK")
+        check(
+            opening - timedelta(hours=5, minutes=30) <= instant(row["observed_at"]) <= ready < opening
+            and type(row["pre_bps"]) in (int, float)
+            and isfinite(row["pre_bps"])
+            and all(k not in row for k in ("open", "high", "low", "close", "volume")),
+            "PRE_CLOCK",
+        )
         return symbol, ""
     if row["kind"] == "minute":
         begin, end = instant(row["start"]), instant(row["end"])
-        check(begin.second == begin.microsecond == 0 and opening <= begin < end <= closing
-              and end - begin == timedelta(minutes=1) and end <= ready, "MINUTE_CLOCK")
+        check(
+            begin.second == begin.microsecond == 0
+            and opening <= begin < end <= closing
+            and end - begin == timedelta(minutes=1)
+            and end <= ready,
+            "MINUTE_CLOCK",
+        )
         key = utc(row["end"])
+        if status in ("halted", "resumed"):
+            # A confirmed interruption is a clocked observation, never a usable price.
+            return symbol, key
     else:
         check(row["kind"] == "daily" and closing <= ready, "DAILY_CLOCK")
         key = ""
-    check(all(_positive(row[k]) for k in ("open","high","low","close"))
-          and row["low"] <= min(row["open"],row["close"]) <= max(row["open"],row["close"]) <= row["high"]
-          and _positive(row["volume"]) and float(row["volume"]).is_integer(), "OHLCV")
-    for k in ("vwap","spread_bps","slippage_bps","rv_bps2","iv_bps","ofi","post_bps"):
+    check(
+        all(_positive(row[k]) for k in ("open", "high", "low", "close"))
+        and row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"]
+        and (
+            row["kind"] == "minute"
+            and absent_index_volume(row)
+            or (
+                (
+                    _positive(row["volume"])
+                    or (
+                        row["kind"] == "minute"
+                        and type(row["volume"]) in (int, float)
+                        and row["volume"] == 0
+                    )
+                )
+                and float(row["volume"]).is_integer()
+            )
+        ),
+        "OHLCV",
+    )
+    for k in ("vwap", "spread_bps", "slippage_bps", "rv_bps2", "iv_bps", "ofi", "post_bps"):
         if row.get(k) is not None:
             v = row[k]
-            check(type(v) in (int,float) and isfinite(v) and (k in ("ofi","post_bps") or v >= 0), "BAR_FIELD")
-    check(row.get("halted",False) is False and row.get("is_gap",False) is False, "UNTRADABLE")
+            check(
+                type(v) in (int, float) and isfinite(v) and (k in ("ofi", "post_bps") or v >= 0),
+                "BAR_FIELD",
+            )
     return symbol, key
 
 
 class Feed:
     """Only this adapter can see the archive. Jobs query a time-bounded projection."""
+
     def __init__(self, book):
         self.book = book
         self.db = book.conn
-        self.db.executescript("""
-        CREATE TABLE IF NOT EXISTS inputs(
-            sha TEXT PRIMARY KEY, kind TEXT, symbol TEXT, day TEXT, stop TEXT, ready TEXT,
-            data BLOB NOT NULL, UNIQUE(kind,symbol,day,stop,ready));
-        CREATE INDEX IF NOT EXISTS asof_feed ON inputs(kind,day,ready,symbol);
-        CREATE TABLE IF NOT EXISTS imports(
-            ref TEXT PRIMARY KEY, kind TEXT, count INTEGER, errors TEXT);
-        """)
 
     def put(self, row, *, received=None):
-        check(type(row) is dict and row.get("fixture",False) is (self.book.mode == "fixture"), "MIXED_DATA")
+        if not self.db.in_transaction:
+            with self.book.transaction():
+                return self.put(row, received=received)
+        check(
+            type(row) is dict and row.get("fixture", False) is (self.book.mode == "fixture"), "MIXED_DATA"
+        )
         ready = utc(row["available_at"])
         if received:
             check(ready <= utc(received), "FUTURE_INPUT")
         raw = canonical(row)
         sha = digest(raw)
         kind = row.get("kind")
-        if kind in ("news","learning","source_gap"):
+        diagnostic = ("coefficient_prior", "diagnostic_review", "diagnostic_forecast")
+        if kind in BOOK_SUPPLEMENTS:
+            symbol, day, stop = validate_supplement(kind, row, ready)
+        elif kind in (
+            "news",
+            "learning",
+            "source_gap",
+            "execution",
+            "review_receipt",
+            "event_trade",
+            "daily_cost",
+            "daily_execution",
+            *diagnostic,
+        ):
+            record = row.get("record")
+            check(type(record) is dict and bool(record), "MISSING_RECORD")
+            if kind in ("news", "source_gap", *diagnostic):
+                check(instant(record.get("available_at")) <= instant(ready), "TRANSPORT_CLOCK")
+                if kind == "source_gap":
+                    check(record.get("kind") == "gap", "GAP_FORMAT")
+            if kind == "learning":
+                check(instant(record.get("verified_at")) <= instant(ready), "LEARNING_CLOCK")
+            if kind == "event_trade":
+                check(
+                    instant(record.get("at")) <= instant(record.get("available_at")) <= instant(ready),
+                    "EVENT_TRADE_CLOCK",
+                )
+                check(
+                    type(record.get("event_id")) is str
+                    and record["event_id"]
+                    and type(record.get("verified_ref")) is str
+                    and record["verified_ref"].strip()
+                    and record.get("adjustment") == "adjusted"
+                    and record.get("first_executable") is True
+                    and record.get("interruptions") == []
+                    and record.get("adjustment_version")
+                    and len(record["symbols"]) == len(record["adjusted"]) == 3
+                    and len({ticker(s) for s in record["symbols"]}) == 3
+                    and all(_positive(p) for p in record["adjusted"]),
+                    "EVENT_TRADE",
+                )
+            if kind in ("execution", "review_receipt", "daily_cost", "daily_execution"):
+                check(instant(record.get("available_at")) <= instant(ready), "REVIEW_CLOCK")
+                ticker(record.get("symbol"))
+                date.fromisoformat(record["day"])
+                ref = record.get("review_ref" if kind == "review_receipt" else "verified_ref")
+                check(type(ref) is str and ref.strip(), "REVIEW_REF")
+                if kind == "execution":
+                    check(type(record.get("slot")) is int and record["slot"] >= 0, "EXECUTION_SLOT")
             symbol, stop = "", sha
             day = instant(ready).astimezone(ET).date().isoformat()
         else:
             symbol, stop = validate_bar(row)
             day = row["day"]
         # An identical retransmission is harmless. Conflicting simultaneous values are not.
-        self.db.execute("""INSERT INTO inputs VALUES (?,?,?,?,?,?,?)
-                           ON CONFLICT(sha) DO NOTHING""", (sha,kind,symbol,day,stop,ready,raw))
+        self.db.execute(
+            """INSERT INTO inputs VALUES (?,?,?,?,?,?,?)
+                           ON CONFLICT(sha) DO NOTHING""",
+            (sha, kind, symbol, day, stop, ready, raw),
+        )
 
     def load(self, path, *, received=None):
         path = Path(path)
-        check(path.is_file() and not path.is_symlink() and path.stat().st_size <= 256*1024*1024, "INPUT_FILE")
+        check(
+            path.is_file() and not path.is_symlink() and path.stat().st_size <= 256 * 1024 * 1024,
+            "INPUT_FILE",
+        )
         raw = path.read_bytes()
         ref = digest(raw)
         with self.book.transaction():
@@ -106,7 +252,7 @@ class Feed:
                     row.update(upstream_at=row["available_at"], available_at=received)
                 self.put(row, received=received)
                 n += 1
-            self.db.execute("INSERT INTO imports VALUES (?,?,?,?)", (ref,"jsonl",n,None))
+            self.db.execute("INSERT INTO imports VALUES (?,?,?,?)", (ref, "jsonl", n, None))
         return n
 
     def archive(self, root, settings, *, as_of):
@@ -118,7 +264,10 @@ class Feed:
             pattern = re.compile(re.escape(symbol) + r"-[0-9]+-([a-f0-9]{64})")
             for path in sorted(root.glob(symbol + "-*.json")):
                 match = pattern.fullmatch(path.stem)
-                if not match or self.db.execute("SELECT 1 FROM imports WHERE ref=?", (path.stem,)).fetchone():
+                if (
+                    not match
+                    or self.db.execute("SELECT 1 FROM imports WHERE ref=?", (path.stem,)).fetchone()
+                ):
                     continue
                 try:
                     check(not path.is_symlink() and path.stat().st_size < 8192, "RECEIPT")
@@ -131,12 +280,26 @@ class Feed:
                     check(record.get("receipt_id") == path.stem, "ARCHIVE_CONFLICT")
                     with self.book.transaction():
                         for bar in record["bars"]:
-                            self.put(dict(bar, kind="daily", symbol=symbol, day=bar["date"],
-                                          available_at=ready, source=record["source"],
-                                          receipt=path.stem, adjustment="raw"), received=as_of)
-                        self.db.execute("INSERT INTO imports VALUES (?,?,?,?)",
-                                        (path.stem,"market_feed",len(record["bars"]),None))
-                    reports.append(dict(symbol=symbol, ready=ready, ref=path.stem, rows=len(record["bars"])))
+                            self.put(
+                                dict(
+                                    bar,
+                                    kind="daily",
+                                    symbol=symbol,
+                                    day=bar["date"],
+                                    available_at=ready,
+                                    source=record["source"],
+                                    receipt=path.stem,
+                                    adjustment="raw",
+                                ),
+                                received=as_of,
+                            )
+                        self.db.execute(
+                            "INSERT INTO imports VALUES (?,?,?,?)",
+                            (path.stem, "market_feed", len(record["bars"]), None),
+                        )
+                    reports.append(
+                        dict(symbol=symbol, ready=ready, ref=path.stem, rows=len(record["bars"]))
+                    )
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     reports.append(dict(symbol=symbol, ref=path.stem, error=type(exc).__name__, rows=0))
         return reports
@@ -146,51 +309,142 @@ class Feed:
         with self.book.transaction():
             if self.db.execute("SELECT 1 FROM imports WHERE ref=?", (ref,)).fetchone():
                 return 0
+            start = self.db.total_changes
             for rec in records:
-                self.put(dict(available_at=rec["available_at"], kind="news", record=rec), received=received)
-            self.db.execute("INSERT INTO imports VALUES (?,?,?,?)", (ref,"research",len(records),None))
-        return len(records)
+                self.put(
+                    dict(available_at=rec["available_at"], kind="news", record=rec), received=received
+                )
+            inserted = self.db.total_changes - start
+            self.db.execute("INSERT INTO imports VALUES (?,?,?,?)", (ref, "research", inserted, None))
+        return inserted
+
+    def marker(self, at):
+        return list(
+            self.db.execute(
+                "SELECT count(*),max(ready) FROM inputs WHERE kind IN "
+                "('news','source_gap') AND ready<=?",
+                (utc(at),),
+            ).fetchone()
+        )
+
+    def envelopes(self, kind, at):
+        rows = self.db.execute(
+            "SELECT ready,data FROM inputs WHERE kind IN (?,?) AND ready<=? ORDER BY ready,sha",
+            (kind, "source_gap" if kind == "news" else kind, utc(at)),
+        )
+        return [(ready, decode(data)["record"]) for ready, data in rows]
 
     def records(self, kind, at):
-        rows = self.db.execute("SELECT data FROM inputs WHERE kind=? AND ready<=? ORDER BY ready,sha",
-                               (kind,utc(at)))
-        return [decode(data)["record"] for data, in rows]
+        return [record for _, record in self.envelopes(kind, at)]
 
     def panel(self, settings, at, target):
         ids = names(settings)
         result = {}
-        for day, symbol, data in self.db.execute("""
+        for day, symbol, data in self.db.execute(
+            """
             SELECT day,symbol,data FROM inputs WHERE
             ((kind='daily' AND day<?) OR (kind='pre' AND day=?)) AND ready<=?
-            ORDER BY day,symbol,ready""", (target,target,utc(at))):
+            ORDER BY day,symbol,ready""",
+            (target, target, utc(at)),
+        ):
             if symbol in ids:
-                result.setdefault(day,{})[symbol] = decode(data)
-        for day, symbol, data in self.db.execute("""
+                result.setdefault(day, {})[symbol] = decode(data)
+        for day, symbol, data in self.db.execute(
+            """
             SELECT day,symbol,data FROM inputs WHERE kind='pre' AND day<? AND ready<=?
-            ORDER BY day,symbol,ready""", (target,utc(at))):
-            if symbol in result.get(day,{}):
+            ORDER BY day,symbol,ready""",
+            (target, utc(at)),
+        ):
+            if symbol in result.get(day, {}):
                 pre = decode(data)
-                result[day][symbol].update(pre_bps=pre["pre_bps"],pre_volume=pre.get("pre_volume"),
-                                          pre_at=pre["available_at"],pre_source=pre["source"])
+                result[day][symbol].update(
+                    pre_bps=pre["pre_bps"],
+                    pre_volume=pre.get("pre_volume"),
+                    pre_at=pre["available_at"],
+                    pre_source=pre["source"],
+                )
         return result
 
     def minutes(self, settings, at, day, end):
         check(instant(end) <= instant(at), "UNCLOSED")
-        result = {k:{} for k in names(settings)[:3]}
-        for symbol, stop, data in self.db.execute("""
+        result = {k: {} for k in names(settings)[:3]}
+        for symbol, stop, data in self.db.execute(
+            """
             SELECT symbol,stop,data FROM inputs WHERE kind='minute' AND day=? AND ready<=?
-            AND stop<=? ORDER BY stop,ready""", (day,utc(at),utc(end))):
+            AND stop<=? ORDER BY stop,ready""",
+            (day, utc(at), utc(end)),
+        ):
             if symbol in result:
                 result[symbol][stop] = decode(data)
-        return {k:list(v.values()) for k,v in result.items()}
+        # Only supplement the actual final minute used in this decision.
+        # Never rewrite the base candle, even if a later receipt conflicts.
+        stock = settings["symbol"]
+        latest = result[stock].get(utc(end))
+        if latest is not None:
+            self._supplement(latest, at)
+        return {k: list(v.values()) for k, v in result.items()}
+
+    def _supplement(self, bar, at):
+        anchor = bar.get("bar_hash") or digest(canonical(bar))
+        for kind in BOOK_SUPPLEMENTS:
+            existing = bar.get(kind)
+            found = {}
+            if existing is not None:
+                found[digest(canonical(existing))] = (existing, bar["available_at"])
+            for ready, raw in self.db.execute(
+                "SELECT ready,data FROM inputs WHERE kind=? AND symbol=? AND day=? "
+                "AND stop=? AND ready<=? ORDER BY ready",
+                (kind, bar["symbol"], bar["day"], utc(bar["end"]), utc(at)),
+            ):
+                extra = decode(raw)
+                if extra["minute_ref"] != anchor:
+                    continue
+                rec = extra["record"]
+                found.setdefault(digest(canonical(rec)), (rec, ready))
+            if len(found) > 1:
+                bar.pop(kind, None)
+                bar.setdefault("supplement_conflicts", []).append(kind)
+            elif found:
+                item, seen = next(iter(found.values()))
+                if type(item) is dict:
+                    bar[kind] = dict(item, transport_at=seen, minute_ref=anchor)
+
+    def copy_observed(self, local, settings, at):
+        """Only verified raw observations cross the boundary. No model, status or picks."""
+        check(self.book.mode == "replay" and local.mode == "local", "IMPORT_MODE")
+        if not local.conn.in_transaction:
+            local.conn.execute("BEGIN")
+        local.verify()
+        count = {}
+        with self.book.transaction():
+            for kind, symbol, data in local.conn.execute(
+                "SELECT kind,symbol,data FROM inputs WHERE ready<=? ORDER BY rowid", (utc(at),)
+            ):
+                if symbol and symbol not in names(settings) or kind == "review_receipt":
+                    continue
+                item = decode(data)
+                if self.db.execute("SELECT 1 FROM inputs WHERE sha=?", (digest(data),)).fetchone():
+                    continue
+                self.put(item, received=at)
+                count[kind] = count.get(kind, 0) + 1
+        return count
 
     def price(self, symbol, day, at, *, end=None):
         """First observable outcome only. A later revision never overwrites a label."""
-        row = self.db.execute("""
+        rows = self.db.execute(
+            """
             SELECT data FROM inputs WHERE kind=? AND symbol=? AND day=? AND ready<=?
-            AND stop=? ORDER BY ready LIMIT 1""",
-            ("minute" if end else "daily",symbol,day,utc(at),utc(end) if end else "")).fetchone()
-        return decode(row[0]) if row else None
+            AND stop=? ORDER BY ready""",
+            ("minute" if end else "daily", symbol, day, utc(at), utc(end) if end else ""),
+        )
+        first = None
+        for (data,) in rows:
+            row = decode(data)
+            if row.get("halted") or row.get("halt_status", "trading") != "trading":
+                return None
+            if first is None:
+                first = row
+        return first
 
     def fingerprint(self):
         return digest(canonical([x[0] for x in self.db.execute("SELECT sha FROM inputs ORDER BY sha")]))

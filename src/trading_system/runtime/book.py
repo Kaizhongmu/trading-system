@@ -4,9 +4,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
+import os
 import re
 import sqlite3
 
+from . import seals
 from ..core import canonical, check, decode, digest, instant
 
 WEIGHTS = dict(barrier=25, growth=15, profitability=15, maturity=15, demand_fit=20, rule40=10)
@@ -17,40 +19,105 @@ def ticker(value):
     return value
 
 
-def selection(symbol, market, sector, peers=(), weights=None, category="", minutes=2, weeks=3, daily=None):
+def selection(
+    symbol,
+    market,
+    sector,
+    peers=(),
+    weights=None,
+    category="",
+    minutes=2,
+    weeks=3,
+    daily=None,
+    signal=None,
+    research=None,
+    safety=None,
+):
     names = [ticker(x) for x in (symbol, market, sector)]
     check(len(set(names)) == 3 and type(peers) in (list, tuple) and len(peers) <= 50, "UNIVERSE")
-    check(len({ticker(x) for x in peers} | set(names)) == len(peers)+3, "PEERS")
+    check(len({ticker(x) for x in peers} | set(names)) == len(peers) + 3, "PEERS")
     check(type(category) is str and len(category) <= 100, "CATEGORY")
     check(type(minutes) is int and minutes in (1, 2, 3, 6), "INTERVAL")
     check(type(weeks) is int and 1 <= weeks <= 52, "FREQUENCY")
     w = WEIGHTS.copy() if weights is None else weights
-    check(type(w) is dict and w.keys() == WEIGHTS.keys() and
-          all(type(x) in (int, float) and 0 <= x <= 100 for x in w.values()) and
-          sum(Fraction(str(x)) for x in w.values()) == 100, "WEIGHTS")
+    check(
+        type(w) is dict
+        and w.keys() == WEIGHTS.keys()
+        and all(type(x) in (int, float) and 0 <= x <= 100 for x in w.values())
+        and sum(Fraction(str(x)) for x in w.values()) == 100,
+        "WEIGHTS",
+    )
     if daily is not None:
         from .daily_data import parameters
+
         parameters({"daily": daily})
-    return dict(symbol=symbol, market=market, sector=sector, peers=list(peers),
-                weights=w, category=category.strip(), minutes=minutes, weeks=weeks, daily=daily or {})
+    if signal is not None:
+        from .signal_training import parameters
+
+        parameters({"signal": signal})
+    if research is not None:
+        from .research_policy import ResearchPolicy
+
+        check(
+            type(research) is dict and research.keys() <= ResearchPolicy.__dataclass_fields__.keys(),
+            "RESEARCH_OPTIONS",
+        )
+        ResearchPolicy(**research)
+    if safety is not None:
+        from .guard import thresholds
+
+        thresholds({"safety": safety})
+    return dict(
+        symbol=symbol,
+        market=market,
+        sector=sector,
+        peers=list(peers),
+        weights=w,
+        category=category.strip(),
+        minutes=minutes,
+        weeks=weeks,
+        daily=daily or {},
+        **{
+            k: v
+            for k, v in (("signal", signal), ("research", research), ("safety", safety))
+            if v is not None
+        },
+    )
 
 
 class Book:
-    def __init__(self, folder, mode):
+    def __init__(self, folder, mode, *, readonly=False):
         check(mode in ("local", "replay", "fixture"), "MODE")
         self.root = Path(folder)
         repo = Path(__file__).resolve().parents[3]
         check(repo not in (self.root.resolve(), *self.root.resolve().parents), "PRIVATE_OUTSIDE_REPO")
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        check(not self.root.is_symlink() and not self.root.stat().st_mode & 0o077, "PRIVATE_FOLDER")
+        if not readonly:
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        check(
+            not self.root.is_symlink()
+            and self.root.stat().st_uid == os.getuid()
+            and not self.root.stat().st_mode & 0o077,
+            "PRIVATE_FOLDER",
+        )
         path = self.root / "journal.sqlite3"
-        check(not path.is_symlink(), "UNSAFE_DATABASE")
+        check(
+            not path.is_symlink()
+            and (not path.exists() or (path.stat().st_uid == os.getuid() and path.stat().st_nlink == 1)),
+            "UNSAFE_DATABASE",
+        )
         self.job = self.at = None
-        self.conn = sqlite3.connect(path, isolation_level=None, timeout=15)
+        self.mode = mode
+        source = path.absolute().as_uri() + "?mode=ro" if readonly else path
+        self.conn = sqlite3.connect(source, uri=readonly, isolation_level=None, timeout=15)
         self.conn.execute("PRAGMA trusted_schema=OFF")
         self.conn.execute("PRAGMA foreign_keys=ON")
+        if readonly:
+            self.conn.execute("PRAGMA query_only=ON")
+            self._check_mode()
+            return
         self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.executescript("""
+        self.conn.executescript(
+            """
         CREATE TABLE IF NOT EXISTS run(mode TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS messages(
@@ -61,18 +128,28 @@ class Book:
         CREATE TABLE IF NOT EXISTS labels(
           topic TEXT NOT NULL, id TEXT NOT NULL, at TEXT NOT NULL, body BLOB NOT NULL,
           PRIMARY KEY(topic,id), FOREIGN KEY(topic,id) REFERENCES messages(topic,id));
-        """)
-        self.mode = mode
-        with self.transaction():
-            if not self.conn.execute("SELECT 1 FROM run").fetchone():
-                self.conn.execute("INSERT INTO run VALUES (?)", (mode,))
-            check(self.conn.execute("SELECT mode FROM run").fetchall() == [(mode,)], "WRONG_ENVIRONMENT")
+        """
+            + seals.SCHEMA
+        )
+        try:
+            with self.transaction():
+                if not self.conn.execute("SELECT 1 FROM run").fetchone():
+                    self.conn.execute("INSERT INTO run VALUES (?)", (mode,))
+                self._check_mode()
+        except BaseException:
+            self.close()
+            raise
+
+    def _check_mode(self):
+        check(self.conn.execute("SELECT mode FROM run").fetchall() == [(self.mode,)], "WRONG_ENVIRONMENT")
 
     @contextmanager
     def transaction(self):
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            before = seals.begin(self.conn)
             yield
+            seals.commit(self.conn, before)
             self.conn.execute("COMMIT")
         except BaseException:
             self.conn.rollback()
@@ -85,7 +162,7 @@ class Book:
             if old:
                 check(old[0] == t, "JOB_CLOCK_CONFLICT")
                 return False
-            self.conn.execute("INSERT INTO jobs VALUES (?,?)", (job,t))
+            self.conn.execute("INSERT INTO jobs VALUES (?,?)", (job, t))
             self.job, self.at = job, t
             try:
                 work()
@@ -97,30 +174,36 @@ class Book:
         raw = canonical(body)
         check(type(body) is dict and self.job, "MESSAGE")
         version = digest(canonical([topic, key, self.at, body]))
-        self.conn.execute("INSERT INTO messages(job,topic,id,at,body,version) VALUES (?,?,?,?,?,?)",
-                          (self.job, topic, key, self.at, raw, version))
+        self.conn.execute(
+            "INSERT INTO messages(job,topic,id,at,body,version) VALUES (?,?,?,?,?,?)",
+            (self.job, topic, key, self.at, raw, version),
+        )
         return version
 
     def label(self, topic, key, body):
         check(self.job and type(body) is dict, "LABEL")
-        t = self.conn.execute("SELECT at FROM messages WHERE topic=? AND id=?", (topic,key)).fetchone()
+        t = self.conn.execute("SELECT at FROM messages WHERE topic=? AND id=?", (topic, key)).fetchone()
         check(t and self.at >= t[0], "LABEL_BEFORE_SOURCE")
-        self.conn.execute("INSERT INTO labels VALUES (?,?,?,?)", (topic,key,self.at,canonical(body)))
+        self.conn.execute("INSERT INTO labels VALUES (?,?,?,?)", (topic, key, self.at, canonical(body)))
 
     def read(self, topic, key):
-        row = self.conn.execute("SELECT body FROM messages WHERE topic=? AND id=?", (topic,key)).fetchone()
+        row = self.conn.execute(
+            "SELECT body FROM messages WHERE topic=? AND id=?", (topic, key)
+        ).fetchone()
         return decode(row[0]) if row else None
 
     def history(self, topic, at, limit=1):
         t = instant(at).isoformat(timespec="microseconds")
-        rows = self.conn.execute("SELECT body FROM messages WHERE topic=? AND at<=? "
-                                 "ORDER BY at DESC,seq DESC LIMIT ?", (topic,t,limit))
+        rows = self.conn.execute(
+            "SELECT body FROM messages WHERE topic=? AND at<=? " "ORDER BY at DESC,seq DESC LIMIT ?",
+            (topic, t, limit),
+        )
         return [decode(row[0]) for row in rows]
 
     def select(self, at, **settings):
         config = selection(**settings)
-        key = digest(canonical([at,config]))
-        return self.once("select/"+key, at, lambda: self.send("selection", key, config))
+        key = digest(canonical([at, config]))
+        return self.once("select/" + key, at, lambda: self.send("selection", key, config))
 
     def close(self):
         self.conn.close()
@@ -140,14 +223,16 @@ class Book:
             table += " LEFT JOIN labels l ON l.id=m.id AND l.topic=m.topic AND l.at<=?"
             params.append(t)
             condition += " AND l.id IS " + ("NOT NULL" if labeled else "NULL")
-        params.extend([topic,t])
+        params.extend([topic, t])
         if after:
             params.append(instant(after).isoformat(timespec="microseconds"))
             condition += " AND m.at>=?"
         order = "DESC" if descending else "ASC"
         params.append(limit)
-        sql = (f"SELECT {fields} FROM {table} WHERE m.topic=? AND m.at<=?{condition}"
-               f" ORDER BY m.at {order}, m.seq {order} LIMIT ?")
+        sql = (
+            f"SELECT {fields} FROM {table} WHERE m.topic=? AND m.at<=?{condition}"
+            f" ORDER BY m.at {order}, m.seq {order} LIMIT ?"
+        )
         for key, body, *label in self.conn.execute(sql, params):
             yield key, decode(body), decode(label[0]) if label and label[0] else None
 
@@ -155,12 +240,24 @@ class Book:
         return bool(self.conn.execute("SELECT 1 FROM jobs WHERE id=?", (job,)).fetchone())
 
     def verify(self):
-        check(self.conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
-              and not self.conn.execute("PRAGMA foreign_key_check").fetchall(), "BROKEN_JOURNAL")
+        if self.conn.in_transaction:
+            return self._verify()
+        self.conn.execute("BEGIN")
+        try:
+            return self._verify()
+        finally:
+            self.conn.rollback()
+
+    def _verify(self):
+        check(
+            self.conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+            and not self.conn.execute("PRAGMA foreign_key_check").fetchall(),
+            "BROKEN_JOURNAL",
+        )
         for topic, key, stamp, data, version in self.conn.execute(
-                "SELECT topic,id,at,body,version FROM messages"):
-            check(digest(canonical([topic,key,stamp,decode(data)])) == version, "MESSAGE_CHANGED")
+            "SELECT topic,id,at,body,version FROM messages"
+        ):
+            check(digest(canonical([topic, key, stamp, decode(data)])) == version, "MESSAGE_CHANGED")
         for sha, raw in self.conn.execute("SELECT sha,data FROM inputs"):
             check(digest(raw) == sha, "INPUT_CHANGED")
-        return {table:self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-                for table in ("jobs","messages","labels","inputs")}
+        return seals.verify(self.conn)

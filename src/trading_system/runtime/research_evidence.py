@@ -14,14 +14,42 @@ from ..core import ET, canonical, check, digest, instant
 from ..events import _TIERS
 from ..intake import disposition, usable_claims
 from ..news_routes import APPLE, WEB, _MAGAZINES, merge_routes
+from .research_archive import archive_display, archive_item
 from .research_sources import WEB_TOPICS, _https
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
-_KINDS = ("trend", "company", "event", "indicator", "upcoming", "structure", "weak", "event_prior")
-_PUBLIC = ("channel", "title", "published_at", "published_text", "publisher",
-           "first_seen_at", "body_seen_at", "evidence_level", "time_precision",
-           "coverage", "credibility", "claim_type", "domains", "symbols", "revision",
-           "updated_at", "article_id", "method", "first_knowable_at")
+_KINDS = (
+    "trend",
+    "company",
+    "event",
+    "indicator",
+    "upcoming",
+    "structure",
+    "weak",
+    "event_prior",
+    "listing",
+)
+_PUBLIC = (
+    "channel",
+    "title",
+    "published_at",
+    "published_text",
+    "publisher",
+    "first_seen_at",
+    "body_seen_at",
+    "evidence_level",
+    "time_precision",
+    "coverage",
+    "credibility",
+    "claim_type",
+    "domains",
+    "symbols",
+    "revision",
+    "updated_at",
+    "article_id",
+    "method",
+    "first_knowable_at",
+)
 
 
 def text(value):
@@ -39,47 +67,82 @@ def ref(row):
 
 def _verified(row, receipts):
     receipt = receipts.get(ref(row))
-    check(receipt and receipt["decision"] == "approved" and text(receipt["review_ref"])
-          and text(row["by"]) and text(receipt["reviewer"])
-          and receipt["reviewer"].strip() != row["by"].strip()
-          and not row.get("missing_original_clock")
-          and instant(receipt["available_at"]) >= instant(row["available_at"]), "UNVERIFIED")
+    check(
+        receipt
+        and receipt["decision"] == "approved"
+        and text(receipt["review_ref"])
+        and text(row["by"])
+        and text(receipt["reviewer"])
+        and receipt["reviewer"].strip() != row["by"].strip()
+        and not row.get("missing_original_clock")
+        and instant(receipt["available_at"]) >= instant(row["available_at"]),
+        "UNVERIFIED",
+    )
     return receipt["available_at"]
 
 
 def _claims(row):
     known = instant(row["first_knowable_at"])
-    check(row.get("coverage") == "complete" and not row.get("missing_fields")
-          and not row.get("observation_only") and not row.get("is_backfill")
-          and not row.get("pending_relation") and not row.get("duplicate_of")
-          and row["credibility"] in _TIERS and row["admission"] == "pending"
-          and instant(row["body_seen_at"]) <= known <= instant(row["available_at"])
-          and re.fullmatch("[0-9a-f]{64}", row["body_sha256"]), "BODY_EVIDENCE")
-    check(disposition(row["time_precision"], row["published_at"],
-                      row["evidence_level"], verified=True) == "evidence", "PUBLICATION")
+    check(
+        row.get("coverage") == "complete"
+        and not row.get("missing_fields")
+        and not row.get("observation_only")
+        and not row.get("is_backfill")
+        and not row.get("pending_relation")
+        and not row.get("duplicate_of")
+        and row["credibility"] in _TIERS
+        and row["admission"] == "pending"
+        and instant(row["body_seen_at"]) <= known <= instant(row["available_at"])
+        and re.fullmatch("[0-9a-f]{64}", row["body_sha256"]),
+        "BODY_EVIDENCE",
+    )
+    check(
+        disposition(row["time_precision"], row["published_at"], row["evidence_level"], verified=True)
+        == "evidence",
+        "PUBLICATION",
+    )
     facts, opinions = row["facts"], row["attributed_opinions"]
-    check(type(facts) is type(opinions) is list and (facts or opinions)
-          and row["claim_type"] == ("mixed" if facts and opinions else "fact" if facts else "opinion")
-          and text(row["summary"]) and type(row["domains"]) is list and row["domains"]
-          and all(text(x) for x in (*facts, *row["domains"]))
-          and all(type(x) is dict and x.keys() == {"speaker", "opinion"}
-                  and text(x["speaker"]) and text(x["opinion"]) for x in opinions)
-          and usable_claims(row), "CLAIM_KIND")
+    check(
+        type(facts) is type(opinions) is list
+        and (facts or opinions)
+        and row["claim_type"] == ("mixed" if facts and opinions else "fact" if facts else "opinion")
+        and text(row["summary"])
+        and type(row["domains"]) is list
+        and row["domains"]
+        and all(text(x) for x in (*facts, *row["domains"]))
+        and all(
+            type(x) is dict
+            and x.keys() == {"speaker", "opinion"}
+            and text(x["speaker"])
+            and text(x["opinion"])
+            for x in opinions
+        )
+        and usable_claims(row),
+        "CLAIM_KIND",
+    )
 
 
 def _check_chain(chain):
     rows = sorted(chain.values(), key=lambda r: r["revision"])
     a = rows[0]
-    check(len(rows) == max(r["revision"] for r in rows)
-          and all(r["revision"] == i and r["publisher"] == a["publisher"]
-                  and r["channel"] == a["channel"] for i, r in enumerate(rows, 1)),
-          "ARTICLE_REVISION")
+    check(
+        len(rows) == max(r["revision"] for r in rows)
+        and all(
+            r["revision"] == i and r["publisher"] == a["publisher"] and r["channel"] == a["channel"]
+            for i, r in enumerate(rows, 1)
+        ),
+        "ARTICLE_REVISION",
+    )
     for left, right in zip(rows, rows[1:]):
         check(instant(left["available_at"]) < instant(right["available_at"]), "REVISION_ORDER")
     for row in rows:
-        check(type(row.get("domains", [])) is list and all(map(text, row.get("domains", [])))
-              and type(row.get("symbols", [])) is list and all(map(text, row.get("symbols", []))),
-              "SOURCE_TAGS")
+        check(
+            type(row.get("domains", [])) is list
+            and all(map(text, row.get("domains", [])))
+            and type(row.get("symbols", [])) is list
+            and all(map(text, row.get("symbols", []))),
+            "SOURCE_TAGS",
+        )
         if row["channel"] == WEB:
             _https(row["source_url"])
         if row.get("started_at"):
@@ -90,15 +153,23 @@ def _check_chain(chain):
 def _load(records, end):
     chains, reviews, receipts, jobs = defaultdict(dict), defaultdict(dict), {}, []
     failures, errors, hash_seen, duplicates = [], Counter(), set(), 0
+    archived = {}
     for row in records:
         try:
             # Ignore future versions *before* hashing, reading claims, or counting.
             if instant(row["available_at"]) > end:
                 continue
             if row.get("kind") in ("news", "source_gap") and "record" in row:
-                check(instant(row["record"]["available_at"]) <= instant(row["available_at"]),
-                      "TRANSPORT_CLOCK")
+                check(
+                    instant(row["record"]["available_at"]) <= instant(row["available_at"]),
+                    "TRANSPORT_CLOCK",
+                )
                 row = row["record"]
+            if row.get("kind") == "archive_article":
+                item = archive_item(row)
+                archived[item["ref"]] = item
+                continue
+            check(not row.get("archive_only"), "ARCHIVE_ROUTE")
             key = ref(row)
             if key in hash_seen:
                 duplicates += 1
@@ -106,40 +177,57 @@ def _load(records, end):
             hash_seen.add(key)
             kind = row.get("kind", "article")
             if kind == "verification":
-                check(re.fullmatch("[0-9a-f]{64}", row["source_sha256"])
-                      and row["decision"] in ("approved", "rejected"), "REVIEW")
+                check(
+                    re.fullmatch("[0-9a-f]{64}", row["source_sha256"])
+                    and row["decision"] in ("approved", "rejected"),
+                    "REVIEW",
+                )
                 reviews[row["source_sha256"]][key] = row
             elif kind in _KINDS:
                 jobs.append(row)
             elif kind == "gap":
-                check(row["channel"] in (APPLE, WEB) and text(row["reason"]) and text(row["publisher"])
-                      and instant(row["observed_at"]) <= instant(row["available_at"]), "GAP")
+                check(
+                    row["channel"] in (APPLE, WEB)
+                    and text(row["reason"])
+                    and text(row["publisher"])
+                    and instant(row["observed_at"]) <= instant(row["available_at"]),
+                    "GAP",
+                )
                 failures.append(row)
             elif kind == "article":
-                check(row["channel"] in (APPLE, WEB) and text(row["article_id"])
-                      and type(row["revision"]) is int and row["revision"] > 0, "ARTICLE")
+                check(
+                    row["channel"] in (APPLE, WEB)
+                    and text(row["article_id"])
+                    and type(row["revision"]) is int
+                    and row["revision"] > 0,
+                    "ARTICLE",
+                )
                 chains[row["channel"], row["article_id"]][key] = row
             else:
                 errors["UNKNOWN_KIND"] += 1
         except ERRORS:
             errors["RECORD_INVALID"] += 1
-    ids = Counter(r["review_ref"] for rows in reviews.values()
-                  for r in rows.values() if text(r.get("review_ref")))
+    ids = Counter(
+        r["review_ref"] for rows in reviews.values() for r in rows.values() if text(r.get("review_ref"))
+    )
     for key, receipts_for_key in reviews.items():
         candidate = next(iter(receipts_for_key.values()))
-        if (len(receipts_for_key) == 1 and text(candidate.get("review_ref"))
-                and ids[candidate["review_ref"]] == 1):
+        if (
+            len(receipts_for_key) == 1
+            and text(candidate.get("review_ref"))
+            and ids[candidate["review_ref"]] == 1
+        ):
             receipts[key] = candidate
         else:
             errors["CONFLICTING_REVIEWS"] += 1
     failures.sort(key=lambda r: (instant(r["observed_at"]), ref(r)))
-    return chains, receipts, jobs, failures, errors, duplicates
+    return chains, receipts, jobs, failures, errors, duplicates, archive_display(list(archived.values()))
 
 
 def register(records, *, at, start):
     """Reconstruct the as-of edition graph before addressing references."""
     end = instant(at)
-    chains, receipts, jobs, failures, errors, duplicates = _load(records, end)
+    chains, receipts, jobs, failures, errors, duplicates, archived = _load(records, end)
     streams = {APPLE: [], WEB: []}
     for (channel, _), chain in sorted(chains.items()):
         try:
@@ -150,8 +238,10 @@ def register(records, *, at, start):
     # Run the existing independent route checks once per normal batch. In
     # case one chain is corrupt, isolate that chain without losing the other.
     def merged():
-        return merge_routes(*(b"\n".join(rows) for rows in streams.values()),
-                            cutoff=at, failures=failures)
+        return merge_routes(
+            *(b"\n".join(rows) for rows in streams.values()), cutoff=at, failures=failures
+        )
+
     try:
         batch = merged()
     except ERRORS:
@@ -159,8 +249,9 @@ def register(records, *, at, start):
             kept = []
             for stream in chains_for_route:
                 try:
-                    merge_routes(stream if channel == APPLE else b"",
-                                 stream if channel == WEB else b"", cutoff=at)
+                    merge_routes(
+                        stream if channel == APPLE else b"", stream if channel == WEB else b"", cutoff=at
+                    )
                     kept.append(stream)
                 except ERRORS:
                     errors["ARTICLE_ROUTE_INVALID"] += 1
@@ -171,12 +262,20 @@ def register(records, *, at, start):
         for entry in route["records"]:
             row, key = entry["item"], entry["ref"]
             public = {k: row.get(k) for k in _PUBLIC}
-            public.update(domains=row.get("domains", []), symbols=row.get("symbols", []),
-                          claim_type=row.get("claim_type", "unverified"))
-            public.update(ref=key, latest=entry["latest"], usable=False,
-                          observed_at=row.get("body_seen_at") or row["first_seen_at"],
-                          registered_at=None if row.get("missing_original_clock") else row["available_at"],
-                          available_at=None, status="lead" if entry["observation"] == "lead" else "pending")
+            public.update(
+                domains=row.get("domains", []),
+                symbols=row.get("symbols", []),
+                claim_type=row.get("claim_type", "unverified"),
+            )
+            public.update(
+                ref=key,
+                latest=entry["latest"],
+                usable=False,
+                observed_at=row.get("body_seen_at") or row["first_seen_at"],
+                registered_at=None if row.get("missing_original_clock") else row["available_at"],
+                available_at=None,
+                status="lead" if entry["observation"] == "lead" else "pending",
+            )
             if entry["observation"] == "body" and row["coverage"] == "complete":
                 try:
                     _claims(row)
@@ -184,10 +283,14 @@ def register(records, *, at, start):
                     timeline[key] = dict(row, reviewed_at=stamp)
                     if entry["latest"]:
                         evidence[key] = timeline[key]
-                    public.update(status="reviewed" if entry["latest"] else "superseded",
-                                  available_at=stamp, usable=entry["latest"],
-                                  summary=row["summary"], facts=row["facts"],
-                                  attributed_opinions=row["attributed_opinions"])
+                    public.update(
+                        status="reviewed" if entry["latest"] else "superseded",
+                        available_at=stamp,
+                        usable=entry["latest"],
+                        summary=row["summary"],
+                        facts=row["facts"],
+                        attributed_opinions=row["attributed_opinions"],
+                    )
                 except ERRORS:
                     errors["BODY_NOT_VERIFIED"] += 1
             public["in_window"] = instant(public["observed_at"]) >= start
@@ -198,10 +301,17 @@ def register(records, *, at, start):
         try:
             reviewed = _verified(row, receipts)
             refs = row["article_refs"]
-            check(type(refs) is list and refs and len(set(refs)) == len(refs)
-                  and all(key in timeline and
-                          instant(timeline[key]["reviewed_at"]) <= instant(row["available_at"])
-                          for key in refs), "SUBJECT_RECEIPTS")
+            check(
+                type(refs) is list
+                and refs
+                and len(set(refs)) == len(refs)
+                and all(
+                    key in timeline
+                    and instant(timeline[key]["reviewed_at"]) <= instant(row["available_at"])
+                    for key in refs
+                ),
+                "SUBJECT_RECEIPTS",
+            )
             current = all(key in evidence for key in refs)
             check(current or row["kind"] == "event", "SUPERSEDED")
             ready[row["kind"]].append(dict(row, reviewed_at=reviewed, current=current, ref=ref(row)))
@@ -212,10 +322,17 @@ def register(records, *, at, start):
     # Coverage counts in the nightly window and archive totals have different
     # denominators. No historical card or fallback fills a current source gap.
     daily = [r for r in news if instant(r["observed_at"]) >= start]
-    quality = dict(archive=batch["summary"], duplicates=duplicates, routes={},
-                   candidate_matches=len(batch["candidate_matches"]),
-                   publishers=dict(Counter(r["publisher"] for r in daily)),
-                   failures=[], session_start=start.astimezone(ET).isoformat(), session_end=at)
+    quality = dict(
+        archive=batch["summary"],
+        origin_archive=archived,
+        duplicates=duplicates,
+        routes={},
+        candidate_matches=len(batch["candidate_matches"]),
+        publishers=dict(Counter(r["publisher"] for r in daily)),
+        failures=[],
+        session_start=start.astimezone(ET).isoformat(),
+        session_end=at,
+    )
     for route, data in batch["routes"].items():
         rows = [r for r in daily if r["channel"] == route]
         failed = [r for r in data["failures"] if instant(r["observed_at"]) >= start]
@@ -226,11 +343,31 @@ def register(records, *, at, start):
         for r in data["records"]:
             if r["latest"] and r["observation"] == "body" and instant(r["item"]["body_seen_at"]) >= start:
                 missing.discard(r["item"].get("topic") or r["item"]["publisher"].replace("’", "'"))
-        quality["routes"][route] = dict(observations=len(rows), bodies=len(bodies),
-            leads=len(rows)-len(bodies), usable=sum(r["usable"] for r in rows),
-            failures=len(failed), without_body=sorted(missing), sha256=data["sha256"])
-        quality["failures"].extend({key: r.get(key) for key in
-            ("channel", "publisher", "reason", "started_at", "observed_at")} for r in failed)
+        # Retain every dated attempt in the intake ledger. The panel groups
+        # recurring outages within this window by source and failure reason.
+        groups = {}
+        for item in sorted(failed, key=lambda r: instant(r["observed_at"])):
+            key = (item["channel"], item["publisher"], item["reason"])
+            previous = groups.get(key)
+            groups[key] = dict(
+                channel=key[0],
+                publisher=key[1],
+                reason=key[2],
+                started_at=previous["started_at"] if previous else item.get("started_at"),
+                observed_at=item["observed_at"],
+                attempts=1 + (previous or {}).get("attempts", 0),
+            )
+        quality["routes"][route] = dict(
+            observations=len(rows),
+            bodies=len(bodies),
+            leads=len(rows) - len(bodies),
+            usable=sum(r["usable"] for r in rows),
+            failures=len(groups),
+            failed_attempts=len(failed),
+            without_body=sorted(missing),
+            sha256=data["sha256"],
+        )
+        quality["failures"].extend(groups.values())
     return news, evidence, timeline, ready, quality, errors
 
 
@@ -252,10 +389,13 @@ def trend_analysis(evidence, jobs, at, weeks, errors):
             check(text(cat) and all(k in by_category[cat] for k in refs), "TREND_SCOPE")
             names = ("sector", "subsector", "logic", "demand_scale", "expected_window")
             proposal = {name: job[name] for name in names}
-            check(all(map(text, proposal.values()))
-                  and job["duration"] in ("short_term", "structural")
-                  and job["topic"] in ("macro", "technology", "demand_gap", "emerging_hotspot",
-                                       "current_hotspot", "other"), "TREND")
+            check(
+                all(map(text, proposal.values()))
+                and job["duration"] in ("short_term", "structural")
+                and job["topic"]
+                in ("macro", "technology", "demand_gap", "emerging_hotspot", "current_hotspot", "other"),
+                "TREND",
+            )
             for name in ("drivers", "falsifiers"):
                 check(type(job[name]) is list and job[name] and all(map(text, job[name])), "DRIVERS")
                 proposal[name] = job[name]
@@ -267,21 +407,35 @@ def trend_analysis(evidence, jobs, at, weeks, errors):
             if distinct < 2:
                 errors["TREND_CROSSCHECK"] += 1
                 continue
-            proposal.update(category=cat, article_refs=refs, duration=job["duration"],
-                            topic=job["topic"], available_at=job["reviewed_at"],
-                            publisher_count=len(sources), ref=job["ref"], assessed=True)
+            proposal.update(
+                category=cat,
+                article_refs=refs,
+                duration=job["duration"],
+                topic=job["topic"],
+                available_at=job["reviewed_at"],
+                publisher_count=len(sources),
+                ref=job["ref"],
+                assessed=True,
+            )
             current[cat, job["subsector"], job["duration"]] = proposal
         except ERRORS:
             errors["TREND_INVALID"] += 1
-    rows = sorted(current.values(), key=lambda r: (-r["impact"], -r["probability"],
-                  -r["confidence"], r["category"], r["ref"]))
+    rows = sorted(
+        current.values(),
+        key=lambda r: (-r["impact"], -r["probability"], -r["confidence"], r["category"], r["ref"]),
+    )
     for i, row in enumerate(rows, 1):
         row["rank"] = i
-    return rows, [dict(category=category, article_refs=sorted(refs),
-                       publisher_count=len({evidence[k]["publisher"] for k in refs}),
-                       status="needs_assessment")
-                  for category, refs in sorted(by_category.items())
-                  if not any(r["category"] == category for r in rows)]
+    return rows, [
+        dict(
+            category=category,
+            article_refs=sorted(refs),
+            publisher_count=len({evidence[k]["publisher"] for k in refs}),
+            status="needs_assessment",
+        )
+        for category, refs in sorted(by_category.items())
+        if not any(r["category"] == category for r in rows)
+    ]
 
 
 def metric_trends(metrics, evidence, at, weeks, policy, errors):
@@ -290,16 +444,31 @@ def metric_trends(metrics, evidence, at, weeks, policy, errors):
     A value is usable only when independent publications corroborate that
     measurement and unit. Overlapping quotations never create extra periods.
     """
-    begin = (instant(at).astimezone(ET)-timedelta(weeks=weeks)).date().isoformat()
+    begin = (instant(at).astimezone(ET) - timedelta(weeks=weeks)).date().isoformat()
     series = defaultdict(lambda: defaultdict(list))
     for row in metrics:
         if row["observed_on"] < begin or row.get("metric_type") not in (
-                "demand","adoption","shortage","incidents"):
+            "demand",
+            "adoption",
+            "shortage",
+            "incidents",
+        ):
             continue
-        if not all(text(row.get(k)) for k in ("sector", "subsector","period")):
+        if not all(text(row.get(k)) for k in ("sector", "subsector", "period")):
             continue
-        key = tuple(row[k] for k in ("category","sector","subsector","metric","unit",
-                                     "symbol","period","metric_type"))
+        key = tuple(
+            row[k]
+            for k in (
+                "category",
+                "sector",
+                "subsector",
+                "metric",
+                "unit",
+                "symbol",
+                "period",
+                "metric_type",
+            )
+        )
         series[key][row["observed_on"]].append(row)
     results = []
     for (cat, sector, sub, metric, unit, scope, period_name, kind), groups in sorted(series.items()):
@@ -309,29 +478,45 @@ def metric_trends(metrics, evidence, at, weeks, policy, errors):
             if len({r["value"] for r in rows}) != 1:
                 errors["INDICATOR_CONFLICT"] += 1
                 continue
-            if min(len({evidence[r]["publisher"] for r in refs}),
-                   len({evidence[r]["body_sha256"] for r in refs})) < 2:
+            if (
+                min(
+                    len({evidence[r]["publisher"] for r in refs}),
+                    len({evidence[r]["body_sha256"] for r in refs}),
+                )
+                < 2
+            ):
                 continue
-            values.append((day,rows[0]["value"]))
+            values.append((day, rows[0]["value"]))
             sources.update(refs)
-        if len(values) < 3 or any(v < 0 for _,v in values) or not values[0][1]:
+        if len(values) < 3 or any(v < 0 for _, v in values) or not values[0][1]:
             continue
-        n = len(values)-1
-        advancing = sum(right[1] > left[1] for left,right in zip(values,values[1:]))
-        probability = (advancing+policy.trend_prior)/(n+2*policy.trend_prior)
-        change = values[-1][1]/values[0][1]-1
-        if change <= 0 or probability <= .5:
+        n = len(values) - 1
+        advancing = sum(right[1] > left[1] for left, right in zip(values, values[1:]))
+        probability = (advancing + policy.trend_prior) / (n + 2 * policy.trend_prior)
+        change = values[-1][1] / values[0][1] - 1
+        if change <= 0 or probability <= 0.5:
             continue
-        item = dict(category=cat, sector=sector, subsector=sub, topic="demand_gap" if kind=="shortage"
-                    else "current_hotspot", duration="short_term", expected_window="下一个"+period_name,
-                    demand_scale=f"{values[-1][1]:g} {unit}", scope=scope,
-                    logic=f"{metric} 在 {n} 次可比观测中上升 {advancing} 次，首末变化 {change:.2%}。",
-                    drivers=[metric], falsifiers=[f"下一期同口径 {metric} 未高于 {values[-1][1]:g} {unit}"],
-                    impact=change/(1+change), probability=probability,
-                    confidence=n/(n+policy.confidence_strength), observations=len(values),
-                    method="已核指标上升频率，经对称 Beta 先验收缩，未校准",
-                    assessed=True, article_refs=sorted(sources),
-                    available_at=max((r["reviewed_at"] for rr in groups.values() for r in rr),key=instant))
+        item = dict(
+            category=cat,
+            sector=sector,
+            subsector=sub,
+            topic="demand_gap" if kind == "shortage" else "current_hotspot",
+            duration="short_term",
+            expected_window="下一个" + period_name,
+            demand_scale=f"{values[-1][1]:g} {unit}",
+            scope=scope,
+            logic=f"{metric} 在 {n} 次可比观测中上升 {advancing} 次，首末变化 {change:.2%}。",
+            drivers=[metric],
+            falsifiers=[f"下一期同口径 {metric} 未高于 {values[-1][1]:g} {unit}"],
+            impact=change / (1 + change),
+            probability=probability,
+            confidence=n / (n + policy.confidence_strength),
+            observations=len(values),
+            method="已核指标上升频率，经对称 Beta 先验收缩，未校准",
+            assessed=True,
+            article_refs=sorted(sources),
+            available_at=max((r["reviewed_at"] for rr in groups.values() for r in rr), key=instant),
+        )
         item["ref"] = ref(item)
         results.append(item)
     return results

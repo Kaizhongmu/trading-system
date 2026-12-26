@@ -1,12 +1,13 @@
 """Nightly Agent 1–3 and deterministic Review handoff for the private runtime."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 
 from ..core import ET, check, instant
 from ..trading_clock import calendar_rows
-from .research_companies import company_analysis, reweight
+from .research_companies import company_analysis, listing_states
 from .research_events import event_priors, events, schedules
 from .research_evidence import metric_trends, ref, register, trend_analysis
 from .research_market import indicators, observations
@@ -18,119 +19,264 @@ def _calendar(calendar, target, cutoff):
     check(rows and rows[-1]["session_date"] == target and rows[-1]["open_at"], "RESEARCH_TARGET")
     first = rows[0]
     check(instant(first["available_at"]) <= cutoff, "FUTURE_CALENDAR")
-    expected = calendar_rows(date.fromisoformat(first["session_date"]),date.fromisoformat(target),
-                             available_at=first["available_at"],exchange=first["exchange"])
+    expected = calendar_rows(
+        date.fromisoformat(first["session_date"]),
+        date.fromisoformat(target),
+        available_at=first["available_at"],
+        exchange=first["exchange"],
+    )
     check(rows == expected or rows == [r for r in expected if r["open_at"]], "RESEARCH_CALENDAR")
     prior = date.fromisoformat(rows[-1]["previous_session"])
     start = datetime.combine(prior, time(7), ET)
-    return {row["session_date"]:row for row in expected}, start
+    return {row["session_date"]: row for row in expected}, start
 
 
 def _tasks(quality, companies, observations, ledger, errors, trends, selected):
     tasks = []
+
     def issue(owner, code, scope, action):
-        tasks.append(dict(owner=owner,reason=code,scope=scope,action=action,
-                          id=ref([owner,code,scope,quality["session_end"]])))
+        tasks.append(
+            dict(
+                owner=owner,
+                reason=code,
+                scope=scope,
+                action=action,
+                id=ref([owner, code, scope, quality["session_end"]]),
+            )
+        )
+
     for channel, route in quality["routes"].items():
         if route["without_body"]:
-            issue("Skill1","SOURCE_BODY_MISSING",channel,"补核本窗缺失来源的正文和首发时间")
+            issue("Skill1", "SOURCE_BODY_MISSING", channel, "补核本窗缺失来源的正文和首发时间")
         if route["observations"] > route["usable"]:
-            issue("Skill1","PENDING_REVIEW",channel,"逐件核对原件、可知时刻与独立复核回执")
+            issue("Skill1", "PENDING_REVIEW", channel, "逐件核对原件、可知时刻与独立复核回执")
     if not trends:
-        issue("Agent1","NO_TREND_EVIDENCE",selected,"补充交叉验证的需求指标、观察窗口和证伪条件")
+        issue("Agent1", "NO_TREND_EVIDENCE", selected, "补充交叉验证的需求指标、观察窗口和证伪条件")
     for row in companies:
         key = row["symbol"] or row["detail"]["name"]
         if row["gaps"] or row["missing_fields"]:
-            issue("Agent2","COMPANY_GAPS",key,"核实交易状态、四季财务、同业样本和定性分项依据")
+            issue("Agent2", "COMPANY_GAPS", key, "核实交易状态、四季财务、同业样本和定性分项依据")
     for row in observations:
         if row["gaps"]:
-            issue("Data","MARKET_GAPS",row["symbol"],"核对交易日、复权、盘后报价和历史可比样本")
+            issue("Data", "MARKET_GAPS", row["symbol"], "核对交易日、复权、盘后报价和历史可比样本")
         for alert in row["invalidation"]:
             if alert["state"] == "triggered":
-                issue("Agent2","REASSESS",row["symbol"]+"/"+alert["rule"]["metric"],"复核原论点，保留原分")
+                issue("Agent2", "REASSESS", row["symbol"] + "/" + alert["rule"]["metric"], "复核原论点，保留原分")
             if alert["state"] == "unknown":
-                issue("Agent3","METRIC_MISSING",row["symbol"]+"/"+alert["rule"]["metric"],"补核失效指标")
+                issue("Agent3", "METRIC_MISSING", row["symbol"] + "/" + alert["rule"]["metric"], "补核失效指标")
     for entry in ledger:
         if entry["review_reasons"]:
-            issue("Review","EVENT_CONFLICT",entry["event_id"],"核分歧及同级冲突，不得回写旧版本")
+            issue("Review", "EVENT_CONFLICT", entry["event_id"], "核分歧及同级冲突，不得回写旧版本")
     for reason in sorted(errors):
-        issue("Review",reason,selected,"按原件和接收时钟复核，缺失期间只保留可核输入")
+        issue("Review", reason, selected, "按原件和接收时钟复核，缺失期间只保留可核输入")
     return tasks
 
 
-def _assess(settings, at, previous, jobs, evidence, metrics, policy, errors):
+def _blocked(state):
+    return state.get("start", False) or state["status"] not in ("active", "unverified")
+
+
+def _major_events(settings, jobs, timeline, states, dates, target):
+    """Use the same conflict and point-in-time checks as the event ledger."""
+    if not jobs["event"]:
+        return []
+    scope = {settings["symbol"], *settings["peers"]}
+    members = [
+        dict(symbol=symbol, **state) for symbol, state in sorted(states.items()) if symbol in scope
+    ]
+    reviewed = events(jobs["event"], timeline, members, dates, target, None, Counter())["events"]
+    return [e for e in reviewed if e["major"] is True and e["intensity"] >= 0.8]
+
+
+def intraday_flag(*, settings, at, calendar, records):
+    """Evaluate only at intake. Persist at actual receipt, consume strictly next slot.
+
+    Always issue a state, including a clearing marker for expired, withdrawn
+    or rejected events. Never read prices, outcomes or change a daily card.
+    """
+    now = instant(at)
+    today = now.astimezone(ET).date().isoformat()
+    target = next(
+        (row["session_date"] for row in calendar if row["session_date"] >= today and row["open_at"]), None
+    )
+    check(target is not None, "FLAG_CALENDAR")
+    dates, start = _calendar(calendar, target, now)
+    _, _, timeline, jobs, _, errors = register(records, at=at, start=start)
+    states = listing_states(settings, jobs, at, errors)
+    symbol = settings["symbol"]
+    state = states.get(
+        symbol,
+        dict(
+            status="unverified",
+            start=False,
+            valid_until=None,
+            status_at=None,
+            status_ref=None,
+            status_version=None,
+        ),
+    )
+    major = [
+        e
+        for e in _major_events(settings, jobs, timeline, states, dates, target)
+        if symbol in e["symbols"] and now - timedelta(minutes=10) < instant(e["assessed_at"]) <= now
+    ]
+    event = max(
+        major, key=lambda e: (instant(e["assessed_at"]), e["intensity"], e["version"]), default=None
+    )
+    return dict(
+        symbol=symbol,
+        **state,
+        blocked=_blocked(state),
+        major=event is not None,
+        intensity=event["intensity"] if event else 0.0,
+        event_id=event["event_id"] if event else None,
+        version=event["version"] if event else None,
+        available_at=event["assessed_at"] if event else at,
+        observed_at=at,
+    )
+
+
+def _assess(settings, at, previous, jobs, evidence, metrics, policy, errors, states, material_events):
     weeks = settings["weeks"]
     now = instant(at).astimezone(ET)
     old = previous or {}
     old_time = old.get("assessment_at")
     last = instant(old_time).astimezone(ET) if old_time else None
-    material = any(row.get("major") is True and (last is None or instant(row["reviewed_at"]) > last)
-                   for row in jobs["event"])
-    due = (last is None or now >= last + timedelta(weeks=weeks) or material
-           or old.get("weeks") != weeks or old.get("category") != settings["category"]
-           or (evidence and not old.get("evidence_count")))
+    material = any(last is None or instant(row["assessed_at"]) > last for row in material_events)
+    due = (
+        last is None
+        or now >= last + timedelta(weeks=weeks)
+        or material
+        or old.get("weeks") != weeks
+        or old.get("category") != settings["category"]
+        or (evidence and not old.get("evidence_count"))
+    )
     assessed = at if due else old_time
     # A changed edition instantly withdraws the old conclusion. It never
     # imports a future assessment into the previous scheduled run.
     cutoff = instant(assessed)
+
     def batch(kind):
         return [row for row in jobs[kind] if instant(row["reviewed_at"]) <= cutoff]
-    known = {k:v for k,v in evidence.items() if instant(v["reviewed_at"]) <= cutoff}
-    trends, leads = trend_analysis(known,batch("trend"),assessed,weeks,errors)
+
+    known = {k: v for k, v in evidence.items() if instant(v["reviewed_at"]) <= cutoff}
+    trends, leads = trend_analysis(known, batch("trend"), assessed, weeks, errors)
     selected = [r for r in metrics if instant(r["reviewed_at"]) <= cutoff]
-    trends.extend(metric_trends(selected,known,assessed,weeks,policy,errors))
-    trends.sort(key=lambda r:(-r["impact"],-r["probability"],-r["confidence"],r["ref"]))
-    for i,item in enumerate(trends,1):
+    trends.extend(metric_trends(selected, known, assessed, weeks, policy, errors))
+    trends.sort(key=lambda r: (-r["impact"], -r["probability"], -r["confidence"], r["ref"]))
+    for i, item in enumerate(trends, 1):
         item["rank"] = i
-    leads = [r for r in leads if not any(t["category"]==r["category"] for t in trends)]
-    companies = company_analysis(settings,batch("company"),known,at,errors)
+    leads = [r for r in leads if not any(t["category"] == r["category"] for t in trends)]
+    companies = company_analysis(
+        settings, jobs["company"], evidence, at, errors, assessment_at=assessed, states=states
+    )
     return assessed, trends, leads, companies
 
 
 def analyze(*, settings, at, target, calendar, panel, records, previous, policy=None):
     """Consume as-of receipts. Only the review-approved research subset reaches daily."""
     cutoff = instant(at)
-    dates, start = _calendar(calendar,target,cutoff)
-    policy = policy or ResearchPolicy()
+    dates, start = _calendar(calendar, target, cutoff)
+    policy = policy or ResearchPolicy(**settings.get("research", {}))
     check(type(policy) is ResearchPolicy, "RESEARCH_POLICY")
     if previous:
-        check(instant(previous["at"]) <= cutoff and previous.get("symbol") == settings["symbol"]
-              and previous["version"] == ref({k:v for k,v in previous.items() if k!="version"}),
-              "PREVIOUS_RESEARCH")
-    news, evidence, timeline, jobs, quality, errors = register(records,at=at,start=start)
-    metrics = indicators(jobs["indicator"],evidence,errors)
-    assessed, trends, leads, companies = _assess(settings,at,previous,jobs,evidence,metrics,policy,errors)
+        check(
+            instant(previous["at"]) <= cutoff
+            and previous.get("symbol") == settings["symbol"]
+            and previous["version"] == ref({k: v for k, v in previous.items() if k != "version"}),
+            "PREVIOUS_RESEARCH",
+        )
+    news, evidence, timeline, jobs, quality, errors = register(records, at=at, start=start)
+    metrics = indicators(jobs["indicator"], evidence, errors)
+    states = listing_states(settings, jobs, at, errors)
+    major = _major_events(settings, jobs, timeline, states, dates, target)
+    assessed, trends, leads, companies = _assess(
+        settings, at, previous, jobs, evidence, metrics, policy, errors, states, major
+    )
     symbol = settings["symbol"]
     selected = next(c for c in companies if c["symbol"] == symbol)
-    event_data = events(jobs["event"],timeline,companies,dates,target,previous,errors)
-    upcoming = schedules(jobs["upcoming"],companies,target,errors)
-    priors = event_priors(jobs["event_prior"],cutoff,errors)
-    market = observations(settings,companies,panel,dates,cutoff,event_data["event_ledger"],
-                          upcoming,metrics,jobs["structure"],jobs["weak"],timeline,policy,errors)
+    event_data = events(jobs["event"], timeline, companies, dates, target, previous, errors)
+    upcoming = schedules(jobs["upcoming"], companies, target, errors)
+    priors = event_priors(jobs["event_prior"], cutoff, errors)
+    market = observations(
+        settings,
+        companies,
+        panel,
+        dates,
+        cutoff,
+        event_data["event_ledger"],
+        upcoming,
+        metrics,
+        jobs["structure"],
+        jobs["weak"],
+        timeline,
+        policy,
+        errors,
+    )
     for row in market:
-        row["article_refs"] = [r["ref"] for r in news if r["in_window"] and
-                               row["symbol"] in r["symbols"]]
-    tasks = _tasks(quality,companies,market,event_data["event_ledger"],errors,trends,symbol)
+        row["article_refs"] = [r["ref"] for r in news if r["in_window"] and row["symbol"] in r["symbols"]]
+    tasks = _tasks(quality, companies, market, event_data["event_ledger"], errors, trends, symbol)
     gaps = sorted({r["reason"] for r in tasks})
     eligible_score = selected["rank"] is not None
-    blocked = selected["start"] or selected["status"] == "halted" or bool(errors["EVENT_INPUT_REMOVED"])
+    blocked = _blocked(selected) or bool(errors["EVENT_INPUT_REMOVED"])
+    if _blocked(selected):
+        gaps = sorted(set(gaps) | {"INACTIVE_TARGET"})
     status = "blocked" if blocked else "degraded" if gaps else "ready"
-    quality.update(errors=dict(errors),news=len(news),registered=len(evidence),
-                   merged=event_data.pop("merged"),backfilled=event_data.pop("backfilled"),
-                   events=len(event_data["events"]),withheld=len(event_data["event_ledger"])-len(event_data["events"]),
-                   event_delta=len(event_data["event_delta"]),missing=gaps,
-                   model_calls=0,token_usage=None,coverage="partial" if gaps else "reviewed")
-    review = dict(status=status,allow_prior=not blocked,research_only=True,production=False,
-                  reviewed_at=at,checks=["routes","clock","provenance","scores","events","observations"],
-                  tasks=tasks,release_ref=ref([event_data["events"],market,companies,quality]),
-                  next_step="hold" if blocked else "research_prior")
-    out = dict(at=at,symbol=symbol,target=target,weeks=settings["weeks"],category=settings["category"],
-               selection_ref=ref(settings),assessment_at=assessed,evidence_count=len(evidence),
-               next_assessment_at=(instant(assessed).astimezone(ET)+timedelta(weeks=settings["weeks"])).isoformat(),
-               news=news,trends=trends,trend_leads=leads,companies=companies,observations=market,
-               quality=quality,review=review,gaps=gaps,tasks=tasks,score=selected["total"] if eligible_score else None,
-               score_effective=eligible_score,provisional=not eligible_score,
-               score_at=at,rank=selected["rank"],start=selected["start"],upcoming=upcoming,
-               event_priors=priors,
-               policy=dict(status="pending_confirmation",**asdict(policy)),**event_data)
-    return dict(out,version=ref(out))
+    quality.update(
+        errors=dict(errors),
+        news=len(news),
+        registered=len(evidence),
+        merged=event_data.pop("merged"),
+        backfilled=event_data.pop("backfilled"),
+        events=len(event_data["events"]),
+        withheld=len(event_data["event_ledger"]) - len(event_data["events"]),
+        event_delta=len(event_data["event_delta"]),
+        missing=gaps,
+        model_calls=0,
+        token_usage=None,
+        coverage="partial" if gaps else "reviewed",
+    )
+    review = dict(
+        status=status,
+        allow_prior=not blocked,
+        research_only=True,
+        production=False,
+        reviewed_at=at,
+        checks=["routes", "clock", "provenance", "scores", "events", "observations"],
+        tasks=tasks,
+        release_ref=ref([event_data["events"], market, companies, quality]),
+        next_step="hold" if blocked else "research_prior",
+    )
+    out = dict(
+        at=at,
+        symbol=symbol,
+        target=target,
+        weeks=settings["weeks"],
+        category=settings["category"],
+        selection_ref=ref(settings),
+        assessment_at=assessed,
+        evidence_count=len(evidence),
+        next_assessment_at=(
+            instant(assessed).astimezone(ET) + timedelta(weeks=settings["weeks"])
+        ).isoformat(),
+        news=news,
+        trends=trends,
+        trend_leads=leads,
+        companies=companies,
+        observations=market,
+        quality=quality,
+        review=review,
+        gaps=gaps,
+        tasks=tasks,
+        score=selected["total"] if eligible_score else None,
+        score_effective=eligible_score,
+        provisional=not eligible_score,
+        score_at=assessed,
+        rank=selected["rank"],
+        start=selected["start"],
+        upcoming=upcoming,
+        event_priors=priors,
+        policy=dict(status="pending_confirmation", **asdict(policy)),
+        **event_data,
+    )
+    return dict(out, version=ref(out))

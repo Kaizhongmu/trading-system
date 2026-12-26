@@ -1,0 +1,105 @@
+# 本机投资研究工作台
+
+从仓库顶层执行。已有虚拟环境的 Mac 可以直接启动。
+
+```sh
+./trade start --reader --fetch-daily
+./trade status
+```
+
+打开[工作台](http://127.0.0.1:8769/)。首次使用点「选股与设置」，输入一只关注股票、不同的市场与板块基准、可选同业与方向。保存后先显示研究预览。首次完整先验从有合格输入的夜间准备开始。报价缺失或停报时不会沿用过期预测。
+
+| 页面 | 操作和判断 |
+| --- | --- |
+| [方向与公司](http://127.0.0.1:8769/#research) | 看两路采集、趋势依据、公司和缺项。改六项权重看排名变化，保存前可还原。原始评分留在原版本。 |
+| [每日跟踪](http://127.0.0.1:8769/#day) | 查事件、失效条件、两日行情、可用时间、日卡版本与缺项。预览、正式冻结的研究卡和独立标签分开。 |
+| [盘中预测](http://127.0.0.1:8769/#live) | 查已结束交易格预测的未来六分钟涨跌、概率、风险和分项。未过期才显示实时值。回放可按日期和时格核对历史。 |
+| [回放评估](http://127.0.0.1:8769/#report) | 切换运行名和目标，逐日看实测与缺失、冻结和更新版配对差异。点击日期查看当时的工作台。 |
+| [运行记录](http://127.0.0.1:8769/#log) | 看下一任务、收件、复核、拒绝原因、用量、实钟影子日和恢复条件。选择「本机研究」返回实际时钟。 |
+
+## 安装与服务
+
+全新目录用 Python 3.11 创建虚拟环境。已有环境不要重建。安装需要能读取指定依赖的来源。测试中的浏览器检查另需本机 Playwright 和 Chrome。前台原文核验另需 macOS、Swift 编译器和既有权限。
+
+```sh
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements-runtime.txt
+./trade --help
+```
+
+```sh
+./trade stop
+./trade start --reader --fetch-daily
+./trade restart --reader --fetch-daily
+./trade verify
+./trade streak
+```
+
+启动只监听本机 127.0.0.1。已运行时 `start` 不改变开关。换来源用 `restart` 或先停再启动，重启需再写所需开关。`./trade serve` 可在前台运行。服务随进程运行，不设开机项。关网页不影响服务，电脑休眠或进程关闭期间无法按时采集。重新启动后，从持久化记录恢复选股、模型、拒绝、待结算预测和已完成任务。错过的格只记缺口，不能追发或抵扣影子日。重复任务的消息、标签和完成标识在同一事务提交。
+
+- 仓外默认目录为 `../本机上线/分析工作台`。`local/journal.sqlite3` 是本机研究账，`replays/运行名` 为独立历史账，`service.log` 留进程错误。旧资料在 `../本机上线`，只读访问。可分别用 `--root`、`--archive` 指定新工作目录和既有资料根目录。并行服务另选 `--port`，操作同一服务须沿用相同目录与端口。
+- 私有目录归当前用户且权限 `0700`，配置和证据用 `0600`。使用本机实路径。不要把真实材料放进公开仓库、共享盘或日志。程序没有券商、下单、付费 API 或正式发布接口。
+- 命令行选股也可用 `./trade select --config "$HOME/private-research/settings.json"`。字段见 [selection](../src/trading_system/runtime/book.py)。命令行等价入口为 `./trade select --symbol "$STOCK" --market "$MARKET" --sector "$SECTOR" --peers "$PEER" --minutes 2 --weeks 3 --cohort 21 --weights 25 15 15 15 20 10`。可省略同业。六权按壁垒、增速、盈利、成熟度、需求契合、Rule of 40 排列，须精确合计 100%。每格支持 1、2、3 或 6 分钟，预测期限均为六分钟。
+
+## 输入和时钟
+
+[同一控制器](../src/trading_system/runtime/engine.py)处理本机与历史任务。按交易所日历和美东时区，07:10、23:50 收件。周五和周日各自 23:59 保存版本，周一先验 v1 取周日截止。盘前 08:30 若符合条件另存 v2，09:00 锁定当天版本。盘中在格末后 8 秒核对，10 秒内交付，收盘前无法覆盖六分钟的格仅结算。收盘后一分钟复核，夜间运行学习、候选检验与训练，23:59:45 日结。休市日保留日历、收件与适用的夜间任务。
+
+| 开关或命令 | 能力和限制 |
+| --- | --- |
+| `--reader` | [双路研究](runtime-research.md)中只读已存七刊题卡，不能证明全文覆盖。前台单篇另见[原文核验](runtime-apple.md)。 |
+| `--fetch-daily` | 对选定代码发起匿名 HTTPS 日线请求，保存原始响应和接收时间。免费源的未复权历史只用于价格诊断。不会补分钟，也不会把旧行情的交易日当成本机收件日。 |
+| `--public-filings` | 仅读本人私有 `sources.json` 核准的 SEC 或发行人索引。一次收件用 `./trade filings`。 |
+| `--subscription` | 明确开启才使用已登录的 ChatGPT 订阅低频检索，可能把关注股票代码发往公共资料检索。检查用 `./trade subscription-status`。额度未知或剩余不超过 5% 时拒绝新批。盘中和回放均不调用。 |
+| `--minute-bridge` | 仅收[独立核准的同步分钟源](runtime-minute.md)，还需每日许可和 `minutes.json`。无源、缺路、迟到均不能发出相应预测。 |
+| `./trade library --file "$BOOK"` | 对本人有权处理的本机 EPUB 分章提取文字，按既有公式登记待验证线索。没有分析插图时明确保留限制。 |
+| `./trade daily-evidence --last "$DAY"` | 查指定日频发卡的候选证据要求。`./trade streak` 独立核对[实钟登记、原始账和共同有效日](runtime-streak.md)。 |
+
+### 私有文件交接
+
+`./trade import --file "$INPUT"` 或在运行目录 `inbox` 中原子交付 `.jsonl`，每行一个 UTF-8 JSON 对象，整件核对成功才入账。保留时区的 ISO 日期时间，外层 `available_at` 为真实可知时刻。本机新导入另保留来源时间，最早从实际接收开始用。相同文件按内容去重。仅测试环境可有 `fixture=true`。回放只接收有当时证据的真实历史文件，不得把今日整理时间回填到历史。
+
+- 价格行顶层有 `kind,symbol,source,day,available_at`。`daily`、`minute` 另需 `open,high,low,close,volume` 和适用的复权元数据。分钟还需 `start,end`，只接已闭的完整一分钟。指数无量必须明确按指数契约登记。`pre` 单列 `observed_at,pre_bps`，不混入开盘后值。
+- 研究件用 `kind=news`，分析、复核和修订在 `record` 内分型。详见[研究收件](runtime-research.md)。`event_trade` 的 `record` 包含 `event_id,at,available_at,verified_ref,adjustment,adjustment_version,first_executable,interruptions,symbols,adjusted`，须三个不同对象、首个可成交点、同一调整口径、无中断。未提供独立可追溯的依据，禁止用收盘价代填。
+- 日频规则见[三阶段估计](runtime-daily.md)及[前向比较与日频影子](runtime-daily-shadow.md)。盘中 `flow_evidence,cost_evidence,execution,review_receipt` 分开交付，见[因子、训练和复核](runtime-signals.md)。`record.verified_ref` 是外部依据引用，无法单靠一个字符串证明来源真实。可执行行情的授权与独立复核仍由供数方负责。
+
+## 隔离历史运行
+
+先保存选择。运行以下命令会建立新的唯一运行名，并打印日期、核验结果及 Markdown 报告路径。记录输出的运行名供后续使用。
+
+```sh
+./trade replay --reader
+./trade report
+```
+
+```sh
+./trade verify --run "$RUN"
+./trade evaluate --run "$RUN"
+./trade resume --run "$RUN"
+```
+
+默认以最近一个已收盘的美股交易日为终点，取连续 14 个自然日。自选区间需同时给 `--first YYYY-MM-DD --last YYYY-MM-DD`，可重复给 `--file`。除了首日冻结的本次研究设置，历史环境不继承本机的候选、实时评分或影子结论。初始化期按**首次可知时间**回溯，所需窗口、实际可得和缺项写入 `plan.json`。历史运行无需联网，禁止用今天的榜单、行情修订或后知标签反推旧版决策。
+
+`resume` 按原输入、代码和依赖版本从已提交任务继续。重新执行已完成的运行会重核一致性。版本或证据改变时保留旧目录，另起新运行名。`verify` 检查账和原始报告，`evaluate` 从已存预测、行情和独立标签复算并核对 `evaluation.md`。`report.json` 记录逐日缺口、各目标分数、同样本差异与净额资料。只在证据齐全时计算费用后结果。历史样本、停报和夹具全部计零实钟影子日。
+
+## 备份和恢复
+
+```sh
+./trade backup --location "$NEW_COPY"
+./trade restore --location "$NEW_COPY" --root "$NEW_ROOT"
+./trade verify --root "$NEW_ROOT"
+```
+
+路径均须在公开仓外。备份生成本机研究账一致快照和 `receipt.json`，检查摘要及记录链，只能恢复至新的工作目录。配置、外部源原件、学习书籍、核准材料、回放目录和程序版本需另行保全。核验通过后可用 `./trade start --root "$NEW_ROOT" --port 8770` 在恢复目录继续运行，勿与原服务同时收同一批上游资料。
+
+日结备份先在本机核验。可在 `backups.json` 的 `directories` 中配置两个 `/Volumes` 下的专用目录。程序要求两块与本机和彼此均不同的外接加密 APFS 物理介质，复制后各自回读。未成功则明确记录缺口。同盘副本只证明恢复路径可用。30 日后列入复查，不自动销毁原件或删账。未挂载介质时不能声称独立双副本已完成。
+
+## 工程复验
+
+```sh
+PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime
+node --check web/console.js
+python3 tests/runtime/browser_check.py --replay
+```
+
+最后一条须本机已有完整回放和运行中的服务，使用隔离浏览器，在桌面及窄屏检查。测试的行情、回执和模拟调用均不计入实测表现。详见[缺陷和回归](runtime-defects.md)。

@@ -1,0 +1,192 @@
+"""Opt-in, owner-only connection descriptions. No credentials or private HTTP calls."""
+from __future__ import annotations
+
+from datetime import timedelta
+import os
+from pathlib import Path
+import re
+import sqlite3
+from time import sleep
+
+from ..core import ET, canonical, check, decode, digest, instant
+from ..news_routes import WEB
+from . import research_sources as sources
+from .workspace import REPO, configure_ca, stamp
+
+
+def private_config(home, name):
+    path = home / name
+    check(path.is_file() and not path.is_symlink(), "CONFIG_MISSING")
+    meta = path.stat()
+    check(
+        meta.st_uid == os.getuid()
+        and not meta.st_mode & 0o077
+        and meta.st_nlink == 1
+        and 0 < meta.st_size <= 65536,
+        "OWNER_ONLY_CONFIG",
+    )
+    config = decode(path.read_bytes())
+    check(type(config) is dict, "CONFIG_FORMAT")
+    return config
+
+
+def _check_filings(config):
+    check(set(config) == {"ciks", "issuers", "agent"}, "SOURCE_CONFIG")
+    ids, feeds, agent = (config[k] for k in ("ciks", "issuers", "agent"))
+    check(
+        type(agent) is str and agent.isascii() and agent.isprintable() and 1 <= len(agent.strip()) <= 180,
+        "PUBLIC_AGENT",
+    )
+    check(type(ids) is list and type(feeds) is list and 0 < len(ids) + len(feeds) <= 12, "SOURCE_COUNT")
+    check(
+        all(type(i) is str and re.fullmatch("[0-9]{1,10}", i) and int(i) > 0 for i in ids)
+        and len(set(map(int, ids))) == len(ids),
+        "CIK",
+    )
+    urls = set()
+    for item in feeds:
+        check(type(item) is dict and set(item) == {"url", "approved_host", "publisher"}, "ISSUER_CONFIG")
+        url, host, publisher = (item[k] for k in ("url", "approved_host", "publisher"))
+        parsed = sources._https(url)
+        check(
+            parsed.hostname == host
+            and re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", host)
+            and not host.endswith((".local", ".internal", ".localhost", ".lan", ".home", ".arpa"))
+            and not parsed.query
+            and url not in urls
+            and type(publisher) is str
+            and 1 <= len(publisher.strip()) <= 128,
+            "ISSUER_SCOPE",
+        )
+        urls.add(url)
+    return ids, feeds, agent
+
+
+def public_filings(home):
+    """Only dedicated public files specified by the operator. No redirects or paid feeds."""
+    try:
+        ids, feeds, agent = _check_filings(private_config(home, "sources.json"))
+        configure_ca()
+    except (OSError, KeyError, ValueError, TypeError, OverflowError):
+        return [sources.gap(WEB, "SEC / IR", "SOURCE_CONFIG_INVALID")]
+    rows = []
+    for i, cik in enumerate(ids):
+        if i:
+            sleep(0.25)
+        rows.extend(sources.sec_records(cik, agent=agent))
+    for item in feeds:
+        # Contact details supplied to SEC are never forwarded to issuers.
+        rows.extend(sources.issuer_records(**item, agent="LocalResearch/1"))
+    return rows
+
+
+def receive_public(feed, home, at):
+    """Preserve the first observation of each lead. Store repeated failures separately."""
+    rows = public_filings(home)
+    finished = stamp()
+    seen = {
+        (r.get("channel"), r["article_id"], r["revision"])
+        for r in feed.records("news", finished)
+        if r.get("method") in ("issuer_feed", "sec_submissions") and r.get("article_id")
+    }
+    fresh, rejected = [], []
+    for r in rows:
+        if r.get("kind") == "gap":
+            rejected.append(r["reason"])
+        else:
+            key = r["channel"], r["article_id"], r["revision"]
+            if key in seen:
+                continue
+            seen.add(key)
+        fresh.append(r)
+    ref = digest(canonical(rows))
+    n = feed.news(fresh, ref=ref, received=finished) if fresh else 0
+    result = dict(
+        route="public_filings",
+        ref=ref,
+        started=at,
+        finished=finished,
+        rows=n,
+        hits=len(rows) - len(rejected),
+        gaps=sorted(set(rejected)),
+    )
+    feed.book.once("filings/" + at, finished, lambda: feed.book.send("filings", at, result))
+    return result
+
+
+def minute_source(home, day):
+    """One independently reviewed key per Eastern trading date."""
+    profile = private_config(home, "minutes.json")
+    check(day in profile, "MINUTE_DATE_MISSING")
+    record = profile[day]
+    check(
+        type(record) is dict
+        and set(record) == {"root", "approval_pin"}
+        and type(record["approval_pin"]) is str
+        and re.fullmatch("[0-9a-f]{64}", record["approval_pin"]),
+        "MINUTE_CONFIG",
+    )
+    root = Path(record["root"])
+    check(
+        root.is_absolute()
+        and not root.is_symlink()
+        and root.is_dir()
+        and REPO not in (root.resolve(), *root.resolve().parents),
+        "MINUTE_LOCATION",
+    )
+    return root, record["approval_pin"]
+
+
+class MinutePoll:
+    """Poll only the latest closed minute. A late or missing decision never fills an old slot."""
+
+    def __init__(self, home):
+        self.home = home
+        self.completed = None
+        self.last = None
+
+    def tick(self, engine, current, requested):
+        from .minute_bridge import pull
+
+        current = current.astimezone(ET)
+        day = current.date().isoformat()
+        session = engine.dates[day]
+        if not session["open_at"]:
+            return
+        opening = instant(session["open_at"])
+        end = current.replace(second=0, microsecond=0)
+        if end <= opening or end > instant(session["close_at"]) or end == self.completed:
+            return
+        if self.last and current - self.last < timedelta(seconds=0.35):
+            return
+        key = end.isoformat()
+        if engine.b.has("minute_pull/" + key):
+            self.completed = end
+            return
+        self.last = current
+        daily = engine.b.read("daily", day)
+        settings = daily["settings"] if daily else requested
+        at = current.isoformat()
+        try:
+            root, pin = minute_source(self.home, day)
+            result = pull(engine.feed, root, at=at, settings=settings, approval_pin=pin)
+        except (ValueError, KeyError, OSError, TypeError, OverflowError, sqlite3.Error) as exc:
+            result = dict(
+                status="NO_APPROVED_MINUTE_SOURCE",
+                rows=0,
+                reason_codes=["MINUTE_PROFILE_OR_INPUT_" + type(exc).__name__],
+                as_of=at,
+                end=end.isoformat(),
+                released=False,
+                ofi_mode="MISSING",
+            )
+        if result["status"] == "WAITING" and current - end < timedelta(seconds=10):
+            return
+        self.completed = end
+        if result["status"] == "WAITING":
+            result = dict(result, status="BLOCKED", reason_codes=["MINUTE_DEADLINE"])
+        if not engine.b.has("minute_pull/" + key):
+            engine.b.once(
+                "minute_pull/" + key, stamp(), lambda: engine.b.send("minute_pull", key, result)
+            )
+        return result

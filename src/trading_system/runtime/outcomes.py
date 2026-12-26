@@ -8,8 +8,6 @@ from statistics import mean
 from ..core import canonical, check, digest, instant
 from ..observations import log_bps, volume_ratio
 from ..slots import HORIZON, MINUTE
-from .clock import date_at
-from .inputs import names
 
 
 def bind(record):
@@ -19,17 +17,19 @@ def bind(record):
 def _residual_fit(rows, prior):
     """Bivariate ridge about a separate peer center. No unregularized stock fit."""
     y, x, z = zip(*rows)
-    def cov(a,b):
-        a0,b0 = mean(a),mean(b)
-        return fsum((i-a0)*(j-b0) for i,j in zip(a,b))
-    a,b,c = cov(x,x),cov(x,z),cov(z,z)
-    if not min(a,c) > 0:
+
+    def cov(a, b):
+        a0, b0 = mean(a), mean(b)
+        return fsum((i - a0) * (j - b0) for i, j in zip(a, b))
+
+    a, b, c = cov(x, x), cov(x, z), cov(z, z)
+    if not min(a, c) > 0:
         return None
-    strength = 30/len(rows)
-    u,v = cov(y,x)+strength*a*prior[0],cov(y,z)+strength*c*prior[1]
-    a,c = a*(1+strength),c*(1+strength)
-    det = a*c-b*b
-    return ((c*u-b*v)/det,(a*v-b*u)/det)
+    strength = 30 / len(rows)
+    u, v = cov(y, x) + strength * a * prior[0], cov(y, z) + strength * c * prior[1]
+    a, c = a * (1 + strength), c * (1 + strength)
+    det = a * c - b * b
+    return ((c * u - b * v) / det, (a * v - b * u) / det)
 
 
 def _beta(settings, feed, dates, traded, event, symbol, prior_events):
@@ -37,7 +37,7 @@ def _beta(settings, feed, dates, traded, event, symbol, prior_events):
     public = event.get("first_published_at") or event.get("published_at")
     if not public or first not in traded:
         return None
-    prior = traded[:traded.index(first)]
+    prior = traded[: traded.index(first)]
     if len(prior) < 61:
         return None
     skip = set()
@@ -45,144 +45,230 @@ def _beta(settings, feed, dates, traded, event, symbol, prior_events):
         d = e["first_day"]
         if symbol in e["symbols"] and d in prior and instant(e["available_at"]) < instant(public):
             i = prior.index(d)
-            skip.update(prior[i:i+11])
+            skip.update(prior[i : i + 11])
     window = [d for d in prior[-60:] if d not in skip]
     if len(window) < 20:
         return None
-    panel = feed.panel(settings,(instant(public)-timedelta(microseconds=1)).isoformat(),first)
-    market,sector = settings["market"],settings["sector"]
+    panel = feed.panel(settings, (instant(public) - timedelta(microseconds=1)).isoformat(), first)
+    market, sector = settings["market"], settings["sector"]
+
     def rows(sym):
         out = []
         for day in window:
             prev = dates[day]["previous_session"]
             values = []
-            for k in (sym,market,sector):
-                a,b = panel.get(prev,{}).get(k),panel.get(day,{}).get(k)
-                if not a or not b or not _adjusted(a,b):
+            for k in (sym, market, sector):
+                a, b = panel.get(prev, {}).get(k), panel.get(day, {}).get(k)
+                if not a or not b or not _adjusted(a, b):
                     return []
-                values.append(log_bps(a["close"],b["close"]))
+                values.append(log_bps(a["close"], b["close"]))
             out.append(values)
         return out
+
     local = rows(symbol)
-    peers = [r for sym in (settings["symbol"],*settings["peers"]) if sym != symbol and (r:=rows(sym))]
+    peers = [r for sym in (settings["symbol"], *settings["peers"]) if sym != symbol and (r := rows(sym))]
     if not local or not peers:
         return None
-    joint = [(mean(u[0] for u in group),group[0][1],group[0][2]) for group in zip(*peers)]
-    center = _residual_fit(joint,(1.,0.))
-    fit = center and _residual_fit(local,center)
+    joint = [(mean(u[0] for u in group), group[0][1], group[0][2]) for group in zip(*peers)]
+    center = _residual_fit(joint, (1.0, 0.0))
+    fit = center and _residual_fit(local, center)
     if fit:
-        return dict(market=fit[0],sector=fit[1],prior=list(center),window=window,
-                    first=prior[-60],excluded=sorted(skip.intersection(prior[-60:])),
-                    cutoff=public,panel=bind([local,peers]))
+        return dict(
+            market=fit[0],
+            sector=fit[1],
+            prior=list(center),
+            window=window,
+            first=prior[-60],
+            excluded=sorted(skip.intersection(prior[-60:])),
+            cutoff=public,
+            panel=bind([local, peers]),
+        )
 
 
-def _adjusted(a,b):
+def _adjusted(a, b):
     value = a.get("adjustment_version")
-    return (isinstance(value,str) and value.strip() and value == b.get("adjustment_version")
-            and a.get("adjustment") == b.get("adjustment") == "adjusted")
+    return (
+        isinstance(value, str)
+        and value.strip()
+        and value == b.get("adjustment_version")
+        and a.get("adjustment") == b.get("adjustment") == "adjusted"
+    )
 
 
 def register_events(book, feed, settings, dates, events, at):
     """Preserve every revision. One immutable cohort of targets per event and symbol."""
-    traded = [d for d,s in dates.items() if s["open_at"]]
-    history = [x for _,x,_ in book.rows("event",at)]
-    for event in sorted(events,key=lambda e:instant(e["available_at"])):
+    traded = [d for d, s in dates.items() if s["open_at"]]
+    history = [x for _, x, _ in book.rows("event", at)]
+    for event in sorted(events, key=lambda e: instant(e["available_at"])):
         check(instant(event["available_at"]) <= instant(at), "FUTURE_EVENT")
         version = bind(event)
-        if book.read("event",version):
+        if book.read("event", version):
             continue
-        book.send("event",version,event)
+        book.send("event", version, event)
         first = event["first_day"]
         if first not in traded:
             continue
         for symbol in (settings["symbol"], *settings["peers"]):
             if symbol not in event["symbols"]:
                 continue
-            origin = bind([symbol,event["event_id"]])
-            if book.read("event_origin",origin):
+            origin = bind([symbol, event["event_id"]])
+            if book.read("event_origin", origin):
                 continue
-            beta = _beta(settings,feed,dates,traded,event,symbol,history)
-            book.send("event_origin",origin,dict(event=event,symbol=symbol,beta=beta,
-                      market=settings["market"],sector=settings["sector"]))
+            beta = _beta(settings, feed, dates, traded, event, symbol, history)
+            book.send(
+                "event_origin",
+                origin,
+                dict(
+                    event=event,
+                    symbol=symbol,
+                    beta=beta,
+                    market=settings["market"],
+                    sector=settings["sector"],
+                ),
+            )
             i = traded.index(first)
-            for k,day in enumerate(traded[i:i+11]):
-                book.send("event_window",origin+"/"+str(k),dict(origin=origin,day=day,k=k))
+            for k, day in enumerate(traded[i : i + 11]):
+                book.send("event_window", origin + "/" + str(k), dict(origin=origin, day=day, k=k))
         history.append(event)
 
 
 def _event_label(feed, dates, traded, item, origin, at):
-    symbol,event,beta = origin["symbol"],origin["event"],origin["beta"]
-    d,k = item["day"],item["k"]
+    symbol, event, beta = origin["symbol"], origin["event"], origin["beta"]
+    d, k = item["day"], item["k"]
     if not beta:
-        return None,"NO_PRE_EVENT_BETA"
-    nameset = (symbol,origin["market"],origin["sector"])
+        return None, "NO_PRE_EVENT_BETA"
+    nameset = (symbol, origin["market"], origin["sector"])
     prior = dates[d]["previous_session"]
-    pair = [(feed.price(s,prior,at),feed.price(s,d,at)) for s in nameset]
-    if not all(a and b and _adjusted(a,b) for a,b in pair):
-        return None,"ADJUSTED_LABEL_MISSING"
-    prices = [b for _,b in pair]
+    pair = [(feed.price(s, prior, at), feed.price(s, d, at)) for s in nameset]
+    if not all(a and b and _adjusted(a, b) for a, b in pair):
+        return None, "ADJUSTED_LABEL_MISSING"
+    prices = [b for _, b in pair]
     begin = [b["open"] for b in prices]
+
     def residual(changes):
-        return changes[0]-beta["market"]*changes[1]-beta["sector"]*changes[2]
-    on = residual([log_bps(a["close"],b["open"]) for a,b in pair])
+        return changes[0] - beta["market"] * changes[1] - beta["sector"] * changes[2]
+
+    on = residual([log_bps(a["close"], b["open"]) for a, b in pair])
     available = instant(event["available_at"])
     partial = k == 0 and available >= instant(dates[d]["open_at"])
     if partial:
         on = None
         # A completed bar is not evidence for the first eligible execution.
-        trades = event.get("first_trade")
-        if (not trades or trades.get("symbols") != list(nameset) or not trades.get("verified_ref")
-                or not available < instant(trades["at"]) < instant(dates[d]["close_at"])
-                or not instant(trades["at"]) <= instant(trades["available_at"]) <= instant(at)):
-            return None,"PARTIAL_TRADE_MISSING"
+        receipts = [
+            r
+            for r in feed.records("event_trade", at)
+            if r["event_id"] == event["event_id"] and r["symbols"] == list(nameset)
+        ]
+        trades = receipts[0] if len(receipts) == 1 else None
+        if (
+            not trades
+            or any(trades["adjustment_version"] != p["adjustment_version"] for p in prices)
+            or not available < instant(trades["at"]) < instant(dates[d]["close_at"])
+            or not instant(trades["at"]) <= instant(trades["available_at"]) <= instant(at)
+        ):
+            return None, "PARTIAL_TRADE_MISSING"
         begin = trades["adjusted"]
         check(len(begin) == 3, "PARTIAL_TRADE_COUNT")
-    intraday = residual([log_bps(a,b["close"]) for a,b in zip(begin,prices)])
-    prior_days = traded[:traded.index(d)][-20:]
-    volumes = [(feed.price(symbol,day,at) or {}).get("volume") for day in prior_days]
-    ratio = volume_ratio(prices[0]["volume"],volumes)
-    yesterday,today = pair[0]
+    intraday = residual([log_bps(a, b["close"]) for a, b in zip(begin, prices)])
+    prior_days = traded[: traded.index(d)][-20:]
+    volumes = [(feed.price(symbol, day, at) or {}).get("volume") for day in prior_days]
+    ratio = volume_ratio(prices[0]["volume"], volumes)
+    yesterday, today = pair[0]
     gap = not yesterday["low"] <= today["open"] <= yesterday["high"]
-    return dict(event=event,symbol=symbol,day=d,k=k,on_bps=on,id_bps=intraday,
-                partial=partial,volume_ratio=ratio,gap=gap,gap_rule="open_outside_yesterday_range",
-                available_at=at,source=bind(pair),beta=bind(beta)),None
+    return (
+        dict(
+            event=event,
+            symbol=symbol,
+            day=d,
+            k=k,
+            on_bps=on,
+            id_bps=intraday,
+            partial=partial,
+            volume_ratio=ratio,
+            gap=gap,
+            gap_rule="open_outside_yesterday_range",
+            available_at=at,
+            source=bind(pair),
+            beta=bind(beta),
+            first_trade_ref=bind(trades) if partial else None,
+        ),
+        None,
+    )
 
 
 def settle_events(book, feed, dates, at):
     gaps = {}
-    traded = [d for d,s in dates.items() if s["open_at"]]
+    traded = [d for d, s in dates.items() if s["open_at"]]
     n = 0
-    for key,item,_ in list(book.rows("event_window",at,labeled=False)):
-        if instant(dates[item["day"]]["close_at"]) > instant(at):
+    for key, item, _ in list(book.rows("event_window", at, labeled=False)):
+        if item["day"] not in dates or instant(dates[item["day"]]["close_at"]) > instant(at):
             continue
-        origin = book.read("event_origin",item["origin"])
-        label, reason = _event_label(feed,dates,traded,item,origin,at)
+        origin = book.read("event_origin", item["origin"])
+        label, reason = _event_label(feed, dates, traded, item, origin, at)
         if label:
-            book.label("event_window",key,label)
+            book.label("event_window", key, label)
             n += 1
         else:
-            gaps[reason] = gaps.get(reason,0)+1
-    return dict(filled=n,gaps=gaps)
+            gaps[reason] = gaps.get(reason, 0) + 1
+    return dict(filled=n, gaps=gaps)
+
+
+def _observable(bar, symbol, day):
+    return bool(
+        bar
+        and bar.get("symbol") == symbol
+        and bar.get("day") == day
+        and bar.get("source")
+        and not bar.get("halted")
+        and not bar.get("is_gap")
+        and not bar.get("missing_fields")
+        and bar.get("halt_status", "trading") == "trading"
+    )
 
 
 def settle_daily(book, feed, dates, at):
     n = 0
-    for key,row,_ in list(book.rows("daily",at,labeled=False)):
-        symbol,day = row["symbol"],row["day"]
-        if not row["issued"] or instant(dates[day]["close_at"]) > instant(at):
+    for key, row, _ in list(book.rows("daily", at, labeled=False)):
+        symbol, day = row["symbol"], row["day"]
+        if not row["issued"] or day not in dates or instant(dates[day]["close_at"]) > instant(at):
             continue
-        bar = feed.price(symbol,day,at)
-        if not bar:
+        bar = feed.price(symbol, day, at)
+        if not _observable(bar, symbol, day):
             continue
-        prev = feed.price(symbol,dates[day]["previous_session"],at)
-        same = prev and prev.get("adjustment") == bar.get("adjustment") and (
-            prev.get("adjustment_version") == bar.get("adjustment_version"))
-        outcome = dict(id=log_bps(bar["open"],bar["close"]),
-                       on=log_bps(prev["close"],bar["open"]) if same else None,
-                       close=log_bps(prev["close"],bar["close"]) if same else None,
-                       basis=bar.get("adjustment","unspecified"), source=bind([prev,bar]),
-                       observed_at=bar["available_at"],available_at=at)
-        book.label("daily",key,outcome)
+        prev_day = dates[day]["previous_session"]
+        prev = feed.price(symbol, prev_day, at)
+        same = (
+            _observable(prev, symbol, prev_day)
+            and all(
+                prev.get(k) == bar.get(k)
+                for k in (
+                    "instrument_id",
+                    "currency",
+                    "price_basis",
+                    "adjustment",
+                    "adjustment_version",
+                    "source",
+                    "venue_scope",
+                )
+            )
+            and (
+                _adjusted(prev, bar)
+                or (
+                    bar.get("adjustment") == "raw"
+                    and not (bar.get("corporate_action") or prev.get("corporate_action"))
+                )
+            )
+        )
+        outcome = dict(
+            id=log_bps(bar["open"], bar["close"]),
+            on=log_bps(prev["close"], bar["open"]) if same else None,
+            close=log_bps(prev["close"], bar["close"]) if same else None,
+            basis=bar.get("adjustment", "unspecified"),
+            source=bind([prev, bar]),
+            observed_at=bar["available_at"],
+            available_at=at,
+        )
+        book.label("daily", key, outcome)
         n += 1
     return n
 
@@ -190,23 +276,35 @@ def settle_daily(book, feed, dates, at):
 def settle_minutes(book, feed, at, *, day=None):
     n = 0
     # Intraday work is bounded to the pending six minutes via a pending index.
-    query = "SELECT id,day,symbol,start,base FROM pending WHERE due<=?"
+    query = (
+        "SELECT id,day,symbol,start,base FROM pending p WHERE due<=? AND NOT EXISTS "
+        "(SELECT 1 FROM labels l WHERE l.topic='slot' AND l.id=p.id)"
+    )
     params = [instant(at).isoformat(timespec="microseconds")]
     if day:
         query += " AND day=?"
         params.append(day)
-    for key,d,symbol,start,base in book.conn.execute(query,params).fetchall():
+    for key, d, symbol, start, base in book.conn.execute(query, params).fetchall():
         t = instant(start)
-        bars = [feed.price(symbol,d,at,end=(t+j*MINUTE).isoformat()) for j in range(1,7)]
-        if any(not x or x.get("halt_status","trading") != "trading" for x in bars):
+        bars = [feed.price(symbol, d, at, end=(t + j * MINUTE).isoformat()) for j in range(1, 7)]
+        if any(not x or x.get("halted") or x.get("halt_status", "trading") != "trading" for x in bars):
             continue
-        reference = book.read("slot",key)["features"]["quality"]["feeds"]["symbol"]
-        if any(x["source"] != reference["source"] or
-               [x.get(k) for k in ("adjustment_version","price_basis","currency")] != reference["basis"]
-               for x in bars):
+        reference = book.read("slot", key)["features"]["quality"]["feeds"]["symbol"]
+        if any(
+            x["source"] != reference["source"]
+            or [x.get(k) for k in ("adjustment_version", "price_basis", "currency")] != reference["basis"]
+            for x in bars
+        ):
             continue
-        book.label("slot",key,dict(actual_bps=log_bps(base,bars[-1]["close"]),
-                                  source=bind(bars),available_at=at,end=(t+HORIZON).isoformat()))
-        book.conn.execute("DELETE FROM pending WHERE id=?", (key,))
+        book.label(
+            "slot",
+            key,
+            dict(
+                actual_bps=log_bps(base, bars[-1]["close"]),
+                source=bind(bars),
+                available_at=at,
+                end=(t + HORIZON).isoformat(),
+            ),
+        )
         n += 1
     return n

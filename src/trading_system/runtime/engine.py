@@ -1,50 +1,67 @@
 """The application controller, also run unchanged against an isolated virtual clock."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from time import monotonic
 
-from ..core import ET, canonical, check, decode, digest, instant
+from ..core import ET, check, instant
 from ..slots import HORIZON
-from . import outcomes
-from .clock import Task, calendar, date_at, day_tasks, et
-from .inputs import Feed, names, utc
+from . import guard, outcomes, review_io
+from .clock import calendar, date_at, day_tasks, et
+from .inputs import Feed, utc
 from .outcomes import bind
 from .signal_kernel import stopped
 
 
 class Engine:
-    def __init__(self, book, first, last, *, intake=None, clock=None):
+    def __init__(self, book, first, last, *, intake=None, clock=None, initialization=None):
         self.b = book
         self.feed = Feed(book)
-        self.first, self.last = first,last
-        self.calendar = calendar(first,last)
-        self.dates = {s["session_date"]:s for s in self.calendar}
+        self.first, self.last = first, last
+        self.initialization = initialization or {}
+        self.begin = self.initialization.get("first") or first
+        self.calendar = calendar(self.begin, last)
+        self.dates = {s["session_date"]: s for s in self.calendar}
         self.intake, self.clock = intake, clock
         check(first in self.dates and last in self.dates and first <= last, "RUN_RANGE")
         check((book.mode == "local") == (clock is not None), "CLOCK_MODE")
-        self.b.conn.executescript("""
-        CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,day TEXT,symbol TEXT,
-          start TEXT,base REAL,due TEXT);
-        CREATE INDEX IF NOT EXISTS due ON pending(due);
-        """)
         self._frozen = {}
 
     def tasks(self, day, settings):
-        state = self.b.read("daily",day)
-        width = (state["settings"] if state else settings)["minutes"]
-        return day_tasks(day,self.dates,width,deploy=day==self.first and self.b.mode != "local")
+        state = self.b.read("daily", day)
+        prepared = self._base(day, et(day, "09:00").isoformat())
+        width = (state["settings"] if state else prepared["settings"] if prepared else settings)[
+            "minutes"
+        ]
+        deploy = self.b.mode != "local" and (
+            day == self.begin or (day == self.first and not self._base(day, et(day, "00:00").isoformat()))
+        )
+        scheduled = day_tasks(day, self.dates, width, deploy=deploy)
+        if day < self.first and day < (self.initialization.get("minute_from") or self.first):
+            scheduled = [t for t in scheduled if t.name not in ("slot", "settle")]
+        return scheduled
+
+    def _base(self, day, at):
+        checkpoints = [
+            cp
+            for cp in self.b.history("checkpoint", at, 12)
+            if cp["target"] == day and cp["revision"] in ("v1", "initialization")
+        ]
+        return next(
+            (cp for cp in checkpoints if cp["revision"] == "v1"), checkpoints[0] if checkpoints else None
+        )
 
     def run(self, *, through=None, stop=None):
-        check(self.b.mode in ("fixture","replay"), "NOT_REPLAY")
-        end = through or et(self.last,"23:59:59").isoformat()
+        check(self.b.mode in ("fixture", "replay"), "NOT_REPLAY")
+        end = through or et(self.last, "23:59:59").isoformat()
         check(self.first <= date_at(end) <= self.last, "END")
         for day in self.dates:
-            if day < self.first or day > date_at(end):
+            if day < self.begin or day > date_at(end):
                 continue
-            settings = self.b.latest("selection",et(day,"00:00").isoformat())
+            self.b.initializing = day < self.first
+            settings = self.b.latest("selection", et(day, "00:00").isoformat())
             check(settings, "NO_SELECTION")
-            for task in self.tasks(day,settings):
+            for task in self.tasks(day, settings):
                 if task.when > instant(end) or (stop and stop()):
                     return
                 self.execute(task)
@@ -55,226 +72,542 @@ class Engine:
         actual = self.clock() if self.clock else task.when
         check(actual >= task.when, "TASK_NOT_DUE")
         at = actual.astimezone(ET).isoformat()
-        limits = {"prepare":60,"activate":1800,"slot":2,"intake":540}
-        late = (actual-task.when).total_seconds() >= limits.get(task.name,86400)
+        limits = {"prepare": 60, "activate": 1800, "slot": 2, "intake": 540}
+        late = (actual - task.when).total_seconds() >= limits.get(task.name, 86400)
         if not late and task.name == "intake" and self.intake:
-            self.intake(self.feed,self.b.latest("selection",at),at)
+            self.intake(self.feed, self.b.latest("selection", at), at)
             at = self.clock().astimezone(ET).isoformat()
+
         def job():
-            settings = self.b.latest("selection",at)
+            settings = self.b.latest("selection", at)
             check(settings, "NO_SELECTION")
             t0 = monotonic()
             if late:
-                result = dict(status="MISSED",reason="DEADLINE",planned=task.when.isoformat())
+                result = dict(status="MISSED", reason="DEADLINE", planned=task.when.isoformat())
+                if task.name == "slot":
+                    scoped = self.b.read("daily", task.target)
+                    guard.slot_holds(
+                        self.b, (scoped or {}).get("symbol", settings["symbol"]), at, ["SLOT_DEADLINE"]
+                    )
             elif task.name == "prepare":
                 cutoff = task.when.isoformat()
-                result = self.prepare(task,self.b.latest("selection",cutoff),cutoff)
+                result = self.prepare(task, self.b.latest("selection", cutoff), cutoff)
             elif task.name == "activate":
-                result = self.activate(task,settings,at)
+                result = self.activate(task, settings, at)
             elif task.name == "slot":
-                result = self.slot(task,settings,at)
+                result = self.slot(task, settings, at)
             elif task.name == "settle":
-                result = dict(matured=outcomes.settle_minutes(self.b,self.feed,at,day=task.target))
+                result = dict(matured=outcomes.settle_minutes(self.b, self.feed, at, day=task.target))
             elif task.name == "calendar":
                 result = dict(session=self.dates[task.target]["session_type"])
+                if task.target >= self.first or self.b.mode == "local":
+                    self.b.send("calendar", task.target, dict(target=task.target, **result))
             else:
                 result = self.settle(at)
                 if task.name == "review":
-                    result["review"] = self.review(task.target,at)
-            result.update(task=task.name,at=at,part=task.part,target=task.target,mode=self.b.mode,
-                          production=False,orders=False,day_credit=0)
-            self.b.send("task",task.key,result)
-            self.b.send("timing",task.key,dict(task=task.name,seconds=monotonic()-t0))
-        return self.b.once(task.key,at,job)
+                    result["review"] = self.review(task.target, at)
+            result.update(
+                task=task.name,
+                at=at,
+                part=task.part,
+                target=task.target,
+                mode=self.b.mode,
+                production=False,
+                orders=False,
+                day_credit=0,
+                initialization=getattr(self.b, "initializing", False),
+            )
+            self.b.send("task", task.key, result)
+            self.b.send("timing", task.key, dict(task=task.name, seconds=monotonic() - t0))
+
+        return self.b.once(task.key, at, job)
 
     def settle(self, at):
-        return dict(minutes=outcomes.settle_minutes(self.b,self.feed,at),
-                    daily=outcomes.settle_daily(self.b,self.feed,self.dates,at),
-                    events=outcomes.settle_events(self.b,self.feed,self.dates,at))
+        return dict(
+            minutes=outcomes.settle_minutes(self.b, self.feed, at),
+            daily=outcomes.settle_daily(self.b, self.feed, self.dates, at),
+            events=outcomes.settle_events(self.b, self.feed, self.dates, at),
+        )
 
     def _errors(self, settings, at):
-        errors = dict(on=[],id=[],close=[],sigma=[])
-        for _,row,label in self.b.rows("daily",at,labeled=True):
+        errors = dict(on=[], id=[], close=[], sigma=[])
+        for _, row, label in self.b.rows("daily", at, labeled=True):
             if row["settings"] != settings:
                 continue
             card = row["card"]
-            for k, forecast in (("on",card["mu_on"]),("id",card["mu_id"]),
-                                ("close",card["mu_id"]+card["mu_on"])):
+            for k, forecast in (
+                ("on", card["mu_on"]),
+                ("id", card["mu_id"]),
+                ("close", card["mu_id"] + card["mu_on"]),
+            ):
                 if label[k] is not None:
                     bands = card["bands"].get(k)
-                    hits = {key:lo<=label[k]<=hi for key,(lo,hi) in bands.items()} if bands else None
-                    errors[k].append(dict(day=row["day"],available_at=label["available_at"],
-                                          error=label[k]-forecast,hits=hits,rv_basis=card["rv_basis"]))
-            errors["sigma"].append(dict(day=row["day"],sigma_day=card["sigma_day"],
-                                        rv_basis=card.get("rv_basis"),available_at=row["at"]))
+                    hits = (
+                        {key: lo <= label[k] <= hi for key, (lo, hi) in bands.items()} if bands else None
+                    )
+                    errors[k].append(
+                        dict(
+                            day=row["day"],
+                            available_at=label["available_at"],
+                            error=label[k] - forecast,
+                            hits=hits,
+                            rv_basis=card["rv_basis"],
+                        )
+                    )
+            errors["sigma"].append(
+                dict(
+                    day=row["day"],
+                    sigma_day=card["sigma_day"],
+                    rv_basis=card.get("rv_basis"),
+                    available_at=row["at"],
+                )
+            )
         return errors
+
+    def _observed(self, settings, at):
+        """Raw factor history has no target join and cannot supply test or shadow credit."""
+        selection = bind(settings)
+        for _, rec, _ in self.b.rows("slot", at):
+            f = rec["features"]
+            if (
+                rec["selection"] == selection
+                and f.get("digest")
+                and not f["gaps"]
+                and not set(rec["prediction"]["gaps"]).intersection({"LATE_COMPUTE", "INACTIVE_TARGET"})
+                and 0 <= (instant(rec["at"]) - instant(rec["end"])).total_seconds() <= 10
+            ):
+                yield f
 
     def _samples(self, settings, at):
         samples, cards = [], {}
-        for _,item,label in self.b.rows("slot",at,labeled=True):
+        fills = review_io.executions(self.feed, settings["symbol"], at)
+        for _, item, label in self.b.rows("slot", at, labeled=True):
             if item["selection"] != bind(settings):
                 continue
             day = item["day"]
             if day not in cards:
-                cards[day] = self.b.read("daily",day)["card"]
-            samples.append(dict(day=day,slot=item["slot"],features=item["features"],card=cards[day],
-                                actual_bps=label["actual_bps"],cost_bps=item["features"]["cost_bps"],
-                                matured_at=label["available_at"],prediction=item["prediction"]))
+                cards[day] = self.b.read("daily", day)["card"]
+            samples.append(
+                dict(
+                    day=day,
+                    slot=item["slot"],
+                    features=item["features"],
+                    card=cards[day],
+                    actual_bps=label["actual_bps"],
+                    cost_bps=item["features"]["cost_bps"],
+                    matured_at=label["available_at"],
+                    prediction=item["prediction"],
+                    execution=fills.get((day, item["slot"])),
+                )
+            )
         return samples
 
     def _remember(self, topic, record):
         key = bind(record)
-        if not self.b.read(topic,key):
-            self.b.send(topic,key,record)
+        if not self.b.read(topic, key):
+            self.b.send(topic, key, record)
         return key
+
+    @staticmethod
+    def research_scope(settings):
+        # Reweighting changes ranks, not the date on which evidence was scored.
+        return bind({k: settings[k] for k in ("symbol", "category", "peers", "weeks")})
+
+    def previous_research(self, settings, at, *, preview=False):
+        key = self.research_scope(settings)
+        last = self.b.latest("assessment/" + key, at)
+        prior = self.b.read("research", last["ref"]) if last else None
+        if preview:
+            snapshot = self.b.latest("tentative/" + key, at)
+            if snapshot and (not prior or instant(snapshot["at"]) > instant(prior["at"])):
+                return self.b.read("preview", snapshot["at"])
+        return prior
 
     def prepare(self, task, settings, at):
         from . import daily, research, signal
+
         b, target = self.b, task.target
+        revision = task.part == "v2"
+        base = self._base(target, at) if revision else None
+        if revision and (not base or base["revision"] != "v1"):
+            return dict(status="NO_V1", fit=False, gaps=["REVISION_NEEDS_V1"])
+        if revision:
+            settings = base["settings"]
         scope = bind(settings)
-        state = b.latest("memory/"+scope,at) or {}
+        state = base if revision else b.latest("memory/" + scope, at) or {}
         status = self.settle(at)
-        panel = self.feed.panel(settings,at,target)
-        old = b.read("research",state["research"]) if state else None
-        common = dict(settings=settings,calendar=self.calendar,at=at,target=target,panel=panel)
-        records = self.feed.records("news",at)
-        findings = research.analyze(**common,records=records,previous=old)
-        check(findings["review"]["status"] in ("ready","degraded","blocked"), "RESEARCH_STATUS")
-        article_ref = self._remember("research",findings)
-        b.send("agent3_review",task.key,dict(research=article_ref,review=findings["review"],
-               quality=findings["quality"],at=at,records=len(records),target=target))
+        panel = self.feed.panel(settings, at, target)
+        old = self.previous_research(settings, at)
+        common = dict(settings=settings, calendar=self.calendar, at=at, target=target, panel=panel)
+        records = self.feed.records("news", at)
+        findings = research.analyze(**common, records=records, previous=old)
+        from .daily_diagnostics import supplement
+
+        findings = supplement(
+            book=b,
+            feed=self.feed,
+            settings=settings,
+            research=findings,
+            at=at,
+            target=target,
+            calendar=self.calendar,
+        )
+        check(findings["review"]["status"] in ("ready", "degraded", "blocked"), "RESEARCH_STATUS")
+        article_ref = self._remember("research", findings)
+        b.send("assessment/" + self.research_scope(settings), task.key, dict(at=at, ref=article_ref))
+        b.send(
+            "agent3_review",
+            task.key,
+            dict(
+                research=article_ref,
+                review=findings["review"],
+                quality=findings["quality"],
+                at=at,
+                records=len(records),
+                target=target,
+            ),
+        )
         if findings["review"]["allow_prior"]:
-            outcomes.register_events(b,self.feed,settings,self.dates,findings["events"],at)
+            outcomes.register_events(b, self.feed, settings, self.dates, findings["events"], at)
         common["research"] = findings
-        previous = b.read("baseline",state["baseline"]) if state.get("baseline") else None
+        previous = b.read("baseline", state["baseline"]) if state.get("baseline") else None
         weekly = task.part == "friday"
-        fitted = weekly or not previous
+        fitted = not revision and (weekly or not previous)
         attempt = None
         if fitted:
-            labels = [label for _,_,label in b.rows("event_window",at,labeled=True)
-                      if label["symbol"] in (settings["symbol"],*settings["peers"])]
-            attempt = daily.fit(**common,labels=labels,previous=previous)
-            baseline_ref = self._remember("baseline",attempt)
-            b.send("fit_review",task.key,dict(baseline=baseline_ref,review=attempt.get("review"),
-                   status=attempt["status"],gaps=attempt["gaps"],n_labels=len(labels)))
+            labels = [
+                label
+                for _, _, label in b.rows("event_window", at, labeled=True)
+                if label["symbol"] in (settings["symbol"], *settings["peers"])
+            ]
+            attempt = daily.fit(**common, labels=labels, previous=previous)
+            baseline_ref = self._remember("baseline", attempt)
+            b.send(
+                "fit_review",
+                task.key,
+                dict(
+                    baseline=baseline_ref,
+                    review=attempt.get("review"),
+                    status=attempt["status"],
+                    gaps=attempt["gaps"],
+                    n_labels=len(labels),
+                ),
+            )
         accepted = fitted and attempt["status"] != "blocked"
         baseline = attempt if accepted else previous
         source = baseline or attempt
-        errors = self._errors(settings,at)
-        card = daily.prior(**common,baseline=source,errors=errors)
-        usable = card.get("sigma_day") is not None
-        old_model = b.read("model",state["model"]) if state.get("model") else None
+        if source is None:
+            return dict(
+                status="NO_V1_BASELINE",
+                fit=False,
+                gaps=["REVISION_NEEDS_BASELINE"],
+                research=article_ref,
+                settled=status,
+            )
+        errors = self._errors(settings, at)
+        card = daily.prior(**common, baseline=source, errors=errors)
+        old_model = b.read("model", state["model"]) if state.get("model") else None
+        receipts, cleared = review_io.admitted(b, self.feed, at, settings, old_model)
+        guard.recover(b, cleared, at)
+        if status["daily"] or weekly:
+            last_closed = self.dates[target]["previous_session"]
+            monitor = guard.assess(b, settings, self.dates, at, last_closed)
+            b.send("safety", task.key, dict(day=last_closed, at=at, parts=monitor))
+        holds = [gap for gap in card["gaps"] if gap.startswith("T16_")]
+        guard.trip(b, at, "PART1", settings["symbol"], holds)
+        holds.extend(
+            sorted(
+                set(card["gaps"])
+                & {
+                    "INACTIVE_MEMBER",
+                    "START_IN_COHORT",
+                    "INACTIVE_TARGET",
+                    "FUTURE_COMPANY",
+                    "DUPLICATE_MEMBER",
+                }
+            )
+        )
+        if guard.outstanding(b, at, settings["symbol"], "PART1"):
+            holds.append("HOLD_PART1")
+        if not findings["review"]["allow_prior"]:
+            holds.append("AGENT3_BLOCKED")
+        usable = card.get("sigma_day") is not None and not holds
         model = old_model
-        if task.part in ("v1","friday","initialization") or old_model is None:
-            sources = self.feed.records("learning",at)
-            candidates = signal.propose(settings=settings,at=at,calendar=self.calendar,
-                                        previous=old_model,sources=sources)
-            b.send("learning",task.key,dict(target=target,at=at,prior=card["version"],cards=candidates,
-                   evidence=len(sources),reason=None if candidates else "NO_ELIGIBLE_NEW_EVIDENCE"))
-            samples = self._samples(settings,at)
-            model = signal.train(settings=settings,at=at,samples=samples,previous=old_model,
-                                 weekly=weekly,candidates=candidates,calendar=self.calendar,mode=b.mode)
-            b.send("training",task.key,dict(target=target,at=at,weekly=weekly,
-                   model_version=model["version"],samples=len(samples),gaps=model["gaps"],
-                   decisions=model.get("candidate_decisions",[]),review=model.get("training",{}),
-                   active=bool(model.get("active")),shadow=bool(model.get("shadow"))))
-        model_ref = self._remember("model",model)
-        ref = self._remember("prior",card)
+        if not revision and (
+            task.part in ("v1", "friday", "initialization", "initial") or old_model is None
+        ):
+            sources = self.feed.records("learning", at)
+            candidates = signal.propose(
+                settings=settings, at=at, calendar=self.calendar, previous=old_model, sources=sources
+            )
+            b.send(
+                "learning",
+                task.key,
+                dict(
+                    target=target,
+                    at=at,
+                    prior=card["version"],
+                    cards=candidates,
+                    evidence=len(sources),
+                    reason=None if candidates else "NO_ELIGIBLE_NEW_EVIDENCE",
+                ),
+            )
+            samples = self._samples(settings, at)
+            model = signal.train(
+                settings=settings,
+                at=at,
+                samples=samples,
+                previous=old_model,
+                weekly=weekly,
+                candidates=candidates,
+                calendar=self.calendar,
+                mode=b.mode,
+                receipts=receipts,
+                observed=self._observed(settings, at),
+            )
+            b.send(
+                "training",
+                task.key,
+                dict(
+                    target=target,
+                    at=at,
+                    weekly=weekly,
+                    model_version=model["version"],
+                    samples=len(samples),
+                    gaps=model["gaps"],
+                    receipts=len(receipts),
+                    executions=sum(bool(x["execution"]) for x in samples),
+                    decisions=model.get("candidate_decisions", []),
+                    review=model.get("training", {}),
+                    active=bool(model.get("active")),
+                    shadow=bool(model.get("shadow")),
+                ),
+            )
+        model_ref = self._remember("model", model)
+        ref = self._remember("prior", card)
         fixed = state.get("initial")
-        current = self._remember("baseline",baseline) if baseline else None
-        if usable and not fixed:
-            fixed = dict(baseline=current,model=model_ref,errors=errors,at=at)
+        current = self._remember("baseline", baseline) if baseline else None
+        if usable and not fixed and target >= self.first and task.part in ("initialization", "v1"):
+            fixed = dict(baseline=current, model=model_ref, errors=errors, at=at)
         frozen_ref = None
         if fixed:
-            frozen = daily.prior(**common,baseline=b.read("baseline",fixed["baseline"]),
-                                 errors=fixed["errors"])
-            frozen_ref = self._remember("prior",frozen)
-        memory = dict(target=target,revision=task.part,at=at,settings=settings,research=article_ref,
-                      baseline=current,card=ref,model=model_ref,initial=fixed,frozen_card=frozen_ref,
-                      eligible=usable,prior_gaps=card["gaps"],matured_errors=len(errors["id"]))
-        b.send("memory/"+scope,task.key,memory)
-        b.send("checkpoint",task.key,memory)
-        return dict(status="ESTIMATED" if usable else "NO_PRIOR",card=ref,model=model_ref,
-                    research=article_ref,fit=fitted,gaps=card["gaps"],settled=status)
+            frozen = daily.prior(
+                **common, baseline=b.read("baseline", fixed["baseline"]), errors=fixed["errors"]
+            )
+            frozen_ref = self._remember("prior", frozen)
+        memory = dict(
+            target=target,
+            revision=task.part,
+            at=at,
+            settings=settings,
+            research=article_ref,
+            baseline=current,
+            card=ref,
+            model=model_ref,
+            initial=fixed,
+            frozen_card=frozen_ref,
+            eligible=usable,
+            holds=holds,
+            prior_gaps=card["gaps"],
+            matured_errors=len(errors["id"]),
+            parent=base["card"] if base else None,
+            fit_gaps=source["gaps"],
+        )
+        b.send("memory/" + scope, task.key, memory)
+        b.send("checkpoint", task.key, memory)
+        from . import daily_shadow
+
+        study = daily_shadow.prepare(
+            book=b,
+            common=common,
+            checkpoint=memory,
+            labels=labels if fitted else None,
+            errors=errors,
+            feed=self.feed,
+        )
+        return dict(
+            daily_study=study,
+            status="ESTIMATED" if usable else "NO_PRIOR",
+            card=ref,
+            model=model_ref,
+            research=article_ref,
+            fit=fitted,
+            gaps=card["gaps"],
+            settled=status,
+        )
+
+    def _flag(self, settings, as_of):
+        """Recompute only on a changed news frontier. Never run a model on the clock."""
+        from .research import intraday_flag
+
+        topic = "event_flag/" + settings["symbol"]
+        marker = [bind(settings), *self.feed.marker(as_of)]
+        old = self.b.latest(topic, self.b.at)
+        if old and old.get("marker") == marker and instant(old["cutoff"]) <= instant(as_of):
+            return old
+        if not marker[1]:
+            return None
+        flag = intraday_flag(
+            settings=settings, at=as_of, calendar=self.calendar, records=self.feed.records("news", as_of)
+        )
+        flag.update(marker=marker, cutoff=as_of)
+        self.b.send(topic, self.b.job + "/" + utc(as_of), flag)
+        return flag
+
+    @staticmethod
+    def _inactive(flag, at):
+        return bool(
+            flag
+            and (
+                flag["blocked"] or flag.get("valid_until") and instant(flag["valid_until"]) <= instant(at)
+            )
+        )
 
     def activate(self, task, settings, at):
         day = task.target
+        choice = self._base(day, at)
+        if choice:
+            settings = choice["settings"]
         scope = bind(settings)
-        candidates = [x for x in self.b.history("memory/"+scope,at,12) if x["target"] == day]
-        by = {x["revision"]:x for x in reversed(candidates)}
+        candidates = [x for x in self.b.history("memory/" + scope, at, 12) if x["target"] == day]
+        by = {x["revision"]: x for x in reversed(candidates)}
         # v2 is a revision only. Never let an unavailable revision replace a usable v1.
-        choice = by.get("v1") or by.get("initialization")
-        if "v1" in by and by["v1"]["eligible"] and by.get("v2",{}).get("eligible"):
-            revision = self.b.read("prior",by["v2"]["card"])
-            if not any(gap.endswith("_PRE") for gap in revision["gaps"]):
-                choice = by["v2"]
-        issued = bool(choice and choice["eligible"])
-        card = self.b.read("prior",choice["card"]) if choice else None
-        frozen = self.b.read("prior",choice["frozen_card"]) if choice and choice["frozen_card"] else None
-        row = dict(day=day,settings=settings,at=at,symbol=settings["symbol"],issued=issued,
-                   revision=choice["revision"] if choice else None,checkpoint=choice,
-                   card=card,frozen=frozen,gaps=card["gaps"] if card else ["NO_CHECKPOINT"])
-        self.b.send("daily",day,row)
-        return dict(status="RESEARCH" if issued else "NO_PRIOR",gaps=row["gaps"],revision=row["revision"])
+        rev = by.get("v2")
+        if rev and choice and choice["revision"] == "v1" and rev.get("parent") == choice["card"]:
+            revision = self.b.read("prior", rev["card"])
+            if rev["holds"] or (
+                choice["eligible"]
+                and rev["eligible"]
+                and not any(gap.endswith("_PRE") for gap in revision["gaps"])
+            ):
+                choice = rev
+        withdrawn = self._inactive(self._flag(settings, at), at)
+        issued = bool(choice and choice["eligible"] and not withdrawn)
+        card = self.b.read("prior", choice["card"]) if choice else None
+        frozen = self.b.read("prior", choice["frozen_card"]) if choice and choice["frozen_card"] else None
+        row = dict(
+            day=day,
+            settings=settings,
+            at=at,
+            symbol=settings["symbol"],
+            issued=issued,
+            revision=choice["revision"] if choice else None,
+            checkpoint=choice,
+            card=card,
+            frozen=frozen,
+            gaps=sorted(set(card["gaps"] + choice["holds"] + choice["fit_gaps"]))
+            if card
+            else ["NO_CHECKPOINT"],
+        )
+        if withdrawn:
+            row["gaps"].append("INACTIVE_TARGET")
+        self.b.send("daily", day, row)
+        from . import daily_shadow
+
+        study = daily_shadow.activate(book=self.b, row=row)
+        return dict(
+            daily_study=study,
+            status="RESEARCH" if issued else "NO_PRIOR",
+            gaps=row["gaps"],
+            revision=row["revision"],
+        )
 
     def _load(self, day):
         if day not in self._frozen:
-            row = self.b.read("daily",day)
-            self._frozen = {day:(row,None,None)}
+            row = self.b.read("daily", day)
+            self._frozen = {day: (row, None, None)}
             if row and row["issued"]:
                 cp = row["checkpoint"]
-                self._frozen[day] = (row,self.b.read("model",cp["model"]),
-                                     self.b.read("model",cp["initial"]["model"]))
+                frozen = self.b.read("model", cp["initial"]["model"]) if cp["initial"] else None
+                self._frozen[day] = (row, self.b.read("model", cp["model"]), frozen)
         return self._frozen[day]
 
     def slot(self, task, settings, at):
         from . import signal
-        day,slot = task.target,int(task.part)
+
+        day, slot = task.target, int(task.part)
         session = self.dates[day]
-        end = task.when-timedelta(seconds=8)
-        row,model,fixed = self._load(day)
+        end = task.when - timedelta(seconds=8)
+        row, model, fixed = self._load(day)
         if row:
             settings = row["settings"]
-        matured = outcomes.settle_minutes(self.b,self.feed,at,day=day)
-        minutes = self.feed.minutes(settings,at,day,end.isoformat())
+        matured = outcomes.settle_minutes(self.b, self.feed, at, day=day)
+        minutes = self.feed.minutes(settings, at, day, end.isoformat())
+        before = (end - timedelta(microseconds=1)).isoformat()
+        event = self._flag(settings, before)
+        inactive = self._inactive(event, at)
+        if self.feed.marker(before) != self.feed.marker(at):
+            inactive |= self._inactive(self._flag(settings, at), at)
+
         def predict(card, model):
-            context = dict(settings=settings,at=at,session=session,card=card,model=model)
-            features = signal.features(**context,minutes=minutes)
+            context = dict(settings=settings, at=at, session=session, card=card, model=model)
+            features = signal.features(**context, minutes=minutes)
             gaps = list(features["gaps"])
+            gaps.extend(guard.slot_holds(self.b, settings["symbol"], at, gaps))
+            if inactive:
+                gaps.append("INACTIVE_TARGET")
             if not card or not card.get("sigma_day"):
                 gaps.append("NO_USABLE_PRIOR")
             if gaps:
-                return features,stopped(*gaps)
-            event = self.b.latest("event_flag/"+settings["symbol"],end.isoformat())
-            return features,signal.predict(**context,slot=slot,features=features,event=event)
-        features, prediction = predict(row["card"] if row else None,model)
+                return features, stopped(*gaps)
+            return features, signal.predict(**context, slot=slot, features=features, event=event)
+
+        features, prediction = predict(row["card"] if row and row["issued"] else None, model)
         frozen = None
         if fixed and row["frozen"] and row["frozen"].get("sigma_day"):
-            frozen = (prediction if row["frozen"] == row["card"] and fixed == model else
-                      predict(row["frozen"],fixed)[1])
-        if self.clock and (self.clock()-end).total_seconds() > 10:
-            prediction,frozen = stopped("LATE_COMPUTE"),None
-        key = day+"/"+str(slot)
-        rec = dict(day=day,at=at,symbol=settings["symbol"],selection=bind(settings),slot=slot,
-                   end=end.isoformat(),features=features,prediction=prediction,frozen=frozen)
-        self.b.send("slot",key,rec)
-        if not features["gaps"] and features.get("close"):
-            due = utc((end+HORIZON).isoformat())
-            self.b.conn.execute("INSERT INTO pending VALUES (?,?,?,?,?,?)",
-                (key,day,settings["symbol"],end.isoformat(),features["close"],due))
-        return dict(status=prediction["status"],matured=matured,gaps=prediction["gaps"])
+            frozen = (
+                prediction
+                if row["frozen"] == row["card"] and fixed == model
+                else predict(row["frozen"], fixed)[1]
+            )
+        if self.clock and (self.clock() - end).total_seconds() > 10:
+            guard.slot_holds(self.b, settings["symbol"], at, ["LATE_COMPUTE"])
+            prediction, frozen = stopped("LATE_COMPUTE"), None
+        key = day + "/" + str(slot)
+        rec = dict(
+            day=day,
+            at=at,
+            symbol=settings["symbol"],
+            selection=bind(settings),
+            slot=slot,
+            end=end.isoformat(),
+            features=features,
+            prediction=prediction,
+            frozen=frozen,
+        )
+        self.b.send("slot", key, rec)
+        if prediction.get("mean_bps") is not None and not features["gaps"] and features.get("close"):
+            due = utc((end + HORIZON).isoformat())
+            self.b.conn.execute(
+                "INSERT INTO pending VALUES (?,?,?,?,?,?)",
+                (key, day, settings["symbol"], end.isoformat(), features["close"], due),
+            )
+        return dict(status=prediction["status"], matured=matured, gaps=prediction["gaps"])
 
     def review(self, day, at):
         from .metrics import report
         from .daily import review
-        result = report(self.b,day,day,at)
+
+        result = report(self.b, day, day, at)
         result["part1_review"] = review(report=result)
-        self.b.send("review",day,result)
-        return dict(day=day,slots=result["six_minutes"]["model"]["n"],
-                    daily=result["intraday"]["model"]["n"])
+        self.b.send("review", day, result)
+        locked = self.b.read("daily", day)
+        study = None
+        if locked:
+            from . import daily_shadow
+
+            study = daily_shadow.register(book=self.b, settings=locked["settings"], at=at, review=result)
+            monitor = guard.assess(self.b, locked["settings"], self.dates, at, day)
+            self.b.send("safety", day, dict(day=day, at=at, parts=monitor))
+        return dict(
+            day=day,
+            daily_study=study,
+            slots=result["six_minutes"]["model"]["n"],
+            daily=result["intraday"]["model"]["n"],
+        )
 
     def finish(self, as_of):
         """Only label existing issues after the evaluation window. No fitting or inference."""
-        check(self.b.mode != "local" and instant(as_of) >= et(self.last,"23:59:45"), "EARLY_FINAL")
-        job = "outcome/"+utc(as_of)
-        self.b.once(job,as_of,lambda:self.b.send("settlement",job,self.settle(as_of)))
+        check(self.b.mode != "local" and instant(as_of) >= et(self.last, "23:59:45"), "EARLY_FINAL")
+        job = "outcome/" + utc(as_of)
+        self.b.once(job, as_of, lambda: self.b.send("settlement", job, self.settle(as_of)))

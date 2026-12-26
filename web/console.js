@@ -46,9 +46,28 @@ const words={
   NO_VALIDATED_MODEL:"无已验证因子版",NO_FITTED_TRUE_OFI:"缺少真实 OFI 估计",NO_COMPLETE_OUT_OF_SAMPLE:"样本外检验不足",
   calendar:"交易日历",intake:"收件",prepare:"夜间或盘前准备",activate:"锁定版本",slot:"盘中预测",settle:"标签成熟",review:"收盘复核",end:"日终结算",
   MISSED:"错过截止",FAULT:"运行故障",ESTIMATED:"已估计",NO_PRIOR:"无先验",RESEARCH:"研究诊断",NO_SAVED_CARDS:"近期无新存卡片",
+  SHORT_EVENT_LIBRARY:"成熟事件不足",UNVERIFIED_LISTING:"交易资格未核验",NO_REVIEWED_COEFFICIENT_PRIORS:"缺已核文献系数",
+  NO_STOCK_PRE:"缺个股盘前价",NO_SECTOR_PRE:"缺板块盘前价",NO_MARKET_PRE:"缺市场盘前价",
+  INSUFFICIENT_CALIBRATION_ID:"日内校准样本不足",INSUFFICIENT_CALIBRATION_ON:"隔夜校准样本不足",INSUFFICIENT_CALIBRATION_CLOSE:"收盘校准样本不足",
+  INSUFFICIENT_ERROR_MONITOR:"误差监测样本不足",INSUFFICIENT_RESIDUAL_MONITOR:"残差监测样本不足",
+  SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
+  HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",SOURCE_CONFIG_INVALID:"公告源配置无效",
+  WAITING_REVIEW:"等待复核任务",NO_ELIGIBLE_TASK:"没有满足登记条件的改进任务",REGISTERED:"候选已登记",
+  WAIT_NEXT_V1:"等待下一张首版卡",WAITING_DAILY_OUTCOME:"等待日频实际结果",ISOLATED_ERROR:"本次候选已隔离",
+  candidate:"候选版本",parameter:"参数",registered_at:"登记时间",ready_for_trial:"可开始试验",training_days:"估计日数",oos_days:"样本外日数",
+  live_streak:"连续实钟日",paired_days:"已配对日",issued_days:"已登记预测日",gap_counts:"缺口次数",old_value:"旧值",new_value:"候选值",
+  NO_MEDIA_PROFILE:"未配置双加密介质",MEDIA_UNVERIFIED:"未能核实备份介质",INDEPENDENT_MEDIA_REQUIRED:"备份介质不独立",
+  NO_APPROVED_MINUTE_SOURCE:"无核准的分钟输入",SUBSCRIPTION_HOLD:"订阅余量触发停派",
+  attempts:"尝试次数",started_at:"开始时间",failed_attempts:"失败次数",without_body:"缺少正文",observations:"观察",
+  usable:"可用",leads:"线索",bodies:"读到正文",failures:"缺口数",channel:"路径",effective_at:"生效时间",
   SEARCH_NOT_CONNECTED:"搜索会话未连接",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
 };
-const tr=v=>Object.hasOwn(words,v)?words[v]:v;
+function tr(v){
+  if(Object.hasOwn(words,v))return words[v];
+  if(typeof v==="string"&&v.startsWith("MISSING_DAILY_SESSION:"))return "缺 "+v.split(":")[1]+" 日线";
+  if(typeof v==="string"&&v.startsWith("HOLD_"))return v.slice(5)+" 停报";
+  return v;
+}
 function stats(rows){return box("stats",...rows.map(([lab,val,note])=>box("",node("small",lab),node("b",val??"—"),node("small",note||""))));}
 function details(title,child,sub){let d=node("details");const s=node("summary",title);if(sub)s.append(node("small",sub));d.append(s,child);return d;}
 function table(head,rows){
@@ -110,7 +129,12 @@ function sources(r){
     }
   }
   find.oninput=()=>{filter=find.value;load()};route.onchange=()=>{lane=route.value;load()};load();
-  return panel("新闻档案",box("row block",find,route),feed);
+  const archive=r.quality?.origin_archive;
+  const out=panel("新闻档案",box("row block",find,route),feed);
+  if(archive?.count)out.append(details("上游取证原档 · "+archive.count+" 条",box("",
+    p("仅供溯源，不并入本期覆盖、评分或事件。"),
+    table(["登记时间","路径","来源","标题","完整度","旧用途"],archive.items.map(x=>[local(x.registered_at),x.channel,x.publisher,x.title,tr(x.coverage),x.consumer])))));
+  return out;
 }
 function companies(list,heading,archive){
   const container=panel(heading);
@@ -131,8 +155,8 @@ function research(d){
   const r=d.research,q=r.quality||{},archive=r.archive;
   const rows=Object.entries(q.routes||{}).map(([name,x])=>[name,x.observations,x.bodies,x.usable,x.failures]);
   const left=panel("本轮新闻核对",p(q.session_start?local(q.session_start)+" 至 "+local(q.session_end):"尚未开始核对"),
-    rows.length?table(["来源","观察","读到正文","可用","失败"],rows):empty("暂无两路收件"),
-    p("正文包括部分阅读。未经复核的内容保留为线索。"),details("逐源缺口",view(q.routes||{})));
+    rows.length?table(["来源","观察","读到正文","可用","缺口数"],rows):empty("暂无两路收件"),
+    p("正文包括部分阅读。未经复核的内容保留为线索。"),details("逐源缺口",view(q.routes||{})),details("失败原因与次数",view(q.failures||[])));
   const trends=panel("方向与需求",r.trends?.length?view(r.trends):empty("暂无交叉验证充分的趋势。"),
     p("方向周期为 "+d.selection.weeks+" 周，出现重大事件时提前复核。"));
   screen(box("",title("01　研究范围",d.selection.category||"方向与公司",d.selection.symbol+"　/　同业 "+(d.selection.peers.join(" · ")||"未指定")+"　/　市场 "+d.selection.market+"　/　板块 "+d.selection.sector),
@@ -145,7 +169,7 @@ function daily(d){
   const r=d.research,c=d.card,s=d.active_settings||d.selection;
   let out=box("",title("02　每日跟踪",s.symbol+" · "+(c?.target||r.target||d.day),
     "先验卡使用盘前锁定的参数。前一交易日的结果仅在实际可知后进入下一轮。"));
-  if(c?.sigma_day){
+  if(d.activated&&c?.sigma_day){
     out.append(stats([["隔夜预期",ret(c.mu_on),bp(c.mu_on)],["日内预期",ret(c.mu_id),bp(c.mu_id)],
       ["日内波动",bp(c.sigma_day),tr(c.rv_basis)],["隐含收盘价",num(c.implied_close),c.previous_close?"参考前收 "+num(c.previous_close):"前收尚不可得"]]));
     out.append(panel("先验卡 · "+d.revision,p(local(c.at)+"　/　版本 "+short(c.version)+"　/　数据截至 "+c.window_end),
@@ -153,7 +177,16 @@ function daily(d){
       num(c.beta_market),num(c.beta_sector),c.bands?.id?.["90"]?.map(bp).join(" 至 ")||"样本不足"]]),gaps(c.gaps),
       details("估计与校准",view({风险:c.risk,响应:c.events,校准:c.calibration,波动份额:c.shares,弱项:c.weak})),
       details("周度基线与复核",view(d.baseline))));
-  }else out.append(empty("当期先验卡不可用。"+(c?.gaps?.map(tr).join(" · ")||"等待夜间任务或有效数据。")));
+  }else {
+    out.append(empty("当期先验卡未启用。"+(d.day_gaps?.map(tr).join(" · ")||"等待夜间任务或有效数据。")));
+    const draft=d.provisional;
+    if(draft?.sigma_day)out.append(panel("非定时试算 · "+draft.symbol+" · "+draft.target,
+      p("基于 "+local(draft.at)+" 前收到的日线。仅供核对输入，不作为开盘先验或计入评估。"),
+      table(["日线截至","隔夜预期","日内预期","日内波动"],[[draft.window_end,ret(draft.mu_on),ret(draft.mu_id),bp(draft.sigma_day)]]),
+      gaps(draft.gaps)));
+  }
+  if(d.study_card)out.append(panel("已验证的独立研究对照",p("仅本机对照，继续单独保留原先验和盘中输入。"),
+    details("对照版本",view(d.study_card))));
   for(const row of r.observations||[]){
     out.append(panel(row.symbol+" · 交易观测",table(["交易日","涨跌","跳空","量比","开盘位置","收盘位置","盘后","距均线 σ","形态"],
       row.days.map(x=>[x.day,ret(x.return_bps),ret(x.gap_bps),num(x.volume_ratio),pct(x.open_position),pct(x.close_position),
@@ -225,40 +258,97 @@ function live(d){
 }
 function assessment(d){
   const r=d.report;
-  if(!r){screen(panel("隔离回放",empty("尚无完成的回放。请在项目目录运行 ./trade replay。")));return;}
+  if(!r){screen(panel("隔离回放",empty(d.report_error?"回放文件校验失败。请用 ./trade verify --run 回放名称 核对原件。":"尚无完成的回放。请在项目目录运行 ./trade replay。")));return;}
   let c=r.counts,x=r[metric],m=x.model, sel=node("select");
   selectOptions(sel,[["intraday","开盘至收盘"],["overnight","前收到开盘"],["close","前收到收盘"],["six_minutes","盘中六分钟"]],metric);
   sel.onchange=()=>{metric=sel.value;assessment(d)};sel.setAttribute("aria-label","评估目标");
   const fmt=y=>[y.n,y.votes?y.hits+"/"+y.votes+" · "+pct(y.direction):"—",num(y.log_score,4),bp(y.mae_bps),bp(y.rmse_bps),num(y.brier,4),pct(y.gaussian90)];
   const pairs=Object.entries(x.paired).map(([k,z])=>[tr(k),...fmt(z.control),num(z.delta_log_score,4)]);
+  const key={intraday:"id",overnight:"on",close:"close"}[metric], warm=r.initialization;
+  const first=r.days.find(y=>y.initial_at), symbol=r.days.find(y=>y.symbol)?.symbol||"";
   const lines=r.days.map(y=>{
     const link=button(y.day,()=>{mode=r.run;day=y.day;slot="";location.hash=y.session==="closed"?"log":"day";reload();});
-    return [link,tr(y.session),y.daily?y.revision:"—",y.settled?ret(y.actual_id):"—",ret(y.mu_id),y.issued+"/"+y.planned,y.labeled,
-      y.session==="closed"?"—":y.gaps?.length?details("查看",box("",gaps(y.gaps),view(y.reasons))):"已核"];
+    const values=key?[ret(y["actual_"+key]),ret(y["mu_"+key])]:[y.checked,y.missing_sources];
+    const issue=y.gaps?.length||Object.keys(y.reasons||{}).length;
+    return [link,tr(y.session),y.daily?y.revision:"—",...values,y.session==="closed"?"—":y.issued+" / "+y.planned,
+      y.session==="closed"?"—":y.labeled,y.session==="closed"?"—":issue?details("查看",box("",gaps(y.gaps),view(y.reasons))):"已核"];
   });
-  screen(box("",box("row",title("04　历史模拟",r.first+" — "+r.last,c.sessions+" 个交易日 · 截至 "+local(r.as_of)+" 的可用标签"),sel),
+  screen(box("",box("row",title("04　历史模拟",r.first+" — "+r.last,symbol+"　·　"+c.sessions+" 个交易日 · 截至 "+local(r.as_of)+" 的可用标签"),sel),
     stats([["日频发出",c.daily+" / "+c.sessions,"已核 "+c.settled+" 日"],["六分钟发出",c.issued+" / "+c.planned,"已核 "+c.labeled+" 格"],["方向准确率",pct(m.direction),m.hits+" 票命中，共 "+m.votes+" 票"],["平均 log score",num(m.log_score,4),m.n+" 个有效样本"]]),
-    p("两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。缺少可核验的成交与成本，不报告净收益。","callout"),
+    p("两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。"+(r.net_return==null?
+        "缺少可核验的成交与成本，不报告净收益。":"单仓不重叠，扣费后模拟收益 "+pct(r.net_return)+"，压力成本下 "+pct(r.execution.stress_return)+"。"),"callout"),
+    details("输入覆盖与初始化",box("",
+      p("已检查 "+c.checked+" / "+c.planned+" 格。停报 "+c.no_prediction+" 格，错过 "+c.missed+" 格。"),
+      warm?p("部署前可追溯 "+warm.eligible_sessions+" 个交易日，最长初始化需求 "+warm.required_sessions+" 日。实际可用程度按来源分开核对。"):p("无初始化记录。"),
+      warm?table(["部署前来源","收到的版本"],[["日线","daily"],["盘前","pre"],["分钟","minute"],["新闻","news"]].map(([label,k])=>[label,warm.receipts?.[k]||0])):p(""),
+      p("三路完整特征 "+(c.observed_days??"—")+" 日，六分钟三对照完整配对 "+(c.paired_days??"—")+" 日。"),
+      p("研究影子计天 "+r.live_shadow_days+" / 10。回放状态与本机研究账本隔离。"))),
+    details("六分钟成交与成本核验",view(r.execution)),
     panel("同样本比较",p("每行仅用双方均有预测和结果的记录。Δ 为更新版减去该对照的平均 log score，正值表示更新版较高。"),
+      p(first?"冻结对照从首个可用版本 "+local(first.initial_at)+" ET 开始，此前缺失不补算。":"本期未得到可冻结的模型。","note"),
       table(["预测","样本","方向","log score","MAE","RMSE","Brier","正态 90% 覆盖","Δ 分数"],[["持续更新",...fmt(m),"—"],...pairs]),
       details("各组配对明细",view(x.paired))),
     box("cols",panel("上涨概率校准",p("Brier 分 "+num(m.brier,4)+"　·　分箱绝对校准误差 "+pct(m.ece)),
       m.bins.length?table(["预测分箱","样本","平均预测","实际上涨"],m.bins.map(b=>[(b.bin*10)+"–"+(b.bin*10+10)+"%",b.n,pct(b.p),pct(b.rate)])):empty("无可评估的方向概率")),
       panel("区间与误差",p("平均实际减预测 "+bp(m.bias_bps)),x.conformal?table(["校准目标","样本","覆盖率","平均宽度"],Object.entries(x.conformal).map(([k,z])=>[k+"%",z.n,pct(z.coverage),bp(z.width)])):p("盘中使用六分钟预测波动率。"))),
-    panel("逐日核对",p("点选交易日可查看当时版本与输入缺口。"),table(["日期","日历","先验卡","日内实际","日内预测","发出 / 应有","已核格","说明"],lines)),
-    panel("跨日版本",table(["日期","日线截至","校准反馈数","先验卡","基线","状态","标签收件"],r.days.filter(y=>y.card).map(y=>[y.day,y.window_end,y.errors_used,short(y.card),short(y.baseline),short(y.model),local(y.observed)])),
+    panel("逐日核对",p("点选交易日可查看当时版本与输入缺口。"),table(["日期","日历","先验卡",...(key?["实际收益","预测收益"]:["检查格","缺源格"]),"六分钟发出 / 应有","已核格","说明"],lines)),
+    panel("跨日版本",table(["日期","日线截至","校准反馈数","先验卡","基线","盘中模型","标签收件"],r.days.filter(y=>y.card).map(y=>[y.day,y.window_end,y.errors_used,short(y.card),short(y.baseline),short(y.model),local(y.observed)])),
     details("复核与后续工作",view(r.part1_review?.tasks||[])))));
+}
+function forwardView(d){
+  const a=d.forward;
+  if(!a)return panel("研究与评估口径",p("本环境不读取外部实钟账本。历史回放不产生实钟影子日。"));
+  return panel("实钟对账",p("基准成熟和配对分别取各对象的日期并集。共同有效日要求完整登记对象和所有必要基准当日同时有效。"),
+      table(["采集","基准成熟","配对","共同有效","最长连续","当前连续"],[[a.collection_days,a.benchmark_days,a.paired_days,a.common_days,a.longest,a.live_streak+" / "+a.minimum]]),
+      a.verified?p("已核实钟登记，研究候选另列。"):p("没有通过核验的完整实钟登记。","warn"),
+      gaps(a.gaps),details("逐对象与恢复条件",view({口径:a.status,对象:a.objects,恢复:a.recovery})),
+      details("逐日核对",view(a.days)));
 }
 function logPage(d){
   const t=d.training,s=d.service,q=d.intake;
   screen(box("",title("05　运行记录",mode?"隔离回放":"本机服务",mode?"仅核回放内的任务和反馈。":"下一个任务　"+(tr(s.job)||"等待时钟")+"　"+local(s.next)),
     stats([["已记任务",d.counts.task||0,"包含休市与停报"],["训练记录",d.counts.training||0,"独立保留模型版本"],["事件版本",d.counts.event||0,"另表回填标签"],["正式影子",d.shadow_days+" / 10","历史不计天"]]),
+    forwardView(d),
     box("cols",panel("学习与训练",p(t?"最近训练 "+local(t.at)+" · 样本 "+t.samples:"等待首个训练周期"),
-      gaps(t?.gaps),details("候选清单",view(d.learning)),details("训练与复核记录",view(t))),
+      p("盘中研究候选连续日 "+d.candidate_streak+" / 10，只核当前候选。"),gaps(t?.gaps),details("本机学习材料",view(d.library)),details("候选清单",view(d.learning)),
+      details("训练与复核记录",view(t)),details("日频候选与前向检验",view(d.daily_study)),
+      details("已隔离的候选故障",view(d.study_fault))),
     panel("来源与恢复",p(mode?"回放只读当时可用记录。":"自动匿名日线 "+(s.automatic_daily?"开":"关")+"　·　读取已存读报卡片 "+(s.reader?"开":"关")),
-      gaps(q?.gaps),details("最近导入",view(d.inbox)),details("最近故障",view(d.fault)),
+      mode?p(""):p("分钟流 "+(s.minute_bridge?"开":"关")+"　·　SEC 与公司公告 "+(s.public_filings?"开":"关")),
+      gaps(q?.gaps),details("最近分钟接收",view(d.minute_pull)),details("公开公告收件",view(d.filings)),
+      details("最近导入",view(d.inbox)),details("最近故障",view(d.fault)),
+      details("未解除停报 · "+d.incidents.length,view(d.incidents)),details("覆盖与缺失检查",view(d.safety)),
+      details("备份状态",view(d.retention)),details("研究配置",view(d.selection)),
       p("记录保存在本机私有目录。已验证的独立加密备份数以另行核验结果为准。"))),
+    panel("夜间研究与用量",p(mode?"历史时钟不调用大模型。":(s.subscription?"订阅研究已开启":"订阅研究未开启")),
+      d.provider_block?p("当前阻断原因 "+tr(d.provider_block.reason),"warn"):p("无已登记的阻断。"),
+      d.usage.length?table(["完成时间","岗位","状态","输入","输出","合计","估算"],d.usage.map(x=>
+        [local(x.finished_at),x.role,x.status,x.tokens?.input_tokens??"缺测",x.tokens?.output_tokens??"缺测",
+         x.tokens?.total??"缺测",x.estimate])):p("此环境暂无订阅会话调用。"),
+      details("逐次用量及原因",view({用量:d.usage,补充记录:d.usage_notes})),details("待核的订阅研究线索",view(d.notes))),
     panel("最近任务",table(["时间","任务","目标","阶段","结果"],d.tasks.map(x=>[local(x.at),tr(x.task),x.target,x.part||"—",tr(x.status||x.session||"已记录")])))));
+}
+const expertFields=[
+  ["research","sigma_days","波动窗口",20,10,60,1],["research","match_days","形态匹配窗口",252,20,504,1],
+  ["research","match_tolerance","匹配容差",.5,.1,1,.01],["research","beta_days","β 窗口",60,20,120,1],
+  ["research","trend_prior","趋势先验",1,.5,3,.01],["research","close_tail","收盘尾部",.25,.1,.4,.01],
+  ["research","confidence_strength","置信收缩",10,3,30,.1],
+  ["signal","ridge","岭惩罚",.1,.01,1,.01],["signal","other_penalty","非核心项惩罚",2,1,5,.1],
+  ["signal","gate_pseudocount","门控先验样本",10,1,60,.1],
+  ["safety","T16_gap_pp","覆盖缺口（百分点）",10,5,20,.1],
+  ["safety","T17_windows","连续落后窗口",3,2,6,1],["safety","T18_missing_pct","日缺失阈值（%）",1,.5,5,.1],
+  ["daily","prior_days","日线先验样本",30,20,120,1],["daily","pre_loading","盘前系数",.1,0,.5,.01],
+  ["daily","iv_weight","IV 权重",.2,0,.5,.01],["daily","pead_threshold","财报漂移阈值",2,1.5,2.5,.01]
+];
+function expertValues(form){
+  const current=state.selection||{},result={};
+  for(const [group,key] of expertFields){
+    if(!(group in result))result[group]={...(current[group]||{})};
+    const v=form.get(group+"."+key);
+    if(v==="")delete result[group][key];else result[group][key]=Number(v);
+  }
+  for(const k of Object.keys(result))if(!Object.keys(result[k]).length)delete result[k];
+  return result;
 }
 function setup(company=null){
   if(mode)return;
@@ -267,6 +357,12 @@ function setup(company=null){
     peers:company?.symbol?[...new Set([s.symbol,...(s.peers||[])])].filter(v=>v!==company.symbol).join(", "):s.peers?.join(", "),
     minutes:s.minutes||2,weeks:s.weeks||3,cohort:s.daily?.cohort_days||21};
   for(const [k,v] of Object.entries(fields))f.elements[k].value=v??"";
+  $("expert").replaceChildren();
+  for(const [g,k,label,def,min,max,step] of expertFields){
+    const field=node("label",label),n=node("input");n.type="number";n.name=g+"."+k;
+    n.value=s[g]?.[k]??"";n.min=min;n.max=max;n.step=step;n.placeholder="默认 "+def;
+    field.append(n);$("expert").append(field);
+  }
   $("weights").replaceChildren();
   weightKeys.forEach((k,i)=>{const l=node("label",dims[i]),n=node("input");n.name=k;n.value=s.weights[k];n.type="number";n.required=true;n.min=0;n.max=100;n.step="0.01";l.append(n);$("weights").append(l);});
   const opts=[...(state.research.trends||[]),...(state.research.archive?.companies||[])];
@@ -295,13 +391,15 @@ $("setup").onsubmit=async e=>{
   e.preventDefault();if(!trial())return;
   const f=new FormData(e.target),symbol=k=>f.get(k).trim().toUpperCase();
   try{
-    await post("/api/selection",{symbol:symbol("symbol"),market:symbol("market"),sector:symbol("sector"),category:f.get("category").trim(),
+    const extra=expertValues(f);
+    await post("/api/selection",{...extra,symbol:symbol("symbol"),market:symbol("market"),sector:symbol("sector"),category:f.get("category").trim(),
       peers:symbol("peers").split(/[,，\s]+/).filter(Boolean),minutes:+f.get("minutes"),weeks:+f.get("weeks"),weights:weights(),
-      daily:{...(state.selection?.daily||{}),cohort_days:+f.get("cohort")}});
+      daily:{...(extra.daily||{}),cohort_days:+f.get("cohort")}});
     $("settings").close();day="";slot="";await reload();message("已保存。选股和权重将用于下一次准备，已锁定的版本不变。");
     setTimeout(()=>reload(),1400);
   }catch{$("error").textContent="保存失败。请检查代码是否重复、参数是否在范围内，或重新读取页面。";}
 };
+$("resetExpert").onclick=()=>{for(const n of $("expert").querySelectorAll("input"))n.value=""};
 $("weights").oninput=trial;
 $("reset").onclick=()=>{for(const k of weightKeys)$("setup").elements[k].value=state.weights[k];trial()};
 $("cancel").onclick=()=>$("settings").close();
@@ -316,9 +414,10 @@ function render(){
   $("health").textContent=tr(d.service.status)||"已连接";
   $("mode").textContent=page==="report"?"隔离回放":tr(d.mode);
   $("time").textContent=local(page==="report"&&d.report?d.report.as_of:d.as_of)+" ET";
-  const opts=[["","本机研究"]];if(d.report)opts.push([d.report.run,"最近回放"]);
-  selectOptions($("environment"),opts,mode);
-  $("environment").hidden=page==="report";
+  const runs=(d.runs||[]).map(run=>[run,"回放 · "+run]);
+  const opts=page==="report"?runs:[["","本机研究"],...runs];
+  selectOptions($("environment"),opts,mode||(page==="report"?d.report?.run:""));
+  $("environment").hidden=page==="report"&&runs.length<2;
   $("change").hidden=Boolean(mode)||page==="report";
   $("day").hidden=!mode||!["live","day","research"].includes(page);
   selectOptions($("day"),d.days.map(k=>[k,k]),d.day);
@@ -332,15 +431,20 @@ function render(){
 }
 async function reload(){
   let id=++epoch,params=new URLSearchParams();
-  if(mode)params.set("run",mode);if(day)params.set("day",day);if(slot!=="")params.set("slot",slot);
-  const old=state;
+  if(mode)params.set("run",mode);
+  if(location.hash!=="#report"){
+    if(day)params.set("day",day);
+    if(slot!=="")params.set("slot",slot);
+  }
   try{
     let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(10000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
     state=d;lastSeen=Date.now();message();render();
   }catch(err){
     if(id!==epoch)return;
-    $("health").textContent="读取失败";screen(empty("暂时无法显示已核记录。请检查本机服务后重新读取。"));
+    $("health").textContent="读取失败";
+    screen(box("",empty(mode?"该回放暂时未能核验，请检查运行目录或选择另一份回放。":"暂时无法显示已核记录。请检查本机服务后重新读取。"),
+      button("回到本机研究",()=>{mode="";day="";slot="";location.hash="log";reload()})));
     console.warn("desk",err.name);
   }
 }

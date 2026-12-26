@@ -6,14 +6,22 @@ from math import fsum
 from .. import fills, training
 from ..calibration import log_score
 from ..core import check, instant
+from ..live_policy import live_settings
 from ..observations import log_bps
 from ..slots import HORIZON
-from .signal_factors import number
+from .clock import et
+from .signal_factors import number, pin
 from .signal_kernel import estimate
 from .signal_training import OOS, eligible, fit_model, folds, ofi_fit
 
 CONTROLS = ("zero", "market", "ofi", "without")
 GAINS = CONTROLS + ("net_increment", "net", "stress", "unit_gate")
+NIGHT = live_settings()["R05"]["night_et"]
+
+
+def review_cutoff(day, now):
+    """Never use evidence first available after that day's scheduled review."""
+    return min(now, et(day, NIGHT))
 
 
 def planned(p, names):
@@ -21,15 +29,15 @@ def planned(p, names):
     width = p["row"]["features"]["scope"][3]
     minimum = width
     for name in names:
-        for period in (2,6,12):
+        for period in (2, 6, 12):
             if name.startswith(f"c{period}_"):
-                minimum = max(minimum,period)
-        for horizon in (5,15,30):
+                minimum = max(minimum, period)
+        for horizon in (5, 15, 30):
             if name.startswith(f"momentum_{horizon}m"):
-                minimum = max(minimum,horizon)
+                minimum = max(minimum, horizon)
         if name == "ma10_distance":
-            minimum = max(minimum,10*width)
-    return (p["slot"]+1)*width >= minimum
+            minimum = max(minimum, 10 * width)
+    return (p["slot"] + 1) * width >= minimum
 
 
 def _execution(p, issued, close, as_of):
@@ -40,148 +48,203 @@ def _execution(p, issued, close, as_of):
     f = p["row"]["features"]
     try:
         symbol = f["scope"][0]
-        check(evidence["verified_ref"].strip() and evidence["instrument_id"] == symbol and
-              evidence["day"] == p["day"] and evidence["slot"] == p["slot"] and
-              evidence["adjustment"] == "adjusted" and evidence["interruptions"] == [],
-              "EXECUTION_SCOPE")
+        check(
+            evidence["verified_ref"].strip()
+            and evidence["instrument_id"] == symbol
+            and evidence["day"] == p["day"]
+            and evidence["slot"] == p["slot"]
+            and evidence["adjustment"] == "adjusted"
+            and evidence["interruptions"] == [],
+            "EXECUTION_SCOPE",
+        )
         available = instant(evidence["available_at"])
         through = instant(evidence["complete_through"])
         check(issued < through <= available <= as_of, "EXECUTION_CLOCK")
         samples = evidence["samples"]
         bucket = str(p["slot"])
-        costs = fills._cost_pair(evidence["costs"],symbol,bucket,f["available_at"],samples,"linear")
-        check(costs and costs[0] == p["cost"], "MISSING_COSTS")
+        costs = fills._cost_pair(evidence["costs"], symbol, bucket, f["available_at"], samples, "linear")
+        check(
+            costs
+            and costs[0] == p["cost"]
+            and f["quality"]["cost_receipt"]["digest"] == pin([evidence["costs"], samples]),
+            "MISSING_COSTS",
+        )
         points = evidence["points"]
         times = [instant(x["at"]) for x in points]
-        check(all(points[i]["session"] == "regular" and t <= min(through,close)
-                  for i,t in enumerate(times)) and
-              all(a <= b for a,b in zip(times,times[1:])), "EXECUTION_TAPE")
-        indexes, _ = fills._first_pair(times,issued,close)
+        check(
+            all(
+                points[i]["session"] == "regular" and t <= min(through, close)
+                for i, t in enumerate(times)
+            )
+            and all(a <= b for a, b in zip(times, times[1:])),
+            "EXECUTION_TAPE",
+        )
+        indexes, _ = fills._first_pair(times, issued, close)
         check(indexes, "NO_EXIT_PAIR")
-        i,j = indexes
-        return log_bps(points[i]["adjusted_price"],points[j]["adjusted_price"]),costs[1]
-    except (ValueError,KeyError,TypeError,IndexError,AttributeError,OverflowError):
+        i, j = indexes
+        return log_bps(points[i]["adjusted_price"], points[j]["adjusted_price"]), costs[1]
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
         return None
 
 
 def _net(mean, gross, cost):
     if abs(mean) <= cost:
-        return 0.
-    return (gross if mean > 0 else -gross)-cost
+        return 0.0
+    return (gross if mean > 0 else -gross) - cost
 
 
 def observations(p, mean, without, ofi, issued, close, as_of, unit=None):
-    y, sigma = p["y"],p["win"].sigma_bps
-    score = log_score(y,mean,sigma)
-    values = {"zero":0., "market":p["market"], "ofi":ofi, "without":without, "unit_gate":unit}
-    result = {key:None if control is None else score-log_score(y,control,sigma)
-              for key,control in values.items()}
+    y, sigma = p["y"], p["win"].sigma_bps
+    score = log_score(y, mean, sigma)
+    values = {"zero": 0.0, "market": p["market"], "ofi": ofi, "without": without, "unit_gate": unit}
+    result = {
+        key: None if control is None else score - log_score(y, control, sigma)
+        for key, control in values.items()
+    }
     # A last complete return target can have no same-session execution after
     # a positive issue delay. Exclude that slot from both net series ex ante.
-    if issued+HORIZON >= close:
+    if issued + HORIZON >= close:
         return result
-    trade = _execution(p,issued,close,as_of)
+    trade = _execution(p, issued, close, as_of)
     if trade is None:
-        return dict(result,net=None,net_increment=None,stress=None)
+        return dict(result, net=None, net_increment=None, stress=None)
     gross, stress = trade
-    net = _net(mean,gross,p["cost"])
-    pressure = ((gross if mean>0 else -gross)-stress if abs(mean)>p["cost"] else 0.)
-    return dict(result,net=net,net_increment=net-_net(without,gross,p["cost"]),stress=pressure)
+    net = _net(mean, gross, p["cost"])
+    pressure = (gross if mean > 0 else -gross) - stress if abs(mean) > p["cost"] else 0.0
+    return dict(result, net=net, net_increment=net - _net(without, gross, p["cost"]), stress=pressure)
 
 
 def daily_deltas(rows):
     result = {}
     for name in GAINS:
         items = [row[name] for row in rows if name in row]
-        result[name] = None if not items or None in items else fsum(items)/len(items)
+        result[name] = None if not items or None in items else fsum(items) / len(items)
     return result
 
 
 def _issued(p, model):
-    return estimate(p["win"],p["card"],p["realized"],p["z"],model)
+    return estimate(p["win"], p["card"], p["realized"], p["z"], model, major=p.get("major", False))
 
 
 def run_trial(spec, days, panel, partitions, params, at):
     """Fit each side on one common row set, then issue before scoring."""
-    names = list(dict.fromkeys([*spec["before"],*spec["after"]]))
+    names = list(dict.fromkeys([*spec["before"], *spec["after"]]))
     daily, trace = {}, []
     for part in partitions:
         if spec.get("after_day") and part["test_dates"][0] <= spec["after_day"]:
             continue
-        batch = [p for p in eligible(panel,part["train_dates"],names)
-                 if (p["day"],p["slot"]) in part["train_keys"]]
+        batch = [
+            p
+            for p in eligible(panel, part["train_dates"], names, as_of=part["fit_at"])
+            if (p["day"], p["slot"]) in part["train_keys"]
+        ]
         dates = part["test_dates"]
         n = len({p["day"] for p in batch})
-        trace.append(dict(start=dates[0], end=dates[-1], train_days=n, observations=len(batch),
-                          fit_at=part["fit_at"].isoformat(), embargoed=part["embargoed"],
-                          purged=part["purged"], deferred=part["deferred"]))
+        trace.append(
+            dict(
+                start=dates[0],
+                end=dates[-1],
+                train_days=n,
+                observations=len(batch),
+                fit_at=part["fit_at"].isoformat(),
+                embargoed=part["embargoed"],
+                purged=part["purged"],
+                deferred=part["deferred"],
+            )
+        )
         if n < OOS:
             continue
-        baseline = fit_model(batch,spec["before"],params,gated=spec["base_gate"])
-        model = fit_model(batch,spec["after"],params,gated=spec["gate"])
-        beta = ofi_fit(batch,params)
+        baseline = fit_model(batch, spec["before"], params, gated=spec["base_gate"])
+        model = fit_model(batch, spec["after"], params, gated=spec["gate"] and not spec["base_gate"])
+        if spec["base_gate"] and spec["gate"] and model:
+            model["gate"] = baseline["gate"]
+        beta = ofi_fit(batch, params)
         for day in dates:
-            test = eligible(panel,[day],names)
+            cutoff = review_cutoff(day, at)
+            test = eligible(panel, [day], names, as_of=cutoff)
             # No future availability, end-of-day completeness or realized
             # direction is used in the fit, gate selection or baseline.
-            pairs = [(_issued(p,model),_issued(p,baseline),
-                      beta*p["z"]["ofi"] if beta is not None and "ofi" in p["z"] else None)
-                     for p in test]
+            pairs = [
+                (
+                    _issued(p, model),
+                    _issued(p, baseline),
+                    beta * p["z"]["ofi"] if beta is not None and "ofi" in p["z"] else None,
+                )
+                for p in test
+            ]
             close = instant(days[day]["close_at"])
-            deltas = [observations(p,mean["mean_bps"],control["mean_bps"],ofi,
-                                    instant(p["row"]["features"]["available_at"]),close,at,mean["g_equal_one"])
-                      for p,(mean,control,ofi) in zip(test,pairs)]
-            if test and len(test) == sum(planned(p,names) for p in panel[day]):
+            deltas = [
+                observations(
+                    p,
+                    mean["mean_bps"],
+                    control["mean_bps"],
+                    ofi,
+                    p.get("issued", instant(p["row"]["features"]["available_at"])),
+                    close,
+                    cutoff,
+                    mean["g_equal_one"],
+                )
+                for p, (mean, control, ofi) in zip(test, pairs)
+            ]
+            if test and len(test) == sum(planned(p, names) for p in panel[day]):
                 daily[day] = daily_deltas(deltas)
-    return dict(daily=daily,folds=trace,gated=spec["gate"])
+    return dict(daily=daily, folds=trace, gated=spec["gate"])
 
 
 def _classify(name, reports, family, trial):
     reasons, result = [], {}
     for key in GAINS:
-        tag = name+"/"+key
+        tag = name + "/" + key
         row = reports[tag]
         q = family["q_adjusted"].get(tag)
         n = row["paired_sessions"]
-        ok = row["status"]=="MEASURED" and n >= OOS
+        ok = row["status"] == "MEASURED" and n >= OOS
         if key == "without":
-            ok = ok and training.factor_screen(n,row["t"],q)
+            ok = ok and training.factor_screen(n, row["t"], q)
         elif key == "net":
-            ok = ok and (row["mean"]>=0 or 1-row["p_raw"] >= .05)
+            ok = ok and (row["mean"] >= 0 or 1 - row["p_raw"] >= 0.05)
         elif key == "unit_gate" and not trial["gated"]:
             ok = True
         elif key == "stress":
             ok = n >= OOS
         else:
-            ok = ok and row["t"]>2
-        result[key] = dict(row, excluded_sessions=list(row["excluded_sessions"]), q_adjusted=q,
-                           passed=ok)
+            ok = ok and row["t"] > 2
+        result[key] = dict(row, excluded_sessions=list(row["excluded_sessions"]), q_adjusted=q, passed=ok)
         if not ok:
-            reasons.append(key.upper()+("_S34_SHORT" if n < OOS else "_DID_NOT_PASS"))
+            reasons.append(key.upper() + ("_S34_SHORT" if n < OOS else "_DID_NOT_PASS"))
     paired = trial["daily"]
     common = sum(all(number(v) for v in d.values()) for d in paired.values())
     if common < OOS:
         reasons.append("INSUFFICIENT_COMMON_OOS_DAYS")
-    return dict(reasons=reasons, comparisons=result, common_sessions=common, observed=trial["observed"],
-                folds=trial["folds"], first=next(iter(paired),None),
-                last=next(reversed(paired),None), sessions=len(paired))
+    return dict(
+        reasons=reasons,
+        comparisons=result,
+        common_sessions=common,
+        observed=trial["observed"],
+        folds=trial["folds"],
+        first=next(iter(paired), None),
+        last=next(reversed(paired), None),
+        sessions=len(paired),
+    )
 
 
 def validate_trials(specs, days, panel, params, at):
     """Register every comparison before reading outcomes. BY includes failures."""
-    hypotheses = [name+"/"+key for name in specs for key in GAINS]
-    partitions = list(folds(panel,days))
+    hypotheses = [name + "/" + key for name in specs for key in GAINS]
+    partitions = list(folds(panel, days))
     reports, trials = {}, {}
-    for name,spec in specs.items():
-        trial = run_trial(spec,days,panel,partitions,params,at)
+    for name, spec in specs.items():
+        trial = run_trial(spec, days, panel, partitions, params, at)
         trials[name] = trial
-        common = {d for d,row in trial["daily"].items() if all(number(v) for v in row.values())}
-        trial["observed"] = {key:sum(number(row[key]) for row in trial["daily"].values())
-                             for key in GAINS}
+        common = {d for d, row in trial["daily"].items() if all(number(v) for v in row.values())}
+        trial["observed"] = {
+            key: sum(number(row[key]) for row in trial["daily"].values()) for key in GAINS
+        }
         for key in GAINS:
-            clusters = {day:[row[key] if day in common else None]
-                        for day,row in trial["daily"].items()}
-            reports[name+"/"+key] = training.day_test(clusters,aggregation="mean",alternative="greater")
-    family = training.family_tests(hypotheses,reports)
-    results = {name:_classify(name,reports,family,trial) for name,trial in trials.items()}
+            clusters = {day: [row[key] if day in common else None] for day, row in trial["daily"].items()}
+            reports[name + "/" + key] = training.day_test(
+                clusters, aggregation="mean", alternative="greater"
+            )
+    family = training.family_tests(hypotheses, reports)
+    results = {name: _classify(name, reports, family, trial) for name, trial in trials.items()}
     return family, results

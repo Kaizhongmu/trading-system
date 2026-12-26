@@ -32,6 +32,11 @@
 <label>同类窗口（交易日）<input name="cohort" type="number" min="21" max="63" step="3" required></label>
 </div>
 <div class="row"><h3>排名权重（%）</h3><button type="button" id="reset">恢复设计值</button></div>
-<div class="inputs" id="weights"></div><div id="trial"></div><p id="error" role="alert"></p>
+<div class="inputs" id="weights"></div><div id="trial"></div>
+<details><summary>研究参数（待确认）</summary>
+<p>只影响本机后续研究。留空使用原有默认值，恢复默认将清除自定义值。</p>
+<div class="inputs" id="expert"></div>
+<button type="button" id="resetExpert">恢复参数默认值</button></details>
+<p id="error" role="alert"></p>
 <button class="primary" type="submit">保存到本机</button></form></dialog>
 </body></html>

@@ -17,8 +17,16 @@ from urllib.parse import urlsplit
 from ..core import canonical, check, decode, digest, instant
 from ..news_routes import APPLE, WEB, _MAGAZINES
 
-WEB_TOPICS = ("SEC", "Issuer IR", "Exchange", "Breaking", "Premarket",
-              "DIGITIMES", "What's Next 科技早知道", "硅谷101")
+WEB_TOPICS = (
+    "SEC",
+    "Issuer IR",
+    "Exchange",
+    "Breaking",
+    "Premarket",
+    "DIGITIMES",
+    "What's Next 科技早知道",
+    "硅谷101",
+)
 _MAGAZINE_NAMES = {s.casefold(): s for s in _MAGAZINES}
 _MAGAZINE_NAMES.update({"wall street journal": "The Wall Street Journal"})
 _LIMIT = 8 * 1024 * 1024
@@ -30,8 +38,15 @@ def _now():
 
 def gap(channel, publisher, reason, *, started_at=None, observed_at=None):
     stamp = observed_at or _now()
-    return dict(kind="gap", channel=channel, publisher=publisher, reason=reason,
-                observed_at=stamp, available_at=stamp, started_at=started_at)
+    return dict(
+        kind="gap",
+        channel=channel,
+        publisher=publisher,
+        reason=reason,
+        observed_at=stamp,
+        available_at=stamp,
+        started_at=started_at,
+    )
 
 
 def read_records(path):
@@ -46,8 +61,12 @@ def read_records(path):
                 # Observation clock for the queue only. The original missing
                 # registration remains explicit and can never pass review.
                 seen = row.get("body_seen_at") or row.get("first_seen_at") or row.get("observed_at")
-                row.update(available_at=seen or _now(), missing_original_clock=True,
-                           registration_at=None, observation_only=True)
+                row.update(
+                    available_at=seen or _now(),
+                    missing_original_clock=True,
+                    registration_at=None,
+                    observation_only=True,
+                )
             instant(row["available_at"])
             results.append(row)
     return results
@@ -62,31 +81,49 @@ def _reader_card(item):
     seen = item["capturedAt"]
     instant(seen)
     title = item["originalTitle"]
-    check(type(title) is str and title.strip() and type(item["id"]) is str and item["id"],
-          "READER_METADATA")
+    check(
+        type(title) is str and title.strip() and type(item["id"]) is str and item["id"], "READER_METADATA"
+    )
     aid = "reader-" + digest(canonical([item["id"], publisher]))
     # Reader's current payload is mutable. Never backdate its generated
     # translation, estimates, category, or manually provided content.
-    return dict(channel=APPLE, article_id=aid, locator=aid, revision=1, publisher=publisher,
-                title=title, published_at=None, published_text=item.get("publicationTimeText"),
-                time_precision="unknown", first_seen_at=seen, available_at=seen,
-                body_seen_at=None, evidence_level="lead" if item.get("rawLead") else "headline",
-                coverage="partial", credibility="media", admission="lead",
-                method="reader_archive", domains=[], symbols=[])
+    return dict(
+        channel=APPLE,
+        article_id=aid,
+        locator=aid,
+        revision=1,
+        publisher=publisher,
+        title=title,
+        published_at=None,
+        published_text=item.get("publicationTimeText"),
+        time_precision="unknown",
+        first_seen_at=seen,
+        available_at=seen,
+        body_seen_at=None,
+        evidence_level="lead" if item.get("rawLead") else "headline",
+        coverage="partial",
+        credibility="media",
+        admission="lead",
+        method="reader_archive",
+        domains=[],
+        symbols=[],
+    )
 
 
 def reader_records(path=None, *, since=None, until=None):
     """Read only real desktop cards. Do not open News or alter its read state."""
     begin = _now()
-    file = Path(path) if path else (Path.home() / "Library" / "Application Support"
-                                    / "AppleNewsAIReaderData" / "Reader.sqlite")
+    file = (
+        Path(path)
+        if path
+        else (Path.home() / "Library" / "Application Support" / "AppleNewsAIReaderData" / "Reader.sqlite")
+    )
     left = instant(since) if since else None
     right = instant(until or begin)
     rows, bad = [], 0
     try:
         check(file.is_file() and not file.is_symlink(), "READER_UNAVAILABLE")
-        with closing(sqlite3.connect(file.absolute().as_uri() + "?mode=ro",
-                                     uri=True, timeout=2)) as conn:
+        with closing(sqlite3.connect(file.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("PRAGMA trusted_schema=OFF")
             for (raw,) in conn.execute("SELECT ZPAYLOAD FROM ZARTICLE WHERE ZISTEST=0"):
@@ -108,23 +145,46 @@ def reader_records(path=None, *, since=None, until=None):
 
 
 def _https(url):
-    check(type(url) is str and url.isascii() and not re.search(r"[\s\\\x00-\x1f]", url),
-          "PUBLIC_URL")
+    check(type(url) is str and url.isascii() and not re.search(r"[\s\\\x00-\x1f]", url), "PUBLIC_URL")
     u = urlsplit(url)
-    check(u.scheme == "https" and u.hostname and u.username is None and u.password is None
-          and u.port in (443, None) and not u.fragment, "PUBLIC_URL")
+    check(
+        u.scheme == "https"
+        and u.hostname
+        and u.username is None
+        and u.password is None
+        and u.port in (443, None)
+        and not u.fragment,
+        "PUBLIC_URL",
+    )
     return u
 
 
 def _lead(publisher, title, url, topic, started, seen, *, tier="secondary", method="web_search"):
     _https(url)
     check(type(title) is str and title.strip(), "SOURCE_TITLE")
-    return dict(channel=WEB, article_id=digest(canonical([publisher, url, title])),
-                locator=url, source_url=url, publisher=publisher, revision=1,
-                title=title, credibility=tier, evidence_level="title_or_snippet",
-                coverage="partial", admission="lead", time_precision="unknown",
-                published_at=None, body_seen_at=None, started_at=started, first_seen_at=seen,
-                available_at=seen, method=method, topic=topic, domains=[], symbols=[])
+    return dict(
+        channel=WEB,
+        article_id=digest(canonical([publisher, url, title])),
+        locator=url,
+        source_url=url,
+        publisher=publisher,
+        revision=1,
+        title=title,
+        credibility=tier,
+        evidence_level="title_or_snippet",
+        coverage="partial",
+        admission="lead",
+        time_precision="unknown",
+        published_at=None,
+        body_seen_at=None,
+        started_at=started,
+        first_seen_at=seen,
+        available_at=seen,
+        method=method,
+        topic=topic,
+        domains=[],
+        symbols=[],
+    )
 
 
 def search_records(search, topics=WEB_TOPICS):
@@ -154,8 +214,10 @@ def search_records(search, topics=WEB_TOPICS):
 
 def _get(url, agent):
     u = _https(url)
-    check(not u.query and type(agent) is str and agent.strip()
-          and agent.isascii() and agent.isprintable(), "SOURCE_REQUEST")
+    check(
+        not u.query and type(agent) is str and agent.strip() and agent.isascii() and agent.isprintable(),
+        "SOURCE_REQUEST",
+    )
     with closing(HTTPSConnection(u.hostname, timeout=15)) as conn:
         conn.request("GET", u.path or "/", headers={"User-Agent": agent, "Accept-Encoding": "identity"})
         response = conn.getresponse()
@@ -167,8 +229,13 @@ def _get(url, agent):
 
 def sec_records(cik, *, agent, limit=10):
     """One explicit free SEC submissions GET. Acceptance != publication or body."""
-    check(type(cik) is str and re.fullmatch(r"[0-9]{1,10}", cik)
-          and type(limit) is int and 1 <= limit <= 100, "SEC_SCOPE")
+    check(
+        type(cik) is str
+        and re.fullmatch(r"[0-9]{1,10}", cik)
+        and type(limit) is int
+        and 1 <= limit <= 100,
+        "SEC_SCOPE",
+    )
     url = f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json"
     start = _now()
     try:
@@ -180,15 +247,34 @@ def sec_records(cik, *, agent, limit=10):
         rows = []
         for i, accession in enumerate(recent["accessionNumber"][:limit]):
             doc = recent["primaryDocument"][i]
-            check(re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
-                  and re.fullmatch(r"[a-zA-Z0-9._-]+", doc) and doc not in (".", ".."),
-                  "SEC_DOCUMENT")
-            loc = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
-                   f"{accession.replace('-', '')}/{doc}")
-            row = _lead("SEC", f"{packet['name']} · {recent['form'][i]} · {accession}",
-                        loc, "SEC", start, seen, tier="official", method="sec_submissions")
-            rows.append(dict(row, accession=accession, request_sha256=digest(data),
-                             acceptance_text=recent["acceptanceDateTime"][i]))
+            check(
+                re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
+                and re.fullmatch(r"[a-zA-Z0-9._-]+", doc)
+                and doc not in (".", ".."),
+                "SEC_DOCUMENT",
+            )
+            loc = (
+                f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
+                f"{accession.replace('-', '')}/{doc}"
+            )
+            row = _lead(
+                "SEC",
+                f"{packet['name']} · {recent['form'][i]} · {accession}",
+                loc,
+                "SEC",
+                start,
+                seen,
+                tier="official",
+                method="sec_submissions",
+            )
+            rows.append(
+                dict(
+                    row,
+                    accession=accession,
+                    request_sha256=digest(data),
+                    acceptance_text=recent["acceptanceDateTime"][i],
+                )
+            )
         return rows or [gap(WEB, "SEC", "NO_FILINGS", started_at=start)]
     except (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError):
         return [gap(WEB, "SEC", "SEC_UNAVAILABLE_OR_INVALID", started_at=start)]
@@ -199,8 +285,12 @@ def issuer_records(url, *, publisher, approved_host, agent):
     from xml.etree import ElementTree as xml
 
     u = _https(url)
-    check(u.hostname == approved_host and not u.query and
-          re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", approved_host), "ISSUER_HOST")
+    check(
+        u.hostname == approved_host
+        and not u.query
+        and re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", approved_host),
+        "ISSUER_HOST",
+    )
     start = _now()
     try:
         raw = _get(url, agent)
@@ -217,10 +307,22 @@ def issuer_records(url, *, publisher, approved_host, agent):
                 continue
             page = link.get("href") or link.text
             check(_https(page).hostname == approved_host, "ISSUER_HOST")
-            rows.append(dict(_lead(publisher, title, page, "Issuer IR", start, seen,
-                                   tier="official", method="issuer_feed"),
-                             request_sha256=digest(raw),
-                             published_text=item.findtext("{*}pubDate") or item.findtext("{*}published")))
+            rows.append(
+                dict(
+                    _lead(
+                        publisher,
+                        title,
+                        page,
+                        "Issuer IR",
+                        start,
+                        seen,
+                        tier="official",
+                        method="issuer_feed",
+                    ),
+                    request_sha256=digest(raw),
+                    published_text=item.findtext("{*}pubDate") or item.findtext("{*}published"),
+                )
+            )
         return rows or [gap(WEB, publisher, "NO_RELEASES", started_at=start)]
     except (HTTPException, OSError, ValueError, TypeError, xml.ParseError):
         return [gap(WEB, publisher, "ISSUER_UNAVAILABLE_OR_INVALID", started_at=start)]
@@ -251,32 +353,59 @@ def candidate_records(root, *, at=None, weights=None):
     empty = dict(at=now, companies=[], preview_only=True, precision_eligible=False)
     try:
         folder = private_dir(Path(root).resolve(strict=True))
-        basis = decode(private_read(folder/"评分依据-v2.json"))
-        index = decode(private_read(folder/"本机试阅-证据核对-v1.json",basis["index_sha256"]))
-        raw = private_read(folder/"预检"/"review.json")
+        basis = decode(private_read(folder / "评分依据-v2.json"))
+        index = decode(private_read(folder / "本机试阅-证据核对-v1.json", basis["index_sha256"]))
+        raw = private_read(folder / "预检" / "review.json")
         review = decode(raw)
-        check(index["batch"] == review["batch"] == basis["batch"] and
-              index["topic"] == review["topic"] and "runtime" not in review, "CANDIDATE_SCOPE")
+        check(
+            index["batch"] == review["batch"] == basis["batch"]
+            and index["topic"] == review["topic"]
+            and "runtime" not in review,
+            "CANDIDATE_SCOPE",
+        )
         begin, expiry = instant(review["as_of"]), instant(review["valid_until"])
         if not begin <= instant(now) < expiry:
             return dict(empty, gaps=["CANDIDATE_EXPIRED_OR_FUTURE"])
-        _check_candidates(private_dir(folder/"首批候选"),index,basis,review,digest(raw))
-        scores = score_rows(review,basis,list_version=review["batch"],
-                            effective_session=begin.astimezone(ET).date().isoformat())
+        _check_candidates(private_dir(folder / "首批候选"), index, basis, review, digest(raw))
+        scores = score_rows(
+            review,
+            basis,
+            list_version=review["batch"],
+            effective_session=begin.astimezone(ET).date().isoformat(),
+        )
         out = []
-        for company, row in zip(review["companies"],scores):
-            detail = {name:company[name] for name in
-                      ("name","facts","management","assessment","risks","watch","sources")}
+        for company, row in zip(review["companies"], scores):
+            detail = {
+                name: company[name]
+                for name in ("name", "facts", "management", "assessment", "risks", "watch", "sources")
+            }
             detail["rule40_pct"] = row["rule40_pct"]
-            out.append(dict(symbol=company["symbol"], category=company["category"],
-                            status="preview", start=False, scores=row["scores"],
-                            reasons=row["rationales"], detail=detail, gaps=company["gaps"],
-                            as_of=company["observation_at"],score_version=row["score_version"],
-                            precision_eligible=False,preview_only=True))
-        companies = reweight(out,WEIGHTS if weights is None else weights)
+            out.append(
+                dict(
+                    symbol=company["symbol"],
+                    category=company["category"],
+                    status="preview",
+                    start=False,
+                    scores=row["scores"],
+                    reasons=row["rationales"],
+                    detail=detail,
+                    gaps=company["gaps"],
+                    as_of=company["observation_at"],
+                    score_version=row["score_version"],
+                    precision_eligible=False,
+                    preview_only=True,
+                )
+            )
+        companies = reweight(out, WEIGHTS if weights is None else weights)
         check(all(r["total"] is r["rank"] is None for r in companies), "PREVIEW_ONLY")
-        return dict(empty,companies=companies,as_of=review["as_of"],valid_until=review["valid_until"],
-                    version=basis["checksum"],topic=review["topic"],
-                    gaps=["PREVIEW_ONLY","PEER_QUINTILES_MISSING","TRADING_STATUS_UNVERIFIED"])
+        return dict(
+            empty,
+            companies=companies,
+            as_of=review["as_of"],
+            valid_until=review["valid_until"],
+            version=basis["checksum"],
+            topic=review["topic"],
+            gaps=["PREVIEW_ONLY", "PEER_QUINTILES_MISSING", "TRADING_STATUS_UNVERIFIED"],
+        )
     except (ValueError, TypeError, AttributeError, KeyError, OSError, ImportError, OverflowError):
-        return dict(empty,gaps=["CANDIDATE_OR_EVIDENCE_INVALID"])
+        return dict(empty, gaps=["CANDIDATE_OR_EVIDENCE_INVALID"])

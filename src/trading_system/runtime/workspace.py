@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 import fcntl
-import json
+from functools import lru_cache
 import os
 from pathlib import Path
 import re
@@ -15,7 +15,7 @@ from .. import market_feed
 from ..core import ET, canonical, check, decode, digest, instant
 from . import research_sources
 from .book import Book
-from .clock import date_at, et, fortnight
+from .clock import calendar, date_at, et, fortnight
 from .engine import Engine
 from .inputs import Feed, names
 from .metrics import report
@@ -24,6 +24,16 @@ REPO = Path(__file__).resolve().parents[3]
 ARCHIVE = REPO.parent / "本机上线"
 HOME = ARCHIVE / "分析工作台"
 DEFAULT_PORT = 8769
+
+
+def configure_ca():
+    """Some macOS Python builds have no default CA file. Keep verification on."""
+    import ssl
+
+    if not os.environ.get("SSL_CERT_FILE") and not ssl.get_default_verify_paths().cafile:
+        import certifi
+
+        os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
 def now():
@@ -37,22 +47,24 @@ def stamp():
 def private(root):
     root = Path(root).absolute()
     check(REPO not in (root.resolve(), *root.resolve().parents), "REPOSITORY_IS_PUBLIC")
-    root.mkdir(mode=0o700,exist_ok=True,parents=True)
+    root.mkdir(mode=0o700, exist_ok=True, parents=True)
     info = root.stat()
-    check(not root.is_symlink() and info.st_uid == os.getuid() and not info.st_mode & 0o077,
-          "OWNER_ONLY_DIRECTORY")
+    check(
+        not root.is_symlink() and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+        "OWNER_ONLY_DIRECTORY",
+    )
     return root
 
 
 def child(root, name):
-    check(isinstance(name,str) and re.fullmatch("[a-zA-Z0-9][-a-zA-Z0-9._]{0,79}",name), "RUN_NAME")
-    path = root/name
+    check(isinstance(name, str) and re.fullmatch("[a-zA-Z0-9][-a-zA-Z0-9._]{0,79}", name), "RUN_NAME")
+    path = root / name
     check(not path.is_symlink(), "LINK")
     return path
 
 
 def save(path, data, *, replace=False):
-    temp = path.with_name("."+uuid4().hex)
+    temp = path.with_name("." + uuid4().hex)
     with temp.open("xb") as file:
         file.write(data)
         file.flush()
@@ -60,192 +72,408 @@ def save(path, data, *, replace=False):
     if replace:
         temp.replace(path)
     else:
-        os.link(temp,path)
+        os.link(temp, path)
         temp.unlink()
 
 
 @contextmanager
 def lock(root, name):
-    fd = os.open(root/(name+".lock"),os.O_CREAT|os.O_NOFOLLOW|os.O_RDWR,0o600)
+    fd = os.open(root / (name + ".lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)
 
 
 def code_version():
-    src = REPO/"src/trading_system"
-    paths = [*src.glob("*.py"),*src.glob("runtime/*.py"),
-             *(REPO/"config/parameters").glob("*.json")]
-    return digest(canonical({str(p.relative_to(REPO)):digest(p.read_bytes()) for p in paths}))
+    """Hash the runtime, its transitive project imports and versioned contract inputs.
+
+    An unrelated experiment beside the package must not prevent recovery from a
+    clean checkout. No Git metadata or filenames from a user's workspace are required.
+    """
+    import ast
+
+    src = REPO / "src/trading_system"
+    pending = [src / "__init__.py", *(src / "runtime").glob("*.py")]
+    paths = {}
+    while pending:
+        path = pending.pop()
+        key = str(path.relative_to(REPO))
+        if key in paths:
+            continue
+        content = path.read_bytes()
+        paths[key] = digest(content)
+        depth = len(path.parent.relative_to(src).parts) + 1
+        for stmt in ast.walk(ast.parse(content)):
+            roots = []
+            if isinstance(stmt, ast.ImportFrom):
+                if stmt.level == depth:
+                    roots = [stmt.module] if stmt.module else [alias.name for alias in stmt.names]
+                elif stmt.level == 0 and stmt.module == "trading_system":
+                    roots = [alias.name for alias in stmt.names]
+                elif stmt.level == 0 and (stmt.module or "").startswith("trading_system."):
+                    roots = [stmt.module.split(".")[1]]
+            elif isinstance(stmt, ast.Import):
+                roots = [a.name.split(".")[1] for a in stmt.names if a.name.startswith("trading_system.")]
+            for root in roots:
+                module = src / (root.split(".")[0] + ".py")
+                if module.is_file():
+                    pending.append(module)
+    for path in [
+        REPO / "requirements-runtime.txt",
+        *(REPO / "config").rglob("*.json"),
+        *(REPO / "contracts").rglob("*.schema.json"),
+    ]:
+        paths[str(path.relative_to(REPO))] = digest(path.read_bytes())
+    return digest(canonical(paths))
+
+
+def runtime_versions():
+    from importlib.metadata import PackageNotFoundError, version
+    from platform import python_version
+
+    result = dict(python=python_version(), sqlite=sqlite3.sqlite_version)
+    for package in ("numpy", "mpmath", "jsonschema", "rfc3339-validator", "rfc3986-validator"):
+        try:
+            result[package] = version(package)
+        except PackageNotFoundError:
+            result[package] = None
+    return result
 
 
 def sources(feed, settings, at, *, market=None, news=None, reader=False, floor=None):
-    result = dict(daily=[],news=[],gaps=[])
+    result = dict(daily=[], news=[], gaps=[])
     if market and market.is_dir():
-        result["daily"] = feed.archive(market,settings,as_of=at)
+        result["daily"] = feed.archive(market, settings, as_of=at)
     else:
         result["gaps"].append("NO_DAILY_RECEIPTS")
     if news and news.is_dir():
         # Read the two original lanes. Never infer admission from a merged report.
-        for path in sorted([*news.glob("*/articles.jsonl"),*news.glob("盘前双路-*/*/records.jsonl")]):
-            if not path.parent.name.startswith(("Skill1-","Web快广-","Apple","Web")):
+        for path in sorted([*news.glob("*/articles.jsonl"), *news.glob("盘前双路-*/*/records.jsonl")]):
+            if not path.parent.name.startswith(("Skill1-", "Web快广-", "Apple", "Web")):
                 continue
             try:
                 check(not path.is_symlink() and not path.parent.is_symlink(), "SYMLINK")
                 rows = research_sources.read_records(path)
-                observations = [r for r in rows if instant(r["available_at"])<=instant(at)]
-                ref = digest(path.read_bytes())
-                count = feed.news(observations,ref=ref,received=at)
-                result["news"].append(dict(route=path.parent.name,ref=ref,rows=count))
-            except (ValueError,TypeError,OSError,KeyError,sqlite3.IntegrityError) as error:
-                result["gaps"].append(path.parent.name+"/"+type(error).__name__)
+                observations = [r for r in rows if instant(r["available_at"]) <= instant(at)]
+                raw_ref = digest(path.read_bytes())
+                ref = digest(canonical(observations))
+                count = feed.news(observations, ref=ref, received=at) if observations else 0
+                result["news"].append(dict(route=path.parent.name, ref=ref, original=raw_ref, rows=count))
+            except (ValueError, TypeError, OSError, KeyError, sqlite3.IntegrityError) as error:
+                result["gaps"].append(path.parent.name + "/" + type(error).__name__)
     else:
         result["gaps"].append("NO_NEWS_ARCHIVES")
+    if news and (news.parent / "上游时间取证-01").is_dir():
+        from .research_archive import checked_archives
+
+        try:
+            entries = checked_archives(news.parent, at=at)
+            ref = digest(canonical(entries))
+            inserted = feed.news(entries, ref=ref, received=at) if entries else 0
+            result["news"].append(dict(route="origin_archive", ref=ref, rows=inserted))
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            result["gaps"].append("ORIGIN_ARCHIVE/" + type(exc).__name__)
     if reader:
-        rows = research_sources.reader_records(since=floor,until=at)
-        cards = [r for r in rows if r.get("kind") != "gap" and instant(r["available_at"])<=instant(at)]
-        result["gaps"].extend(r["reason"] for r in rows if r.get("kind")=="gap")
+        rows = research_sources.reader_records(since=floor, until=at)
+        cards = [r for r in rows if r.get("kind") != "gap" and instant(r["available_at"]) <= instant(at)]
+        result["gaps"].extend(r["reason"] for r in rows if r.get("kind") == "gap")
         if cards:
             ref = digest(canonical(cards))
-            result["news"].append(dict(route="reader_leads",ref=ref,
-                                       rows=feed.news(cards,ref=ref,received=at)))
+            result["news"].append(
+                dict(route="reader_leads", ref=ref, rows=feed.news(cards, ref=ref, received=at))
+            )
     return result
 
 
 def inbox(feed, home):
-    folder = private(home/"inbox")
+    folder = private(home / "inbox")
     result = []
     for path in sorted(folder.glob("*.jsonl")):
         if not path.is_file() or path.is_symlink():
             continue
-        key = digest(canonical([path.name,path.stat().st_size,path.stat().st_mtime_ns]))
-        if feed.book.has("inbox/"+key):
+        key = digest(canonical([path.name, path.stat().st_size, path.stat().st_mtime_ns]))
+        if feed.book.has("inbox/" + key):
             continue
         t = stamp()
         try:
-            n = feed.load(path,received=t)
-            item = dict(file=key,received=t,rows=n,status="received")
-        except (KeyError,ValueError,TypeError,sqlite3.IntegrityError,OSError) as exc:
-            item = dict(file=key,received=t,rows=0,status="rejected",reason=type(exc).__name__)
-        feed.book.once("inbox/"+key,t,lambda:feed.book.send("inbox",key,item))
+            n = feed.load(path, received=t)
+            item = dict(file=key, received=t, rows=n, status="received")
+        except (KeyError, ValueError, TypeError, sqlite3.IntegrityError, OSError) as exc:
+            item = dict(file=key, received=t, rows=0, status="rejected", reason=type(exc).__name__)
+        feed.book.once("inbox/" + key, t, lambda: feed.book.send("inbox", key, item))
         result.append(item)
     return result
 
 
-def intake(feed, settings, at, *, home, archive, fetch=False, reader=False):
+def intake(feed, settings, at, *, home, archive, fetch=False, reader=False, filings=False):
     """Collect only enabled sources. All failures retain an actual observation time."""
     if not settings:
         return
-    delivery = sources(feed,settings,at,market=archive/"行情探测",news=archive/"本期新闻")
+    delivery = sources(feed, settings, at, market=archive / "行情探测", news=archive / "本期新闻")
     if fetch:
-        path = private(home/"received")
+        configure_ca()
+        path = private(home / "received")
         for s in names(settings):
-            item = market_feed.fetch(s,"1d",path)
+            item = market_feed.fetch(s, "1d", path)
             if item["status"] != "ok":
-                delivery["gaps"].append(s+"/"+item["error"])
-        delivery["daily"].extend(feed.archive(path,settings,as_of=stamp()))
+                delivery["gaps"].append(s + "/" + item["error"])
+        delivery["daily"].extend(feed.archive(path, settings, as_of=stamp()))
     if reader:
-        both = research_sources.collect_routes(since=(instant(at)-timedelta(weeks=settings["weeks"])).isoformat())
+        both = research_sources.collect_routes(
+            since=(instant(at) - timedelta(weeks=settings["weeks"])).isoformat()
+        )
         for channel, rows in both.items():
             ref = digest(canonical(rows))
-            count = feed.news(rows,ref=ref,received=stamp())
-            delivery["news"].append(dict(route=channel,rows=count,ref=ref))
-            delivery["gaps"].extend(r["reason"] for r in rows if r.get("kind")=="gap")
-    delivery["inbox"] = inbox(feed,home)
-    delivery.update(started=at,finished=stamp(),daily_enabled=fetch,reader_enabled=reader)
-    feed.book.once("intake/"+at,delivery["finished"],lambda:feed.book.send("intake",at,delivery))
+            count = feed.news(rows, ref=ref, received=stamp())
+            delivery["news"].append(dict(route=channel, rows=count, ref=ref))
+            delivery["gaps"].extend(r["reason"] for r in rows if r.get("kind") == "gap")
+    if filings:
+        from .connections import receive_public
+
+        official = receive_public(feed, home, at)
+        delivery["news"].append(official)
+        delivery["gaps"].extend(official["gaps"])
+    delivery["inbox"] = inbox(feed, home)
+    delivery["gaps"] = sorted(set(delivery["gaps"]))
+    delivery.update(started=at, finished=stamp(), daily_enabled=fetch, reader_enabled=reader)
+    feed.book.once("intake/" + at, delivery["finished"], lambda: feed.book.send("intake", at, delivery))
     return delivery
 
 
-def replay(home, run, *, settings=None, archive=None, reader=False, files=(), resume=False,
-           start=None, end=None, as_of=None, stop=None):
-    directory = child(private(home/"replays"),run)
+def initialization(feed, settings, start, end):
+    """Determine a historical prefix by genuine receipt clocks, never bar dates alone."""
+    before = instant(et(start, "00:00").isoformat()).isoformat(timespec="microseconds")
+    dates = [
+        s["session_date"] for s in calendar(start, end) if s["open_at"] and s["session_date"] < start
+    ]
+    # 252 train + purge + 60 OOS + seasonal prefix. Up to 504 for market matching.
+    required = max(252 + 1 + 60 + 20, settings.get("research", {}).get("match_days", 252))
+    floor = dates[-required:][0] if dates else start
+    by = {
+        kind: (first, n)
+        for kind, first, n in feed.db.execute(
+            "SELECT kind,min(ready),count(*) FROM inputs WHERE ready<? GROUP BY kind", (before,)
+        )
+    }
+    observed = [date_at(t) for kind, (t, n) in by.items() if kind in ("daily", "minute", "pre", "news")]
+    first = max(floor, min(observed, default=start))
+    minute = max(first, date_at(by["minute"][0])) if "minute" in by else None
+    return dict(
+        first=first if first < start else None,
+        minute_from=minute,
+        through_exclusive=start,
+        required_sessions=required,
+        eligible_sessions=sum(d >= first for d in dates),
+        receipts={k: n for k, (_, n) in by.items()},
+        missing=[k for k in ("daily", "minute", "pre", "news") if k not in by],
+        trading_credit=0,
+    )
+
+
+def replay(
+    home,
+    run,
+    *,
+    settings=None,
+    archive=None,
+    reader=False,
+    files=(),
+    resume=False,
+    start=None,
+    end=None,
+    as_of=None,
+    stop=None,
+):
+    if not resume:
+        as_of = as_of or stamp()
+        check(instant(as_of) <= now(), "FUTURE_REPLAY")
+        first_ready, last_ready = fortnight(as_of)
+        if start is None and end is None:
+            start, end = first_ready, last_ready
+        elif start is None or end is None:
+            raise ValueError("FIRST_AND_LAST_REQUIRED")
+        check(
+            et(start, "00:00").date().isoformat() == start
+            and et(end, "00:00").date().isoformat() == end
+            and end <= last_ready
+            and start <= end,
+            "NOT_CLOSED",
+        )
+        check(settings, "SETTINGS_REQUIRED")
+    directory = child(private(home / "replays"), run)
     if not resume:
         directory.mkdir(mode=0o700)
     check(directory.is_dir() and not directory.is_symlink(), "RUN_NOT_FOUND")
-    with lock(private(directory),"run"):
-        book = Book(directory,"replay")
+    with lock(private(directory), "run"):
+        book = Book(directory, "replay")
         try:
             if resume:
-                manifest = book.read("plan","plan")
-                check(manifest and manifest["code"] == code_version(), "CODE_CHANGED_NEW_RUN_REQUIRED")
+                manifest = book.read("plan", "plan")
+                check(
+                    manifest and (directory / "plan.json").read_bytes() == canonical(manifest),
+                    "PLAN_CHANGED",
+                )
+                check(manifest["code"] == code_version(), "CODE_CHANGED_NEW_RUN_REQUIRED")
+                check(
+                    manifest.get("environment") == runtime_versions(),
+                    "ENVIRONMENT_CHANGED_NEW_RUN_REQUIRED",
+                )
                 feed = Feed(book)
                 book.verify()
                 check(feed.fingerprint() == manifest["inputs"], "REPLAY_CHANGED")
-                start,end,as_of = (manifest[k] for k in ("first","last","as_of"))
+                start, end, as_of = (manifest[k] for k in ("first", "last", "as_of"))
             else:
-                as_of = as_of or stamp()
-                check(instant(as_of)<=now(), "FUTURE_REPLAY")
-                if not start and not end:
-                    start,end = fortnight(as_of)
-                check(end <= fortnight(as_of)[1] and start<=end, "NOT_CLOSED")
-                anchor = et(start,"00:00").isoformat()
-                book.select(anchor,**settings)
+                anchor = et(start, "00:00").isoformat()
+                book.select(anchor, **settings)
                 feed = Feed(book)
-                inputs = sources(feed,settings,as_of,market=archive/"行情探测" if archive else None,
-                                 news=archive/"本期新闻" if archive else None,reader=reader,
-                                 floor=(instant(anchor)-timedelta(weeks=settings["weeks"])).isoformat())
+                inputs = sources(
+                    feed,
+                    settings,
+                    as_of,
+                    market=archive / "行情探测" if archive else None,
+                    news=archive / "本期新闻" if archive else None,
+                    reader=reader,
+                    floor=(instant(anchor) - timedelta(weeks=settings["weeks"])).isoformat(),
+                )
+                if (home / "received").is_dir():
+                    inputs["daily"].extend(feed.archive(home / "received", settings, as_of=as_of))
+                if (home / "local" / "journal.sqlite3").is_file():
+                    local = Book(home / "local", "local", readonly=True)
+                    try:
+                        inputs["observations"] = feed.copy_observed(local, settings, as_of)
+                    finally:
+                        local.close()
                 for f in files:
-                    feed.load(f,received=as_of)
-                manifest = dict(first=start,last=end,as_of=as_of,sources=inputs,settings=settings,
-                                inputs=feed.fingerprint(),code=code_version(),production=False,
-                                orders=False,scope="isolated",shadow_credit=0)
-                book.once("plan",anchor,lambda:book.send("plan","plan",manifest))
-                save(directory/"plan.json",canonical(manifest))
-            engine = Engine(book,start,end)
-            through = min(et(end,"23:59:59"),instant(as_of))
-            engine.run(through=through.isoformat(),stop=stop)
+                    feed.load(f, received=as_of)
+                warm = initialization(feed, settings, start, end)
+                if warm["first"]:
+                    book.select(et(warm["first"], "00:00").isoformat(), **settings)
+                manifest = dict(
+                    first=start,
+                    last=end,
+                    as_of=as_of,
+                    sources=inputs,
+                    settings=settings,
+                    initialization=warm,
+                    environment=runtime_versions(),
+                    inputs=feed.fingerprint(),
+                    code=code_version(),
+                    production=False,
+                    orders=False,
+                    scope="isolated",
+                    shadow_credit=0,
+                )
+                book.once("plan", anchor, lambda: book.send("plan", "plan", manifest))
+                save(directory / "plan.json", canonical(manifest))
+            warm = manifest["initialization"]
+            engine = Engine(book, start, end, initialization=warm)
+            through = min(et(end, "23:59:59"), instant(as_of))
+            engine.run(through=through.isoformat(), stop=stop)
             if stop and stop():
-                return dict(run=run,stopped=True)
-            if through >= et(end,"23:59:45"):
+                return dict(run=run, stopped=True)
+            if through >= et(end, "23:59:45"):
                 engine.finish(as_of)
-            result = report(book,start,end,as_of)
+            result = report(book, start, end, as_of)
             from .daily import review
+
             result["part1_review"] = review(report=result)
-            result.update(run=run,verified=book.verify(),plan=digest(canonical(manifest)))
+            sealed = book.read("result", "final")
+            verified = book.verify()
+            result.update(
+                run=run,
+                verified=sealed["before"] if sealed else verified,
+                plan=digest(canonical(manifest)),
+                initialization=warm,
+                code=manifest["code"],
+            )
             raw = canonical(result)
-            path = directory/"report.json"
-            if path.exists():
-                check(path.read_bytes()==raw,"RESULT_CHANGED")
+            receipt = dict(run=run, before=result["verified"], plan=result["plan"], report=digest(raw))
+            if sealed:
+                check(sealed == receipt, "RESULT_CHANGED")
             else:
-                save(path,raw)
-            save(home/"latest.json",canonical(dict(run=run,sha=digest(raw))),replace=True)
+                book.once("seal/result", as_of, lambda: book.send("result", "final", receipt))
+            path = directory / "report.json"
+            if path.exists():
+                check(path.read_bytes() == raw, "RESULT_CHANGED")
+            else:
+                save(path, raw)
+            save(home / "latest.json", canonical(dict(run=run, sha=digest(raw))), replace=True)
             return result
         finally:
             book.close()
 
 
+@lru_cache(maxsize=12)
+def _report_witness(folder, fingerprint):
+    # Only cache a fully verified closed journal. Changes to either DB or WAL
+    # invalidate this witness, even for a read by explicit run name.
+    book = Book(folder, "replay", readonly=True)
+    try:
+        book.conn.execute("BEGIN")
+        book.verify()
+        sealed = book.read("result", "final")
+        original = book.read("plan", "plan")
+        check(sealed and sealed["plan"] == digest(canonical(original)), "REPORT_NOT_SEALED")
+        return sealed
+    finally:
+        book.close()
+
+
 def read_report(home, run=None):
     expected = None
     if not run:
-        index = home/"latest.json"
+        index = home / "latest.json"
         if not index.exists():
             return None
         current = decode(index.read_bytes())
-        run,expected = current["run"],current["sha"]
-    raw = (child(home/"replays",run)/"report.json").read_bytes()
-    check(not expected or digest(raw)==expected, "REPORT_CHANGED")
+        run, expected = current["run"], current["sha"]
+    folder = child(home / "replays", run)
+
+    def identity(name):
+        file = folder / name
+        check(not file.is_symlink(), "LINK")
+        if file.exists():
+            meta = file.stat()
+            return meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
+
+    db = identity("journal.sqlite3")
+    check(db, "MISSING_JOURNAL")
+    witness = _report_witness(folder, (db, identity("journal.sqlite3-wal")))
+    check(identity("report.json") and identity("plan.json"), "REPORT_MISSING")
+    raw = (folder / "report.json").read_bytes()
+    check(
+        witness["run"] == run
+        and digest(raw) == witness["report"]
+        and (not expected or witness["report"] == expected)
+        and digest((folder / "plan.json").read_bytes()) == witness["plan"],
+        "REPORT_CHANGED",
+    )
     return decode(raw)
 
 
 def snapshot(book, location):
     """Consistent SQLite backup into a new private directory, followed by verification."""
     location = private(location)
-    path = location/"journal.sqlite3"
-    check(not path.exists() and not path.is_symlink(),"NO_OVERWRITE")
+    path = location / "journal.sqlite3"
+    check(not path.exists() and not path.is_symlink(), "NO_OVERWRITE")
     book.verify()
     with sqlite3.connect(path) as copy:
         book.conn.backup(copy)
     copy.close()
-    restored = Book(location,book.mode)
+    restored = Book(location, book.mode)
     try:
         Feed(restored)
         counts = restored.verify()
     finally:
         restored.close()
-    receipt = dict(taken=stamp(),entries=counts,digest=digest(path.read_bytes()),
-                   mode=book.mode,independent_media_verified=False)
-    save(location/"receipt.json",canonical(receipt))
+    receipt = dict(
+        taken=stamp(),
+        entries=counts,
+        digest=digest(path.read_bytes()),
+        mode=book.mode,
+        independent_media_verified=False,
+    )
+    save(location / "receipt.json", canonical(receipt))
     return receipt

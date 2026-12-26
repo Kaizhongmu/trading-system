@@ -47,3 +47,28 @@
 | pead_threshold | 2，另试 1.5、2.5 | T27 的 1.5 至 2.5。门槛越高，保留的极端惊喜越少 |
 
 运行 `PYTHONPATH=src python3 -B -m unittest discover -s tests/runtime -p 'test_daily*.py'` 可复验[匿名夹具](../tests/runtime/test_daily.py)。这些算术和时序检查不能证明真实来源已接通、预测胜出或影子条件达标。
+
+## 资格与诊断输入
+
+QA02 修复后，周末估计和每日重用旧基线均核对目标与每家指定同业。停牌、到期、未上市、退市、矛盾或非法状态阻断签发。到期本刻即失效。尚未核交易资格的公司列为 `unverified`，仅保留带 `UNVERIFIED_LISTING` 的研究诊断，不能据此提升评分精度。附表成员不得进入同类。
+
+总控完成 Agent 3 复核后调用 [daily_diagnostics.supplement](../src/trading_system/runtime/daily_diagnostics.py)。原来的复核对象和发布摘要保持不变。新增字段 `diagnostic_status` 保存原研究版本、截面和文献的摘要、截止及缺件数。增强版本同时绑定原记录和诊断内容。本地生成结果不具有正式发布权。
+
+### S16–20 评分监测
+
+- 窗口为截至本次准备时最近 60 个已收盘交易日。自然休市不占位，缺件的交易日占位。只匹配相同选股配置、盘前实际发出的卡及已到期日标签。按当时的 Agent 2 同业评分版本核六项与加权总分，排除缺项、未生效、附表和不适格公司。当前排名永不回填历史。
+- 两通道的目标均为当日常规时段开盘至收盘。行情只采首次可见、调整及货币口径一致的已核复权价。第一通道按签发时的同类共同 β 扣除当日市场和板块变化后算实现残差。第二通道按实际减预测算误差。目标股取实发日卡，同业须有同日开盘前已签发并核收的独立预测。只有个股预测时不推算其余公司的历史预测。两通道逐日各自保留公司数、缺失和不可测原因。
+- 日截面满 20 家且两列均有变动才算 Pearson 相关。最近 60 日内至少 45 个有效日才测窗口均值。日等权为本机待确认起点，避免公司数较多的日期占据主导。备选为按各日样本量加权，较偏重覆盖充分的日期。日聚类双侧 t 检验与 BY 校正用于探索性诊断，短窗及序列相关会限制推断。两通道均预登记，只有可检验者进入校正，另报实际项数。备选为分块检验，须先固定块长和检验族。缺标准误时仅报相关幅度，p、q 留空。
+- Q21 与 S17 的报警依据为相关绝对值严格大于 0.3，显著性单列。只在研究版本将评分乘子相对 1 的偏离减半。原评分不变。跨周保留已触发状态，恢复须连续一个完整窗口回到阈内并经 Mu 明确确认。没有该授权不会自动恢复。
+
+### 受控记录约定
+
+使用运行目录的 JSONL 收件接口。外层字段为 `kind`、含时区的 `available_at` 和对象 `record`，本机以实际接收时刻为可见下界。以下为内层字段，不含受限原文或账户信息。
+
+| kind | record 必备项与约束 |
+|---|---|
+| `coefficient_prior` | `symbol`、`selection_ref`、`parameter`、`estimate`、`unit`、`source`、`source_ref`、`citation`、`locator`、`by`、`prior_at`、`available_at`、`valid_until`。β 参数名为 `beta_market` 或 `beta_sector`，单位 `ratio`。隔夜和日内参数名为 `alpha_on_bps`、`alpha_id_bps`、`sigma_on_bps` 或 `sigma_id_bps`，单位 `log_bps`。尺度须为正。来源限 `published`、`unpublished` 和 `local`。到期拒收，同参数冲突时停用该项 |
+| `diagnostic_forecast` | `symbol`、`day`、`selection_ref`、`score_version`、`mu_id`、`unit=log_bps`、`issued_at`、`available_at`、`source_ref`、`by`。仅限已配置同业。必须可与原日卡的同业评分匹配，签发不得早于证据，签发、复核及两件实际接收必须全部早于开盘 |
+| `diagnostic_review` | `subject_kind`、`source_sha256`、`reviewer`、`review_ref`、`decision=approved`、`available_at`。与被审记录逐件配对。作者不得自审，复核编号不得复用，不采纳缺件、冲突、撤回、时间倒序或不同配置的材料 |
+
+`selection_ref` 为生效配置摘要，`source_sha256` 为被审内层 `record` 摘要。两者均由 `core.digest(core.canonical(value))` 计算。摘要只校验内容关联。复核者真实身份与材料使用权须由独立资料提供方核验。S13 仅在确实只能使用单一保留比例且原记录提供已核原因引用 `single_value_ref` 时使用 45%。比较文献折后值和本机估计的绝对值，两倍边界相等不会触发。无来源时保留 `NO_REVIEWED_COEFFICIENT_PRIORS`，两类缺样本分列。以上接入已用匿名夹具覆盖，尚无真实同业预测和系数复核联验。

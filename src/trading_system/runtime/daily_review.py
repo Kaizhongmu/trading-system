@@ -41,8 +41,16 @@ def review(*, report):
     evidence = pin({k: v for k, v in report.items() if k != "part1_review"})
 
     def add(owner, code, scope, action, dates=None):
-        tasks.append(dict(owner=owner, reason=code, scope=scope, action=action, days=dates or [],
-                          id=pin([evidence, owner, code, scope])))
+        tasks.append(
+            dict(
+                owner=owner,
+                reason=code,
+                scope=scope,
+                action=action,
+                days=dates or [],
+                id=pin([evidence, owner, code, scope]),
+            )
+        )
 
     for gap in sorted(counts):
         owner, action = _data_task(gap)
@@ -55,28 +63,56 @@ def review(*, report):
         comparison = {}
         for control, pair in sorted(result["paired"].items()):
             n, improvement = pair["n"], pair["delta_log_score"]
-            check(type(n) is int and n >= 0 and n == pair["model"]["n"] == pair["control"]["n"]
-                  and n <= scores["n"] and (improvement is None if not n else
-                  _number(improvement) == pair["model"]["log_score"]-pair["control"]["log_score"]),
-                  "REVIEW_PAIR")
-            comparison[control] = dict(n=n, delta_log_score=improvement,
-                                       ahead=improvement > 0 if n else None)
+            check(
+                type(n) is int
+                and n >= 0
+                and n == pair["model"]["n"] == pair["control"]["n"]
+                and n <= scores["n"]
+                and (
+                    improvement is None
+                    if not n
+                    else _number(improvement) == pair["model"]["log_score"] - pair["control"]["log_score"]
+                ),
+                "REVIEW_PAIR",
+            )
+            comparison[control] = dict(
+                n=n, delta_log_score=improvement, ahead=improvement > 0 if n else None
+            )
             if n and improvement <= 0:
-                add("Review", "NO_LOG_SCORE_ADVANTAGE", name+"/"+control,
-                    "按相同预测日分开复核均值误差与波动尺度，登记候选后再检验")
+                add(
+                    "Review",
+                    "NO_LOG_SCORE_ADVANTAGE",
+                    name + "/" + control,
+                    "按相同预测日分开复核均值误差与波动尺度，登记候选后再检验",
+                )
         conformal = result["conformal"]
         band = conformal["90"]
-        warning = band["n"] >= 60 and _number(band["coverage"]) < .8
+        warning = band["n"] >= 60 and _number(band["coverage"]) < 0.8
         if warning:
-            add("Review", "T16_COVERAGE", name,
-                "隔离欠覆盖序列，核对已发区间、IV 开关、量纲和延迟反馈")
+            add("Review", "T16_COVERAGE", name, "隔离欠覆盖序列，核对已发区间、IV 开关、量纲和延迟反馈")
         if not scores["n"]:
             add("Data", "NO_MATCHED_OUTCOME", name, "核对发行时钟和实际成交回执，空分母不记胜负")
-        targets[name] = dict(n=scores["n"], log_score=scores["log_score"],
-                             gaussian90=scores["gaussian90"], brier=scores["brier"], ece=scores["ece"],
-                             conformal=conformal, coverage_warning=warning, comparisons=comparison)
+        targets[name] = dict(
+            n=scores["n"],
+            log_score=scores["log_score"],
+            gaussian90=scores["gaussian90"],
+            brier=scores["brier"],
+            ece=scores["ece"],
+            conformal=conformal,
+            coverage_warning=warning,
+            comparisons=comparison,
+        )
     minimum = run_settings()["shadow_minimum"]
-    return dict(version="part1-review-1", source=evidence, as_of=report["as_of"], mode=report["mode"],
-                targets=targets, gap_counts=dict(counts), tasks=tasks, published=False,
-                shadow=dict(minimum_sessions=minimum, authorized_sessions=0,
-                            reason="RESEARCH_ONLY", promotion=False))
+    return dict(
+        version="part1-review-1",
+        source=evidence,
+        as_of=report["as_of"],
+        mode=report["mode"],
+        targets=targets,
+        gap_counts=dict(counts),
+        tasks=tasks,
+        published=False,
+        shadow=dict(
+            minimum_sessions=minimum, authorized_sessions=0, reason="RESEARCH_ONLY", promotion=False
+        ),
+    )

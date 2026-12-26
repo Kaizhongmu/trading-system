@@ -10,23 +10,32 @@ from ..history_fit import _solve
 from ..slots import HORIZON, MINUTE, latency_status
 from ..observations import volume_ratio
 from .signal_factors import REGIMES, RULE, bounds, normalize, number, pin, scope, table
-from .signal_kernel import branch, drift, probabilities, verified, window
+from .signal_kernel import branch, drift, major_event, probabilities, verified, window
 
 # S31-S35, R12 and Q34. A study fit has no effect on these gates.
 TRAIN, TEST, EMBARGO, OOS, RETEST, SHADOW = 252, 10, 1, 60, 5, 10
 SEED = ("c2_doji_body_ratio", "c2_upper_long", "c2_lower_long")
-DEFAULTS = dict(ridge=.1, other_penalty=2., gate_pseudocount=10.)
-GATE_RANGES = dict(trend_strong=(1.5,2.), trend_weak=(1.1,1.4),
-                   range_bound=(.5,.8), event=(.5,.7), no_dominant=(.9,1.1))
+DEFAULTS = dict(ridge=0.1, other_penalty=2.0, gate_pseudocount=10.0)
+GATE_RANGES = dict(
+    trend_strong=(1.5, 2.0),
+    trend_weak=(1.1, 1.4),
+    range_bound=(0.5, 0.8),
+    event=(0.5, 0.7),
+    no_dominant=(0.9, 1.1),
+)
 
 
 def parameters(settings):
     options = settings.get("signal", {})
     check(type(options) is dict and options.keys() <= DEFAULTS.keys(), "SIGNAL_OPTIONS")
     out = dict(DEFAULTS, **options)
-    check(all(number(x) for x in out.values()) and .01 <= out["ridge"] <= 1 and
-          1 <= out["other_penalty"] <= 5 and 1 <= out["gate_pseudocount"] <= 60,
-          "SIGNAL_PARAMETERS")
+    check(
+        all(number(x) for x in out.values())
+        and 0.01 <= out["ridge"] <= 1
+        and 1 <= out["other_penalty"] <= 5
+        and 1 <= out["gate_pseudocount"] <= 60,
+        "SIGNAL_PARAMETERS",
+    )
     return out
 
 
@@ -43,8 +52,11 @@ def schedule(calendar, at):
         if close <= now:
             if closed:
                 last = next(reversed(closed))
-                check(row["previous_session"] == last and
-                      closed[last]["next_session"] == row["session_date"], "CALENDAR_HOLE")
+                check(
+                    row["previous_session"] == last
+                    and closed[last]["next_session"] == row["session_date"],
+                    "CALENDAR_HOLE",
+                )
             closed[row["session_date"]] = row
         elif target is None:
             target = row["session_date"]
@@ -53,48 +65,134 @@ def schedule(calendar, at):
     return closed, target
 
 
+def _check_feature(f, session, settings, now):
+    """The shared quote-quality gate is independent of whether a forecast was issued."""
+    slot = f["slot"]
+    width = settings["minutes"]
+    opening, close = bounds(session)
+    check(type(slot) is int and slot >= 0, "SLOT_ID")
+    end = opening + (slot + 1) * width * MINUTE
+    available = instant(f["available_at"])
+    check(
+        f["gaps"] == []
+        and verified(f)
+        and f["day"] == session["session_date"]
+        and f["scope"] == scope(settings)
+        and f["slot_end"] == end.isoformat()
+        and f["duration"] == (close - opening) // MINUTE
+        and latency_status(available - end) == "READY"
+        and end + HORIZON <= close <= now
+        and isinstance(f["card_digest"], str)
+        and f["card_digest"]
+        and number(f["raw"]["volume"])
+        and f["raw"]["volume"] >= 0
+        and not f["quality"].get("global_stop")
+        and not {"actual_bps", "prediction", "matured_at"}.intersection(f),
+        "SAMPLE_BINDING",
+    )
+    check(not f["quality"]["restart_minute"], "INTERRUPTION")
+    if f.get("ofi_mode") == "TRUE_OFI":
+        receipt = f["quality"].get("flow_receipt")
+        check(
+            receipt and all(receipt[k].strip() for k in ("reference", "venue", "source", "version")),
+            "MISSING_OFI_EVIDENCE",
+        )
+    else:
+        check(f["raw"].get("ofi") is None, "PROXY_AS_OFI")
+    return opening, end, available
+
+
 def _check_sample(row, session, settings, now):
     day, slot = row["day"], row["slot"]
     f, card = row["features"], row["card"]
     width = settings["minutes"]
-    opening, close = bounds(session)
-    check(type(slot) is int and slot >= 0, "SLOT_ID")
-    end = opening+(slot+1)*width*MINUTE
-    check(not f.get("gaps") and verified(f) and day == f["day"] and f["slot"] == slot and
-          f["scope"] == scope(settings) and f["slot_end"] == end.isoformat() and
-          f["duration"] == (close-opening)//MINUTE and
-          latency_status(instant(f["available_at"])-end) == "READY" and
-          end+HORIZON <= close <= now and f["card_digest"] == pin(card),
-          "SAMPLE_BINDING")
-    check(not f["quality"]["restart_minute"], "INTERRUPTION")
-    check(row["cost_bps"] == f["cost_bps"] and
-          (row["cost_bps"] is None or number(row["cost_bps"])), "COST_BINDING")
-    check(number(row["actual_bps"]), "NO_LABEL")
+    opening, end, available = _check_feature(f, session, settings, now)
+    check(
+        type(slot) is int and slot == f["slot"] and f["card_digest"] == pin(card),
+        "SAMPLE_BINDING",
+    )
+    check(
+        row["cost_bps"] == f["cost_bps"] and (row["cost_bps"] is None or number(row["cost_bps"])),
+        "COST_BINDING",
+    )
     # Without a label clock, even a past value cannot establish availability.
     check(row.get("matured_at"), "MISSING_LABEL_CLOCK")
     ready = instant(row["matured_at"])
-    check(end+HORIZON <= ready <= now, "IMMATURE_LABEL")
+    check(end + HORIZON <= ready <= now, "IMMATURE_LABEL")
+    pred = row.get("prediction")
+    check(pred is not None, "PREDICTION_NOT_SEALED")
+    if f["cost_bps"] is not None:
+        check(f["quality"].get("cost_receipt"), "MISSING_COST_RECEIPT")
+    check(
+        verified(pred)
+        and pred.get("status") in ("RESEARCH_DRIFT", "RESEARCH_FIT", "VALIDATED_RESEARCH")
+        and number(pred.get("mean_bps"))
+        and pred["cost_bps"] == row["cost_bps"]
+        and pred["features_digest"] == f["digest"]
+        and pred["card_version"] == card["version"]
+        and pred["day"] == day
+        and type(pred["slot"]) is int
+        and pred["slot"] == slot
+        and instant(pred["slot_end"]) == end
+        and instant(pred["horizon_end"]) == end + HORIZON
+        and available <= instant(pred["issued_at"]) < ready
+        and latency_status(instant(pred["issued_at"]) - end) == "READY",
+        "PREDICTION_NOT_SEALED",
+    )
+    issued = instant(pred["issued_at"])
+    # A model can have been frozen well before the target session. Older
+    # ledgers lack that field, so fall back to their prior freeze or open.
+    frozen = pred.get("transform_at", f.get("transform_at"))
+    transform_at = instant(frozen or card.get("at") or session["open_at"])
+    check(
+        f.get("transform_at", frozen) == frozen
+        and (frozen is None or (frozen and transform_at < opening))
+        and ("state_digest" not in pred or isinstance(pred["state_digest"], str))
+        and instant(session["available_at"]) <= transform_at <= opening,
+        "TRANSFORM_CLOCK",
+    )
+    major = major_event(pred.get("event"), end)
+    check(number(row["actual_bps"]), "NO_LABEL")
     probs = probabilities(card)
     win = window(card, slot, end, f["duration"], width)
-    return dict(day=day, slot=slot, end=end, ready=ready, card=card, win=win,
-                realized=f["r_sofar_bps"], y=row["actual_bps"], raw=f["raw"].copy(),
-                drift=drift(win,card["mu_id"],f["r_sofar_bps"]),
-                cost=f["cost_bps"], market=card["beta_market"]*f["raw"]["market_bps"],
-                probs=probs, key=branch(card,probs,False), row=row)
+    return dict(
+        day=day,
+        slot=slot,
+        end=end,
+        ready=ready,
+        transform_at=transform_at,
+        card_digest=f["card_digest"],
+        state_digest=pred.get("state_digest"),
+        issued=issued,
+        card=card,
+        win=win,
+        realized=f["r_sofar_bps"],
+        y=row["actual_bps"],
+        # The archive stays read-only. standardize builds detached working
+        # values, using only the selected fields when observations are given.
+        raw=f["raw"],
+        drift=drift(win, card["mu_id"], f["r_sofar_bps"]),
+        cost=f["cost_bps"],
+        market=card["beta_market"] * f["raw"]["market_bps"],
+        probs=probs,
+        key=branch(card, probs, major),
+        major=major,
+        row=row,
+    )
 
 
-def collect(samples, calendar, settings, at):
-    days, target = schedule(calendar, at)
+def _group(records, days, settings, at, read_point):
+    """A complete day contains every planned slot, once, in issuance order."""
     now, width = instant(at), settings["minutes"]
     groups, errors, invalid = defaultdict(dict), Counter(), set()
     last = None
-    for row in samples:
+    for row in records:
         day = row.get("day") if type(row) is dict else None
-        if day not in days:
+        if not isinstance(day, str) or day not in days:
             errors["NO_CLOSED_SESSION"] += 1
             continue
         try:
-            point = _check_sample(row,days[day],settings,now)
+            point = read_point(row, days[day], settings, now)
             key = day, point["slot"]
             check(last is None or key > last, "DUPLICATE_OR_UNORDERED")
             last = key
@@ -105,40 +203,109 @@ def collect(samples, calendar, settings, at):
     usable = {}
     for day, session in days.items():
         opening, close = bounds(session)
-        duration = (close-opening)//MINUTE
+        duration = (close - opening) // MINUTE
         group = groups[day]
-        if day in invalid or len(group) != (duration-6)//width or len({
-                r["row"]["features"]["card_digest"] for r in group.values()}) != 1:
+        if (
+            day in invalid
+            or len(group) != (duration - 6) // width
+            or len({r["card_digest"] for r in group.values()}) != 1
+            or len({r["transform_at"] for r in group.values()}) != 1
+            or len({r.get("state_digest") for r in group.values()}) != 1
+        ):
             if group:
                 errors["INCOMPLETE_OR_MIXED_DAY"] += 1
             group = {}
         usable[day] = group
-    return days, target, usable, dict(errors)
+    return usable, dict(errors)
 
 
-def standardize(days, rows, width, names, *, fit):
+def collect(samples, calendar, settings, at):
+    days, target = schedule(calendar, at)
+    usable, errors = _group(samples, days, settings, at, _check_sample)
+    return days, target, usable, errors
+
+
+def observed_history(observed, days, settings, at, names):
+    """Retain only the frozen operands needed by the requested seasonal tables."""
+    fields = sorted({"volume", "c2_body_ratio"} | {k for name in names for k in name.split("_x_")})
+
+    def read(f, session, settings, now):
+        opening, _, available = _check_feature(f, session, settings, now)
+        frozen = instant(f.get("transform_at", session["open_at"]))
+        check(
+            instant(session["available_at"]) <= frozen <= opening
+            and ("transform_at" not in f or frozen < opening),
+            "TRANSFORM_CLOCK",
+        )
+        raw = {key: f["raw"].get(key) for key in fields}
+        check(all(x is None or type(x) is bool or number(x) for x in raw.values()), "INVALID_FACTOR")
+        return dict(
+            slot=f["slot"],
+            ready=available,
+            transform_at=frozen,
+            card_digest=f["card_digest"],
+            digest=f["digest"],
+            raw=raw,
+        )
+
+    return _group(observed, days, settings, at, read)
+
+
+def match_observations(rows, history, failures):
+    """Never attach a forecast label to a different observation of that slot."""
+    for day, group in rows.items():
+        if group and any(
+            history[day].get(slot, {}).get("digest") != p["row"]["features"]["digest"]
+            for slot, p in group.items()
+        ):
+            rows[day] = {}
+            reason = "MISSING_OR_DIFFERENT_OBSERVATION"
+            failures[reason] = failures.get(reason, 0) + 1
+
+
+def _ready(points):
+    """Intake is atomic by day. A late sibling defers the entire day."""
+    return max((p["ready"] for p in points), default=None)
+
+
+def standardize(days, rows, width, names, *, fit, history=None):
     """Each past slot gets the transform available before its own open."""
+    # Old ledgers have no independent observations. For those only, the
+    # later label clock is the first provable time of a complete day.
+    if history is None:
+        history = rows
     histories = defaultdict(list)
     panel = {}
     for day, session in days.items():
         opening, close = bounds(session)
-        minutes = (close-opening)//MINUTE
+        minutes = (close - opening) // MINUTE
         previous = histories[minutes]
-        today = rows[day]
-        if today and len(previous) >= RULE["sessions"]:
-            volume = previous[-RULE["sessions"]:]
-            for slot, p in today.items():
-                raw = p["raw"]
-                flat = [x.get(slot,{}).get("volume") for x in volume]
-                raw["volume_ratio"] = volume_ratio(raw["volume"],flat)
-            if fit:
-                prof = table(previous[-TRAIN:], minutes, width, names)
-                for slot,p in today.items():
-                    p["z"] = normalize(prof,slot,p["raw"],names)
+        source = history[day]
+        current = {slot: dict(p["raw"], volume_ratio=None) for slot, p in source.items()}
+        today = {slot: dict(p, raw=current[slot], z={}) for slot, p in rows[day].items()}
+        if current and len(previous) >= RULE["sessions"]:
+            cutoff = next(iter(source.values()))["transform_at"]
+            # Keep the exact calendar observed by that fit. An unclosed day
+            # isn't in it, a closed day with missing observations is a hole.
+            prefix = [
+                records if ready is not None and ready <= cutoff else {}
+                for closed, ready, records in previous
+                if closed <= cutoff
+            ][-TRAIN:]
+            volume = prefix[-RULE["sessions"] :]
+            for slot, raw in current.items():
+                flat = [x.get(slot, {}).get("volume") for x in volume]
+                raw["volume_ratio"] = volume_ratio(raw["volume"], flat)
+            if fit and today:
+                prof = table(prefix, minutes, width, names)
+                for slot, p in today.items():
+                    p["z"] = normalize(prof, slot, p["raw"], names)
         panel[day] = list(today.values())
-        previous.append({slot:p["raw"] for slot,p in today.items()})
-    profiles = {str(length):table(hist[-TRAIN:],length,width,names)
-                for length,hist in histories.items()}
+        previous.append((close, _ready(source.values()), current))
+    profiles = {
+        str(length): table([records for _, _, records in hist[-TRAIN:]], length, width, names)
+        for length, hist in histories.items()
+    }
     return panel, profiles
 
 
@@ -151,36 +318,46 @@ def _weighted_fit(rows, names, weights, params):
     """Ridge WLS with a common zero prior and day-clustered sandwich errors."""
     total = fsum(weights)
     if not total:
-        return dict.fromkeys(names,0.), dict.fromkeys(names,None)
-    weight = [w/total for w in weights]
+        return dict.fromkeys(names, 0.0), dict.fromkeys(names, None)
+    weight = [w / total for w in weights]
     columns = [[p["z"][k] for p in rows] for k in names]
-    y = [p["y"]-p["drift"] for p in rows]
+    y = [p["y"] - p["drift"] for p in rows]
     gram = []
-    for j, (name, x) in enumerate(zip(names,columns)):
-        penalty = params["ridge"]*(1 if name.startswith("c") else params["other_penalty"])
-        gram.append([fsum(w*a*b for a,b,w in zip(x,col,weight)) +
-                     (penalty if i==j else 0.) for i,col in enumerate(columns)])
-    beta = _solve(gram,[fsum(w*a*b for a,b,w in zip(x,y,weight)) for x in columns])
-    scores = defaultdict(lambda:[0.]*len(names))
-    for row,target,w in zip(rows,y,weight):
+    for j, (name, x) in enumerate(zip(names, columns)):
+        penalty = params["ridge"] * (1 if name.startswith("c") else params["other_penalty"])
+        gram.append(
+            [
+                fsum(w * a * b for a, b, w in zip(x, col, weight)) + (penalty if i == j else 0.0)
+                for i, col in enumerate(columns)
+            ]
+        )
+    beta = _solve(gram, [fsum(w * a * b for a, b, w in zip(x, y, weight)) for x in columns])
+    scores = defaultdict(lambda: [0.0] * len(names))
+    for row, target, w in zip(rows, y, weight):
         x = row["z"]
-        error = target-fsum(b*x[k] for b,k in zip(beta,names))
+        error = target - fsum(b * x[k] for b, k in zip(beta, names))
         score = scores[row["day"]]
-        for j,k in enumerate(names):
-            score[j] += w*error*x[k]
+        for j, k in enumerate(names):
+            score[j] += w * error * x[k]
     n = len(scores)
-    effects = [_solve(gram,v) for v in scores.values()]
-    se = ([sqrt(fsum(x*x for x in col)*n/(n-1)) for col in zip(*effects)]
-          if n>1 else [None]*len(names))
-    return dict(zip(names,beta)),dict(zip(names,se))
+    effects = [_solve(gram, v) for v in scores.values()]
+    se = (
+        [sqrt(fsum(x * x for x in col) * n / (n - 1)) for col in zip(*effects)]
+        if n > 1
+        else [None] * len(names)
+    )
+    return dict(zip(names, beta)), dict(zip(names, se))
 
 
 def ofi_fit(rows, params):
-    valid = [(p["z"]["ofi"],p["y"]) for p in rows
-             if "ofi" in p.get("z",{}) and p["row"]["features"]["ofi_mode"]=="TRUE_OFI"]
+    valid = [
+        (p["z"]["ofi"], p["y"])
+        for p in rows
+        if "ofi" in p.get("z", {}) and p["row"]["features"]["ofi_mode"] == "TRUE_OFI"
+    ]
     if not valid:
         return None
-    return fsum(x*y for x,y in valid)/(fsum(x*x for x,_ in valid)+params["ridge"]*len(valid))
+    return fsum(x * y for x, y in valid) / (fsum(x * x for x, _ in valid) + params["ridge"] * len(valid))
 
 
 def _gate(rows, coefs, names, params):
@@ -189,20 +366,19 @@ def _gate(rows, coefs, names, params):
         key = p["key"]
         if key not in GATE_RANGES:
             continue
-        signal = fsum(w*coefs[r][k]*p["z"][k]
-                      for r,w in zip(REGIMES,_weights(p)) for k in names)
-        x = signal/p["win"].sigma_bps
-        numerator[key] += x*(p["y"]-p["drift"])/p["win"].sigma_bps
-        denominator[key] += x*x
+        signal = fsum(w * coefs[r][k] * p["z"][k] for r, w in zip(REGIMES, _weights(p)) for k in names)
+        x = signal / p["win"].sigma_bps
+        numerator[key] += x * (p["y"] - p["drift"]) / p["win"].sigma_bps
+        denominator[key] += x * x
     table_ = {}
-    for key,(lo,hi) in GATE_RANGES.items():
+    for key, (lo, hi) in GATE_RANGES.items():
         if denominator[key]:
             a = params["gate_pseudocount"]
-            table_[key] = min(hi,max(lo,(numerator[key]+a)/(denominator[key]+a)))
+            table_[key] = min(hi, max(lo, (numerator[key] + a) / (denominator[key] + a)))
         else:
-            table_[key] = 1.
+            table_[key] = 1.0
         if key != "event":
-            table_["extreme_"+key] = max(.5,.8*table_[key]) if denominator[key] else 1.
+            table_["extreme_" + key] = max(0.5, 0.8 * table_[key]) if denominator[key] else 1.0
     return table_
 
 
@@ -210,38 +386,56 @@ def fit_model(rows, names, params, *, gated=False):
     """Caller fixes a common row set before any ablation."""
     if not names:
         return {}
-    check(rows and len(set(names))==len(names), "NO_TRAINING_ROWS")
+    check(rows and len(set(names)) == len(names), "NO_TRAINING_ROWS")
     by_day = Counter(p["day"] for p in rows)
     coefs, errors = {}, {}
-    for index,key in enumerate(REGIMES):
-        weights = [_weights(p)[index]/by_day[p["day"]] for p in rows]
-        coefs[key], errors[key] = _weighted_fit(rows,names,weights,params)
-    return dict(regimes=coefs, standard_errors=errors, factors=list(names),
-                sessions=len(by_day), observations=len(rows),
-                first_day=rows[0]["day"], last_day=rows[-1]["day"],
-                gate=_gate(rows,coefs,names,params) if gated else {})
+    for index, key in enumerate(REGIMES):
+        weights = [_weights(p)[index] / by_day[p["day"]] for p in rows]
+        coefs[key], errors[key] = _weighted_fit(rows, names, weights, params)
+    return dict(
+        regimes=coefs,
+        standard_errors=errors,
+        factors=list(names),
+        sessions=len(by_day),
+        observations=len(rows),
+        first_day=rows[0]["day"],
+        last_day=rows[-1]["day"],
+        gate=_gate(rows, coefs, names, params) if gated else {},
+    )
 
 
 def eligible(panel, dates, names, *, as_of=None):
     """Keep the same rows for both sides. Day completeness was checked on intake."""
-    return [p for day in dates for p in panel[day]
-            if (as_of is None or p["ready"] <= as_of) and
-            all(k in p.get("z",{}) for k in names)]
+    return [
+        p
+        for day in dates
+        if as_of is None or all(p["ready"] <= as_of for p in panel[day])
+        for p in panel[day]
+        if all(k in p.get("z", {}) for k in names)
+    ]
 
 
 def folds(panel, days):
     """Disjoint ten-day tests. The embargo uses the exchange calendar, not rows."""
     ordered = list(days)
-    for i in range(TRAIN+EMBARGO,len(ordered)-TEST+1,TEST):
-        support = ordered[i-TRAIN-EMBARGO:i+TEST]
+    for i in range(TRAIN + EMBARGO, len(ordered) - TEST + 1, TEST):
+        support = ordered[i - TRAIN - EMBARGO : i + TEST]
         first = instant(days[ordered[i]]["open_at"])
-        fit_at = instant(days[ordered[i-1]]["close_at"])
-        training._check_fit(fit_at,first)
+        fit_at = instant(days[ordered[i - 1]]["close_at"])
+        training._check_fit(fit_at, first)
         end = instant(days[support[-1]]["close_at"])
         # Every support interval ends six minutes after its original slot end.
-        groups = {d:[((d,p["slot"]),p["end"],p["end"]+HORIZON,p["ready"])
-                     for p in panel[d]] for d in support[:TRAIN+EMBARGO]}
-        part = training._partition(groups,support,TRAIN+EMBARGO,fit_at,first,end,EMBARGO)
-        yield dict(train_dates=support[:TRAIN], test_dates=support[-TEST:],
-                   fit_at=fit_at, purged=len(part["purged"]), deferred=len(part["immature"]),
-                   embargoed=len(part["embargoed"]), train_keys=set(part["train"]))
+        groups = {}
+        for d in support[: TRAIN + EMBARGO]:
+            ready = _ready(panel[d])
+            groups[d] = [((d, p["slot"]), p["end"], p["end"] + HORIZON, ready) for p in panel[d]]
+        part = training._partition(groups, support, TRAIN + EMBARGO, fit_at, first, end, EMBARGO)
+        yield dict(
+            train_dates=support[:TRAIN],
+            test_dates=support[-TEST:],
+            fit_at=fit_at,
+            purged=len(part["purged"]),
+            deferred=len(part["immature"]),
+            embargoed=len(part["embargoed"]),
+            train_keys=set(part["train"]),
+        )

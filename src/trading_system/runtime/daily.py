@@ -10,8 +10,7 @@ from ..calibration import next_error_rate, rank
 from ..core import check, instant
 from ..observations import log_bps
 from ..prior import means
-from .daily_data import (analysis, checkpoint, har, history, pin, premarket, sessions,
-                         verify, versioned)
+from .daily_data import analysis, checkpoint, har, history, pin, premarket, sessions, verify, versioned
 from .daily_factors import news, profile, regime_scores, volatility_terms, weak
 from .daily_review import review
 from .daily_train import fit
@@ -19,7 +18,7 @@ from .daily_train import fit
 __all__ = ("fit", "prior", "review")
 
 
-def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar, key):
+def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar, key, gap_pp=10):
     """Only actual issued coverage feedback drives ACI. Scalar errors seed ranks."""
     window = overlay["S22"]["window_sessions"]
     rates = {80: Fraction(1, 5), 90: Fraction(1, 10)}
@@ -41,41 +40,60 @@ def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar
                 for level, old in rates.items():
                     hit = r["hits"][str(level)]
                     check(type(hit) is bool, "ACI_HIT")
-                    rates[level], _ = next_error_rate(old, target=level, missed=not hit,
-                                                       gamma=overlay["T14"]["aci_gamma"],
-                                                       window=window)
+                    rates[level], _ = next_error_rate(
+                        old,
+                        target=level,
+                        missed=not hit,
+                        gamma=overlay["T14"]["aci_gamma"],
+                        window=window,
+                    )
                 feedback.append(r["hits"])
         else:
             error = _number(r)
         values.append(abs(error))
-    coverage = {str(k): mean(r[str(k)] for r in feedback[-window:]) if feedback else None
-                for k in rates}
-    report = dict(observations=len(values), updates=len(feedback), window=window,
-                  version=pin([values, feedback]), coverage=coverage,
-                  warning=len(feedback) >= 60 and coverage["90"] < .8,
-                  rates={str(k): float(v) for k, v in rates.items()})
+    coverage = {str(k): mean(r[str(k)] for r in feedback[-window:]) if feedback else None for k in rates}
+    report = dict(
+        observations=len(values),
+        updates=len(feedback),
+        window=window,
+        version=pin([values, feedback]),
+        coverage=coverage,
+        warning=len(feedback) >= 60 and coverage["90"] < (90 - gap_pp) / 100,
+        rates={str(k): float(v) for k, v in rates.items()},
+    )
     if len(values) < window:
         return None, report
     ordered = sorted(values[-window:])
-    width = {k: ordered[rank(window, v)-1] for k, v in rates.items()}
+    width = {k: ordered[rank(window, v) - 1] for k, v in rates.items()}
     width[90] = max(width.values())
-    factor = overlay["T09"]["iv_off_width"] if iv_mode == "OFF" else 1.
-    return {str(k): [center-factor*v, center+factor*v] for k, v in width.items()}, report
+    factor = overlay["T09"]["iv_off_width"] if iv_mode == "OFF" else 1.0
+    return {str(k): [center - factor * v, center + factor * v] for k, v in width.items()}, report
 
 
-def _bands(errors, row, cutoff, overlay, calendar):
+def _bands(errors, row, cutoff, overlay, calendar, gap_pp=10):
     audit, bands, prices = {}, {}, {}
     for key in ("on", "id", "close"):
-        bands[key], audit[key] = _interval(errors.get(key, []), row["mu_"+key], cutoff,
-                                            row["target"], overlay, row["iv_mode"], row["rv_basis"],
-                                            calendar, key)
+        bands[key], audit[key] = _interval(
+            errors.get(key, []),
+            row["mu_" + key],
+            cutoff,
+            row["target"],
+            overlay,
+            row["iv_mode"],
+            row["rv_basis"],
+            calendar,
+            key,
+            gap_pp,
+        )
         if audit[key]["warning"]:
-            row["gaps"].append("T16_COVERAGE_"+key.upper())
+            row["gaps"].append("T16_COVERAGE_" + key.upper())
         if bands[key] is None:
-            row["gaps"].append("INSUFFICIENT_CALIBRATION_"+key.upper())
+            row["gaps"].append("INSUFFICIENT_CALIBRATION_" + key.upper())
         elif key != "id" and row["previous_close"] is not None:
-            prices[key] = {k: [row["previous_close"]*exp(value/10000) for value in pair]
-                           for k, pair in bands[key].items()}
+            prices[key] = {
+                k: [row["previous_close"] * exp(value / 10000) for value in pair]
+                for k, pair in bands[key].items()
+            }
     return dict(bands=bands, calibration=audit, price_bands=prices)
 
 
@@ -83,8 +101,11 @@ def _market(data, name, pre):
     rows = [by_symbol[name] for by_symbol in data.values()]
     gaps = [log_bps(a["close"], b["open"]) for a, b in zip(rows, rows[1:])]
     intra = [log_bps(r["open"], r["close"]) for r in rows[1:]]
-    return dict(on=pre["pre_bps"] if pre else mean(gaps), id=mean(intra),
-                basis="premarket" if pre else "mean_completed_gaps")
+    return dict(
+        on=pre["pre_bps"] if pre else mean(gaps),
+        id=mean(intra),
+        basis="premarket" if pre else "mean_completed_gaps",
+    )
 
 
 def _prepare(row, settings, at, target, calendar, panel, research, baseline, errors):
@@ -113,9 +134,9 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
     pre = {s: premarket(panel, pre_day, s, cutoff, same_day=same_day) for s in names}
     for key, name in zip(("STOCK", "MARKET", "SECTOR"), names):
         if pre[name] is None:
-            row["gaps"].append("NO_"+key+"_PRE")
+            row["gaps"].append("NO_" + key + "_PRE")
         elif pre[name]["pre_volume"] is None:
-            row["gaps"].append("NO_"+key+"_PRE_VOLUME")
+            row["gaps"].append("NO_" + key + "_PRE_VOLUME")
     cfg = baseline["config"]
     p, overlay = cfg["defaults"], cfg["overlay"]
     estimates = baseline["parameters"]
@@ -123,7 +144,7 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
     on_sigma = estimates["sigma_on_bps"]["estimate"]
     market_forecast = _market(data, market, pre[market])
     sector_forecast = _market(data, sector, pre[sector])
-    market_on, market_id = bm*market_forecast["on"], bm*market_forecast["id"]
+    market_on, market_id = bm * market_forecast["on"], bm * market_forecast["id"]
     impact = news(research, days, symbol, baseline, cutoff)
     if any(i["mode"] == "NO_COLD_AMPLITUDE" for i in impact["impacts"]):
         row["gaps"].append("NO_COLD_AMPLITUDE")
@@ -132,42 +153,89 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
     if rv_basis == "RANGE_PROXY":
         row["gaps"].append(rv_basis)
     terms = weak(research, settings, data, (bm, bs), p, estimates["sigma_id_bps"]["estimate"], cutoff)
-    forecast = means(alpha_on=estimates["alpha_on_bps"]["estimate"],
-                     alpha_id=estimates["alpha_id_bps"]["estimate"], beta_market=bm,
-                     beta_sector=bs, market_pre=market_forecast["on"],
-                     sector_pre=sector_forecast["on"], event_on=impact["on"],
-                     event_id=impact["id"], weak_on=0., weak_id=terms["id"],
-                     phi=overlay["D129"]["phi"], market_benchmark_on=market_on,
-                     market_benchmark_id=market_id)
+    forecast = means(
+        alpha_on=estimates["alpha_on_bps"]["estimate"],
+        alpha_id=estimates["alpha_id_bps"]["estimate"],
+        beta_market=bm,
+        beta_sector=bs,
+        market_pre=market_forecast["on"],
+        sector_pre=sector_forecast["on"],
+        event_on=impact["on"],
+        event_id=impact["id"],
+        weak_on=0.0,
+        weak_id=terms["id"],
+        phi=overlay["D129"]["phi"],
+        market_benchmark_on=market_on,
+        market_benchmark_id=market_id,
+    )
     mu_on, mu_id = forecast["mu_on_bps"], forecast["mu_id_bps"]
     risk = volatility_terms(data, symbol, pre[symbol], levels, impact["flags"], p, overlay)
     sigma_day = risk["sigma_day_bps"]
     if risk["iv_mode"] == "OFF":
         row["gaps"].append("IV_OFF")
     previous, last = [d[symbol] for d in data.values()][-2:]
-    market_state = regime_scores(days, symbol, levels, values, sigma_day, on_sigma, pre[symbol],
-                                 errors.get("sigma", []), impact, cutoff, overlay,
-                                 log_bps(previous["close"], last["open"]))
+    market_state = regime_scores(
+        days,
+        symbol,
+        levels,
+        values,
+        sigma_day,
+        on_sigma,
+        pre[symbol],
+        errors.get("sigma", []),
+        impact,
+        cutoff,
+        overlay,
+        log_bps(previous["close"], last["open"]),
+    )
     if market_state["q_sigma"] is None:
         row["gaps"].append("SHORT_SIGMA_HISTORY")
     yesterday = levels["last_bps2"] if not lag else None
     reference = last["close"] if not lag else None
     shares, method = profile(cal[target], settings["minutes"], baseline["profiles"])
-    row.update(status="research", checkpoint=point, pre_day=pre_day, pre=pre, lag=lag,
-               previous_close=reference, panel_version=pin(data), window_end=levels["last"],
-               rank=research.get("rank"), start=research.get("start"),
-               research_version=research.get("version"), baseline_version=baseline["version"],
-               beta_market=bm, beta_sector=bs, market_on=market_on, market_id=market_id,
-               market_forecast=market_forecast, sector_forecast=sector_forecast,
-               mu_on=mu_on, mu_id=mu_id, mu_close=mu_on+mu_id,
-               implied_open=reference*exp(mu_on/10000) if reference else None,
-               implied_close=reference*exp((mu_on+mu_id)/10000) if reference else None,
-               sigma_on=on_sigma, sigma_day=sigma_day, shares=shares, profile_method=method,
-               sigma_slots=[sigma_day*sqrt(s) for s in shares], weak=terms, events=impact,
-               event_flags=impact["flags"], risk=risk, har=levels, rv_basis=rv_basis,
-               rv_yesterday_bps2=yesterday, sigma_yesterday=sqrt(yesterday) if yesterday else None,
-               iv_mode=risk["iv_mode"], **market_state)
-    row.update(_bands(errors, row, cutoff, overlay, cal))
+    row.update(
+        status="research",
+        checkpoint=point,
+        pre_day=pre_day,
+        pre=pre,
+        lag=lag,
+        previous_close=reference,
+        panel_version=pin(data),
+        window_end=levels["last"],
+        rank=research.get("rank"),
+        start=research.get("start"),
+        research_version=research.get("version"),
+        baseline_version=baseline["version"],
+        beta_market=bm,
+        beta_sector=bs,
+        market_on=market_on,
+        market_id=market_id,
+        market_forecast=market_forecast,
+        sector_forecast=sector_forecast,
+        mu_on=mu_on,
+        mu_id=mu_id,
+        mu_close=mu_on + mu_id,
+        implied_open=reference * exp(mu_on / 10000) if reference else None,
+        implied_close=reference * exp((mu_on + mu_id) / 10000) if reference else None,
+        sigma_on=on_sigma,
+        sigma_day=sigma_day,
+        shares=shares,
+        profile_method=method,
+        sigma_slots=[sigma_day * sqrt(s) for s in shares],
+        weak=terms,
+        events=impact,
+        event_flags=impact["flags"],
+        risk=risk,
+        har=levels,
+        rv_basis=rv_basis,
+        rv_yesterday_bps2=yesterday,
+        sigma_yesterday=sqrt(yesterday) if yesterday else None,
+        iv_mode=risk["iv_mode"],
+        **market_state,
+    )
+    row.update(
+        _bands(errors, row, cutoff, overlay, cal, settings.get("safety", {}).get("T16_gap_pp", 10))
+    )
     return versioned(row)
 
 
@@ -181,8 +249,26 @@ def prior(*, settings, at, target, calendar, panel, research, baseline, errors):
         return _prepare(row, settings, at, target, calendar, panel, research, baseline, errors)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         gaps = row["gaps"] + [str(exc) if isinstance(exc, ValueError) else "INVALID_PRIOR_INPUT"]
-        return versioned(dict(symbol=settings["symbol"], target=target, at=at, gaps=gaps,
-                              status="blocked", mu_on=None, mu_id=None, sigma_day=None,
-                              sigma_on=None, q_sigma=None, regime={}, shares=[], beta_market=None,
-                              beta_sector=None, market_on=None, market_id=None, sigma_yesterday=None,
-                              rv_yesterday_bps2=None, bands={"id": None, "on": None, "close": None}))
+        return versioned(
+            dict(
+                symbol=settings["symbol"],
+                target=target,
+                at=at,
+                gaps=gaps,
+                status="blocked",
+                mu_on=None,
+                mu_id=None,
+                sigma_day=None,
+                sigma_on=None,
+                q_sigma=None,
+                regime={},
+                shares=[],
+                beta_market=None,
+                beta_sector=None,
+                market_on=None,
+                market_id=None,
+                sigma_yesterday=None,
+                rv_yesterday_bps2=None,
+                bands={"id": None, "on": None, "close": None},
+            )
+        )

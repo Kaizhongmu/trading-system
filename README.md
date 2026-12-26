@@ -1,5 +1,9 @@
 # trading-system
 
+**本地分析工作台**　已配置的 Mac 在仓库目录运行 `./trade start --reader --fetch-daily`，打开[方向与公司](http://127.0.0.1:8769/)选股和调权。运行 `./trade replay --reader` 后在[回放评估](http://127.0.0.1:8769/#report)查看逐日覆盖与配对结果。用 `./trade stop` 停止，使用原启动命令继续。详见[安装、命令和恢复](docs/runtime.md)。只作本机研究，自动收件仅限已启用的来源，不连接交易账户。
+
+## 既有只读研究台
+
 打开[收盘对账](http://127.0.0.1:8765/#sessions)可查看已核区间的逐日时格、停报、未观察和来源修订。须使用本人 Mac 上配有[核验快照](milestones/M6/session-receipts.md)的版本。
 
 **在已配置的 Mac 上使用**　双击 [启动研究台](desktop/start-research.command) 打开 [本机研究台](http://127.0.0.1:8765/)。浏览器里可看候选、每日核对、历史训练和实钟停报原因。运行包、有效期与重启说明见[使用指南](milestones/M4/browser.md)。

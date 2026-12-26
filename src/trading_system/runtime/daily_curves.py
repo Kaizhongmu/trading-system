@@ -12,8 +12,13 @@ from .daily_data import pin
 
 
 def group(event):
-    key = [event["type"], direction_group(event["direction"]), event["surprise"],
-           event.get("regime", "unspecified"), event.get("era", "unspecified")]
+    key = [
+        event["type"],
+        direction_group(event["direction"]),
+        event["surprise"],
+        event.get("regime", "unspecified"),
+        event.get("era", "unspecified"),
+    ]
     check(all(type(s) is str and s and "|" not in s for s in key), "EVENT_GROUP")
     return "|".join(key)
 
@@ -21,14 +26,18 @@ def group(event):
 def exposure(event):
     d, i, c = (_number(event[k]) for k in ("direction", "intensity", "credibility"))
     check(-1 <= d <= 1 and 0 <= i <= 1 and 0 <= c <= 1, "EVENT_EXPOSURE")
-    return 0. if direction_group(d) == "neutral" else d*i*c
+    return 0.0 if direction_group(d) == "neutral" else d * i * c
 
 
 def parent_id(event):
     # Agent 3's child and parent IDs include the company. A single issuer
     # document can also affect several tickers. Count that document once.
-    return (event.get("document_ref") or event.get("parent_event_id")
-            or event.get("parent_id") or event["event_id"])
+    return (
+        event.get("document_ref")
+        or event.get("parent_event_id")
+        or event.get("parent_id")
+        or event["event_id"]
+    )
 
 
 def _inverse(a):
@@ -41,10 +50,10 @@ def _inverse(a):
         if abs(mat[i][j]) <= tol:
             return None
         mat[i], mat[j] = mat[j], mat[i]
-        mat[j] = [v/mat[j][j] for v in mat[j]]
+        mat[j] = [v / mat[j][j] for v in mat[j]]
         for k in range(n):
             if k != j and mat[k][j]:
-                mat[k] = [x-mat[k][j]*y for x, y in zip(mat[k], mat[j])]
+                mat[k] = [x - mat[k][j] * y for x, y in zip(mat[k], mat[j])]
     return [r[n:] for r in mat]
 
 
@@ -60,7 +69,7 @@ def _blocks(rows):
             col = pending.pop()
             if col not in block:
                 block.add(col)
-                pending.extend(neighbors.pop(col)-block)
+                pending.extend(neighbors.pop(col) - block)
         yield sorted(block), [row for row in rows if next(iter(row[2])) in block]
 
 
@@ -68,29 +77,30 @@ def _fit_block(cols, rows):
     """No intercept. Sandwich variance clusters shared shocks by trading day."""
     ix = {key: i for i, key in enumerate(cols)}
     n = len(cols)
-    gram, rhs = [[0.]*n for _ in cols], [0.]*n
+    gram, rhs = [[0.0] * n for _ in cols], [0.0] * n
     for _, _, x, y, w in rows:
         for c, v in x.items():
             i = ix[c]
-            rhs[i] += v*w*y
+            rhs[i] += v * w * y
             for b, r in x.items():
-                gram[i][ix[b]] += v*w*r
+                gram[i][ix[b]] += v * w * r
     inverse = _inverse(gram)
     if inverse is None:
         return {}
-    coefs = {key: fsum(a*b for a, b in zip(inverse[ix[key]], rhs)) for key in cols}
-    scores = defaultdict(lambda: [0.]*n)
+    coefs = {key: fsum(a * b for a, b in zip(inverse[ix[key]], rhs)) for key in cols}
+    scores = defaultdict(lambda: [0.0] * n)
     for day, _, x, y, w in rows:
-        err = y-fsum(coefs[key]*value for key, value in x.items())
+        err = y - fsum(coefs[key] * value for key, value in x.items())
         for key, value in x.items():
-            scores[day][ix[key]] += w*value*err
+            scores[day][ix[key]] += w * value * err
     if len(scores) <= n:
         return {}
     result = {}
-    correction = len(scores)/(len(scores)-1)
+    correction = len(scores) / (len(scores) - 1)
     for key, coef in coefs.items():
-        v = correction * fsum(fsum(a*b for a, b in zip(inverse[ix[key]], score))**2
-                              for score in scores.values())
+        v = correction * fsum(
+            fsum(a * b for a, b in zip(inverse[ix[key]], score)) ** 2 for score in scores.values()
+        )
         check(isfinite(coef) and isfinite(v), "UNSTABLE_RESPONSE")
         result[key] = coef, v
     return result
@@ -135,8 +145,7 @@ def _observed(calendar, labels, cutoff, names):
             exclusions["UNAPPROVED_EVENT_FEATURES"] += 1
             continue
         first = event["first_day"]
-        check(type(k) is int and 0 <= k <= 10 and ordinal[day]-ordinal[first] == k,
-              "LABEL_AGE")
+        check(type(k) is int and 0 <= k <= 10 and ordinal[day] - ordinal[first] == k, "LABEL_AGE")
         known = instant(event["available_at"])
         check(known <= instant(row["available_at"]) and name in event["symbols"], "LABEL_SCOPE")
         if known >= instant(calendar[first]["close_at"]):
@@ -152,7 +161,7 @@ def _observed(calendar, labels, cutoff, names):
             continue
         snapshots[key] = row
         for side in ("on", "id"):
-            value = row[side+"_bps"]
+            value = row[side + "_bps"]
             if value is None or (side == "on" and known >= instant(session["open_at"])):
                 continue
             # A partial first day cannot be treated as the whole open-to-close period.
@@ -198,24 +207,40 @@ def fit_curves(settings, calendar, labels, cutoff, config):
         parent = parent_id(event)
         start = ordinal[event["first_day"]]
         for k in range(11):
-            active[start+k, name].append((parent, event, k))
+            active[start + k, name].append((parent, event, k))
     sessions = len({d for d, _, _ in outcomes})
     by_group = defaultdict(set)
     for event in observed.values():
         if exposure(event):
             by_group[group(event)].add(parent_id(event))
-    curves = {key: dict(group_events=len(ids), mode="POOLED", scale=1., scale_variance=0.,
-                        instrument_events=0, h_on=[None]*11, h_id=[None]*11)
-              for key, ids in sorted(by_group.items())}
-    report = dict(snapshot=snapshot, mature_sessions=sessions, curves=curves,
-                  gaps=list(audit["exclusions"]), **audit,
-                  half_life=half_life, method="joint_increment_day_cluster",
-                  observations=len(outcomes), joint_observations=0)
+    curves = {
+        key: dict(
+            group_events=len(ids),
+            mode="POOLED",
+            scale=1.0,
+            scale_variance=0.0,
+            instrument_events=0,
+            h_on=[None] * 11,
+            h_id=[None] * 11,
+        )
+        for key, ids in sorted(by_group.items())
+    }
+    report = dict(
+        snapshot=snapshot,
+        mature_sessions=sessions,
+        curves=curves,
+        gaps=list(audit["exclusions"]),
+        **audit,
+        half_life=half_life,
+        method="joint_increment_day_cluster",
+        observations=len(outcomes),
+        joint_observations=0,
+    )
     if sessions < rule["mature_sessions"]:
         report["gaps"].append("SHORT_EVENT_LIBRARY")
         return report
     scales, target_ids = [], defaultdict(set)
-    count = len(ordinal)-2
+    count = len(ordinal) - 2
     for side in ("on", "id"):
         rows, ids = [], defaultdict(set)
         for (day, name, part), outcome in sorted(outcomes.items()):
@@ -223,8 +248,10 @@ def fit_curves(settings, calendar, labels, cutoff, config):
                 continue
             x = defaultdict(float)
             entries = active[ordinal[day], name]
-            if any(k == 0 and instant(e["available_at"]) >= instant(calendar[day]["open_at"])
-                   for _, e, k in entries):
+            if any(
+                k == 0 and instant(e["available_at"]) >= instant(calendar[day]["open_at"])
+                for _, e, k in entries
+            ):
                 continue
             represented = set()
             for parent, event, k in entries:
@@ -236,52 +263,65 @@ def fit_curves(settings, calendar, labels, cutoff, config):
                     continue
                 represented.add((col, parent))
                 if col[0] not in curves:
-                    curves[col[0]] = dict(group_events=0, mode="POOLED", scale=1.,
-                                          scale_variance=0., instrument_events=0,
-                                          h_on=[None]*11, h_id=[None]*11)
+                    curves[col[0]] = dict(
+                        group_events=0,
+                        mode="POOLED",
+                        scale=1.0,
+                        scale_variance=0.0,
+                        instrument_events=0,
+                        h_on=[None] * 11,
+                        h_id=[None] * 11,
+                    )
                 x[col] += value
                 ids[day, name, col].add(parent)
             if x:
                 report["joint_observations"] += int(len(entries) > 1)
-                rows.append((day, name, x, outcome, 2**(-(count-ordinal[day])/half_life)))
+                rows.append((day, name, x, outcome, 2 ** (-(count - ordinal[day]) / half_life)))
         # For a shared announcement, equalize the total weight across its companies.
         totals = defaultdict(int)
         for day, _, x, _, _ in rows:
             totals[day, tuple(sorted(x.items()))] += 1
-        rows = [(d, s, x, y, w/totals[d, tuple(sorted(x.items()))]) for d, s, x, y, w in rows]
+        rows = [(d, s, x, y, w / totals[d, tuple(sorted(x.items()))]) for d, s, x, y, w in rows]
         estimates = _joint(rows, ids, rule["group_events"])
         for (key, k), (coef, variance, n) in estimates.items():
-            w = n/(n+rule["strength"])
-            curves[key]["h_"+side][k] = dict(increment_bps=w*coef, weight=w, raw_bps=coef,
-                                              variance_bps2=w*w*variance, eligible_events=n)
+            w = n / (n + rule["strength"])
+            curves[key]["h_" + side][k] = dict(
+                increment_bps=w * coef,
+                weight=w,
+                raw_bps=coef,
+                variance_bps2=w * w * variance,
+                eligible_events=n,
+            )
         for day, name, x, y, w in rows:
             if name != symbol or not x.keys() <= estimates.keys():
                 continue
             z = defaultdict(float)
             for (key, k), value in x.items():
-                point = curves[key]["h_"+side][k]
+                point = curves[key]["h_" + side][k]
                 # Estimate relative scale against the raw shared shape. Using
                 # the already shrunk increment here would make an average stock
                 # spuriously "stronger" and reverse the R01 pooled shrinkage.
-                z[key] += value*point["raw_bps"]
-                if value*point["raw_bps"]:
+                z[key] += value * point["raw_bps"]
+                if value * point["raw_bps"]:
                     target_ids[day, name, key].update(ids[day, name, (key, k)])
             if any(z.values()):
                 scales.append((day, name, dict(z), y, w))
     # Scale only identified groups, hold other multipliers at exactly one.
     for key, curve in curves.items():
-        curve["instrument_events"] = len({parent for (_, _, g), parents in target_ids.items()
-                                           if g == key for parent in parents})
+        curve["instrument_events"] = len(
+            {parent for (_, _, g), parents in target_ids.items() if g == key for parent in parents}
+        )
     eligible = {g for g, c in curves.items() if c["instrument_events"] >= rule["instrument_events"]}
     scale_rows = []
     for d, s, x, y, w in scales:
         z = {k: v for k, v in x.items() if k in eligible and v}
         if z:
-            scale_rows.append((d, s, z, y-fsum(v for k, v in x.items() if k not in z), w))
+            scale_rows.append((d, s, z, y - fsum(v for k, v in x.items() if k not in z), w))
     for key, (raw, var, n) in _joint(scale_rows, target_ids, rule["instrument_events"]).items():
         scaling = response_scale(n, raw)
-        curves[key].update(mode="FITTED", raw_scale=raw, scale_variance=var*scaling["weight"]**2,
-                           **scaling)
+        curves[key].update(
+            mode="FITTED", raw_scale=raw, scale_variance=var * scaling["weight"] ** 2, **scaling
+        )
     if not any(any(c["h_on"]) or any(c["h_id"]) for c in curves.values()):
         report["gaps"].append("NO_IDENTIFIED_CURVE")
     return report
