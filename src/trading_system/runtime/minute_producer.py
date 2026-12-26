@@ -134,6 +134,7 @@ class Producer:
                     return report("BLOCKED", "LATE_MINUTE")
                 identity = (day, root, pin, opening_pin, ids)
                 if end > opening + MINUTE:
+                    bridge._guard_scope(plan, ids, start["guard"])
                     check(bridge._existing(engine.feed, ids, pin, day, end - MINUTE), "MINUTE_GAP")
                 if not old and (
                     self.identity != identity or (self.receiver._previous or opening) != end - MINUTE
@@ -190,6 +191,8 @@ class Producer:
                     instant(checked) <= stored and decision["verified"] == sorted(pins),
                     "VERIFICATION_CHANGED",
                 )
+                # Recheck the opening as well as the sealed decision, including duplicate reads.
+                bridge._guard_scope(plan, ids, start["guard"])
                 result = bridge.pull(
                     engine.feed, root, at=ready.isoformat(), settings=settings, approval_pin=pin
                 )

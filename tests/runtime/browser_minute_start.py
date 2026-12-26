@@ -5,6 +5,7 @@ from math import isclose, log
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import patch
 from threading import Event, Thread
 
 
@@ -77,6 +78,16 @@ def exercise(ports):
                 with page.expect_response(lambda r: "/api/desk?" in r.url):
                     page.locator('nav a[href="#log"]').click()
                 expect(page.locator(".minute-receipt")).to_contain_text("已核 3 路")
+                # Keep the same tab. A held index cannot leave the healthy result on screen.
+                with page.expect_response(lambda r: "/api/result?" in r.url) as refused:
+                    page.goto(f"http://127.0.0.1:{ports[-1]}/#live")
+                expect(page.locator(".minute-receipt")).to_contain_text("全部标的暂停收件")
+                assert refused.value.json()["status"] == "stopped"
+                expect(page.locator("body")).to_contain_text("已停报 · " + before["day"])
+                expect(page.locator(".outcome")).to_have_count(0)
+                expect(page.locator("body")).not_to_contain_text("16.13 bp")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(width, "held index", "stopped", flush=True)
                 assert not errors, errors
             except Exception:
                 print(errors, page.locator("body").inner_text()[:1250], flush=True)
@@ -95,30 +106,39 @@ def serve(driver):
     with contextlib.ExitStack() as clean:
         clean.callback(sample.doCleanups)
         frames = run_clock(sample, STREAM, cross=True, recover_opening=True)
+        held = source.Stream()
+        configure = source.base.Producer.configure
+        guard = {"global": None, "instruments": {"CCC": ["FIXTURE_HOLD"]}}
+        with patch.object(source.base.Producer, "configure", lambda c: configure(c, guard=guard)):
+            held.setUp()
+        clean.callback(held.doCleanups)
+        locked = run_clock(held, STREAM)
+        assert held.c.book.verify()["imports"] == 0
         ports = []
-        for moment in (
-            END - MINUTE - 10 * SECOND,
-            END - MINUTE,
-            END + SECOND,
-            END + MINUTE + 8 * SECOND,
-            max(frames),
-        ):
+        for worker, history, moment in [
+            (sample, frames, END - MINUTE - 10 * SECOND),
+            (sample, frames, END - MINUTE),
+            (sample, frames, END + SECOND),
+            (sample, frames, END + MINUTE + 8 * SECOND),
+            (sample, frames, max(frames)),
+            (held, locked, max(locked)),
+        ]:
             app = desk.server(
-                sample.c.home,
+                worker.c.home,
                 0,
                 mode="fixture",
                 archive=None,
                 clock=lambda at=moment: at,
                 stopped=Event(),
                 notify=Event(),
-                runtime=frames[moment],
+                runtime=history[moment],
             )
             Thread(target=app.serve_forever, daemon=True).start()
             clean.callback(app.server_close)
             clean.callback(app.shutdown)
             ports.append(str(app.server_port))
         subprocess.run(
-            [driver, "-B", str(Path(__file__).resolve()), "--ports", *ports, ports[-1]],
+            [driver, "-B", str(Path(__file__).resolve()), "--ports", *ports[:-1], ports[-2], ports[-1]],
             check=True,
             timeout=95,
         )
@@ -126,7 +146,7 @@ def serve(driver):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ports", nargs=6)
+    parser.add_argument("--ports", nargs=7)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.ports:

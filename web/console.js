@@ -757,12 +757,14 @@ function minuteText(d){
   if(pending&&seen>=end+10000)return line("收件已过截止，等待最终回执",stamp+"不能用上一分钟的回执替代。");
   if(pending)return line(witness?"待独立核验":"等待完整三路原件",stamp+"格末十秒内仍须收齐并通过核验。");
   if(row.status==="NO_APPROVED_MINUTE_SOURCE")return line("未找到可核准的分钟源",stamp+"核对当日配置、来源许可与盘前原件。");
-  if(row.status==="MINUTE_ONLY"&&(row.rows===3||row.duplicate)){
+  if(reasons.includes("GLOBAL_GUARD"))return line("全部标的暂停收件",stamp+"核对全局停报及获准清单中各指数的状态。独立解除前不得恢复，已过时格不补签。");
+  if(reasons.includes("EQUITY_GUARD"))return line("所选个股暂停收件",stamp+"须独立核实该股的故障和解除凭据，已过时格不补签。");
+  if(["MINUTE_ONLY","PARTIAL_MINUTE"].includes(row.status)&&(row.rows===3||row.duplicate)){
     const lag=(Date.parse(row.as_of)-end)/1000;
     const stale=phase==="during"&&seen>=end+70000;
     return line(stale?"最近回执已过期":phase==="after"?"已收盘 · 最近已核收件":"最近已核收件",
       stamp+(row.duplicate?"已收过，本次未重复入账。":"已核 "+row.rows+" 路"+(lag>=0?"，格末后 "+num(lag,3)+" 秒收到。":""))+
-      (stale?"检查来源和计算进程。":"收件与签发分开。"));
+      (stale?"检查来源和计算进程。":(row.status==="PARTIAL_MINUTE"?"仅核当前三路，整批有未解除项。":"")+"收件与签发分开。"));
   }
   if(reasons.some(k=>["MINUTE_DEADLINE","LATE_MINUTE"].includes(k))){
     const last=row.last_wait,at=Date.parse(last?.as_of);

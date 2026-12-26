@@ -145,11 +145,18 @@ def _proof(fd, end, pin, fixture, at):
     return stamp, stored, batch["packets"]
 
 
+def _guard_scope(plan, ids, snapshot):
+    guard = Guard(snapshot).snapshot()
+    check(
+        not guard.get("global") and not intake._index_held(plan["feeds"], guard),
+        "GLOBAL_GUARD",
+    )
+    check(ids[0] not in guard.get("instruments", {}), "EQUITY_GUARD")
+
+
 def _bars(fd, end, pin, plan, sessions, ids, proof, at):
     stamp, stored, packets = proof
-    guard = Guard(stamp["guard"]).snapshot()
-    check(not guard.get("global"), "GLOBAL_GUARD")
-    check(ids[0] not in guard.get("instruments", {}), "EQUITY_GUARD")
+    _guard_scope(plan, ids, stamp["guard"])
     # During an exchange-confirmed halt the receiver deliberately withholds
     # the stock. Only the interruption marker can cross in its place.
     allowed = stamp["allowed"]

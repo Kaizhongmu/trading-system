@@ -87,7 +87,9 @@ def run_clock(
                     yield end + 8.5 * SECOND
                 continue
             if witness and name != BASIC and not missing:
-                c.observe(end)
+                # A withheld first minute leaves no later capture to witness.
+                if (c.root / (source.base.prefix(end) + ".capture")).is_file():
+                    c.observe(end)
             yield end + 3 * SECOND
             yield end + 8 * SECOND
             if not witness:
@@ -216,6 +218,34 @@ class Desktop(TestCase):
         self.assertAlmostEqual(
             point["model"]["error_bps"], point["actual_bps"] - point["model"]["mean_bps"], places=9
         )
+
+    def test_restored_index_holds_survive_the_first_minute_and_stop_labels(self):
+        configure = source.base.Producer.configure
+        for key in ("BBB", "CCC", "ZZZ"):
+            with self.subTest(key=key):
+                sample = source.Stream()
+                self.addCleanup(sample.doCleanups)
+                held = {"global": None, "instruments": {key: ["HELD"]}}
+                with patch.object(source.base.Producer, "configure", lambda c: configure(c, guard=held)):
+                    sample.setUp()
+                frames = run_clock(sample, STREAM)
+                book = sample.c.book
+                first = book.latest("minute_pull", (END + 4 * SECOND).isoformat())
+                pre = frames[END - MINUTE]["minute_notice"]
+                final = project(book, max(frames).isoformat(), symbol="AAA", day=DAY, slot=0)
+                if key == "ZZZ":
+                    self.assertEqual(pre["stage"], "waiting_bars")
+                    self.assertEqual(first["rows"], 3)
+                    self.assertEqual(book.verify()["imports"], 8)
+                    self.assertEqual(final["status"], "mature")
+                else:
+                    self.assertEqual(pre["reason_codes"], ["OPENING_HOLD"])
+                    self.assertEqual(first["reason_codes"], ["GLOBAL_GUARD"])
+                    self.assertEqual(first["rows"], 0)
+                    last = book.latest("minute_pull", max(frames).isoformat())
+                    self.assertEqual(last["reason_codes"], ["GLOBAL_GUARD"])
+                    self.assertEqual(book.verify()["imports"], 0)
+                    self.assertEqual(final["status"], "stopped")
 
     def test_normal_desktop_refresh_recovers_the_opening_before_first_close(self):
         frames = run_clock(self.sample, STREAM, recover_opening=True)

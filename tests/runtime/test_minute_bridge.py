@@ -80,6 +80,29 @@ class MinuteBridge(TestCase):
         self.assertEqual(self.pull(END + 11 * SECOND)["reason_codes"], ["LATE_MINUTE"])
         self.assertEqual(self.book.verify()["inputs"], 0)
 
+    def test_index_in_restored_instruments_blocks_the_entire_approved_plan(self):
+        feeds = self.m3.plan["feeds"]
+        feeds["OTHER"] = dict(feeds["S"])
+        feeds["B"]["sector"] = "OTHER"
+        self.m3.approve()
+        self.m3.guard._trip("OTHER", ("HELD",))
+        result = self.push()
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertNotIn("bars", result)
+        self.assertIn("INDEX_GUARD", self.m3.guard.snapshot()["global"])
+        self.assertEqual(self.pull()["reason_codes"], ["GLOBAL_GUARD"])
+        self.assertEqual(self.book.verify()["imports"], 0)
+
+    def test_legacy_partial_decision_cannot_restore_index_bars_on_restart(self):
+        # Emulate an older verdict where only the named index was held.
+        self.m3.guard._trip("I", ("HELD",))
+        with patch.object(bridge.intake, "_index_held", return_value=False):
+            self.assertEqual(self.push()["status"], "PARTIAL_MINUTE")
+        self.book.close()
+        self.open_book()
+        self.assertEqual(self.pull()["reason_codes"], ["GLOBAL_GUARD"])
+        self.assertEqual(self.book.verify()["inputs"], 0)
+
     def test_independent_pins_and_guard_are_required(self):
         self.m3.packets()
         result = bridge.receive(

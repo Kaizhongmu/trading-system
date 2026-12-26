@@ -453,6 +453,12 @@ test("a running service distinguishes minute source, review, expiry and collecti
   assert.match(text(),/未找到可核准/);
   Object.assign(row,{status:"MINUTE_ONLY",rows:3,as_of:clock("09:31:03"),reason_codes:[],waiting_for:[]});
   assert.match(text(),/已核 3 路.*3.000 秒.*收件与签发分开.*影子计算未开启/);
+  Object.assign(row,{status:"BLOCKED",reason_codes:["GLOBAL_GUARD"],rows:0});
+  assert.match(text(),/全部标的暂停收件.*指数/);
+  row.reason_codes=["EQUITY_GUARD"];
+  assert.match(text(),/所选个股暂停收件/);
+  Object.assign(row,{status:"PARTIAL_MINUTE",rows:3,reason_codes:[]});
+  assert.match(text(),/最近已核收件.*仅核当前三路/);
   data.as_of=clock("09:32:10");
   assert.match(text(),/回执已过期/);
   data.day="2026-11-30";

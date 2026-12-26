@@ -216,7 +216,9 @@ class MinutePoll:
                     )
                     held = Guard(start["guard"]).snapshot()
                     check(
-                        not held.get("global") and set(ids).isdisjoint(held.get("instruments", {})),
+                        not held.get("global")
+                        and not intake._index_held(plan["feeds"], held)
+                        and ids[0] not in held.get("instruments", {}),
                         "OPENING_HOLD",
                     )
                 notice.update(stage="waiting_bars", until=plan["valid_until"])

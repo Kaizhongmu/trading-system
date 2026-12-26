@@ -153,6 +153,7 @@ class Stream:
                 check(latency_status(now - end) == "READY", "LATE_MINUTE")
                 prior = None
                 if end > opening + MINUTE:
+                    bridge._guard_scope(plan, ids, start["guard"])
                     prev = end - MINUTE
                     checkpoint = engine.b.read("minute_pull", prev.astimezone(ET).isoformat())
                     check(

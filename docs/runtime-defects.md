@@ -235,3 +235,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT69 | 早期学习线索没有逐条引用，拿到论文仍看不到原件、缺项或同一候选的处置 | 从同次调用还原线索标识，逐条核对。旧引用与新原件分列，核对候选、模型与训练取舍。test_paper_intake 和 browser_brief_support 覆盖实收前后、同名异版、切换公司、真实排程的匿名提交与重启 |
 | RT69-A | 同一时刻的另一种时区写法未能回读旧取舍。异常字段阻断页面，不同版本或另一事务的后补件可能误认 | 旧引用独立核时核版，保留原卡摘要。训练、学习和检查点同任务绑定。旧模型与日卡按当时可见的版本取用。test_paper_intake 覆盖同刻后写和跨时补写 |
 | RT70 | 配置表项存在但当日批准、三路映射或独立开盘凭据失效时，页面仍提示正常等待首柱，错过首柱后全天无法接续 | 复用原收件校验，盘前按当日设置显示实际缺项。仍须逐次收件。test_minute_stream、test_minute_producer、test_desktop_minute 和 browser_minute_start 覆盖修复缺件、替换、故障和到期 |
+| RT70-A | 独立开盘件将市场或板块指数记在单项停报时，首柱仍放行并生成成熟误差 | M3 按批准清单核全部指数，将指数故障升级为全局。生产端和分钟桥复核开盘件、旧决策及重启。test_minute_bridge、test_desktop_minute、browser_minute_start 与 test_console 覆盖两个指数、其他板块、无关单股及页面 |
