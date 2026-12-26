@@ -118,6 +118,8 @@ def _slot_view(row, rec):
         )
     }
     if rec["forecast"]["kind"] == "PREDICTION":
+        if "volume" in rec:
+            result["volume"] = rec["volume"]
         scales = slot_momentum.reviewed(row, rec["features"], rec["proof"])
         if scales:
             result["momentum"] = scales

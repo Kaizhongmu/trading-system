@@ -986,3 +986,33 @@ test("reviewed momentum uses the signed past window, scale and original card",()
     assert.match(ctx.momentumReadings({...entry,...delta}),/暂不展示/);
   }
 });
+
+test("volume ratio keeps zero prints, same slot dates and individual review",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>x,table:(_,rows)=>rows,node:(_,x)=>x,hm:t=>new Date(t).toISOString().slice(11,19),
+    num:x=>x,details:(_,v)=>v,stats:x=>x};
+  vm.runInNewContext(source.slice(source.indexOf("function volumeReadings("),source.indexOf("function verifiedIssue(")),ctx);
+  const day="2026-03-31",end=day+"T13:32:00Z",symbol="AA",slot=0,factor_id="volume_ratio";
+  const link={slot_end:end,feature_snapshot_id:"fixed",prior_card_id:"card"};
+  const forecast={...link,contributions:[{factor_id,contribution_bps:0.4}]};
+  const bar={factor_id,source_bar_end:end,effective_from:end,value:{transform:"WINSOR_Z",z:0.25,raw:0}};
+  const features={...link,slot_minutes:2,target_session:day,instrument_id:symbol,factors:[bar]};
+  const days=Array.from({length:20},(_,i)=>"2026-03-"+String(1+i).padStart(2,"0"));
+  const values=[...Array(19).fill(100),0];
+  const baseline={day,symbol,slot,end,prior_card_id:"card",feed:{source_ref:"s",adjustment_version:"v"},
+    basis:"same-slot-volume/1",days,values};
+  const volume={baseline,reference:"r",inputs:["a","b"],volume:0,mean:95,ratio:0};
+  const anchors={equity:{symbol,bar_hash:"b",source:"s",adjustment_version:"v"}};
+  const entry={forecast,features,anchors,day,symbol,slot,end,volume,proof:{approved_refs:["r"]}};
+  const result=ctx.volumeReadings(entry);
+  assert.equal(result[2][2][1],"0 倍");
+  assert.equal(result[3][2].length,20);
+  assert.equal(result[3][2][19][1],0);
+  for(const change of [{slot:15},{days:days.slice(1)},{values:[...values.slice(1),null]},
+    {days:[days[1],...days.slice(1)]},{values:Array(20).fill(0)}]){
+    assert.match(ctx.volumeReadings({...entry,volume:{...volume,baseline:{...baseline,...change}}}),/暂不展示/);
+  }
+  for(const delta of [{reference:"absent"},{mean:0},{ratio:null},{volume:null},{inputs:["a","other"]}]){
+    assert.match(ctx.volumeReadings({...entry,volume:{...volume,...delta}}),/暂不展示/);
+  }
+});

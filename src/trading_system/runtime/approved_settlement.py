@@ -3,7 +3,7 @@ from __future__ import annotations
 from math import erfc, expm1, isclose, sqrt
 
 from ..calibration import log_score
-from .. import slot_momentum
+from .. import slot_momentum, slot_volume
 from ..costs import cost_display, checked_cost
 from ..core import canonical, check, instant, validate
 from ..observations import log_bps
@@ -119,6 +119,7 @@ def checked(row, rec):
         "SHADOW_SNAPSHOT",
     )
     slot_momentum.reviewed(row, features, proof)
+    slot_volume.checked(row, rec)
     if "ofi_control" in rec:
         from .approved_flow import checked as flow_checked
 

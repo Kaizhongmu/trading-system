@@ -8,6 +8,7 @@ from unittest import TestCase
 from trading_system import slot_candles as shapes
 from trading_system.runtime import approved_view
 from trading_system.runtime.book import Book
+from trading_system.runtime.signal_plan import comparison_plan, first_slot
 
 if __package__:
     from .test_closed_candles import exercise_model, opened, evidence, sf
@@ -35,6 +36,25 @@ class DistanceSignals(TestCase):
                     fields, _ = shapes._shape_fields(bars[1:], ends[1:], 2, ends[-1], ratio=None)
                     self.assertTrue({"near", "far", "equal"}.isdisjoint(fields))
 
+    def test_night_plan_uses_the_same_completed_bars_including_interactions(self):
+        for period in (2, 6, 12):
+            for field, bars in (
+                ("near", 6),
+                ("far", 6),
+                ("equal", 6),
+                ("body_z", 11),
+                ("atr", 14),
+                ("harami", 2),
+                ("three_black_crows", 16),
+            ):
+                key = f"c{period}_{field}"
+                self.assertEqual(first_slot(key, 2), period * bars // 2 - 1)
+                self.assertEqual(first_slot(key, 2, restart=1), period * (bars + 1) // 2 - 1)
+            self.assertEqual(first_slot(f"c{period}_near_x_high_distance", 2), period * 3 - 1)
+        self.assertEqual(first_slot("candle_2m.body_long", 2), 10)
+        plan = comparison_plan(["c2_near"], 2)
+        self.assertEqual((plan["first_slot"], plan["regular"], plan["early_close"]), (5, 187, 97))
+
     def test_earliest_eligible_close_reaches_projection_and_settlement(self):
         with TemporaryDirectory() as root:
             b = Book(Path(root).resolve() / "fixture", "fixture")
@@ -55,4 +75,16 @@ class DistanceSignals(TestCase):
             self.assertEqual(result["status"], "mature")
             self.assertIs(result["issue"]["features"]["factors"][0]["value"]["raw"], True)
             self.assertEqual(result["uses"], 2)
+            sample.e.execute(sample.jobs["review", ""])
+            sample.e.execute(sample.jobs["prepare", "v1"])
+            night = approved_view.project(
+                b, sf.et(sf.DAY, "23:59:01").isoformat(), symbol="AA", day=sf.DAY, slot=5
+            )
+            note = night["training"][0]
+            planned = note["comparison_plan"]
+            self.assertEqual(
+                (planned["first_slot"], planned["regular"], planned["early_close"]), (5, 187, 97)
+            )
+            self.assertEqual(note["decision"], "RETAIN")
+            self.assertIn("NO_COMPLETE_SESSION", note["reasons"])
             self.assertEqual(b.verify()["pending"], 0)

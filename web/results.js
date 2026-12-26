@@ -824,6 +824,13 @@ const shadowReasons={
   R02_MOMENTUM_REFERENCE:"动量对应的独立波动率核准记录不符，请检查日卡与复核原件。",
   R02_MOMENTUM_SCALE:"该回看窗口的日卡方差不足，无法计算动量，需重新复核波动率。",
   R02_MOMENTUM_CLOCK:"动量时间与已闭合的决策格不符，请检查分钟收件和日卡时段。",
+  R02_VOLUME_PROFILE:"量比参考资料的版本、时格或成交量不符，请重新核准盘前资料。",
+  R02_VOLUME_SCOPE:"量比窗口与当日股票、日历或收盘时格不符。",
+  R02_VOLUME_DATES:"需要最近 20 个同长度交易日的相同时格，不得跳过缺日。",
+  R02_VOLUME_MISSING:"此前 20 个同长度交易日的同格成交量未齐。本格停报，待完整时格。",
+  R02_VOLUME_ZERO_MEAN:"同格 20 日均量为零，量比无定义。本格停报。",
+  R02_VOLUME_CURRENT:"本格个股两分钟成交量未核，待下一格原件齐全。",
+  R02_VOLUME_REFERENCE:"缺本格量比的独立核准记录。本格停报，待核下一格。",
   R02_FEATURE_SET:"因子版本与盘前批准不符，请重新核对模型与来源。",
   R02_UNSUPPORTED:"该版未核准这些因子，需匹配的模型、历史及独立复核。",
   R02_MA10_WARMUP:"十格均线预热中。需从开盘或复牌起积满十根完整的两分钟柱，开盘连续时最早 09:50 ET 可计算。",
@@ -947,6 +954,35 @@ function momentumReadings(r){
     table(["回看","起点 ET","收益 bp","波动 σ bp","收益 / σ","标准化值","贡献 bp"],rows),
     p("收益由原始动量乘以对应波动率换算。每个窗口只累计日卡中已过去的分钟方差。","note"));
 }
+function volumeReadings(r){
+  const f=r.forecast,x=r.features,o=r.volume,b=o?.baseline;
+  const fields=(x?.factors||[]).filter(v=>v.factor_id==="volume_ratio");
+  if(!fields.length&&!o)return null;
+  const fail=()=>p("量比与本格行情或历史核准记录不符，暂不展示分项。","warn");
+  const item=fields[0],v=item?.value,anchor=r.anchors?.equity;
+  const delta=f.contributions.find(t=>t.factor_id==="volume_ratio")?.contribution_bps;
+  const end=Date.parse(r.end),valid=n=>Number.isFinite(n)&&n>=0;
+  if(!o||fields.length!==1||b?.basis!=="same-slot-volume/1"||b.day!==r.day||b.symbol!==r.symbol||
+     !Number.isInteger(r.slot)||r.slot<0||b.slot!==r.slot||!Number.isFinite(end)||Date.parse(b.end)!==end||
+     Date.parse(f.slot_end)!==end||Date.parse(x.slot_end)!==end||Date.parse(item.source_bar_end)!==end||
+     Date.parse(item.effective_from)!==end||x.slot_minutes!==2||b.prior_card_id!==f.prior_card_id||
+     x.prior_card_id!==f.prior_card_id||!x.feature_snapshot_id||x.feature_snapshot_id!==f.feature_snapshot_id||
+     x.target_session!==r.day||x.instrument_id!==r.symbol||!anchor||anchor.symbol!==r.symbol||
+     anchor.source!==b.feed?.source_ref||anchor.adjustment_version!==b.feed?.adjustment_version||
+     o.inputs?.length!==2||o.inputs[1]!==anchor.bar_hash||!r.proof?.approved_refs?.includes(o.reference)||
+     !Array.isArray(b.days)||b.days.length!==20||b.days.some((d,i)=>!/^\d{4}-\d{2}-\d{2}$/.test(d)||
+        d>=r.day||(i>0&&d<=b.days[i-1]))||!Array.isArray(b.values)||b.values.length!==20||!b.values.every(valid)||
+     !valid(o.volume)||!valid(o.mean)||!o.mean||!valid(o.ratio)||v?.transform!=="WINSOR_Z"||
+     !Number.isFinite(v.z)||!Number.isFinite(delta)||v.raw!==o.ratio||o.ratio!==o.volume/o.mean)return fail();
+  const mean=b.values.reduce((total,n)=>total+n,0)/20;
+  if(!Number.isFinite(mean)||Math.abs(mean-o.mean)>32*Number.EPSILON*o.mean)return fail();
+  const span=hm(end-120000)+" – "+hm(end)+" ET";
+  return box("used-volume",node("h4","同一时格量比　"+span),
+    stats([["本格成交量",num(o.volume,2),"两根已闭合分钟柱"],["同格日均量",num(o.mean,2),"此前 20 个同长度交易日"],
+      ["量比",num(o.ratio,5)+" 倍","标准化值 "+num(v.z,5)],["预测贡献",num(delta,5)+" bp","已计入该格预测"]]),
+    details("查看 20 日计算依据",box("",p(b.days[0]+" 至 "+b.days[19]+" · "+span+" · "+b.feed.source_ref,"note"),
+       table(["交易日","同格成交量"],b.days.map((day,i)=>[day,num(b.values[i],2)])))));
+}
 function verifiedIssue(r,d){
   const f=r.forecast;
   if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
@@ -969,6 +1005,8 @@ function verifiedIssue(r,d){
   if(candles)out.append(candles);
   const momentum=momentumReadings(r);
   if(momentum)out.append(momentum);
+  const volume=volumeReadings(r);
+  if(volume)out.append(volume);
   if(r.ofi_control)out.append(orderComparison(r.ofi_control));
   return out;
 }
@@ -1023,7 +1061,7 @@ function shadowReview(x){
       const plan=note.comparison_plan;
       if(plan){
         out.append(p("主预测仍需完整交易日。历史盘口对照从第 "+(plan.first_slot+1)+" 格起配对，常规日 "+
-          plan.regular+" 格，提前收盘日 "+plan.early_close+" 格。首格缺少前一笔盘口。","note"));
+          plan.regular+" 格，提前收盘日 "+plan.early_close+" 格。"+(plan.first_slot>1?"配对还需等所用因子预热完毕。":"首格缺少前一笔盘口。"),"note"));
         if(Object.keys(note.trials||{}).length)out.append(table(["历史配对","检验日","共同有效日","最近一折盘口训练日"],
           Object.entries(note.trials).map(([name,t])=>[name,t.sessions,t.common_sessions,t.folds.at(-1)?.ofi_train_days])));
       }

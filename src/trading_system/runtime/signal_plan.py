@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from ..core import check, instant
+from ..slot_candles import minimum_bars
 from .signal_factors import number, pin, value
 from .study_map import CONFIRM
 
@@ -28,7 +29,10 @@ def first_slot(name, width, restart=0):
         minimum += 1
     for period in (2, 6, 12):
         if name.startswith(f"c{period}_"):
-            minimum = max(minimum, aligned(period) + period)
+            count = minimum_bars(name.partition("_")[2])
+            minimum = max(minimum, aligned(period) + count * period)
+    if name.startswith("candle_2m."):
+        minimum = max(minimum, aligned(2) + 2 * minimum_bars(name.partition(".")[2]))
     for horizon in (5, 15, 30):
         if name in (f"momentum_{horizon}m", f"momentum_{horizon}m_bps"):
             minimum = max(minimum, restart + horizon)

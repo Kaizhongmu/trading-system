@@ -150,6 +150,29 @@ MEASURES = frozenset(
 )
 
 
+def minimum_bars(field):
+    """Earliest possible bar count, ignoring intervening gaps and zero denominators."""
+    if field in {"near", "far", "equal"}:
+        return 6
+    if field in {"harami", "body_to_previous", "engulfing_strength", "gap_bps"}:
+        return 2
+    if field in {
+        "body_z",
+        "doji_talib",
+        "body_long",
+        "body_very_long",
+        "body_short",
+        "upper_very_short",
+        "lower_very_short",
+    }:
+        return 11
+    if field in {"atr", "long_body"}:
+        return 14
+    if field in {"three_white_soldiers", "three_black_crows"}:
+        return 16
+    return 1
+
+
 def definition(key):
     """Return (period, binary, uses the current position) for a known candle."""
     name, sep, location = key.partition("_x_")
