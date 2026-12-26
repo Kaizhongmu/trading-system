@@ -88,6 +88,21 @@ class SeasonalTests(unittest.TestCase):
             normalize_seasonal(cur, rows, **opts)
         self.assertEqual(normalize_seasonal(cur, rows[1:], **opts)["observations"], 19)
 
+    def test_fit_uses_no_unclosed_bar_and_still_checks_value_and_delay(self):
+        from trading_system.seasonality import seasonal_fit
+
+        target = {k: self.current[k] for k in ("session_date", "slot_end", "slot_minutes")}
+        end = instant(target["slot_end"])
+        fit = seasonal_fit(target, self.rows, **self.opts)
+        for v in (-100, 23.5, 100, None):
+            row = dict(self.current, value=v)
+            ref = normalize_seasonal(row, self.rows, **self.opts)
+            self.assertEqual(fit.apply(v, end, row["available_at"]), (ref["value"], ref["reason"]))
+        with self.assertRaisesRegex(ValueError, "LATE_REFERENCE"):
+            fit.apply(2, end, (end + timedelta(seconds=11)).isoformat())
+        with self.assertRaisesRegex(ValueError, "FACTOR_TYPE"):
+            fit.apply(True, end, self.current["available_at"])
+
     def test_scope_and_time(self):
         row = self.rows[0]
         end = instant(row["slot_end"])

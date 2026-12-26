@@ -6,7 +6,8 @@ from types import MappingProxyType
 
 from .core import canonical, check, digest, instant, validate
 from .costs import checked_cost, cost_display
-from .factor_delivery import RULE, SampleGap, checked_values, freeze_review, inspect_minutes
+from .factor_delivery import (RULE, SampleGap, checked_values, delivery_hash, freeze_review,
+                              inspect_minutes)
 from .health import stopped
 from .kernel import forecast_values, gate_branch, lookup, mix
 from .sessions import validate_session
@@ -167,9 +168,7 @@ class Replay:
         try:
             slot = [self.model_digest, vars(signal), health, halted, warm, features,
                     cost, cost_ref, bucket, flags, sorted(approved_refs), at]
-            if delivery is not None:
-                slot.append(delivery)
-            check(receipt == digest(canonical(slot)), "SLOT_BINDING")
+            check(receipt == delivery_hash(self._review, t, delivery, prefix=slot), "SLOT_BINDING")
             if self._review is not None and delivery is not None and within_window:
                 # Authenticate the current snapshot independently of factor history.
                 # Unbound bytes must not open a global circuit.

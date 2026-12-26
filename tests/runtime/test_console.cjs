@@ -4,6 +4,15 @@ const {test}=require("node:test"),assert=require("node:assert/strict"),vm=requir
 const code=require("node:fs").readFileSync(require.resolve("../../web/console.js"),"utf8");
 const fragment=code.slice(code.indexOf("let pastPanel="),code.indexOf("let awaitingRefresh="));
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+test("intraday holds distinguish a ten-bar warmup, a missing value and historic gaps",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:v=>v,tr:v=>v};
+  vm.runInNewContext(source.slice(source.indexOf("const shadowReasons="),source.indexOf("function dailyOrigin(")),ctx);
+  assert.match(ctx.shadowGaps(["R02_MA10_WARMUP"]),/预热.*十根.*两分钟.*09:50/);
+  assert.match(ctx.shadowGaps(["R02_MISSING_CURRENT"]),/本格缺少/);
+  assert.match(ctx.shadowGaps(["R02_MISSING_OR_WARMUP"]),/252.*20 日/);
+});
+
 function boot(){
   let time=10000,requests=0;
   const context={

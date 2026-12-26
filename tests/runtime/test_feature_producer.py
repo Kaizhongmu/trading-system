@@ -26,6 +26,78 @@ class Producer(TestCase):
         self.s = Sample(self.b, alter=dict(producer=PRODUCER))
         self.assertTrue(self.s.activate()["slot_ready"])
 
+    def _idle(self, index=0, at="09:30:20", *, supply=True):
+        if __package__:
+            from .approved_slot_fixture import deliver_panel
+        else:
+            from approved_slot_fixture import deliver_panel
+
+        s = self.s
+        if supply:
+            deliver_panel(s, original(index, s.event)[2], index)
+        s.e.shadow.prepare_history(s.e, s.jobs["slot", str(index)], et(DAY, at))
+        self.assertIsNone(s.e.shadow.delivery)
+        self.assertIsNone(s.e.shadow.prepared)
+        self.assertFalse((s.delivery / (str(index) + ".json")).exists())
+
+    def test_idle_before_first_price_then_independent_read_and_fresh_target(self):
+        from unittest.mock import patch
+        from trading_system import factor_delivery
+
+        s = self.s
+        factor_delivery._historical.cache_clear()
+        with patch.object(factor_delivery, "seasonal_fit", wraps=factor_delivery.seasonal_fit) as fit:
+            self._idle(at="09:05:20")
+            self._idle(at="09:30:06")
+            self._idle(at="09:31:55")
+            fit.assert_not_called()
+            self._idle()
+            fit.assert_called_once()
+            target = fit.call_args.args[0]
+            self.assertEqual(set(target), {"slot_end", "session_date", "slot_minutes"})
+            self.assertEqual(instant(target["slot_end"]), instant(et(DAY, "09:32").isoformat()))
+            propose(s, 0)
+            self.assertEqual(s.slot(0)["forecast"]["kind"], "PREDICTION")
+            fit.assert_called_once()
+            propose(s, 1)
+            self.assertEqual(s.slot(1)["forecast"]["kind"], "PREDICTION")
+            self.assertEqual(fit.call_count, 2)
+
+    def test_idle_missing_early_allows_next_minute_but_cannot_skip_reopening(self):
+        from unittest.mock import patch
+        from trading_system.runtime import feature_producer as producer
+
+        s = self.s
+        with patch.object(producer, "panel", wraps=producer.panel) as opened:
+            self._idle(supply=False)
+            self._idle(at="09:30:21", supply=False)
+            self.assertEqual(opened.call_count, 1)
+            self._idle(at="09:31:17")
+            self._idle(at="09:31:18")
+            self.assertEqual(opened.call_count, 2)
+            (s.delivery / "r02-0.json").chmod(0o644)
+            self.assertEqual(propose(s, 0, verify=False)[1]["reason"], "PRIVATE_INPUT")
+            self.assertFalse((s.delivery / "0.json").exists())
+
+    def test_original_rewritten_during_factors_is_not_submitted(self):
+        from unittest.mock import patch
+        from trading_system.runtime import feature_producer as producer
+
+        s = self.s
+        self._idle()
+        calculate = producer._factors
+
+        def change(*args):
+            result = calculate(*args)
+            with (s.delivery / "r02-0.json").open("ab") as stream:
+                stream.write(b" ")
+            return result
+
+        with patch.object(producer, "_factors", side_effect=change):
+            self.assertEqual(propose(s, 0, verify=False)[1]["reason"], "R02_PANEL_PIN")
+        self.assertFalse((s.delivery / "0.json").exists())
+        self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["R02_PANEL_PIN"])
+
     def test_close_waits_for_the_last_leg_before_reopening_history(self):
         from unittest.mock import patch
 
@@ -252,3 +324,107 @@ class Producer(TestCase):
             check()
             self.assertEqual(len(seen), 4)
         self.assertIsNone(core._ACTIVE.get())
+
+
+class MovingAverage(TestCase):
+    def test_same_model_waits_nine_bars_then_uses_all_ten_closes(self):
+        from copy import deepcopy
+        from math import fsum
+        from unittest.mock import patch
+
+        from trading_system.core import decode
+        from trading_system.factor_delivery import series_ref
+        from trading_system.runtime.outcomes import bind
+        from trading_system.seasonality import normalize_seasonal
+
+        if __package__:
+            from . import approved_slot_fixture as fixture
+        else:
+            import approved_slot_fixture as fixture
+
+        daily = fixture.daily("current")[1]
+        prior, clock = daily["prior"], daily["clock"]
+        cases = {i: deepcopy(original(i, "current")) for i in (8, 9)}
+        args = cases[8][0]
+        model, review = args["model"], args["factor_review"]
+        key = "ma10_distance"
+        term = dict(factor_id=key, weight_bps=0.25, uncertainty_ref="u")
+        model["coefficients"] = {k: [term, *rows] for k, rows in model["coefficients"].items()}
+        ref = series_ref("AA", key, review["feeds"])
+        review["history"][key] = {}
+        for i, (_, _, values) in cases.items():
+            history = values["delivery"]["history"]
+            points = [dict(p, series_ref=ref) for p in history["spread_bps"]]
+            history[key] = points
+            review["history"][key][str(i * 2)] = bind(points)
+        base = [prior, daily["session"], model, args["table"], args["as_of"], 2, args["threshold"]]
+        review["input_hash"] = bind(base + [clock])
+        review["training_digest"] = bind([model, review["evaluation"], review["family"], review["t22"]])
+        gates = args["gate_evidence"]
+        gates[-2:] = [review["training_digest"], bind(review)]
+        args["verified_digest"] = bind(base + [gates, clock, review])
+
+        # Rebuild the later receipt from independent closes and the original full panel method.
+        ev = cases[9][2]
+        rows = ev["delivery"]["minutes"]["equity"]
+        closes = [decode(row["raw"].encode())["close"] for row in rows[1::2]]
+        self.assertEqual(len(closes), 10)
+        raw = (closes[-1] - fsum(closes) / 10) / closes[-1] * 10000 / prior["sigma_day_bps"]
+        features = ev["features"]
+        end = features["slot_end"]
+        current_row = dict(
+            session_date=DAY, slot_end=end, slot_minutes=2, series_ref=ref, value=raw, available_at=end
+        )
+        z = normalize_seasonal(
+            current_row,
+            ev["delivery"]["history"][key],
+            sessions=clock["sessions"],
+            fit_at=review["fit_at"],
+            series_ref=ref,
+            binary=False,
+        )["value"]
+        features["factors"].insert(
+            0,
+            dict(
+                factor_id=key,
+                source_bar_end=end,
+                effective_from=end,
+                value=dict(
+                    transform="WINSOR_Z", raw=raw, z=z, reference_ref=ref, r02_decision_ref="LIVE-01/R02"
+                ),
+            ),
+        )
+        ev["approved_refs"].discard(features["transform_audit_ref"])
+        features["transform_audit_ref"] = bind(ev["delivery"])
+        ev["approved_refs"].update([ref, features["transform_audit_ref"]])
+
+        with TemporaryDirectory() as temp:
+            home = Path(temp).resolve() / "fixture"
+            b = Book(home, "fixture")
+            try:
+                with patch.object(fixture, "original", return_value=cases[8]):
+                    s = Sample(b, event="current", alter=dict(producer=PRODUCER))
+                active = s.activate()
+                self.assertTrue(active["slot_ready"], active["gaps"])
+                for i in (8, 9):
+                    fixture.deliver_panel(s, cases[i][2], i)
+                    job = s.jobs["slot", str(i)]
+                    s.e.shadow.prepare_history(s.e, job, job.when - timedelta(seconds=48))
+                    propose(s, i, precomputed=(args, *cases[i][1:]), verify=i == 9)
+                    rec = s.slot(i)
+                    if i == 8:
+                        self.assertFalse((s.delivery / "8.json").exists())
+                        self.assertEqual(rec["forecast"]["reason_codes"], ["R02_MA10_WARMUP"])
+                self.assertEqual(rec["forecast"]["kind"], "PREDICTION")
+                self.assertEqual(rec["features"]["factors"], features["factors"])
+                self.assertEqual(rec["forecast"]["cost"]["direction"], "NONE")
+            finally:
+                b.close()
+            b = Book(home, "fixture")
+            try:
+                page = project(b, job.when.isoformat(), day=DAY, symbol="AA", slot=9)
+                self.assertEqual((page["uses"], page["first_issue"]["slot"]), (1, 9))
+                self.assertEqual(page["issue"]["forecast"], rec["forecast"])
+                self.assertEqual(b.verify()["pending"], 0)
+            finally:
+                b.close()

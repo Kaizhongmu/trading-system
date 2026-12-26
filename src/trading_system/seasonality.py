@@ -1,5 +1,8 @@
 """LIVE-01 R02. Pure calculation on a verified, single-series as-of panel."""
+from __future__ import annotations
+
 from math import cos, fsum, hypot, sin, tau
+from typing import NamedTuple
 
 from .core import check, instant
 from .intraday import _finite, _quantile, _slot_position
@@ -51,8 +54,54 @@ def centered_flag(current, history, rule):
     return int(current) - _average(history, _weights(rule))
 
 
+def _score(value, binary, center, bounds, scale):
+    if binary:
+        return int(value) - center
+    lo, hi = bounds
+    score = (min(hi, max(lo, value)) - center) / scale
+    check(_finite(score), "INVALID_DIAGNOSTIC")
+    return score
+
+
+def _check_value(value, binary):
+    check(value is None or (type(value) is bool if binary else _finite(value)), "FACTOR_TYPE")
+
+
+class _Fit(NamedTuple):
+    """Historic constants for one target. Never contains a current observation."""
+    series_ref: str
+    binary: bool
+    reason: str | None
+    center: float | None
+    bounds: tuple | None
+    scale: float | None
+
+    def apply(self, value, end, available_at):
+        ready = instant(available_at)
+        check(end <= ready and latency_status(ready - end) == "READY", "LATE_REFERENCE")
+        _check_value(value, self.binary)
+        if value is None:
+            return None, "MISSING_CURRENT"
+        if self.reason:
+            return None, self.reason
+        return _score(value, self.binary, self.center, self.bounds, self.scale), None
+
+
+def seasonal_fit(target, points, *, sessions, fit_at, series_ref, binary):
+    """Fit the history of a scheduled slot without a price, readiness or value."""
+    result = _normalize(target, points, sessions=sessions, fit_at=fit_at, series_ref=series_ref,
+                        binary=binary, fitting=True)
+    return _Fit(series_ref, binary, result["reason"], result["center"], result["bounds"],
+                result["scale"])
+
+
 def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary):
     """Normalize one closed slot. See milestones/M6/live-clock.md for the active weights."""
+    return _normalize(current, points, sessions=sessions, fit_at=fit_at, series_ref=series_ref,
+                      binary=binary, fitting=False)
+
+
+def _normalize(current, points, *, sessions, fit_at, series_ref, binary, fitting):
     check(type(binary) is bool and type(series_ref) is str and series_ref.strip(), "REFERENCE")
     live = live_settings()
     rule = live["R02"]
@@ -78,8 +127,7 @@ def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary)
         check(end <= ready and (not historical or ready <= frozen)
               and latency_status(ready - end) == "READY", "LATE_REFERENCE")
         value = row["value"]
-        check(value is None or (type(value) is bool if binary else _finite(value)),
-              "FACTOR_TYPE")
+        _check_value(value, binary)
         return pos, value
 
     result = dict(method_version=live["version"], value=None, center=None, scale=None, bounds=None,
@@ -88,7 +136,10 @@ def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary)
     check(current["session_date"] == dates[-1], "TARGET_SESSION")
     if instant(current["slot_end"]) > close:
         return dict(result, reason="AFTER_CLOSE")
-    (bucket, offset), value = read(current, dates[-1], False)
+    if fitting:
+        bucket, offset = _slot_position(opening, instant(current["slot_end"]), close, width)
+    else:
+        (bucket, offset), value = read(current, dates[-1], False)
     result["position"] = (bucket, offset)
     count, partial = divmod(close - opening, rule["bucket_minutes"] * MINUTE)
     if partial:
@@ -122,14 +173,15 @@ def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary)
             bounds[i] = lo, hi
             samples[i] = [min(hi, max(lo, v)) for v in history[-window:]]
     result["buckets"] = tuple(samples)
-    if value is None:
+    if not fitting and value is None:
         return dict(result, reason="MISSING_CURRENT")
     if bucket not in samples:
         return dict(result, reason="MISSING_OR_WARMUP")
     sample = samples[bucket]
     if binary:
         center = _average(sample, weights)
-        return dict(result, reason=None, value=int(value) - center, center=center)
+        score = None if fitting else _score(value, binary, center, None, None)
+        return dict(result, reason=None, value=score, center=center)
     result["phase_df"] = len(samples) - 3
     if len(samples) < 3:
         return dict(result, reason="INSUFFICIENT_PHASES")
@@ -140,6 +192,5 @@ def normalize_seasonal(current, points, *, sessions, fit_at, series_ref, binary)
     check(_finite(center) and _finite(scale), "INVALID_FIT")
     if min(sample) == max(sample) or scale == 0:
         return dict(result, reason="ZERO_SCALE")
-    score = (min(hi, max(lo, value)) - center) / scale
-    check(_finite(score), "INVALID_DIAGNOSTIC")
+    score = None if fitting else _score(value, binary, center, (lo, hi), scale)
     return dict(result, value=score, scale=scale, reason=None)

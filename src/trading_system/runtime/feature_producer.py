@@ -5,10 +5,9 @@ from datetime import timedelta
 import os
 
 from ..core import canonical, check, decode, digest, instant, validate
-from ..factor_delivery import DECISION, _RAW, _history, series_ref
+from ..factor_delivery import DECISION, HistoryPanel, delivery_hash
 from ..intraday import MinuteTape, raw_factors
 from ..market_feed import _directory
-from ..seasonality import normalize_seasonal
 from ..shadow_exchange import private_read, store_new
 from ..slots import MINUTE, HORIZON, next_slot
 from . import approved_source as src, minute_bridge
@@ -98,53 +97,35 @@ def _prefix(e, ctx, settings, end, at):
     return tapes, data, health, stock, quality
 
 
-def panel(ctx, offset):
-    # Store a large same-position panel only once. Its original factor-level pins
-    # are part of the premarket review, never supplied by the slot submitter.
-    review = ctx.model["factor_review"]
+def panel(ctx, offset, end):
+    # Open the original every time, including after idle preparation. No
+    # derived file, remembered path or old permission can qualify the panel.
     path = ctx.delivery / ("r02-" + str(offset) + ".json")
-    point_set = src._read(path, missing="R02_MISSING_PANEL")
-    check(point_set.keys() == review["history"].keys(), "R02_HISTORY_KEYS")
-    for key, rows in point_set.items():
-        check(
-            type(rows) is list and bind(rows) == review["history"][key].get(str(offset)), "R02_PANEL_PIN"
-        )
-    return point_set
+    try:
+        history = HistoryPanel(private_read(path))
+    except FileNotFoundError:
+        raise ValueError("R02_MISSING_PANEL") from None
+    history.fits(ctx.calculation._review, end)
+    return history
 
 
 def _factors(ctx, raw, history, available):
-    review = ctx.model["factor_review"]
-    offset = raw["position"][1]
-    traces = {}
+    end = instant(raw["slot_end"])
+    fits = history.fits(ctx.calculation._review, end)
     output = []
-    for key, points in sorted(history.items()):
-        ref = series_ref(raw["instrument_id"], key, review["feeds"])
-        _history(points, review, key, ref, offset, traces)
-        binary = key not in _RAW
+    for key, fit in fits.items():
+        binary = fit.binary
         v = raw["candles"][2]["flags"].get(key[10:]) if binary else raw["raw"][key]
-        current = dict(
-            session_date=raw["target_session"],
-            series_ref=ref,
-            slot_minutes=2,
-            slot_end=raw["slot_end"],
-            available_at=available,
-            value=v,
-        )
-        normalized = normalize_seasonal(
-            current,
-            points,
-            sessions=ctx.daily["clock"]["sessions"],
-            fit_at=review["fit_at"],
-            series_ref=ref,
-            binary=binary,
-        )
-        if normalized["reason"]:
-            raise ValueError("R02_" + normalized["reason"])
-        value = dict(raw=v, reference_ref=ref)
+        score, reason = fit.apply(v, end, available)
+        if reason:
+            if key == "ma10_distance" and reason == "MISSING_CURRENT":
+                raise ValueError("R02_MA10_WARMUP")
+            raise ValueError("R02_" + reason)
+        value = dict(raw=v, reference_ref=fit.series_ref)
         if binary:
-            value.update(transform="CENTER_BINARY", centered=normalized["value"])
+            value.update(transform="CENTER_BINARY", centered=score)
         else:
-            value.update(transform="WINSOR_Z", z=normalized["value"], r02_decision_ref=DECISION)
+            value.update(transform="WINSOR_Z", z=score, r02_decision_ref=DECISION)
         output.append(
             dict(
                 factor_id=key, source_bar_end=raw["slot_end"], effective_from=raw["slot_end"], value=value
@@ -247,7 +228,8 @@ def produce(e, ctx, settings, index, end, at):
         sigma_day_bps=card["sigma_day_bps"],
     )
     offset = current["position"][1]
-    history = panel(ctx, offset)
+    history = panel(ctx, offset, end)
+    history_ref = digest(history.raw)
     factors = _factors(ctx, current, history, at)
     flags, events = _updates(e, settings, start, end)
     _, cost_state = _get_cost(stock, settings["symbol"], index, end, instant(at))
@@ -273,7 +255,9 @@ def produce(e, ctx, settings, index, end, at):
         available_at=finished.isoformat(),
         market_snapshot_ref=bind(minutes),
         rule_version=ctx.model["model"]["rule_version"],
-        transform_audit_ref=bind(dict(history=history, minutes=minutes)),
+        transform_audit_ref=delivery_hash(
+            ctx.calculation._review, end, dict(history=history, minutes=minutes)
+        ),
         ofi_mode="MISSING",
         order_flow_quality_ref=order_flow_ref,
         realized_overnight_bps=current["realized_overnight_bps"],
@@ -283,8 +267,8 @@ def produce(e, ctx, settings, index, end, at):
     )
     features["feature_snapshot_id"] = bind(features)
     validate("predictions.features", features)
-    # Only materialize the full history again at the independent reader, before
-    # receipt verification. Approval references cannot come from this proposal.
+    # The wire proposal is unchanged. The independent reader still needs
+    # the full original history for its own receipt and supplies all approvals.
     args = dict(
         health=health,
         halted=False,
@@ -295,7 +279,7 @@ def produce(e, ctx, settings, index, end, at):
         bucket=str(index) if cost_state else None,
         flags=events,
         at=finished.isoformat(),
-        delivery=dict(minutes=minutes, history_ref=bind(history)),
+        delivery=dict(minutes=minutes, history_ref=history_ref),
     )
     proposal = dict(schema=src.VERSION, fixture=not real, producer=PRODUCER, signal=signal, inputs=args)
     raw = canonical(proposal)
@@ -307,6 +291,7 @@ def produce(e, ctx, settings, index, end, at):
     ctx.current(e.b.root.parent, settings, checked.isoformat(), e.b.mode)
     from .minute_resume import prefix_veto
 
+    src.confirm_history(ctx.delivery, index, history_ref)
     inspected = observed()
     if reason := prefix_veto(e.b, ctx.daily["session"], end, inspected.isoformat(), handoff=True):
         raise ValueError(reason)

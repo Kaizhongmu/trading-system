@@ -4,13 +4,18 @@ The independent reader authenticates the review, history records and original
 minute bytes through communicate. No approval authority or publishing here.
 """
 from datetime import date, timedelta
+from functools import lru_cache
+from hashlib import sha256
 import re
+from types import MappingProxyType
+from typing import NamedTuple
 
 from .core import canonical, check, decode, digest, instant, validate
 from .desk_inputs import settings
-from .intraday import MinuteTape, raw_factors
+from .intraday import MinuteTape, _slot_position, raw_factors
+from .live_policy import live_settings
 from .run_policy import decision_ref, overlay
-from .seasonality import normalize_seasonal
+from .seasonality import normalize_seasonal, seasonal_fit
 from .trading_clock import prior_checkpoint
 from .training import inspect_candidate
 
@@ -225,41 +230,105 @@ def _history(points, review, key, ref, offset, traces):
             seen.add(sha)
 
 
+class HistoryPanel(NamedTuple):
+    """Process-local representation of the original, never a wire value or a trust flag."""
+    raw: bytes
+
+    def fits(self, frozen, end):
+        # Reopen the pinned policy even on a hit. The caller has just reopened
+        # the history under the current approval and checked its permissions.
+        live_settings()
+        check(type(self.raw) is bytes and type(frozen) is bytes, "R02_DELIVERY")
+        return _historical(frozen, end, self.raw)
+
+
+@lru_cache(maxsize=1)
+def _historical(frozen, end, raw):
+    """Only one scheduled close and exact frozen originals. No current prices or permissions."""
+    context, history = decode(frozen), decode(raw)
+    check(canonical(history) == raw, "SHADOW_BYTES")
+    review = context["review"]
+    check(history.keys() == review["history"].keys(), "R02_HISTORY_KEYS")
+    session = context["session"]
+    opening, close = instant(session["open_at"]), instant(session["close_at"])
+    _, offset = _slot_position(opening, end, close, 2)
+    target = dict(session_date=session["session_date"], slot_end=end.isoformat(), slot_minutes=2)
+    traces, result = {}, {}
+    for key, points in sorted(history.items()):
+        ref = series_ref(context["prior"]["instrument_id"], key, review["feeds"])
+        _history(points, review, key, ref, offset, traces)
+        result[key] = seasonal_fit(target, points, sessions=context["sessions"],
+                                   fit_at=review["fit_at"], series_ref=ref, binary=key not in _RAW)
+    return MappingProxyType(result)
+
+
+def delivery_hash(frozen, end, delivery, *, prefix=None):
+    """Hash exactly the public canonical receipt, including the complete original panel."""
+    history = delivery.get("history") if type(delivery) is dict else None
+    if type(history) is not HistoryPanel:
+        if prefix is None:
+            return digest(canonical(delivery))
+        return digest(canonical(prefix if delivery is None else [*prefix, delivery]))
+    check(set(delivery) == {"history", "minutes"}, "R02_DELIVERY")
+    history.fits(frozen, end)  # Reject arbitrary bytes before using their canonical encoding.
+    # The canonical object orders history before minutes. Stream the exact
+    # verified bytes so a multi-factor panel need not be serialized again.
+    h = sha256()
+    if prefix is not None:
+        check(type(prefix) is list and prefix, "SLOT_BINDING")
+        h.update(canonical(prefix)[:-1] + b",")
+    h.update(b'{"history":')
+    h.update(history.raw)
+    h.update(b',"minutes":')
+    h.update(canonical(delivery["minutes"]))
+    h.update(b"}" if prefix is None else b"}]")
+    return h.hexdigest()
+
+
 def checked_values(frozen, delivery, *, features, tapes, approved_refs):
     """Recompute all model inputs outside the frozen arithmetic kernel."""
     if frozen is None or delivery is None:
         raise SampleGap("R02_EVIDENCE_REQUIRED")
     context = decode(frozen)
     review = context["review"]
-    check(type(delivery["history"]) is dict, "R02_HISTORY_KEYS")
+    original = delivery["history"]
+    end = instant(features["slot_end"])
+    prepared = type(original) is HistoryPanel
+    history = original.fits(frozen, end) if prepared else original
+    check(prepared or type(history) is dict, "R02_HISTORY_KEYS")
     rows = {row["factor_id"]: row for row in features["factors"]}
-    if set(delivery["history"]) < set(review["history"]):
+    if set(history) < set(review["history"]):
         raise SampleGap("R02_MISSING_PANEL")
     check(len(rows) == len(features["factors"]) and
-          set(rows) == set(review["history"]) == set(delivery["history"])
+          set(rows) == set(review["history"]) == set(history)
           and set(delivery) == {"history", "minutes"} and set(delivery["minutes"]) == set(_FEEDS)
-          and features["transform_audit_ref"] == digest(canonical(delivery)), "R02_DELIVERY")
+          and features["transform_audit_ref"] == delivery_hash(frozen, end, delivery), "R02_DELIVERY")
     raw = _current(context, tapes, features)
     values, traces = {}, {}
     for key, row in rows.items():
         binary = key not in _RAW
         observed = raw["candles"][2]["flags"].get(key[10:]) if binary else raw["raw"][key]
         ref = series_ref(raw["instrument_id"], key, review["feeds"])
-        points = delivery["history"][key]
-        _history(points, review, key, ref, raw["position"][1], traces)
-        current = dict(session_date=raw["target_session"], series_ref=ref, slot_minutes=2,
-                       slot_end=raw["slot_end"], available_at=raw["available_at"], value=observed)
-        result = normalize_seasonal(current, points, sessions=context["sessions"],
-                                    fit_at=review["fit_at"], series_ref=ref, binary=binary)
-        if result["reason"]:
-            raise SampleGap("R02_" + result["reason"])
-        end = instant(raw["slot_end"])
+        if prepared:
+            fit = history[key]
+            check(fit.series_ref == ref and fit.binary == binary, "R02_DELIVERY")
+            score, reason = fit.apply(observed, end, raw["available_at"])
+        else:
+            points = history[key]
+            _history(points, review, key, ref, raw["position"][1], traces)
+            current = dict(session_date=raw["target_session"], series_ref=ref, slot_minutes=2,
+                           slot_end=raw["slot_end"], available_at=raw["available_at"], value=observed)
+            result = normalize_seasonal(current, points, sessions=context["sessions"],
+                                        fit_at=review["fit_at"], series_ref=ref, binary=binary)
+            score, reason = result["value"], result["reason"]
+        if reason:
+            raise SampleGap("R02_" + reason)
         value = row["value"]
         check(instant(row["source_bar_end"]) == end == instant(row["effective_from"])
               and value["transform"] == ("CENTER_BINARY" if binary else "WINSOR_Z")
               and value["reference_ref"] == ref and ref in approved_refs
               and (binary or value["r02_decision_ref"] == DECISION in approved_refs)
               and value["raw"] == observed
-              and value["centered" if binary else "z"] == result["value"], "R02_MISMATCH")
-        values[key] = result["value"]
+              and value["centered" if binary else "z"] == score, "R02_MISMATCH")
+        values[key] = score
     return values

@@ -184,6 +184,10 @@ def phase(home, state, stack, config, conflict, withdraw=False, tail=None):
     for i in range(4):
         m, sig, ev = deepcopy(sf.original(i, s.event))
         sf.deliver_panel(s, ev, i)
+        if i == 0:
+            yield opening + 20 * SEC
+            assert state.current.shadow._history_ready == s.jobs["slot", "0"].key
+            assert not (s.delivery / "0.json").exists()
         for j in range(i * 2, i * 2 + 2):
             end = opening + (1 + j) * MINUTE
             observed = exports(s, out, plan, end, ev["delivery"]["minutes"], j, expected)

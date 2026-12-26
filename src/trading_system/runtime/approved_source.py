@@ -302,8 +302,8 @@ class Opening:
                 check(warmed_panel == bound_panel, "R02_PANEL_PIN")
                 confirm_panel(self, index, bound_panel)
             else:
-                history = panel(self, 2 * index % 30)
-                check(digest(canonical(history)) == compact["history_ref"], "R02_PANEL_PIN")
+                history = panel(self, 2 * index % 30, end)
+                check(digest(history.raw) == compact["history_ref"], "R02_PANEL_PIN")
                 inputs = dict(inputs, delivery=dict(history=history, minutes=compact["minutes"]))
         cutoff, verified = instant(inputs["at"]), instant(witness["verified_at"])
         check(

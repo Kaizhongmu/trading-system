@@ -156,6 +156,8 @@ class Session:
         self.last_execution_poll = None
         self._schemas = None
         self.produce = produce
+        self._history_attempt = None
+        self._history_ready = None
         self.delivery = None
         self.loaded = None
 
@@ -270,6 +272,38 @@ class Session:
             except source.ERRORS:
                 # The scheduled path retries with its own clock and records any hold.
                 self.loaded = None
+
+    def prepare_history(self, e, task, now):
+        """Use idle time before a close to fit only premarket history. No issue or receipt."""
+        local = now.astimezone(ET)
+        if (
+            not self.produce
+            or task.name != "slot"
+            or task.target != local.date().isoformat()
+            or not 10 <= local.second < 40
+            or not timedelta(seconds=28) <= task.when - now <= 2 * MINUTE
+            or self._history_ready == task.key
+            or self._history_attempt == (task.key, local.minute)
+        ):
+            return
+        self._history_attempt = (task.key, local.minute)
+        row = e.b.read(DAY, task.target)
+        if not row or not row["slot_ready"]:
+            return
+        from .feature_producer import PRODUCER, panel
+
+        try:
+            ctx = self._restore(e, row, now.isoformat())
+            if ctx.plan["producer"] != PRODUCER:
+                return
+            end = instant(task.when.isoformat()) - timedelta(seconds=8)
+            with _slot_validation(task.key)(task.key, final=True):
+                panel(ctx, 2 * int(task.part) % 30, end)
+            self._history_ready = task.key
+        except source.ERRORS:
+            # A missing or late delivery is retried and classified at the real
+            # close. Preparation alone cannot qualify or disqualify a slot.
+            return
 
     def prime(self, e, current):
         """Process the independently witnessed closed bars as soon as they arrive.
