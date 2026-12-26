@@ -1446,7 +1446,7 @@ function latestStudies(entries){
 }
 function syncStudyAddress(d){
   const url=new URL(location.href);
-  if(!d.study_key&&!url.searchParams.has("study"))return;
+  if(!d.study_key&&!url.searchParams.has("study")&&(!url.searchParams.has("sample")||page==="live"))return;
   url.search="";
   if(d.study_key){
     url.searchParams.set("study",d.study_key);
@@ -1511,6 +1511,16 @@ function render(poll=false){
   $("change").hidden=Boolean(mode)||page==="report";
   $("day").hidden=!mode||!["live","day","research"].includes(page);
   selectOptions($("day"),d.days.map(k=>[k,k]),d.day);
+  const pinned=!mode&&page==="live"&&d.mode==="local"&&sampleLocation(location.search);
+  if(pinned){
+    clearTimeout(expiryTimer);
+    resetPast();
+    $("mode").textContent="历史复盘";
+    $("change").hidden=true;
+    const group=historyPoint(pinned);
+    if(body.firstElementChild!==group)screen(group);
+    return;
+  }
   if(!d.selection&&page!=="report"){screen(panel("开始研究",p("先选择关注股票、市场与板块基准。"),button("设置股票",()=>setup())));return;}
   if(page==="live")live(d,poll);
   else ({research,day:daily,report:assessment,log:logPage})[page](d);
@@ -1633,6 +1643,7 @@ window.addEventListener("popstate",e=>{
   // The original local page can have a null history state. A query change
   // still changes workspaces even when the browser emits no hashchange.
   if(!e.state?.desk&&location.search===deskSearch)return;
+  if(location.search!==deskSearch)forgetPoint(true);
   deskSearch=location.search;
   openingStudy=studyLocation(deskSearch);mode="";day="";slot="";filter="";lane="";
   state=null;screen(empty("正在重新读取当前页面…"));

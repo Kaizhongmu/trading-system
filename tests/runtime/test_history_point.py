@@ -468,6 +468,27 @@ class Point(TestCase):
             self.assertEqual(self.get()["status"], "unverified")
         self.assertEqual(self.get()["status"], "verified")
 
+    def test_link_reopens_exact_verified_trade_and_rejects_changed_coordinate(self):
+        self.install()
+        result = self.get(symbol="DEF", day=self.day, slot=17)
+        key = result["sample"]
+        self.assertRegex(key, r"^[0-9a-f]{24}$")
+        self.assertEqual(self.get(sample=key, day=self.day, slot="17"), result)
+        query = dict(sample=key, day=self.day, slot=17)
+        for change in [
+            dict(slot=16),
+            dict(slot="017"),
+            dict(day=self.dates[62]),
+            dict(symbol="ABC"),
+            dict(sample="f" * 24),
+            dict(slot=None),
+        ]:
+            wrong = self.get(**dict(query, **change))
+            self.assertEqual((wrong["status"], wrong["reason"]), ("out_of_scope", "SAMPLE_UNAVAILABLE"))
+            self.assertIsNone(wrong["point"])
+        self.forecast.write_bytes(b"{}")
+        self.assertEqual(self.get(**query)["status"], "unverified")
+
     def test_selection_never_substitutes_another_member_day_or_slot(self):
         self.install()
         for key, value in (

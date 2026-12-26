@@ -203,9 +203,36 @@ def _follow_up(view, index, closed, complete):
     return result
 
 
-def _inspect(view, symbol, day, slot):
+def _address(view, symbol, day, slot):
+    """A lookup key only. The underlying authorization is re-opened on every visit."""
+    return digest(
+        canonical(
+            ["history-point/1", view.pins["stock_receipt_sha256"], view.archive_pin, symbol, day, slot]
+        )
+    )[:24]
+
+
+def _inspect(view, symbol, day, slot, sample=None):
     out = _empty("out_of_scope")
+    if sample is not None:
+        if type(slot) is str and re.fullmatch("0|[1-9][0-9]{0,2}", slot):
+            slot = int(slot)
+        if (
+            symbol is not None
+            or type(sample) is not str
+            or not re.fullmatch("[0-9a-f]{24}", sample)
+            or day not in view.days
+            or type(slot) is not int
+            or not 0 <= slot < 1000
+        ):
+            return _empty("out_of_scope", "SAMPLE_UNAVAILABLE")
+        matches = [s for s in view.symbols if _address(view, s, day, slot) == sample]
+        if len(matches) != 1:
+            return _empty("out_of_scope", "SAMPLE_UNAVAILABLE")
+        symbol = matches[0]
     selected = _choose(view, symbol, day, slot, out)
+    if out["slot"] is not None:
+        out["sample"] = _address(view, out["symbol"], out["day"], out["slot"])
     if not selected:
         return out
     index, member, issued, pin, record, grid = selected
@@ -255,11 +282,11 @@ def _inspect(view, symbol, day, slot):
     return out
 
 
-def project(archive, clock, *, symbol=None, day=None, slot=None):
+def project(archive, clock, *, symbol=None, day=None, slot=None, sample=None):
     """No cache or fallback to live data. Only approved summaries leave this boundary."""
     try:
         view = Ledger(archive, clock)
-        out = _inspect(view, symbol, day, slot)
+        out = _inspect(view, symbol, day, slot, sample)
         out.update(view.finish())
         return out
     except FileNotFoundError:

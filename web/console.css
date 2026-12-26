@@ -109,3 +109,5 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
 .draft-reading .cols h4{margin:0 0 6px}
 .draft-reading .cols p+p{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
 .brief-list>details{scroll-margin:16px 0}
+.sample-link{display:inline-block;color:var(--teal);text-underline-offset:.2em;font-weight:600;padding:.55rem 0}
+.sample-link:hover,.sample-link:focus-visible{text-decoration-thickness:2px}

@@ -585,6 +585,76 @@ class Stream(TestCase):
                 self.assertEqual(self.tick()["reason_codes"], [reason])
                 self.assertFalse(list(self.c.exports.glob("*.json")))
 
+    def test_next_receipt_does_not_certify_a_rewritten_open_or_settled_prefix(self):
+        from trading_system.runtime import approved_settlement, minute_resume
+
+        self.separate()
+        c = self.c
+        for i in range(2):
+            end = END + i * MINUTE
+            for key, raw in zip(base.KEYS, self.lines(end)):
+                self.append(raw, path=self.files[key])
+            self.assertIsNone(c.poll(end))
+            c.observe(end)
+            self.assertEqual(c.poll(end, 3)["rows"], 3)
+        at = (end + 8 * SECOND).isoformat()
+        day = c.engine.dates[DAY]
+        self.assertIsNone(approved_settlement.endpoint_gap(c.book, day, at, settling=True))
+        path = self.files["AAA"]
+        first = path.read_bytes().splitlines(keepends=True)[0]
+        row = decode(first)
+        replacement = canonical(dict(row, open=row["close"], close=row["open"])) + b"\n"
+        self.assertNotEqual(first, replacement)
+        self.assertEqual(len(first), len(replacement))
+        with path.open("r+b") as f:
+            f.write(replacement)
+        self.reopen()
+        with patch.object(minute_stream.os, "pread", wraps=os.pread) as reads:
+            self.assertEqual(minute_resume.stream_veto(c.book, END, at), "MARKET_MINUTE_EVIDENCE")
+        self.assertTrue(reads.called)
+        self.assertTrue(all(x.args[2] == 0 for x in reads.call_args_list))
+        self.assertEqual(
+            approved_settlement.endpoint_gap(c.book, day, at, settling=True), "MARKET_MINUTE_EVIDENCE"
+        )
+
+    def _rewritten_bar(self, index):
+        from trading_system.runtime.outcomes import settle_minutes
+
+        c = self.c
+        c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
+        base.fill(c.engine, n=0)
+        c.engine.run(through=et(DAY, "09:30").isoformat())
+        for i in range(8):
+            end = END + i * MINUTE
+            self.deliver(end)
+            if i < 7:
+                c.engine.run(through=(end + 8 * SECOND).isoformat())
+        at = (end + 8 * SECOND).isoformat()
+        data = self.path.read_bytes()
+        lines = data.splitlines(keepends=True)
+        first = lines[3 * index]
+        row = decode(first)
+        changed = canonical(dict(row, open=row["close"], close=row["open"])) + b"\n"
+        self.assertNotEqual(changed, first)
+        self.assertEqual(len(changed), len(first))
+        self.path.write_bytes(data.replace(first, changed, 1))
+        c.book.once("test-settlement", at, lambda: settle_minutes(c.book, c.engine.feed, at))
+        value = project(c.book, at, symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(value["reason"], "MARKET_MINUTE_EVIDENCE")
+        self.assertIsNone(value["points"][0]["actual_bps"])
+        self.assertTrue(value["prediction_ref"])
+        self.path.write_bytes(data)
+        self.reopen()
+        later = (end + MINUTE).isoformat()
+        c.book.once("test-again", later, lambda: settle_minutes(c.book, c.engine.feed, later))
+        self.assertEqual(c.book.verify()["labels"], 0)
+
+    def test_anchor_modified_after_issue_is_not_scored(self):
+        self._rewritten_bar(1)
+
+    def test_interior_modified_after_receipt_is_not_scored(self):
+        self._rewritten_bar(4)
+
     def test_rotated_same_bytes_and_changed_last_minute_rejected(self):
         self.deliver()
         prior = self.path.read_bytes()

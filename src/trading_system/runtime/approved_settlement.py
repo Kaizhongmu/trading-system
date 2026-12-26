@@ -341,11 +341,11 @@ def settle(e, at, day, job):
         ):
             continue
         try:
-            from .minute_resume import stream_veto, window_veto
+            from .minute_resume import settlement_gap
 
             label = minute_label(e.feed, row, rec, at)
             start, end = instant(rec["end"]), instant(rec["forecast"]["horizon_end"])
-            if reason := window_veto(b, start, end, at) or stream_veto(b, end, at):
+            if reason := settlement_gap(b, start, end, at):
                 gaps.add(reason)
                 continue
         except source.ERRORS as exc:

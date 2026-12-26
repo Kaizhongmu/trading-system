@@ -530,6 +530,14 @@ function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=
 // and read permissions are independent of both the local and replay journals.
 // Keep only an expiring cursor in this tab. Every render still reads the
 // authorized files. Do not restore a payload, an order or a live selection.
+function sampleLocation(search){
+  const q=new URLSearchParams(search);
+  if(!q.has("sample"))return null;
+  const sample=q.get("sample"),day=q.get("day"),slot=q.get("slot");
+  if([...q].length!==3||!/^[a-f0-9]{24}$/.test(sample)||!/^\d{4}-\d\d-\d\d$/.test(day)||
+      !/^(0|[1-9]\d{0,2})$/.test(slot))return {invalid:true};
+  return {sample,day,slot};
+}
 const pointKey="research.history-point.v1";
 let pointChoice;
 function recallPoint(now){
@@ -563,7 +571,8 @@ function requestPoint(v,options){
   return true;
 }
 function samePoint(asked,v){
-  return (asked.symbol===undefined||asked.symbol===v.symbol)&&v.symbols.includes(v.symbol)&&
+  return (asked.sample===undefined||asked.sample===v.sample)&&
+    (asked.symbol===undefined||asked.symbol===v.symbol)&&v.symbols.includes(v.symbol)&&
     (asked.day===undefined||asked.day===v.day)&&v.days.includes(v.day)&&
     (asked.slot===undefined||asked.slot===String(v.slot))&&
     (v.slot==null?v.reason==="NO_ISSUED_SLOT"&&!v.slots.some(s=>s.issued):
@@ -585,6 +594,7 @@ function pointCurrent(now){
   archivedPoint.seen=now;return true;
 }
 const pointMessages={
+  SAMPLE_UNAVAILABLE:"此链接与已核材料、日期或时格不符，未载入其他记录。",
   SHORT_WINDOW:"开盘后尚不足 30 分钟，等待完整窗口。",GAP_SLOTS:"本日行情曾断档，后续格未发。请改选较早的已发格或其他日期。",
   NO_ISSUED_SLOT:"当日没有可核的已发时格。",MISSING_SIX_MINUTES:"目标窗口缺行情，实际值与误差留缺。",
   SYMBOL_OUT_OF_SCOPE:"股票不在这批已核样本中。",DAY_OUT_OF_SCOPE:"日期不在这批已核样本中。",
@@ -642,7 +652,11 @@ function pointOutput(v){
   const x=v.point,f=v.follow_up;
   const out=box("block");
   if(v.reason)out.append(p(pointMessages[v.reason]||pointMessages[v.status]||"本格无法核验。","warn"));
-  if(!x)return out;
+  if(!x){
+    const end=v.slots?.find(a=>a.slot===v.slot)?.end;
+    if(end)out.prepend(node("h4",v.symbol+"　"+v.day+"　"+hm(end)+" ET · 未发"));
+    return out;
+  }
   const title=v.symbol+"　"+v.day+"　"+hm(x.slot_end)+" – "+hm(x.horizon_end)+" ET";
   out.append(box("row",node("h4",title),pill(x.actual_bps!=null?"已核结果":"标签缺失",x.actual_bps==null)),
     stats([["六分钟预期",ret(x.mean_bps),num(x.mean_bps,4)+" bp"],["上涨概率",pct(x.p_up,2),"由原正态分布换算"],
@@ -672,12 +686,23 @@ function pointOutput(v){
     市场对照:v.evidence.beta_forecast_sha256,对照复核:v.evidence.beta_review_sha256,次日版本:f?.next_version,更新版:f?.updated_version})));
   return out;
 }
-function historyPoint(){
-  if(pointCurrent(Date.now()))return archivedPoint.node;
+function historyPoint(link=null){
+  const route=link?location.search:"";
+  if(pointCurrent(Date.now())&&archivedPoint.route===route)return archivedPoint.node;
+  forgetPoint();
   const content=box("block");
   const group=panel("按股票和时格复盘",p("既有个股研究 · 开发样本。选择只影响本区，不改变当前选股，不计入近期回放或影子日。","note"),content);
-  const state={node:group,until:Infinity,seen:Date.now(),serial:0};
+  const state={node:group,route,until:Infinity,seen:Date.now(),serial:0};
   archivedPoint=state;
+  if(link){
+    const back=node("a","返回盘中预测，改选历史时格","sample-link");
+    back.href="/#live";
+    group.append(back);
+    if(link.invalid){
+      content.replaceChildren(p(pointMessages.SAMPLE_UNAVAILABLE,"warn"));
+      return group;
+    }
+  }
   async function select(options){
     const id=++state.serial;
     state.stop?.abort();state.stop=new AbortController();
@@ -700,7 +725,8 @@ function historyPoint(){
       clearTimeout(pointTimer);
       pointTimer=setTimeout(()=>{if(archivedPoint===state){forgetPoint();reload()}},Math.min(2147483600,until-now+10));
       if(v.status==="out_of_scope"){
-        content.replaceChildren(p(pointMessages[v.reason]||"选择超出可核范围。"),button("选择可用范围",()=>{storePoint(null);select({});}));
+        content.replaceChildren(p(pointMessages[v.reason]||"选择超出可核范围。"));
+        if(!link)content.append(button("选择可用范围",()=>{storePoint(null);select({});}));
         return;
       }
       if(!samePoint(options,v))throw Error();
@@ -719,13 +745,25 @@ function historyPoint(){
       fields.append(button("回到初始样本",()=>{storePoint(null);select({});}));
       if(v.point&&(!v.evidence?.checked_prices||v.slots.find(a=>a.slot===v.slot)?.end!==v.point.slot_end))throw Error();
       if(!dayReviewOK(v))throw Error();
-      content.replaceChildren(fields,pointOutput(v));
-      storePoint(v);
+      if(link){
+        if(v.slot==null)throw Error();
+        const back=group.querySelector(".sample-link");
+        back.onclick=()=>storePoint(v);
+        content.replaceChildren(pointOutput(v));
+      }else{
+        if(v.slot!=null&&/^[a-f0-9]{24}$/.test(v.sample)){
+          const jump=node("a","打开本格结果链接","sample-link");
+          jump.href="/?"+new URLSearchParams({sample:v.sample,day:v.day,slot:String(v.slot)})+"#live";
+          fields.append(jump);
+        }
+        content.replaceChildren(fields,pointOutput(v));
+        storePoint(v);
+      }
     }catch{
       if(archivedPoint===state&&id===state.serial)content.replaceChildren(p("无法核对当时的价格或预测记录。","warn"),button("重读原件",()=>select(options)));
     }
   }
-  select(recallPoint(Date.now()));
+  select(link||recallPoint(Date.now()));
   return group;
 }
 

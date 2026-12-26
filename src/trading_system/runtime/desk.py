@@ -978,7 +978,10 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         url.query, max_num_fields=3, keep_blank_values=True, strict_parsing=True
                     )
                     check(
-                        set(params) <= {"symbol", "day", "slot"}
+                        (
+                            set(params) <= {"symbol", "day", "slot"}
+                            or set(params) == {"sample", "day", "slot"}
+                        )
                         and all(len(v) == 1 and v[0] for v in params.values()),
                         "HISTORY_QUERY",
                     )

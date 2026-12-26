@@ -243,9 +243,78 @@ def exercise(page, width, destination, port):
     assert not failures, failures
 
 
+def exercise_address(page, width, destination, port):
+    from urllib.parse import urlsplit, parse_qs
+    from playwright.sync_api import expect
+
+    failures = []
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    page.set_default_timeout(32000)
+    base = f"http://127.0.0.1:{port}"
+    query = lambda response: "/api/history-point?" in response.url
+    with page.expect_response(query) as opened:
+        page.goto(base + "/#live")
+    initial = opened.value.json()
+    p = initial["point"]
+    assert initial["status"] == "verified" and p["actual_bps"] is not None
+    assert math.isclose(p["actual_bps"] - p["mean_bps"], p["error_bps"], abs_tol=1e-9)
+    jump = page.get_by_role("link", name="打开本格结果链接")
+    address = jump.get_attribute("href")
+    parts = urlsplit(address)
+    assert not parts.netloc and parts.fragment == "live"
+    assert parse_qs(parts.query) == dict(
+        sample=[initial["sample"]], day=[initial["day"]], slot=[str(initial["slot"])]
+    )
+    # A different choice already in the tab must not override the explicit link.
+    with page.expect_response(query) as changed:
+        page.get_by_label("复盘股票", exact=True).select_option(index=1)
+    assert changed.value.json()["symbol"] != initial["symbol"]
+    for i in range(2):
+        with page.expect_response(query) as source:
+            if i:
+                page.reload()
+            else:
+                page.goto(base + address)
+        x = source.value.json()
+        assert (
+            x["point"] == p
+            and x["evidence"] == initial["evidence"]
+            and x["follow_up"] == initial["follow_up"]
+        )
+        expect(page.locator("#mode")).to_have_text("历史复盘")
+        area = page.locator(".panel").filter(has=page.get_by_text("按股票和时格复盘", exact=True))
+        expect(area).to_contain_text(p["version"][:12])
+        expect(area).to_contain_text(f'{p["error_bps"]:.2f} bp')
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    if destination:
+        page.screenshot(path=str(destination / f"point-link-{width}.png"))
+    with page.expect_response(query) as restored:
+        page.get_by_role("link", name="返回盘中预测，改选历史时格").click()
+    assert restored.value.json()["point"] == p and not urlsplit(page.url).query
+    with page.expect_response(query) as unissued:
+        page.get_by_label("复盘时格", exact=True).select_option("0")
+    gap = unissued.value.json()
+    assert gap["slot"] == 0 and gap["point"] is None and gap["reason"] == "SHORT_WINDOW"
+    expect(area).to_contain_text("09:32:00 ET · 未发")
+    with page.expect_response(query) as linked_gap:
+        jump.click()
+    assert linked_gap.value.json()["sample"] == gap["sample"]
+    expect(area).to_contain_text("09:32:00 ET · 未发")
+    expect(area).to_contain_text("开盘后尚不足 30 分钟")
+    expect(area).not_to_contain_text(p["version"][:12])
+    for wrong in [address.replace(initial["sample"], "0" * 24), address.replace("#live", "&slot=0#live")]:
+        page.goto(base + wrong)
+        expect(page.locator("body")).to_contain_text("此链接与已核材料、日期或时格不符")
+        expect(page.locator("body")).not_to_contain_text(p["version"][:12])
+        expect(page.get_by_label("复盘股票", exact=True)).to_have_count(0)
+    assert not failures, failures
+    print(width, address, p["version"][:12], p["mean_bps"], p["actual_bps"], p["error_bps"], flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--address", action="store_true")
     parser.add_argument("--port", type=int, default=8769)
     args = parser.parse_args()
     with sync_playwright() as c:
@@ -253,7 +322,7 @@ if __name__ == "__main__":
         for w, h in ((1360, 920), (390, 844)):
             screen = browser.new_page(viewport=dict(width=w, height=h), locale="zh-CN")
             try:
-                exercise(screen, w, args.output, args.port)
+                (exercise_address if args.address else exercise)(screen, w, args.output, args.port)
             finally:
                 screen.close()
         browser.close()

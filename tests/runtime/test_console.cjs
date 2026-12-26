@@ -697,6 +697,23 @@ test("older day responses without a market snapshot drop a same-day trial at New
   }
 });
 
+test("a local historical result link pins one reviewed sample without a ticker",()=>{
+  const data=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx=vm.createContext({URLSearchParams});
+  vm.runInContext(data.slice(data.indexOf("function sampleLocation("),data.indexOf("let archivedPoint=")),ctx);
+  const sample="a".repeat(24),day="2021-01-12",slot="14",q="?sample="+sample+"&day="+day+"&slot="+slot;
+  assert.equal(ctx.sampleLocation("?study="+sample),null);
+  assert.deepEqual({...ctx.sampleLocation(q)},{sample,day,slot});
+  for(const bad of [q+"&slot=0",q+"&study="+sample,q+"&symbol=XYZ",q+"x",q.replace("14","014"),
+      q.replace(sample,"short"),q.replace("day=","when="),q.split("&slot")[0]]){
+    assert.equal(ctx.sampleLocation(bad).invalid,true);
+  }
+  const returned={symbol:"XYZ",symbols:["XYZ"],days:[day],day,slot:14,slots:[{slot:14,issued:true}],point:{},sample};
+  assert.ok(ctx.samePoint(ctx.sampleLocation(q),returned));
+  assert.ok(!ctx.samePoint(ctx.sampleLocation(q),{...returned,sample:"b".repeat(24)}));
+  assert.ok(!ctx.samePoint(ctx.sampleLocation(q),{...returned,slot:11}));
+});
+
 test("history selection restores the exact cursor, never a forecast or a previous permission",()=>{
   const data=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
   const fragment=data.slice(data.indexOf("const pointKey="),data.indexOf("let archivedPoint="));

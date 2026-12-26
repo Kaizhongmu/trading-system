@@ -29,7 +29,7 @@ def stream_veto(book, end, at):
     if book.mode not in ("fixture", "local"):
         return None
     from ..slots import MINUTE
-    from .minute_stream import confirm
+    from .minute_stream import confirm, streams, _tail
     from .minute_producer_source import channels
 
     clock = instant(at)
@@ -43,6 +43,7 @@ def stream_veto(book, end, at):
     if veto:
         return veto
     later = clock >= end + MINUTE
+    sealed = False
     if later:
         next_job = book.read("minute_pull", (end + MINUTE).astimezone(ET).isoformat())
         if (
@@ -52,9 +53,9 @@ def stream_veto(book, end, at):
             and instant(next_job["as_of"]) <= clock
             and next_job["status"] in ("MINUTE_ONLY", "PARTIAL_MINUTE", "HALTED")
         ):
-            # Its cursor was advanced only after accepting this exact previous
-            # prefix and rejecting any different duplicate from this close.
-            return None
+            # A later import closes the range. Its existence cannot establish
+            # that the original bytes are still intact when the label matures.
+            sealed = True
     home = book.root.parent
     day = key[:10]
     try:
@@ -67,6 +68,10 @@ def stream_veto(book, end, at):
             src, _, opening_pin, _, layout = channels(
                 home, day, pin, book.mode == "fixture", opening, stack, root
             )
+            if sealed:
+                for _, name, cursor in streams(plan, layout, job["stream"]):
+                    _tail(src, name, opening_pin, cursor, sealed_only=True)
+                return None
             retried = confirm(src, plan, layout, opening_pin, job["stream"], end, later=later)
             if retried and book.job:
                 payload = dict(end=utc(end.isoformat()), files=retried)
@@ -85,6 +90,22 @@ def stream_veto(book, end, at):
         if book.job and not book.read("minute_veto", utc(key)):
             book.send("minute_veto", utc(key), dict(end=key, at=at, reason=reason))
         return reason
+
+
+def settlement_gap(book, start, end, at):
+    """Before first registration, recheck only the original seven minute ranges in use."""
+    if book.mode not in ("fixture", "local"):
+        return None
+    from ..slots import MINUTE
+
+    if reason := window_veto(book, start, end, at):
+        return reason
+    moment = start
+    while moment <= end:
+        if reason := stream_veto(book, moment, at):
+            return reason
+        moment += MINUTE
+    return None
 
 
 class RestoredMinutes:
