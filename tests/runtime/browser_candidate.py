@@ -22,6 +22,23 @@ def inspect(port, output):
                 body = page.locator("#body")
                 expect(body).to_contain_text("核对主预测 64 格，共同比较 63 格")
                 expect(body).to_contain_text("未计入实钟有效日")
+
+                def decision(panel):
+                    for label in (
+                        "最近一次候选取舍",
+                        "2026/11/20 23:59",
+                        "适用日 2026-11-23",
+                        "状态门控",
+                        "扣成本增益未达门槛",
+                        "基础形态组合",
+                        "进入影子观察",
+                    ):
+                        expect(panel).to_contain_text(label)
+                    assert panel.locator(".decision-list>.scroll").first.evaluate(
+                        "n=>n.scrollWidth<=n.clientWidth"
+                    )
+
+                decision(body)
                 page.locator('nav a[href="#live"]').click()
                 days = page.get_by_label("本机研究时格交易日", exact=True)
                 slots = page.get_by_label("本机研究时格时间", exact=True)
@@ -41,6 +58,11 @@ def inspect(port, output):
                     actual - trial["point"]["mean_bps"], trial["point"]["error_bps"], abs_tol=1e-8
                 )
                 assert trial["version"] == trace["training"]["candidate"]["version"]
+                source = trace["training"]["last_decision"]
+                assert trial["version"] == source["candidate_version"]
+                assert source["decisions"][1]["review"]["comparisons"]["net_increment"]["passed"] is False
+                expect(out).to_contain_text(source["model_version"][:12])
+                decision(out)
                 for text in (
                     trial["version"][:12],
                     trace["card_version"][:12],
@@ -63,6 +85,11 @@ def inspect(port, output):
                 expect(out).to_contain_text("2026-11-24")
                 slots.select_option("1")
                 expect(out).to_contain_text(trial["version"][:12])
+                decision(out)
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                if output:
+                    out.get_by_text("最近一次候选取舍", exact=True).scroll_into_view_if_needed()
+                    page.screenshot(path=str(output / f"decision-{width}.png"))
                 assert not errors, errors
                 print(
                     width,

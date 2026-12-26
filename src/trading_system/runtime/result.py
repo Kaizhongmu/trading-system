@@ -78,8 +78,7 @@ def _forecast(key, estimate, values):
     )
 
 
-def training_view(book, item, cp, *, day=None):
-    """Join one training issue to its exact next selection, model and comparison day."""
+def _training_model(book, item, cp):
     state = book.read("model", cp["model"])
     check(
         item["model_version"] == state["version"]
@@ -88,6 +87,53 @@ def training_view(book, item, cp, *, day=None):
         and item["at"] == cp["at"],
         "TRAINING_REFERENCE",
     )
+    return state
+
+
+def _last_decision(book, settings, through):
+    """Keep the original decision clock when subsequent jobs only count pairs."""
+    for key, entry, _ in book.rows("training", through, descending=True):
+        if not entry.get("decisions") or instant(entry["at"]) > instant(through):
+            continue
+        cp = book.read("checkpoint", key)
+        if not cp or cp["settings"] != settings:
+            continue
+        state = _training_model(book, entry, cp)
+        check(
+            canonical(entry["decisions"]) == canonical(state["candidate_decisions"]),
+            "DECISION_REFERENCE",
+        )
+        choices = []
+        for item in entry["decisions"]:
+            summary = {k: item[k] for k in ("candidate_id", "status", "reasons", "version") if k in item}
+            if item.get("review"):
+                full = item["review"]
+                summary["review"] = {
+                    k: full[k] for k in ("common_sessions", "first", "last", "sessions") if k in full
+                }
+                summary["review"]["comparisons"] = {
+                    name: {
+                        k: v
+                        for k, v in metrics.items()
+                        if k
+                        in ("mean", "t", "p_raw", "q_adjusted", "paired_sessions", "passed", "status")
+                    }
+                    for name, metrics in full.get("comparisons", {}).items()
+                }
+            choices.append(summary)
+        return dict(
+            at=entry["at"],
+            target=entry["target"],
+            model_version=entry["model_version"],
+            model_ref=cp["model"],
+            candidate_version=(state.get("shadow") or state.get("completed_shadow") or {}).get("version"),
+            decisions=choices,
+        )
+
+
+def training_view(book, item, cp, *, day=None):
+    """Join one training issue to its exact next selection, model and comparison day."""
+    state = _training_model(book, item, cp)
     review = item.get("review") or {}
     out = dict(
         symbol=cp["settings"]["symbol"],
@@ -95,6 +141,8 @@ def training_view(book, item, cp, *, day=None):
         plans=review.get("comparison_plans", {}),
         model_ref=cp["model"],
     )
+    if not item.get("decisions"):
+        out["last_decision"] = _last_decision(book, cp["settings"], item["at"])
     candidate = state.get("shadow") or state.get("completed_shadow")
     if candidate:
         if day is None:
@@ -178,7 +226,11 @@ def _post(book, row, label, at):
         training["learning_reason"] = learning.get("reason")
         training["new_candidates"] = len(learning.get("cards") or [])
         break
-    return dict(next_activation=next_daily, training=training)
+    return dict(
+        next_activation=next_daily,
+        training=training,
+        last_decision=None if training else _last_decision(book, row["settings"], row["at"]),
+    )
 
 
 def _session(day):
@@ -561,15 +613,14 @@ def _shadow_forecast(model, p, label):
     plan = (trial or {}).get("comparison_plan")
     if not plan:
         return None
-    from .signal_kernel import incumbent, verified
+    from .signal_kernel import eligible_shadow, incumbent, paired_issue
     from .signal_plan import frozen_plan, slot_fields
 
     checked = frozen_plan(incumbent(model), trial, model["scope"][3])
     expected = slot_fields(checked, p["slot"])
     check(
         all(canonical(p[k]) == canonical(v) for k, v in expected.items())
-        and trial["effective_from"] <= p["day"]
-        and instant(trial["started_at"]) < instant(p["issued_at"]),
+        and p.get("transform_at") == model["fit_at"],
         "SHADOW_ISSUE_PLAN",
     )
     shadow = p.get("shadow")
@@ -584,17 +635,12 @@ def _shadow_forecast(model, p, label):
         validation_days=trial["validation"]["common_sessions"],
         control_available=p["controls"]["ofi"] is not None and p["ofi_mode"] == "TRUE_OFI",
     )
-    if not shadow:
+    if not eligible_shadow(trial, model["fit_at"], p["day"], instant(_session(p["day"])["open_at"])):
+        check(shadow is None, "SHADOW_ISSUE_PLAN")
+        return dict(data, status="ineligible")
+    if shadow is None:
         return data
-    check(
-        p["pair_applicable"]
-        and verified(shadow)
-        and shadow["version"] == trial["version"]
-        and shadow["issued_at"] == p["issued_at"]
-        and shadow["sigma_bps"] == p["sigma_bps"]
-        and shadow["drift"] == p["drift"],
-        "SHADOW_ISSUE_MISMATCH",
-    )
+    check(paired_issue(p, trial), "SHADOW_ISSUE_MISMATCH")
     actual = label["actual_bps"] if label else None
     return dict(
         data,
@@ -650,6 +696,11 @@ def _minute(book, row, at, feed, base, slot):
             values["six_minutes"][0] = (label["actual_bps"], *values["six_minutes"][0][1:])
         if p["model_used"] == "WARMUP_DRIFT":
             values["six_minutes"] = [(label["actual_bps"], p["mean_bps"], p["sigma_bps"], {})]
+    try:
+        candidate = _shadow_forecast(model, p, label)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        # The comparison never supplants the independently bound primary issue.
+        candidate = dict(status="invalid")
     series = feed.minutes(row["settings"], sample["input_cutoff"], row["day"], sample["end"])
     inputs = [
         _bar(rows[-1]) if rows and instant(rows[-1]["end"]) == instant(sample["end"]) else None
@@ -670,7 +721,7 @@ def _minute(book, row, at, feed, base, slot):
         model_used=p["model_used"],
         cost_bps=p["cost_bps"],
         prediction_ref=p["digest"],
-        candidate=_shadow_forecast(model, p, label),
+        candidate=candidate,
         contributions=p["contributions"],
         gate=p["gate"],
         drift=p["drift"],

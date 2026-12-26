@@ -26,4 +26,16 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
 .event-followup td:nth-child(n+4)::before{display:block;font-size:12px;color:var(--dim)}
 .event-followup td:nth-child(4)::before{content:"隔夜残差"}.event-followup td:nth-child(5)::before{content:"日内残差"}.event-followup td:nth-child(6)::before{content:"量比"}.event-followup td:nth-child(7)::before{content:"跳空"}.event-followup td:nth-child(8)::before{content:"登记时间 ET"}
 }
+.decision-list{container-type:inline-size}
+@container (max-width:505px){
+.decision-list>.scroll>table,.decision-list>.scroll>table>tbody{display:block}
+.decision-list>.scroll>table>thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+.decision-list>.scroll>table>tbody>tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:12px 0;border-bottom:1px solid var(--line)}
+.decision-list>.scroll>table>tbody>tr>td{padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+.decision-list td:first-child{color:var(--teal);font-weight:650}
+.decision-list td:nth-child(2){grid-row:3;grid-column:1/-1;color:var(--dim);font-size:12px}
+.decision-list td:nth-child(2)::before{content:"共同检验　"}
+.decision-list td:nth-child(3){text-align:right}
+.decision-list td:nth-child(4){grid-column:1/-1}
+}
 @media(max-width:760px){.bar #environment{max-width:100%}.bar #studySymbol{max-width:100%}.bar .buttons{align-items:center}}

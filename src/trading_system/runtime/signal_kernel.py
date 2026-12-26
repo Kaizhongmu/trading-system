@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import date
 from functools import lru_cache
 from math import erfc, expm1, fsum, sqrt
 
@@ -165,6 +166,38 @@ def incumbent(model):
     return model.get("active") or comparison or {}
 
 
+def eligible_shadow(trial, frozen, day, opening):
+    """A comparison can use only a choice already frozen before the open."""
+    try:
+        return (
+            date.fromisoformat(trial["effective_from"]).isoformat() == trial["effective_from"] <= day
+            and instant(trial["started_at"]) <= instant(frozen) < opening
+        )
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return False
+
+
+def paired_issue(prediction, trial):
+    """The trial must be sealed with this issue, never added after a label."""
+    paired = prediction.get("shadow")
+    return bool(
+        prediction.get("pair_applicable") is True
+        and verified(paired)
+        and paired.get("version") == trial["version"]
+        and paired.get("issued_at") == prediction["issued_at"]
+        and number(paired.get("drift"))
+        and paired["drift"] == prediction.get("drift")
+        and number(paired.get("sigma_bps"))
+        and paired["sigma_bps"] == prediction.get("sigma_bps")
+        and number(paired.get("mean_bps"))
+        and number(paired.get("g_equal_one"))
+        and number(paired.get("gate"))
+        and type(paired.get("contributions")) is dict
+        and set(paired["contributions"]) == set(trial["fit"].get("factors", []))
+        and all(number(x) for x in paired["contributions"].values())
+    )
+
+
 def finish_issue(features, prediction, at):
     """Use the completion time for the signed forecast and any cost decision."""
     if not prediction or prediction.get("mean_bps") is None:
@@ -268,7 +301,13 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         if warming:
             extra.append("WARMUP_DRIFT")
         candidate = None
-        if shadow and restart:
+        if (
+            shadow
+            and shadow.get("comparison_plan")
+            and not eligible_shadow(shadow, model["fit_at"], features["day"], opening)
+        ):
+            extra.append("SHADOW_NOT_FROZEN_OR_EFFECTIVE")
+        elif shadow and restart:
             extra.append("SHADOW_INTERRUPTION")
         elif shadow and not fields["pair_applicable"]:
             extra.append("SHADOW_WARMUP")

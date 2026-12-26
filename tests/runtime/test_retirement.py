@@ -213,8 +213,13 @@ class Retirement(TestCase):
             contender = dict(
                 version=trial["version"], sigma_bps=5.0, mean_bps=mu, g_equal_one=mu, contributions={}
             )
+            contender.update(issued_at=f["available_at"], drift=p["drift"], gate=1.0)
+            contender["digest"] = pin(contender)
+            f["transform_at"] = trial["started_at"]
             pred = dict(
                 shadow=contender,
+                transform_at=f["transform_at"],
+                drift=p["drift"],
                 comparison_plan=trial["comparison_plan"],
                 pair_applicable=True,
                 standardized=dict(ofi=p["z"]["ofi"]),

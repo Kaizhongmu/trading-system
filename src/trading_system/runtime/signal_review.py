@@ -6,7 +6,7 @@ from math import fsum
 
 from .. import training
 from ..core import check, instant
-from ..slots import latency_status
+from ..slots import MINUTE, latency_status
 from . import retirement
 from .signal_checks import (
     CONTROLS,
@@ -19,7 +19,7 @@ from .signal_checks import (
     validate_trials,
 )
 from .signal_factors import number, pin
-from .signal_kernel import incumbent, verified
+from .signal_kernel import eligible_shadow, incumbent, paired_issue, verified
 from .signal_plan import complete_day, comparison_plan
 from .signal_training import EMBARGO, OOS, SHADOW, TRAIN, complete_flow_batches, eligible, fit_model
 
@@ -34,13 +34,19 @@ def _shadow_day(slot_rows, shadow, close, now):
         comparison_plan(expected, slot_rows[0]["row"]["features"]["scope"][3])
     ):
         return None
+    frozen = (slot_rows[0]["row"].get("prediction") or {}).get("transform_at")
     for p in slot_rows:
         pred = p["row"].get("prediction")
         if plan:
             if not verified(pred) or pred.get("comparison_plan") != plan:
                 return None
+            feature = p["row"]["features"]
+            opening = p["end"] - (p["slot"] + 1) * feature["scope"][3] * MINUTE
             if (
-                pred["features_digest"] != p["row"]["features"]["digest"]
+                pred.get("transform_at") != frozen
+                or feature.get("transform_at", frozen) != frozen
+                or not eligible_shadow(shadow, frozen, p["day"], opening)
+                or pred["features_digest"] != p["row"]["features"]["digest"]
                 or pred["card_version"] != p["card"]["version"]
                 or pred["day"] != p["day"]
                 or pred["slot"] != p["slot"]
@@ -64,10 +70,7 @@ def _shadow_day(slot_rows, shadow, close, now):
                 continue
             if p.get("comparison_mode") != "TRUE_OFI" or not p.get("comparison_ref"):
                 return None
-            if (
-                not number(pred.get("standardized", {}).get("ofi"))
-                or pred.get("pair_applicable") is not True
-            ):
+            if not number(pred.get("standardized", {}).get("ofi")) or not paired_issue(pred, shadow):
                 return None
         if not planned(p, expected):
             continue

@@ -322,6 +322,13 @@ def run(home):
         assert isclose(trial["point"]["error_bps"], actual - trial["point"]["mean_bps"], abs_tol=1e-8)
         assert ledger["primary"] == 64 and ledger["paired"] == 63 and ledger["credited"] == 0, ledger
         assert instant(value["next_activation"]["first_consumed"]) == et(TUESDAY, "09:36")
+        week = value["training"]["last_decision"]
+        assert not value["training"]["decisions"]
+        assert instant(week["at"]) == et(CLOSE, "23:59")
+        assert week["candidate_version"] == trial["version"]
+        assert week["decisions"][1]["status"] == "REJECTED"
+        assert week["decisions"][1]["reasons"] == ["NET_INCREMENT_DID_NOT_PASS"]
+        assert result.project(b, at, symbol="TEST", day=TUESDAY, slot=1)["last_decision"] == week
         print(
             "verified",
             trial["version"][:12],

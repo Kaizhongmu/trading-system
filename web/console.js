@@ -695,7 +695,7 @@ function logPage(d){
     stats([["已记任务",d.counts.task||0,"包含休市与停报"],["训练记录",d.counts.training||0,"独立保留模型版本"],["事件版本",d.counts.event||0,"另表回填标签"],["正式影子",d.shadow_days+" / 10","历史不计天"]]),
     forwardView(d),
     box("cols",panel("学习与训练",p(t?t.symbol+"　最近训练 "+local(t.at)+" · 分钟样本 "+count(t.samples)+" · 完整交易日 "+count(t.complete_sessions):"当前设置尚无训练结果，等待首个训练周期。"),
-      p("盘中研究候选连续日 "+d.candidate_streak+" / 10，只核当前候选。"),gaps(t?.gaps),t?.decisions?.length||t?.candidate?trainingDisposition(t):p("本轮尚无新候选结论。","note"),details("本机学习材料",view(d.library)),details("候选清单",view(d.learning)),
+      p("盘中研究候选连续日 "+d.candidate_streak+" / 10，只核当前候选。"),gaps(t?.gaps),t?.decisions?.length||t?.candidate||t?.last_decision?trainingDisposition(t):p("本轮尚无新候选结论。","note"),details("本机学习材料",view(d.library)),details("候选清单",view(d.learning)),
       details("因子保留与移除复检",t?.review?.retirement?view(t.review.retirement):p("尚无满足同版检验条件的因子。")),
       details("训练与复核记录",view(t)),details("日频候选与前向检验",view(d.daily_study)),
       details("已隔离的候选故障",view(d.study_fault))),

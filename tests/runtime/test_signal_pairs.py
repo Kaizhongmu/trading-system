@@ -104,6 +104,38 @@ class Pairs(TestCase):
         model["shadow"]["comparison_plan"]["first_slot"] = 2
         self.assertEqual(t.issue(clock.seal(model), 1)["status"], "NO_PREDICTION")
 
+    def test_main_survives_an_unfrozen_or_future_candidate(self):
+        from trading_system.runtime.signal_kernel import finish_issue
+
+        clock.ClockPlan.setUpClass()
+        t = clock.ClockPlan()
+        control = t.model([], shadow=["c2_upper_long"], active=False)
+        for values in (
+            {"started_at": "2026-12-21T09:31:00-05:00"},
+            {"started_at": "2026-12-21T00:00:00-05:00"},
+            {"effective_from": "2026-12-22"},
+            {"started_at": None},
+        ):
+            model = deepcopy(control)
+            trial = model["shadow"]
+            trial.update(
+                comparison_plan=comparison_plan(["c2_upper_long"], 2),
+                effective_from=t.day,
+                validation=dict(common_sessions=60),
+            )
+            model["warmup_plan"] = frozen_plan(model["study"], trial, 2)
+            good = t.issue(clock.seal(model), 1)
+            _, signed = finish_issue(t.prefix(1), good, good["issued_at"])
+            self.assertEqual(result._shadow_forecast(model, signed, None)["status"], "pending")
+            trial.update(values)
+            invalid = t.issue(clock.seal(model), 1)
+            self.assertEqual(invalid["mean_bps"], good["mean_bps"])
+            self.assertIsNone(invalid["shadow"])
+            self.assertIn("SHADOW_NOT_FROZEN_OR_EFFECTIVE", invalid["limitations"])
+            self.assertEqual(result._shadow_forecast(model, invalid, None)["status"], "ineligible")
+            with self.assertRaisesRegex(ValueError, "SHADOW_ISSUE_PLAN"):
+                result._shadow_forecast(model, signed, None)
+
     def test_day_evidence_includes_the_opening_issue_and_its_independent_label(self):
         f = numeric.Training()
         f.setUp()
@@ -117,15 +149,30 @@ class Pairs(TestCase):
             version="new",
             comparison_plan=plan,
             started_at="2024-12-01T09:00:00Z",
+            effective_from=d,
         )
         for p in rows:
             ftr = p["row"]["features"]
             i = p["slot"]
-            alt = dict(version="new", mean_bps=p["y"], sigma_bps=5.0, g_equal_one=p["y"])
+            ftr["transform_at"] = "2024-12-31T23:59:00Z"
+            alt = clock.seal(
+                dict(
+                    version="new",
+                    mean_bps=p["y"],
+                    sigma_bps=5.0,
+                    g_equal_one=p["y"],
+                    drift=p["drift"],
+                    gate=1.0,
+                    contributions={"x": p["y"]},
+                    issued_at=ftr["available_at"],
+                )
+            )
             p["row"]["prediction"] = clock.seal(
                 dict(
                     day=d,
                     slot=i,
+                    drift=p["drift"],
+                    transform_at=ftr["transform_at"],
                     features_digest=ftr["digest"],
                     card_version=p["card"]["version"],
                     issued_at=ftr["available_at"],
@@ -146,6 +193,30 @@ class Pairs(TestCase):
 
         original = assess()
         self.assertEqual((original["primary"], original["observations"]), (2, 1))
+        p = rows[1]["row"]
+        saved = deepcopy(p["prediction"])
+        for edits in (
+            {"issued_at": rows[1]["ready"].isoformat()},
+            {"drift": 42.0},
+            {"sigma_bps": 4.0},
+            {"digest": "bad"},
+        ):
+            changed = deepcopy(saved)
+            changed["shadow"].update(edits)
+            if "digest" not in edits:
+                clock.seal(changed["shadow"])
+            p["prediction"] = clock.seal(changed)
+            self.assertIsNone(assess(), edits)
+        p["prediction"] = saved
+        original_frozen = rows[0]["row"]["prediction"]["transform_at"]
+        for when in ("2024-12-31T23:58:00Z", f.days[d]["open_at"]):
+            early = rows[0]["row"]
+            early["features"]["transform_at"] = early["prediction"]["transform_at"] = when
+            clock.seal(early["prediction"])
+            self.assertIsNone(assess())
+        early["features"]["transform_at"] = early["prediction"]["transform_at"] = original_frozen
+        clock.seal(early["prediction"])
+        self.assertEqual(assess(), original)
         rows[0]["y"] += 1
         self.assertNotEqual(assess()["samples"], original["samples"])
         self.assertEqual(assess()["deltas"], original["deltas"])

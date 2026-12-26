@@ -105,6 +105,8 @@ const candidateName=k=>({
  c2_confirmed_morning_star:"已确认启明星"
 })[k]||k||"未标记";
 function candidateComparison(x,actual){
+  if(x.status==="invalid")return p("同期候选未通过签发核对，本格只显示主预测。","warn");
+  if(x.status==="ineligible")return p("候选在模型冻结时尚未登记或当日尚未生效，本格只显示主预测。","warn");
   const scheme=x.plan,point=x.point;
   const out=box("block",node("h4","同期影子候选 · "+short(x.version)),
     p(candidateName(x.candidate_id)+"　·　样本外共同检验 "+count(x.validation_days)+" 日　·　"+x.effective_from+" 开始跟踪。","note"),
@@ -122,14 +124,19 @@ function candidateComparison(x,actual){
   return out;
 }
 function trainingDisposition(t){
-  const block=box("block"), names={SHADOW:"进入影子观察",REJECTED:"未通过",PENDING:"待补样本",QUEUED:"等待上一候选结束",
+  const block=box("block decision-list"), names={SHADOW:"进入影子观察",REJECTED:"未通过",PENDING:"待补样本",QUEUED:"等待上一候选结束",
     VALIDATED_RESEARCH:"通过研究复核",SHADOW_LOSS:"未胜出",ROLLBACK_ALERT:"触发回退",UNVERIFIED_RETIREMENT:"缺移除依据"};
   const reasons={NET_INCREMENT_DID_NOT_PASS:"扣成本增益未达门槛",S31_S34_WARMUP:"有效交易日不足",
     INSUFFICIENT_COMMON_OOS_DAYS:"共同样本外日不足",FRESH_OOS_REQUIRED:"等待未用过的检验日"};
-  if(t.decisions?.length){
-    block.append(table(["候选","共同检验日","本轮处理","原因"],t.decisions.map(d=>[candidateName(d.candidate_id),
-      d.review?.common_sessions??"—",names[d.status]||tr(d.status),
-      (d.reasons||[]).map(y=>reasons[y]||tr(y)).join("、")||"见检验结果"])),details("候选取舍",view(t.decisions)));
+  const previous=!t.decisions?.length&&t.last_decision;
+  const choices=previous?previous.decisions:t.decisions;
+  if(previous)block.append(node("h4","最近一次候选取舍"),
+    p(local(previous.at)+" ET　·　适用日 "+previous.target+"　·　模型 "+short(previous.model_version)+
+      (previous.candidate_version?"　·　影子版本 "+short(previous.candidate_version):""),"note"));
+  if(choices?.length){
+    block.append(table(["候选","共同检验日",previous?"当时处理":"本轮处理","原因"],choices.map(d=>[candidateName(d.candidate_id),
+      d.review?.common_sessions!=null?count(d.review.common_sessions)+" 日":"—",names[d.status]||tr(d.status),
+      (d.reasons||[]).map(y=>reasons[y]||tr(y)).join("、")||(d.status==="SHADOW"?"通过样本外检验":"见候选取舍")])),details("候选取舍",view(previous||choices)));
   }
   const c=t.candidate;
   if(c){
@@ -190,8 +197,11 @@ function pricingResult(r){
     out.append(p(local(t.at)+" ET　·　可用分钟样本 "+count(t.samples)+"，新候选 "+t.new_candidates+"。"+
       (t.label_known?"本次标签已在当时登记。":"本次标签在当时尚不可用。")));
     if(!t.active)out.append(p("未启用新的盘中因子模型。"+(t.gaps||[]).map(tr).join(" · "),"note"));
-    if(t.decisions?.length||t.candidate)out.append(trainingDisposition(t));
-  }else out.append(p("在本次可见范围内，尚无同一配置的后续训练记录。","note"));
+    if(t.decisions?.length||t.candidate||t.last_decision)out.append(trainingDisposition(t));
+  }else{
+    out.append(p("在本次可见范围内，尚无同一配置的后续训练记录。","note"));
+    if(r.last_decision)out.append(trainingDisposition({last_decision:r.last_decision}));
+  }
   if(n?.issued){
     out.append(p(n.day+" 启用日卡 "+short(n.card_version)+"，采用 "+n.errors_used+" 条已成熟日内误差。"+
       (r.minute_scheduled===false?"":
