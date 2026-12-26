@@ -719,8 +719,13 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                 "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             }.items():
                 self.send_header(key, value)
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                # A refresh can cancel a pending detail query. A second
+                # HTTP reply on that closed socket cannot reach the reader.
+                self.close_connection = True
 
         def check_host(self):
             host = "127.0.0.1:" + str(self.server.server_port)

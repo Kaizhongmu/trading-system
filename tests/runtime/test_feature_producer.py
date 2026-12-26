@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from trading_system.core import canonical, instant
-from trading_system.runtime.approved_view import project
+from trading_system.runtime.approved_view import current, project
 from trading_system.runtime.feature_producer import produce, PRODUCER
 from trading_system.runtime.book import Book
 from trading_system.shadow_exchange import private_read, store_new
@@ -52,6 +52,30 @@ class Producer(TestCase):
         self.assertEqual(x["issue"]["forecast"], pending["forecast"])
         self.assertEqual(x["uses"], 2)
         self.assertEqual(self.b.verify()["labels"], 1)
+
+    def test_withdrawn_history_removes_live_result_but_preserves_original(self):
+        s = self.s
+        propose(s, 0)
+        rec = s.slot(0)
+        at = et(DAY, "09:32:10").isoformat()
+        path = s.delivery / "r02-0.json"
+        hidden = path.with_suffix(".held")
+        view = lambda: current(self.b, at, enabled=True)
+        self.assertEqual(view()["live"]["forecast"], rec["forecast"])
+        path.chmod(0o644)
+        self.assertEqual(view()["gaps"], ["PRIVATE_INPUT"])
+        path.chmod(0o600)
+        path.rename(hidden)
+        self.assertNotIn("live", view())
+        self.b.close()
+        self.b = Book(self.home / "fixture", "fixture")
+        self.assertEqual(view()["gaps"], ["R02_MISSING_PANEL"])
+        self.assertNotIn("live", view())
+        historical = project(self.b, at, symbol="AA", day=DAY, slot=0)
+        self.assertEqual(historical["issue"]["forecast"], rec["forecast"])
+        hidden.rename(path)
+        self.assertEqual(view()["live"]["forecast"], rec["forecast"])
+        self.b.verify()
 
     def test_missing_frozen_history_and_expired_window_never_write(self):
         s = self.s

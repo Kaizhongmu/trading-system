@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from trading_system.core import instant, ET
+from trading_system.core import instant, ET, canonical, decode
 from trading_system.runtime import (
     approved_source as src,
     approved_view,
@@ -16,11 +16,11 @@ from trading_system.runtime import (
 from trading_system.runtime.book import Book
 
 if __package__:
-    from .approved_slot_fixture import DAY, et, Sample, original, witnessed
+    from .approved_slot_fixture import DAY, et, Sample, original, witnessed, stocks
     from .test_approved_cost import costs
     from .test_research_runtime import article, company, checked
 else:
-    from approved_slot_fixture import DAY, et, Sample, original, witnessed
+    from approved_slot_fixture import DAY, et, Sample, original, witnessed, stocks
     from test_approved_cost import costs
     from test_research_runtime import article, company, checked
 
@@ -144,6 +144,111 @@ class Release(TestCase):
             self.assertEqual(rec["market_control"]["end"], signal.slot_end)
             out = approved_view.project(self.book, rec["at"], day=DAY, symbol="AA", slot=i)
             self.assertEqual(out["issue"]["forecast"], rec["forecast"])
+
+    def _final_delay(self, extra):
+        self.s.deliver(0)
+        original = approved_shadow.restrictions.interruption_since
+        t = self.now
+
+        def late(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if self.now > t:
+                self.now += timedelta(microseconds=extra)
+            return result
+
+        with self.shift(src, "confirm_slot", 1999.9), patch.object(
+            approved_shadow.restrictions, "interruption_since", side_effect=late
+        ):
+            return self.s.slot(0)
+
+    def test_inclusive_ten_second_limit_includes_the_post_receipt_check(self):
+        rec = self._final_delay(100)
+        self.assertTrue(approved_settlement.checked(self.day, rec))
+        self.assertEqual(rec["forecast"]["latency_ms"], 10000)
+        self.assertEqual(instant(rec["at"]), self.now)
+
+    def test_late_post_receipt_check_stops_instead_of_backdating(self):
+        rec = self._final_delay(300)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["LATE_COMPUTE"])
+        self.assertFalse(approved_settlement.checked(self.day, rec))
+        self.assertEqual(instant(rec["at"]), self.now)
+
+    def test_rollback_in_post_receipt_veto(self):
+        rec = self._final_delay(-200)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["SHADOW_CLOCK"])
+        self.assertFalse(approved_settlement.checked(self.day, rec))
+
+    def test_minute_plan_expires_during_final_verification(self):
+        # Only the independently pinned approval has this shorter deadline.
+        expiry = (self.now + timedelta(milliseconds=100)).isoformat()
+        store = stocks.store_new
+
+        def limited(path, raw):
+            if path.name == "approval.json":
+                raw = canonical(dict(decode(raw), valid_until=expiry))
+            return store(path, raw)
+
+        with TemporaryDirectory() as folder:
+            b = Book(Path(folder).resolve() / "fixture", "fixture")
+            try:
+                with patch.object(stocks, "store_new", side_effect=limited):
+                    self.s = Sample(b)
+                day = self.s.activate()
+                self.s.deliver(0)
+                with self.shift(src, "confirm_slot", 200):
+                    rec = self.s.slot(0)
+                self.assertEqual(rec["forecast"]["reason_codes"], ["SHADOW_EXPIRED"])
+                self.assertFalse(approved_settlement.checked(day, rec))
+                self.assertNotIn("live", approved_view.current(b, rec["at"], enabled=True))
+                b.verify()
+            finally:
+                b.close()
+
+    def _limit_sector(self):
+        expiry = (self.now + timedelta(milliseconds=150)).isoformat()
+        original = stocks._wrap
+
+        def limited(item, plan, pin, session, symbol, end):
+            name, payload, data = original(item, plan, pin, session, symbol, end)
+            if symbol == self.day["settings"]["sector"] and end == self.now - timedelta(seconds=8):
+                data = canonical(dict(decode(data), valid_until=expiry))
+            return name, payload, data
+
+        with patch.object(stocks, "_wrap", side_effect=limited):
+            self.s.deliver(0)
+        return expiry
+
+    def test_earliest_minute_expiry_withdraws_only_current_view(self):
+        expiry = self._limit_sector()
+        rec = self.s.slot(0)
+        self.assertTrue(approved_settlement.checked(self.day, rec))
+        self.assertEqual(instant(rec["expires_at"]), instant(expiry))
+        self.assertEqual(rec["validity"]["anchors"]["sector"], expiry)
+        self.assertIn("live", approved_view.current(self.book, rec["at"], enabled=True))
+        self.assertNotIn("live", approved_view.current(self.book, expiry, enabled=True))
+        old = approved_view.project(self.book, expiry, symbol="AA", day=DAY, slot=0)
+        self.assertEqual(old["issue"]["forecast"], rec["forecast"])
+        stale = dict(rec, expires_at=(self.now + timedelta(milliseconds=149)).isoformat())
+        stale["envelope"] = approved_shadow._message(self.day, stale, code=rec["code"])
+        with self.assertRaisesRegex(ValueError, "SHADOW_SNAPSHOT"):
+            approved_settlement.checked(self.day, stale)
+
+    def test_last_minute_deadline_is_exclusive_for_release(self):
+        self._limit_sector()
+        with self.shift(src, "confirm_slot", 150):
+            rec = self.s.slot(0)
+        self.assertEqual(rec["forecast"]["reason_codes"], ["SHADOW_EXPIRED"])
+        self.assertFalse(approved_settlement.checked(self.day, rec))
+
+    def test_read_legacy_receipt_with_three_deadlines(self):
+        self.s.deliver(0)
+        rec = self.s.slot(0)
+        short = dict(rec)
+        del short["validity"]
+        with self.assertRaisesRegex(ValueError, "SHADOW_BINDING"):
+            approved_settlement.checked(self.day, short)
+        short["envelope"] = approved_shadow._message(self.day, short, code=rec["code"])
+        self.assertTrue(approved_settlement.checked(self.day, short))
 
     def test_final_interrupt_check_time_included(self):
         self.s.deliver(0)

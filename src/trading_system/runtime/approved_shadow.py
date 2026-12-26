@@ -47,6 +47,7 @@ def _envelope(row, issued, *, code):
             bind(issued["cost_proof"]) if issued.get("cost_proof") else None,
             bind(issued["market_control"]) if issued.get("market_control") else None,
             bind(issued["flags"]) if "flags" in issued else None,
+            bind(issued["validity"]) if "validity" in issued else None,
             issued.get("ofi_control", {}).get("issue_ref"),
         )
         if v
@@ -323,7 +324,9 @@ class Session:
             settings = row["settings"]
             at = now.isoformat()
             ctx.current(self.home, settings, at, e.b.mode)
-            signal, inputs, proof, anchors, prefix, panel = ctx.slot(e.feed, settings, index, end, at)
+            signal, inputs, proof, anchors, prefix, panel, expiries = ctx.slot(
+                e.feed, settings, index, end, at
+            )
             self.attempted = key
             circuit = Guard({})
             phase = (
@@ -334,7 +337,7 @@ class Session:
                 ready = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
             self.prepared = (
                 key,
-                bind([row["opening_pin"], proof, anchors, prefix]),
+                bind([row["opening_pin"], proof, anchors, prefix, expiries]),
                 ready,
                 circuit,
                 panel,
@@ -424,20 +427,24 @@ class Session:
                     )
             warm = self.prepared if self.prepared and self.prepared[0] == key else None
             self.prepared = None
-            signal, inputs, proof, anchors, prefix, panel = ctx.slot(
+            signal, inputs, proof, anchors, prefix, panel, expiries = ctx.slot(
                 e.feed, settings, index, end, at, warmed_panel=warm[4] if warm else None
             )
             if warm:
                 _, binding, prepared, circuit, _ = warm
                 check(
-                    binding == bind([row["opening_pin"], proof, anchors, prefix])
+                    binding == bind([row["opening_pin"], proof, anchors, prefix, expiries])
                     and prepared.model == row["model_digest"],
                     "SHADOW_SLOT_CHANGED",
                 )
             else:
                 prepared = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
-            expires = min(end + 2 * MINUTE, instant(row["valid_until"]), instant(proof["valid_until"]))
-            ctx.current(self.home, settings, now(), e.b.mode)
+            validity = dict(
+                schema="minute-validity/1",
+                minute=ctx.current(self.home, settings, now(), e.b.mode),
+                anchors=expiries,
+            )
+            expires = source.expires_at(end, row, proof, validity)
             check(
                 not restrictions.interruption_since(e.feed, settings, day, at, now()),
                 "ISSUE_INTERRUPTION",
@@ -462,6 +469,7 @@ class Session:
                     anchors=anchors,
                     minute_prefix=prefix,
                     market_control=comparison,
+                    validity=validity,
                     flags=inputs["flags"],
                     features=inputs["features"],
                     expires_at=expires.isoformat(),
@@ -517,7 +525,10 @@ class Session:
                 )
                 # Veto only. The original input cutoff remains frozen, and
                 # time reading the final receipts counts against the deadline.
-                ctx.current(self.home, settings, sent, e.b.mode)
+                check(
+                    ctx.current(self.home, settings, sent, e.b.mode) == validity["minute"],
+                    "SHADOW_VALIDITY",
+                )
                 source.confirm_slot(ctx, index, proof, panel)
                 if observation and "raw" in observation:
                     reason = flow.withdrawal(e.b, row, observation["raw"])
@@ -539,7 +550,15 @@ class Session:
                     )
                     for part in ("PART1", "PART2"):
                         check(not guard.outstanding(e.b, release, symbol, part), "HOLD_" + part)
-                _release(row, rec, signal, release)
+                # The final checks above also consume the delivery budget. The
+                # journal transaction fixes intake throughout this decision.
+                stamped = now()
+                final = instant(stamped)
+                check(final >= actual, "SHADOW_CLOCK")
+                check(final <= end + timedelta(seconds=10), "LATE_COMPUTE")
+                check(final < expires, "SHADOW_EXPIRED")
+                check(not restrictions.crosses(limits, actual, final), "ISSUE_INTERRUPTION")
+                _release(row, rec, signal, stamped)
             except source.ERRORS as exc:
                 observed = max((now(), floor, rec["at"]), key=instant)
                 issue = stopped(signal, observed, source.reason(exc))

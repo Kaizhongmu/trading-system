@@ -472,7 +472,7 @@ const shadowReasons={
   R02_MISSING_PANEL:"缺盘前冻结的同位置历史",R02_PANEL_PIN:"历史与已核准版本不符",FEATURE_CHANGED:"待核特征已变化",
   SHADOW_NOT_ENABLED:"未启用核准影子投递",NO_APPROVED_ACTIVATION:"本日尚无已启用的核准日卡",
   CONFIG_MISSING:"缺少独立授权配置",NO_SHADOW_DAY:"当日不在获准日程内",SHADOW_INDEPENDENCE:"交付和验收来源未分开",
-  NO_SHADOW_REVIEW:"缺少盘前复核原件",SHADOW_EXPIRED:"盘前授权已过期",SHADOW_SLOT_EXPIRED:"本格已过期",
+  NO_SHADOW_REVIEW:"缺少盘前复核原件",SHADOW_EXPIRED:"授权已过期",SHADOW_VALIDITY:"分钟许可或行情有效期与原件不符",PRIVATE_INPUT:"原件的文件权限不符合要求",PRIVATE_DIRECTORY:"保管目录的权限不符合要求",SHADOW_CLOCK:"签发时钟回退",SHADOW_SLOT_EXPIRED:"本格已过期",
   DAILY_ARCHIVE_UNAVAILABLE:"缺少已审核的日卡原件",NO_VALIDATED_SLOT_MODEL:"缺已验证的盘中模型",
   SHADOW_ROSTER:"股票、同业或指数与获准名单不符",SHADOW_SELECTION:"所选组合与锁定版本不符",
   WAITING_FOR_SLOT:"等待本日首个已闭合时格",NO_SLOT_REVIEW:"缺本格的独立回执",NO_FEATURE_DELIVERY:"缺本格特征原件",
@@ -505,7 +505,7 @@ function verifiedDay(d){
 }
 function orderComparison(c){
   const states={FLOW_NO_ANCHOR:"首档缺少窗口前的连续盘口",NO_ORDER_FLOW:"未收到同格核准盘口",
-    FLOW_CHANGED:"盘口原件有冲突",FLOW_LATE:"整包晚于可用期限",FLOW_SOURCE:"数据源或场所不在获准范围",
+    NO_CONTROL_REVIEW:"缺本格独立盘口回执，已撤下对照",PRIVATE_INPUT:"盘口原件权限异常，已撤下对照",FLOW_CHANGED:"盘口原件有冲突",FLOW_LATE:"整包晚于可用期限",FLOW_SOURCE:"数据源或场所不在获准范围",
     MISSING_OR_WARMUP:"同位置历史不足",ZERO_SCALE:"历史尺度为零",INSUFFICIENT_PHASES:"完整时段不足三个",
     NO_OFI_MODEL:"缺少开盘前冻结的订单流系数",FLOW_NOT_ELIGIBLE:"逐笔不连续或超时",PROXY_ONLY:"仅有成交方向代理"};
   const v=c.raw,n=c.norm;
@@ -534,7 +534,7 @@ function verifiedIssue(r,d){
       p("原格没有预存市场 β 基准。","note"),
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
-       view({输入截至:r.input_cutoff,特征:r.features,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+       view({输入截至:r.input_cutoff,分钟有效期:r.validity,特征:r.features,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
   if(r.ofi_control)out.append(orderComparison(r.ofi_control));
   return out;
 }

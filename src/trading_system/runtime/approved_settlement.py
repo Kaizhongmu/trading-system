@@ -90,6 +90,7 @@ def checked(row, rec):
     features, proof = rec["features"], rec["proof"]
     validate("predictions.features", features)
     start, notice = instant(rec["end"]), instant(rec["at"])
+    check("validity" not in rec or rec["validity"] is not None, "SHADOW_VALIDITY")
     signal = {
         k: f[k] for k in ("instrument_id", "target_session", "slot_minutes", "slot_end", "quality_ref")
     }
@@ -107,7 +108,8 @@ def checked(row, rec):
         and (notice - start).total_seconds() * 1000 == f["latency_ms"]
         and notice
         < instant(rec["expires_at"])
-        == min(start + 2 * MINUTE, instant(row["valid_until"]), instant(proof["valid_until"]))
+        == source.expires_at(start, row, proof, rec.get("validity"))
+        and (notice - start).total_seconds() <= 10
         and f["forecast_id"] == bind([row["model_digest"], signal, proof["receipt"], f["issued_at"]])
         and features["feature_snapshot_id"] == f["feature_snapshot_id"]
         and features["prior_card_id"] == f["prior_card_id"] == row["prior"]["prior_card_id"]
@@ -213,7 +215,10 @@ def minute_label(feed, row, rec, at):
     points, prices = {}, {}
     for role, symbol in zip(("equity", "market", "sector"), names(row["settings"])):
         base = rec["anchors"][role]
-        check(base == source.anchor(_bar(feed, row, symbol, start, rec["input_cutoff"])), "SHADOW_ANCHOR")
+        first = _bar(feed, row, symbol, start, rec["input_cutoff"])
+        check(base == source.anchor(first), "SHADOW_ANCHOR")
+        if "validity" in rec:
+            check(rec["validity"]["anchors"][role] == first["valid_until"], "SHADOW_VALIDITY")
         check(
             not restrictions.window_interrupted(
                 feed, symbol, row["day"], at, start, stop, row["settings"]["peers"]

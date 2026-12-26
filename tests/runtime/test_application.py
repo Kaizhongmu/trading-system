@@ -74,6 +74,28 @@ def fill(engine, n=210):
                     )
 
 
+class Refresh(unittest.TestCase):
+    def test_cancelled_detail_request_does_not_trigger_another_reply(self):
+        from unittest.mock import Mock
+
+        handler = desk.handler(None, None, "fixture", None, None, None, None, {})
+        for failure in ("headers", "body"):
+            with self.subTest(failure=failure):
+                channel = Mock(close_connection=False)
+                if failure == "headers":
+                    channel.end_headers.side_effect = BrokenPipeError()
+                else:
+                    channel.wfile.write.side_effect = ConnectionResetError()
+                handler.reply(channel, 200, {"ok": True})
+                self.assertTrue(channel.close_connection)
+                channel.send_response_only.assert_called_once_with(200)
+                self.assertEqual(channel.wfile.write.call_count, int(failure == "body"))
+        io = Mock()
+        io.wfile.write.side_effect = OSError("other failure")
+        with self.assertRaises(OSError):
+            handler.reply(io, 200, {"ok": True})
+
+
 class Integration(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

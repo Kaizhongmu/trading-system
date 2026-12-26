@@ -100,6 +100,7 @@ def _slot_view(rec):
             "forecast",
             "anchors",
             "expires_at",
+            "validity",
             "minute_prefix",
             "features",
             "envelope",
@@ -316,16 +317,28 @@ def current(b, at, *, enabled):
             src._read(verifier / (str(slot) + ".json"), missing="NO_SLOT_REVIEW") == rec["proof"],
             "SHADOW_SLOT_REVIEW",
         )
-        src._read(
+        packet = src._read(
             delivery / (str(slot) + ".json"), rec["proof"]["payload"], missing="NO_FEATURE_DELIVERY"
         )
+        from .feature_producer import PRODUCER
+
+        if packet["producer"] == PRODUCER:
+            src.confirm_history(delivery, slot, packet["inputs"]["delivery"]["history_ref"])
         root, approval = src.connections.minute_source(b.root.parent, day)
         check(plan["minute_pin"] == approval, "SHADOW_MINUTE_PIN")
         with src._directory(root) as fd:
-            src.minute_intake._approved(fd, root, approval, instant(at))
+            minute_plan, _ = src.minute_intake._approved(fd, root, approval, instant(at))
+        if "validity" in rec:
+            check(rec["validity"]["minute"] == minute_plan["valid_until"], "SHADOW_VALIDITY")
         if rec.get("market_control"):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
         visible = _slot_view(rec)
+        if (visible["ofi_control"] or {}).get("raw"):
+            from .approved_flow import withdrawal
+
+            reason = withdrawal(b, row, visible["ofi_control"]["raw"])
+            if reason:
+                visible["ofi_control"] = dict(mode="MISSING", mean_bps=None, reason=reason)
         if rec.get("cost_proof"):
             from ..costs import cost_display
 

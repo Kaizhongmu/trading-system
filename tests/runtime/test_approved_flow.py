@@ -228,6 +228,22 @@ class Flow(TestCase):
         self.b.close()
         self.b = Book(self.path, "fixture")
         s.reopen(self.b)
+        receipt = s.verifier / "flow-1.json"
+        live = lambda: approved_view.current(self.b, r["at"], enabled=True)["live"]
+        self.assertEqual(live()["ofi_control"], c)
+        hidden = receipt.with_suffix(".held")
+        receipt.rename(hidden)
+        try:
+            visible = live()
+            self.assertEqual(visible["forecast"], r["forecast"])
+            self.assertEqual(
+                visible["ofi_control"], dict(mode="MISSING", mean_bps=None, reason="NO_CONTROL_REVIEW")
+            )
+            stored = approved_view.project(self.b, r["at"], symbol="AA", day=DAY, slot=1)
+            self.assertEqual(stored["issue"]["ofi_control"], c)
+        finally:
+            hidden.rename(receipt)
+        self.assertEqual(live()["ofi_control"], c)
         s.deliver(4)
         last = s.slot(4)
         out = approved_view.project(self.b, last["at"], symbol="AA", day=DAY, slot=1)

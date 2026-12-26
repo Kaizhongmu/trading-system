@@ -197,6 +197,8 @@ class Opening:
                 "SHADOW_MINUTE_SOURCE",
             )
 
+        return plan["valid_until"]
+
     def current(self, home, settings, at, mode):
         check(
             (self.delivery, self.verifier, self.pin, self.plan) == _profile(home, self.plan["day"], mode),
@@ -208,7 +210,7 @@ class Opening:
         )
         private_read(self.delivery / "daily.json", self.plan["daily_pin"])
         private_read(self.delivery / "model.json", self.plan["model_pin"])
-        self.check_minute(home, settings, at, self.model["factor_review"]["feeds"])
+        return self.check_minute(home, settings, at, self.model["factor_review"]["feeds"])
 
     def slot(self, feed, settings, index, end, at, *, warmed_panel=None):
         """Only a separately witnessed payload can supply references to the computation."""
@@ -313,7 +315,7 @@ class Opening:
             check(inputs["cost_ref"] is None, "COST_REF")
         opening = instant(self.daily["session"]["open_at"])
         tape = feed.minutes(settings, at, signal.target_session, end.isoformat())
-        points, anchors = {}, {}
+        points, anchors, expiries = {}, {}, {}
         for role, symbol in zip(("equity", "market", "sector"), names(settings)):
             originals = inputs["delivery"]["minutes"][role]
             rows = tape[symbol]
@@ -357,6 +359,7 @@ class Opening:
                 "SHADOW_STALE_PRICE",
             )
             anchors[role] = anchor(last)
+            expiries[role] = last["valid_until"]
             points[role] = [r["bar_hash"] for r in rows]
         return (
             signal,
@@ -365,18 +368,40 @@ class Opening:
             anchors,
             digest(canonical(points)),
             bound_panel,
+            expiries,
         )
 
 
 def confirm_panel(opening, index, bound_panel):
     if bound_panel is None:
         return
-    path = opening.delivery / ("r02-" + str(2 * index % 30) + ".json")
+    confirm_history(opening.delivery, index, bound_panel[1])
+
+
+def confirm_history(delivery, index, history_ref):
+    path = delivery / ("r02-" + str(2 * index % 30) + ".json")
     try:
         raw = private_read(path)
     except FileNotFoundError:
         raise ValueError("R02_MISSING_PANEL") from None
-    check(digest(raw) == bound_panel[1], "R02_PANEL_PIN")
+    check(digest(raw) == history_ref, "R02_PANEL_PIN")
+
+
+def expires_at(start, row, proof, validity):
+    """Old receipts had three deadlines. New receipts bind the four minute deadlines as well."""
+    deadlines = [start + 2 * MINUTE, instant(row["valid_until"]), instant(proof["valid_until"])]
+    if validity is not None:
+        check(
+            type(validity) is dict
+            and set(validity) == {"schema", "minute", "anchors"}
+            and validity["schema"] == "minute-validity/1"
+            and type(validity["anchors"]) is dict
+            and set(validity["anchors"]) == {"equity", "market", "sector"},
+            "SHADOW_VALIDITY",
+        )
+        deadlines.append(instant(validity["minute"]))
+        deadlines.extend(instant(v) for v in validity["anchors"].values() if v is not None)
+    return min(deadlines)
 
 
 def confirm_slot(opening, index, proof, bound_panel=None):
