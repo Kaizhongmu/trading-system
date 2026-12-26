@@ -10,7 +10,13 @@ from .. import market_feed
 from ..core import ET, canonical, check, decode, digest, instant
 from ..trading_clock import calendar_rows
 from .book import ticker
-from .integrity import price_scope, require_environment, scope_ok
+from .integrity import (
+    adjustment_kind,
+    missing_adjustment_version,
+    price_scope,
+    require_environment,
+    scope_ok,
+)
 
 
 def utc(at):
@@ -435,9 +441,9 @@ class Feed:
                 older = group.get(symbol, {})
                 current = decode(data)
                 if (
-                    current.get("adjustment") == "raw"
-                    and older.get("adjustment") == "adjusted"
-                    and older.get("adjustment_version")
+                    adjustment_kind(current) == "raw"
+                    and adjustment_kind(older) == "adjusted"
+                    and not missing_adjustment_version(older)
                 ):
                     continue
                 group[symbol] = current

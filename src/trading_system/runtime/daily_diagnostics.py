@@ -12,6 +12,7 @@ from ..monitoring import CHANNELS, _daily, _rolling, adjusted_q
 from ..observations import log_bps
 from ..training import day_test
 from .daily_data import analysis, pin
+from .integrity import adjustment_kind
 from .outcomes import _observable
 from .research_evidence import ERRORS, text
 
@@ -205,11 +206,11 @@ def _points(book, feed, settings, day, session, issued, label, at, forecasts, ga
                 symbol,
                 day,
                 at,
-                match=lambda r: r.get("adjustment") == "adjusted" and quote_units(r) == basis,
+                match=lambda r: adjustment_kind(r) == "adjusted" and quote_units(r) == basis,
             )
         check(
             _observable(row, symbol, day)
-            and row.get("adjustment") == "adjusted"
+            and adjustment_kind(row) == "adjusted"
             and text(row.get("adjustment_version"))
             and close <= _clock(row["available_at"]) <= _clock(at),
             "MONITOR_PRICE",

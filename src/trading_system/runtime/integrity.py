@@ -118,10 +118,15 @@ def basis(row):
     return tuple(row.get(k) for k in BASIS_FIELDS)
 
 
+def adjustment_kind(row):
+    """Interpret either daily feed spelling. Source identity still uses both raw fields."""
+    return row.get("adjustment") or row.get("price_basis")
+
+
 def missing_adjustment_version(row):
     """Raw diagnostics are separate. Adjusted prices must name their edition."""
     code = row.get("adjustment_version")
-    return row.get("adjustment") == "adjusted" and not (type(code) is str and code.strip())
+    return adjustment_kind(row) == "adjusted" and not (type(code) is str and code.strip())
 
 
 def price_scope(row):

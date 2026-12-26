@@ -9,7 +9,7 @@ from ..observations import log_bps
 from .clock import SCHEDULE_NOTICE, date_at, et
 from .inputs import utc, names, validate_bar
 from .daily_refresh import close_checks
-from .integrity import missing_adjustment_version, price_scope, scope_ok
+from .integrity import adjustment_kind, missing_adjustment_version, price_scope, scope_ok
 
 
 @lru_cache(maxsize=16)
@@ -84,7 +84,7 @@ def snapshot(book, settings, at):
             state="current" if ix == len(days) - 1 else "late",
             received=bar["available_at"],
             source=bar["source"],
-            basis=bar.get("adjustment", "unknown"),
+            basis=adjustment_kind(bar) or "unknown",
             edition_missing=missing_adjustment_version(bar),
             open=bar["open"],
             high=bar["high"],

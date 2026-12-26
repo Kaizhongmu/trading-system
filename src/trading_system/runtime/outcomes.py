@@ -8,7 +8,7 @@ from statistics import mean
 from ..core import canonical, check, digest, instant
 from ..observations import log_bps, volume_ratio
 from ..slots import HORIZON, MINUTE
-from .integrity import basis, price_scope, scope_ok
+from .integrity import adjustment_kind, basis, price_scope, scope_ok
 from .restrictions import crosses, trade_spans, window_interrupted
 
 
@@ -107,7 +107,7 @@ def _adjusted(a, b):
         and isinstance(value, str)
         and value.strip()
         and value == b.get("adjustment_version")
-        and a.get("adjustment") == b.get("adjustment") == "adjusted"
+        and adjustment_kind(a) == adjustment_kind(b) == "adjusted"
     )
 
 
@@ -157,7 +157,7 @@ def _event_pair(feed, symbol, previous, day, at, version=None):
     for row in feed.prices(symbol, previous, at):
         if (
             _observable(row, symbol, previous)
-            and row.get("adjustment") == "adjusted"
+            and adjustment_kind(row) == "adjusted"
             and (version is None or row.get("adjustment_version") == version)
         ):
             first.setdefault(canonical(price_scope(row)), row)
@@ -344,7 +344,7 @@ def settle_daily(book, feed, dates, at):
             and (
                 _adjusted(prev, bar)
                 or (
-                    bar.get("adjustment") == "raw"
+                    adjustment_kind(bar) == "raw"
                     and not (bar.get("corporate_action") or prev.get("corporate_action"))
                 )
             )
@@ -353,7 +353,7 @@ def settle_daily(book, feed, dates, at):
             id=log_bps(bar["open"], bar["close"]),
             on=log_bps(prev["close"], bar["open"]) if same else None,
             close=log_bps(prev["close"], bar["close"]) if same else None,
-            basis=bar.get("adjustment", "unspecified"),
+            basis=adjustment_kind(bar) or "unspecified",
             source=bind([prev, bar]),
             observed_at=bar["available_at"],
             available_at=at,

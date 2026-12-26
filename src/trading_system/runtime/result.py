@@ -11,6 +11,7 @@ from ..trading_clock import calendar_rows
 from .book import Book, ticker
 from .clock import date_at, SCHEDULE_NOTICE
 from .inputs import Feed, names, utc
+from .integrity import adjustment_kind
 from .metrics import _point, scores
 from . import evaluation
 from .workspace import child, read_report
@@ -24,7 +25,7 @@ def _bar(b):
     if not b:
         return None
     return {
-        k: b.get(k)
+        k: adjustment_kind(b) if k == "adjustment" else b.get(k)
         for k in (
             "symbol",
             "day",

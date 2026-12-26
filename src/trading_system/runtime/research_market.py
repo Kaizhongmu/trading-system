@@ -11,7 +11,7 @@ from ..candles import _atr, _patterns, _shape
 from ..core import ET, check, instant
 from ..observations import historical_match, log_bps, ma_distance, range_position, volume_ratio
 from .daily_data import safe_fields
-from .integrity import missing_adjustment_version, price_scope, scope_ok
+from .integrity import adjustment_kind, missing_adjustment_version, price_scope, scope_ok
 from .source_rules import subjects
 from .outcomes import _adjusted, _residual_fit
 from .research_evidence import ERRORS, number, ref, text
@@ -193,7 +193,7 @@ def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
                 session=dates[day]["session_type"],
                 source=r["source"],
                 available_at=r["available_at"],
-                adjustment=r.get("adjustment"),
+                adjustment=adjustment_kind(r),
                 edition=None if missing_adjustment_version(r) else r.get("adjustment_version"),
                 edition_missing=missing_adjustment_version(r),
                 previous_close=prev,

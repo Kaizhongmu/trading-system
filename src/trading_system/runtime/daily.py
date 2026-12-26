@@ -15,6 +15,7 @@ from . import daily_coverage
 from .daily_data import analysis, checkpoint, har, history, pin, premarket, sessions, verify, versioned
 from .daily_factors import news, profile, regime_scores, volatility_terms, weak
 from .daily_review import review
+from .integrity import adjustment_kind
 from .daily_train import fit
 
 __all__ = ("fit", "prior", "review")
@@ -180,7 +181,7 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
     data, lag = history(panel, names, cal, at, 22)
     if lag:
         row["gaps"].append("LAGGED_DAILY")
-    if any(r.get("adjustment") == "raw" for d in data.values() for r in d.values()):
+    if any(adjustment_kind(r) == "raw" for d in data.values() for r in d.values()):
         row["gaps"].append("RAW_PRICES")
     pre = {s: premarket(panel, pre_day, s, cutoff, same_day=same_day) for s in names}
     for key, name in zip(("STOCK", "MARKET", "SECTOR"), names):
