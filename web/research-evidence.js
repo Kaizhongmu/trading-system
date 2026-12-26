@@ -49,6 +49,9 @@ function trendHistory(r){
 function rateLabel(v){
   return Number.isFinite(v)?num(v)+"%":"—";
 }
+function versionMatched(c){
+  return Boolean(c.score_source&&c.source_version===c.score_source&&c.score_version);
+}
 function fiscalPanel(c){
   const detail=c.detail,trial=detail.rule40_inputs;
   const list=trial?.periods||detail.quarters||[];
@@ -68,10 +71,12 @@ function fiscalPanel(c){
   const growth=trial?.total?.growth_pct??detail.financials?.growth;
   const margin=trial?.total?.operating_margin_pct??detail.financials?.profitability;
   const total=detail.rule40_pct??detail.financials?.rule40;
+  const applied=trial||versionMatched(c);
+  if(!applied)out.append(p("本次财季更新还未用于评分。以下数值仅说明最新披露。","warn"));
   if([growth,margin,total].every(Number.isFinite)){
     out.append(p("四季营收同比 "+rateLabel(growth)+"，营业利润率 "+rateLabel(margin)+"。Rule of 40 合计 "+num(total)+" 个百分点。","callout"));
-    if(c.scores?.rule40!=null)out.append(p("此项 "+c.scores.rule40+" 分，权重 "+pct(c.weights.rule40/100,2)+"，贡献 "+num(c.contributions.rule40,4)+" 分。"));
-    out.append(p("用四季合计金额计算，分档前保留原精度。分界为 0、20、40、60 个百分点，等于分界值时归入较低档。","note"));
+    if(applied&&c.scores?.rule40!=null)out.append(p("此项 "+c.scores.rule40+" 分，权重 "+pct(c.weights.rule40/100,2)+"，贡献 "+num(c.contributions.rule40,4)+" 分。"));
+    if(applied)out.append(p("用四季合计金额计算，分档前保留原精度。分界为 0、20、40、60 个百分点，等于分界值时归入较低档。","note"));
   }
   if(trial){
     out.append(p("四季合计依据　"+trial.source_ids.join(" · ")+"。增速和盈利单独打分还需足够的可比同业。","note"));
@@ -80,11 +85,20 @@ function fiscalPanel(c){
   }
   return out;
 }
-function reviewedCompany(c){
+function reviewedCompany(c,assessedAt){
   const a=c.detail||{};
   const main=box("block");
   if(a.name){
-    main.append(p("资料截至 "+local(c.as_of)+" ET　·　评分版本 "+short(c.score_version),"note"));
+    main.append(p("资料截至 "+local(c.as_of)+" ET　·　资料版 "+short(c.source_version),"note"));
+    if(c.score_source){
+      main.append(p((assessedAt?"评估截止 "+local(assessedAt)+" ET　·　":"")+"评分版 "+short(c.score_version)+"　·　依据 "+short(c.score_source),"note"));
+      if(!versionMatched(c)){
+        main.append(p("本期评分沿用原依据。新资料待下一次评估，尚未用于分项或排名。","warn"));
+        if(Number.isFinite(c.reasons?.rule40?.pct)&&c.scores?.rule40!=null)main.append(
+          p("原评分依据　Rule of 40 为 "+num(c.reasons.rule40.pct)+" 个百分点，冻结为 "+c.scores.rule40+
+          " 分。当前权重 "+pct(c.weights.rule40/100,2)+"，贡献 "+num(c.contributions.rule40,4)+" 分。"));
+      }
+    }else main.append(p("这份资料尚无对应的已评估版本。","note"));
     const rows=weightKeys.map((key,i)=>{
       const v=c.reasons?.[key];
       const why=v?.reason||v?.method;
@@ -93,7 +107,7 @@ function reviewedCompany(c){
         why?why+peers+(v.pct!=null?" · "+num(v.pct)+" 个百分点":""):"缺少可核分项"];
     });
     main.append(table(["分项","评分","权重","贡献","依据"],rows));
-    if(a.quarters?.length)main.append(details("核对公司财季 · "+a.quarters.length+" 季",fiscalPanel(c)));
+    if(a.quarters?.length)main.append(details((versionMatched(c)?"核对公司财季":"最新财季 · 尚未重评")+" · "+a.quarters.length+" 季",fiscalPanel(c)));
     const fields={conclusion:"结论",product_route:"产品与技术路线",barriers:"技术壁垒",incumbent_comparison:"存量市场比较",native_comparison:"新技术竞争力",
       failure_conditions:"失效条件",guidance:"指引与实绩",valuation:"估值",analyst:"分析师观点",holdings_13f:"机构持仓",bull_case:"看多理由",bear_case:"看空理由",insiders:"内部人交易",risks:"风险"};
     for(const [kind,label] of [["fact","可核事实"],["issuer","公司说法"],["third_party","第三方观点"]]){
@@ -111,7 +125,7 @@ function reviewedCompany(c){
     }
     if(a.invalidations?.length)main.append(details("后续验证与失效条件",view(a.invalidations)));
   }
-  main.append(gaps(c.gaps),details("完整分项与来源",view({detail:c.detail,reasons:c.reasons,加权贡献:c.contributions})));
+  main.append(gaps(c.gaps),details("完整分项与来源",view({本期资料:c.source_version,评分依据:c.score_source,评分版本:c.score_version,detail:c.detail,reasons:c.reasons,加权贡献:c.contributions})));
   return main;
 }
 function companyEvidence(c){

@@ -191,6 +191,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
                 "symbol",
                 "policy",
                 "diagnostic_status",
+                "assessment_at",
                 "trends",
                 "trend_leads",
                 "universe",

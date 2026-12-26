@@ -207,7 +207,9 @@ function companies(list,heading,archive){
       c.provisional_interval?num(c.provisional_interval.lower)+" – "+num(c.provisional_interval.upper):"—",
       ...weightKeys.map(k=>c.scores[k])])));
   for(const c of list){
-    const row=archive&&c.detail?.score_evidence?companyEvidence(c):reviewedCompany(c);
+    const row=archive&&c.detail?.score_evidence?companyEvidence(c):reviewedCompany(c,state.research?.assessment_at);
+    const saved=companyDays(state,c.symbol);
+    if(saved)row.prepend(saved);
     if(!mode&&c.symbol&&c.symbol!==state.selection?.symbol)row.append(button("设置为关注股票",()=>setup(c)));
     container.append(details((c.symbol||"标杆")+" · "+(c.detail?.name||c.category||"研究详情"),row));
   }
@@ -724,7 +726,7 @@ function assessment(d){
   const key={intraday:"id",overnight:"on",close:"close"}[metric], warm=r.initialization;
   const first=r.days.find(y=>y.initial_at), symbol=r.days.find(y=>y.symbol)?.symbol||"";
   const lines=r.days.map(y=>{
-    const link=button(y.day,()=>{mode=r.run;day=y.day;slot="";location.hash=y.session==="closed"?"log":"day";reload();});
+    const link=button(y.day,()=>{mode=r.run;day=y.day;slot="";switchView(y.session==="closed"?"log":"day");});
     const values=key?[ret(y["actual_"+key]),ret(y["mu_"+key])]:[y.checked,y.missing_sources];
     const issue=y.gaps?.length||Object.keys(y.reasons||{}).length;
     return [link,tr(y.session),y.daily?y.revision:"—",...values,scope||y.session==="closed"?"—":y.issued+" / "+y.planned,
@@ -968,7 +970,7 @@ $("reset").onclick=()=>{for(const k of weightKeys)$("setup").elements[k].value=s
 $("cancel").onclick=()=>$("settings").close();
 $("change").onclick=()=>setup();
 $("openReplay").onclick=()=>replayDialog(state,(job,tab)=>{
-  mode=job.run;day=tab==="report"?"":job.last;slot="";filter="";lane="";
+  mode=job.run;day=tab==="report"?"":job.selectedDay||job.last;slot="";filter="";lane="";
   switchView(tab);
 });
 $("refresh").onclick=async()=>{

@@ -59,3 +59,10 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
 .company-fiscal td:first-child{font-weight:600;grid-column:1/-1;color:var(--teal)}
 .company-fiscal td:not(:first-child)::before{display:block;content:attr(data-heading);font-weight:400;font-size:12px;color:var(--dim)}
 }
+.company-days{margin-top:12px;min-width:0}
+.company-days .row{margin-top:10px}
+.company-days .row p{margin:0}
+.company-days select{max-width:100%;min-width:0}
+.company-days .stats{font-variant-numeric:tabular-nums}
+.company-days .stats b{font-size:21px}
+@media(max-width:520px){.company-days .row select{width:100%}.company-days .stats{grid-template-columns:repeat(2,minmax(0,1fr))}.company-days .stats>div{padding:0 10px}.company-days .stats b{font-size:17px}}

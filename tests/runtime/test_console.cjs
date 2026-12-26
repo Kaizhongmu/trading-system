@@ -338,3 +338,49 @@ test("opening a completed study changes tabs with one verified read",()=>{
   assert.equal(ctx.location.hash,"#research"); // no native hashchange enqueued
   assert.equal(reads.length,1);
 });
+
+function savedDialog(){
+  const ctx={};
+  vm.runInNewContext(require("node:fs").readFileSync(require.resolve("../../web/replay-dialog.js"),"utf8"),ctx);
+  return ctx;
+}
+
+test("saved stock query matches the closest covering run, never a warmup or another stock",()=>{
+  const {matchingStudy}=savedDialog();
+  const rows=[
+    {symbol:"ZZZ",run:"different",last:"2026-11-20"},
+    {symbol:"AAA",run:"later",last:"2026-11-27"},
+    {symbol:"AAA",run:"newest",last:"2026-11-23"},
+    {symbol:"AAA",run:"older",last:"2026-11-23"}
+  ];
+  for(const day of ["2026-11-10","2026-11-20","2026-11-23"])assert.equal(matchingStudy(rows,"AAA",day).run,"newest");
+  assert.equal(matchingStudy(rows,"AAA","2026-11-24").run,"later");
+  for(const day of ["2026-11-09","2026-11-28","2026-02-31","",undefined])assert.equal(matchingStudy(rows,"AAA",day),null);
+  assert.equal(rows[0].symbol,"ZZZ");
+});
+
+test("a company can read only a matching sealed 14-day report and distinguish earned zero from gaps",()=>{
+  const {savedCompanyDays}=savedDialog();
+  const item={symbol:"AAA",run:"isolated",last:"2026-11-27"};
+  const days=Array.from({length:14},(_,i)=>({day:"2026-11-"+(14+i),symbol:"AAA",daily:false,session:"regular"}));
+  days[0]={day:days[0].day,session:"closed"};
+  Object.assign(days[1],{daily:true,actual_id:0,settled:true,gaps:["DAY_INTERRUPTED"]});
+  Object.assign(days[2],{daily:true,actual_id:0,settled:true});
+  Object.assign(days[3],{daily:true,actual_id:null,settled:true});
+  Object.assign(days[4],{daily:true,actual_id:0,settled:false});
+  const data={mode:"replay",run:item.run,selection:{symbol:"AAA"},report:{...item,first:days[0].day,days}};
+  const result=()=>savedCompanyDays(item,data).reverse();
+  const states=Array.from(result(),v=>v.state);
+  assert.deepEqual(states.slice(0,6),["休市","窗口中断，未计分","已结算","等待日标签","等待日标签","无可用日卡"]);
+  assert.equal(result().filter(v=>v.mature).length,1);
+  data.report.initialization={price_study:true};
+  assert(result().every(v=>v.onlyDaily));
+  for(const f of [
+    x=>x.mode="local",x=>x.run="other",x=>x.selection.symbol="BBB",x=>x.report.run="other",
+    x=>x.report.days.pop(),x=>x.report.days[0].symbol="BBB",x=>x.report.days[2].symbol=null,
+    x=>x.report.days[4].day=x.report.days[3].day,x=>x.report.first="2026-11-12",x=>x.report.last="2026-11-26"
+  ]){
+    const wrong=JSON.parse(JSON.stringify(data)); f(wrong);
+    assert.throws(()=>savedCompanyDays(item,wrong));
+  }
+});

@@ -25,7 +25,7 @@
 <div class="inputs"><label>研究股票<select id="replaySymbol" required></select></label>
 <label class="wide">回放结束日（美东）<input type="date" id="replayEnd" required min="2025-01-14"></label></div>
 <p class="note" id="replayScope"></p>
-<div class="buttons"><button type="submit" class="primary" id="runReplay" disabled>运行两周回放</button></div>
+<div class="buttons"><button type="button" id="reuseReplay" hidden>查已存结果</button><button type="submit" class="primary" id="runReplay" disabled>运行两周回放</button></div><p class="note" id="reuseHint" hidden></p>
 <p role="status" id="replayProgress"></p>
 <div class="buttons" id="replayActions"></div>
 </form>

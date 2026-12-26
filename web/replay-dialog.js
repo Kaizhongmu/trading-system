@@ -2,6 +2,19 @@
 
 let latestReplaySubmission=0, latestReplayAccepted=0;
 
+function studyDate(day){
+  if(typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day))return NaN;
+  const at=Date.parse(day);
+  return Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===day?at:NaN;
+}
+function matchingStudy(items,symbol,day){
+  const at=studyDate(day);
+  if(!Number.isFinite(at))return null;
+  // Prefer the closest covering end. For ties preserve the newest actual local save.
+  const covers=(items||[]).filter(v=>v.symbol===symbol&&studyDate(v.last)>=at&&studyDate(v.last)<at+14*86400000);
+  return covers.sort((a,b)=>a.last.localeCompare(b.last))[0]||null;
+}
+
 // This dialog never submits a selection or causes a market-data request.
 function replayDialog(d,openResult){
   if(!d?.replay_available)return;
@@ -21,6 +34,7 @@ function replayDialog(d,openResult){
     const disabled=busy||(!saved&&!extra.pin);
     run.disabled=symbol.disabled=end.disabled=disabled;
   }
+  let mostRecent=null;
   function selectionText(){
     const other=extra.choices?.[symbol.value];
     if(other){
@@ -58,8 +72,10 @@ function replayDialog(d,openResult){
     dialog.close();openResult(job,tab);
   }
   function show(job){
+    mostRecent=job;
     actions.replaceChildren();
     lock(false);
+    updateSaved();
     if(!job){
       const previous=lastRun();
       if(previous&&!d.runs?.includes(previous)){
@@ -78,13 +94,40 @@ function replayDialog(d,openResult){
       lastRun(null);
       progress.textContent="最近完成　"+prefix+(job.daily?job.observed?"当日日卡已结算":job.interrupted?"日卡已保留，窗口中断未计分":"已有日卡，等待实际值":"当日没有可用日卡")+
           (job.daily_only?"。本次只研究日线。":"，盘中发出 "+job.issued+" 格。");
-      actions.append(button(job.daily?"查看当日日卡":"查看当日缺项",()=>navigate(job,"day")));
-      if(!job.daily_only)actions.append(button("查看盘中时格",()=>navigate(job,"live")));
-      actions.append(button("查看回放评估",()=>navigate(job,"report")));
+      const label=job.symbol===symbol.value&&job.last===end.value?"":job.symbol+" · "+job.last+" · ";
+      actions.append(button(label+(job.daily?"查看当日日卡":"查看当日缺项"),()=>navigate(job,"day")));
+      if(!job.daily_only)actions.append(button(label+"查看盘中时格",()=>navigate(job,"live")));
+      actions.append(button(label+"查看回放评估",()=>navigate(job,"report")));
     }else{
       progress.textContent=prefix+(job.status==="paused"?"上次已暂停。":errors[job.reason]||"计算未完成。请核对本机输入。")+
         "　运行名 "+job.run;
       actions.append(button("按原输入继续",()=>submit({resume:job.run})));
+    }
+  }
+  function updateSaved(){
+    const savedButton=$("reuseReplay"),hint=$("reuseHint");
+    const latest=mostRecent?.status==="done"?[mostRecent]:[];
+    const item=matchingStudy([...latest,...(d.studies||[])],symbol.value,end.value);
+    savedButton.hidden=hint.hidden=!item;
+    savedButton.onclick=null;
+    if(!item)return;
+    const selected=end.value;
+    savedButton.textContent="查 "+item.symbol+" 已存结果";
+    hint.textContent="打开截至 "+item.last+" 的原回放，查看 "+selected+"。沿用该次设置，核验后显示。";
+    savedButton.onclick=()=>{
+      if(!active||item.symbol!==symbol.value||selected!==end.value)return;
+      navigate({...item,selectedDay:selected},"day");
+    };
+  }
+  function changed(){
+    selectionText();
+    updateSaved();
+    if(mostRecent?.status==="done"){
+      if(mostRecent.symbol===symbol.value&&mostRecent.last===end.value)show(mostRecent);
+      else{
+        progress.textContent="已切换查询条件。可查已有结果，或重新运行。";
+        actions.replaceChildren();
+      }
     }
   }
   async function poll(refresh){
@@ -99,8 +142,10 @@ function replayDialog(d,openResult){
         saved=options.settings; version=options.version; extra=options.price_list||{};
         const choices=saved?[saved.symbol,...saved.peers].map(x=>[x,x]):[];
         for(const x of Object.keys(extra.choices||{}))choices.push([x,x+" · 名单日线"]);
-        selectOptions(symbol,choices,saved?.symbol||choices[0]?.[0]||"");
-        end.max=options.latest; end.value=options.latest;
+        const task=options.task;
+        const restore=task&&lastRun()===task.run&&choices.some(([s])=>task.symbol===s);
+        selectOptions(symbol,choices,restore?task.symbol:saved?.symbol||choices[0]?.[0]||"");
+        end.max=options.latest; end.value=restore?task.last:options.latest;
         selectionText();
       }
       show(options.task);
@@ -136,8 +181,104 @@ function replayDialog(d,openResult){
   };
   $("closeReplay").onclick=()=>dialog.close();
   dialog.onclose=()=>{active=false;clearTimeout(timer);};
-  symbol.onchange=selectionText;
+  symbol.onchange=changed;
+  end.oninput=end.onchange=changed;
+  $("reuseReplay").hidden=$("reuseHint").hidden=true;
   lock(true);scope.textContent="";actions.replaceChildren();symbol.replaceChildren();
   end.value="";progress.textContent="正在读取本机选股和收盘日…";
   dialog.showModal();poll(true);
+}
+
+// Directory names are hints only. Show numbers solely from a verified, matching report.
+function savedCompanyDays(item,data){
+  const r=data?.report;
+  if(data?.mode!=="replay"||data.run!==item.run||data.selection?.symbol!==item.symbol||
+     r?.run!==item.run||r.last!==item.last||!Array.isArray(r.days)||r.days.length!==14)throw Error("study");
+  const start=studyDate(r.first);
+  if(!Number.isFinite(start)||r.days[13]?.day!==r.last)throw Error("range");
+  const days=r.days.map((v,i)=>{
+    if(studyDate(v.day)!==start+i*86400000||v.symbol&&v.symbol!==item.symbol)throw Error("date");
+    const closed=v.session==="closed",onlyDaily=Boolean(r.initialization?.price_study)||v.minute_scheduled===false;
+    if(!closed&&v.symbol!==item.symbol)throw Error("company");
+    const issued=!closed&&v.daily===true;
+    const interrupted=issued&&v.gaps?.includes("DAY_INTERRUPTED");
+    const mature=issued&&!interrupted&&v.settled===true&&Number.isFinite(v.actual_id);
+    const state=closed?"休市":!issued?"无可用日卡":interrupted?"窗口中断，未计分":mature?"已结算":"等待日标签";
+    return {v,state,closed,onlyDaily,issued,mature,interrupted};
+  });
+  return days.reverse();
+}
+
+function companyDays(d,symbol){
+  if(mode||d.mode!=="local"||!symbol)return null;
+  const runs=(d.studies||[]).filter(x=>x.symbol===symbol).sort((a,b)=>b.last.localeCompare(a.last));
+  if(!runs.length)return null;
+  const out=box("company-days"),versions=node("select"),content=box("");
+  versions.setAttribute("aria-label",symbol+" 的回放版本");
+  selectOptions(versions,runs.map(x=>[x.run,"截至 "+x.last+" · "+x.run.slice(-6)]),runs[0].run);
+  const choose=box("row",versions,p("只读已保存的回放。保留本机选股和权重。","note"));
+  let sequence=0;
+  const render=(item,row)=>{
+    const {v,state,closed,onlyDaily,issued,mature}=row;
+    function open(tab){
+      mode=item.run;day=v.day;slot="";filter="";lane="";
+      switchView(tab);
+    }
+    const boxTitle=node("h4",symbol+" · "+v.day+"　"+state);
+    content.replaceChildren(boxTitle);
+    if(closed){
+      content.append(p("休市日没有新的日卡或盘中时格。","note"));
+      return;
+    }
+    if(issued){
+      const error=mature&&Number.isFinite(v.mu_id)?v.actual_id-v.mu_id:null;
+      content.append(p((v.session==="early_close"?"提前收盘 · ":"")+"开盘至收盘 · 日卡 "+short(v.card)+" · "+(v.revision||"原版本")+" · 截止 "+local(v.cutoff)+" ET","note"),
+        stats([["预期收益",bp(v.mu_id),ret(v.mu_id)],["波动",bp(v.sigma_day),"日内估计"],
+          ["实际收益",mature?bp(v.actual_id):"—",mature?ret(v.actual_id):state],
+          ["误差",bp(error),"实际减预期"]]));
+      if(mature)content.append(p("实际值可用时间　"+local(v.label_at||v.observed)+" ET","note"));
+    }else{
+      content.append(gaps(v.gaps||[]));
+    }
+    if(onlyDaily)content.append(p("这次回放仅安排日线研究。","note"));
+    else{
+      content.append(p("六分钟预测　"+v.issued+" / "+v.planned+" 格发出 · "+v.labeled+" 格有标签"+
+        (v.missing_sources?" · "+v.missing_sources+" 格缺行情":"")+"。","note"));
+      if(Object.keys(v.reasons||{}).length)content.append(details("盘中未发出原因",view(v.reasons)));
+    }
+    const buttons=box("row",button(issued?"打开当日日卡":"查看当日缺项",()=>open("day")));
+    if(!onlyDaily)buttons.append(button("查看当日盘中",()=>open("live")));
+    content.append(buttons);
+  };
+  const read=async()=>{
+    const item=runs.find(x=>x.run===versions.value),token=++sequence;
+    const ready=()=>token===sequence&&out.isConnected&&versions.value===item.run;
+    content.replaceChildren(p("正在核对所选公司的回放…","note"));
+    if(!item)return;
+    try{
+      const response=await fetch("/api/desk?"+new URLSearchParams({run:item.run}),{cache:"no-store",signal:AbortSignal.timeout(25000)});
+      if(!response.ok)throw Error("report");
+      const rows=savedCompanyDays(item,await response.json());
+      if(!ready())return;
+      const date=node("select");
+      date.setAttribute("aria-label",symbol+" 的历史结果日期");
+      selectOptions(date,rows.map(x=>[x.v.day,x.v.day+" · "+x.state]),item.last);
+      date.onchange=()=>{
+        if(!ready())return;
+        const row=rows.find(x=>x.v.day===date.value);
+        if(row)render(item,row);
+      };
+      choose.replaceChildren(versions,date);
+      date.onchange();
+    }catch{
+      if(ready())content.replaceChildren(p("未能核验本次回放。可重试或选择其他版本。","warn"),button("重读公司结果",read));
+    }
+  };
+  versions.onchange=()=>{choose.replaceChildren(versions);read()};
+  out.append(button("按日期核对 "+symbol+" 的结果",()=>{
+    out.replaceChildren(node("h4","已保存的历史回放"),choose,content,
+      p("按当时输入和模型计算。当前公司的试阅材料与调权不改变已发日卡。","note"));
+    read();
+  }));
+  return out;
 }
