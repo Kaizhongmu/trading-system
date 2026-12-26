@@ -50,6 +50,22 @@ PYTHONPATH=src .venv/bin/python -B -m unittest discover -s tests/runtime -p 'tes
 | `issuer_records(url, publisher=…, approved_host=…, agent=…)` | 读取明确核准的 HTTPS RSS 或 Atom 公告源，拒绝跳转及异域地址。 | 失败留缺。索引和摘要只能作线索。 |
 | `candidate_records(root, at=…, weights=…)` | 只在本机候选预览页核验独立清单、证据包、原卡和 Skill1 逐项账本。复算 T01 和缺分区间。 | 未到期初、到期、缺原件或更改任一文件均清空。不可用来填历史名单、标签或模型分数。 |
 
+### 查看逐题 Web Search 结果
+
+工作台 → 方向与公司 → Web Search 展示最近一批八类题目的请求时钟、返回数、可查直链、重复线索和缺口。展开题目后用线索编号在同页核对，先查原件再交独立复核。检索站点只表示出处，标题相同但网址不同的结果分列。同一网址和同一标题复用首次记录，保留另一题的收件记录。后到批次不改已有首见时间。仅有索引的项目不计已读，不进入方向、公司评分、事件和预测。
+
+[采集入口](../.agents/skills/web-search/collect.js)供已核权限的订阅宿主使用。传入现有的 Web Search 回调。以下函数仅处理公共问题，从不接受账户或持仓。
+
+```js
+const collect = require("./.agents/skills/web-search/collect.js");
+const topics = collect.publicTopics(easternDay, lastSession);
+const batch = await collect(search, topics);
+```
+
+日期使用美东 `YYYY-MM-DD`。第二项为检索窗口内最近已核交易日，未确认时省略。采集器保留逐题参数和实际工具起止，只解析结果头中的标题与原地址，不摘取摘要、正文、会话编号或工具错误文本。空结果、受阻、失败、无法解析分别保留。原始参数、外部订阅及用量记录仍按来源单独留在本机。
+
+宿主在工作台根目录的私有 `inbox` 中以 0600 写入新的临时文件，完成后在原目录原子改名为不重复的 `*.web-search.json`。文件为 UTF-8 编码的 `JSON.stringify(batch)`，上限 1 MiB。运行进程自动读取，最早以真实本机接收时刻为准。换名重送同一批不会反复新增。缺少宿主回调时不声称已完成新查询，`--reader` 只读取既有卡片。默认启动不启用新的对外检索或订阅角色。
+
 ### 可选的公开资料和低频会话
 
 新版入口见[研究草稿与独立复核](runtime-briefs.md)。已补直接入口、明确开启的公开原件收取、[Apple 原件](runtime-apple-material.md)、[SEC 财季](runtime-sec.md)、三人隔离判断、审批后自动转成新闻和学习记录。以下低层字段仍可用于已核存量资料。

@@ -190,7 +190,9 @@ def sources(feed, settings, at, *, market=None, news=None, reader=False, floor=N
 def inbox(feed, home):
     folder = private(home / "inbox")
     result = []
-    for path in sorted(folder.glob("*.jsonl")):
+    from . import search_index
+
+    for path in sorted([*folder.glob("*.jsonl"), *folder.glob("*" + search_index.SUFFIX)]):
         if not path.is_file() or path.is_symlink():
             continue
         key = digest(canonical([path.name, path.stat().st_size, path.stat().st_mtime_ns]))
@@ -198,8 +200,13 @@ def inbox(feed, home):
             continue
         t = stamp()
         try:
-            n = feed.load(path, received=t)
-            item = dict(file=key, received=t, rows=n, status="received")
+            if path.name.endswith(search_index.SUFFIX):
+                received = search_index.receive(feed, path, clock=stamp)
+                t = stamp()
+                item = dict(file=key, received=t, route="Web Search", **received)
+            else:
+                n = feed.load(path, received=t)
+                item = dict(file=key, received=t, rows=n, status="received")
         except (
             KeyError,
             ValueError,

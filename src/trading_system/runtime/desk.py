@@ -435,6 +435,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
 
     study = daily_shadow.summary(book, locked_settings, at) if locked_settings else None
     from .briefs import queue
+    from .search_index import display as search_display
 
     notes = book.history("research_notes", at, 4)
     lead_refs = {
@@ -711,6 +712,9 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         briefs=queue(book, at, lead_refs=lead_refs, show_readings=True),
         financials=financials(book, at),
         material_receipts=book.history("material_attempt", at, 16),
+        web_index=search_display(book, at, visible.get("news", []))
+        if slot is None and book.mode == "local"
+        else None,
         production=False,
         orders=False,
         shadow_days=0,
