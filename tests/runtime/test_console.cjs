@@ -683,3 +683,45 @@ test("older day responses without a market snapshot drop a same-day trial at New
     assert.equal(old("16:05:02",next,selection).provisional.target,next);
   }
 });
+
+test("history selection restores the exact cursor, never a forecast or a previous permission",()=>{
+  const data=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const fragment=data.slice(data.indexOf("const pointKey="),data.indexOf("let archivedPoint="));
+  let s;
+  const ctx=vm.createContext({sessionStorage:{setItem:(_,v)=>s=v,getItem:()=>s,removeItem:()=>{s=null}}});
+  vm.runInContext(fragment,ctx);
+  const v={symbol:"XYZ",symbols:["XYZ","YY"],day:"2021-01-12",days:["2021-01-12","2021-01-11"],
+    checked_at:"2021-01-12T11:00:00Z",valid_until:"2021-01-12T11:01:00Z",
+    slot:0,slots:[{slot:0,issued:false}],point:null,reason:"SHORT_WINDOW",review:{private:1}};
+  ctx.storePoint(v);
+  const saved=s,now=Date.parse(v.checked_at);
+  assert.deepEqual(Object.keys(JSON.parse(s)).sort(),["checked","day","slot","symbol","until"]);
+  const reload=(raw,when=now)=>{
+    s=raw;
+    vm.runInContext("pointChoice=undefined",ctx);
+    return {...ctx.recallPoint(when)};
+  };
+  const asked=reload(saved);
+  assert.deepEqual(asked,{symbol:v.symbol,day:v.day,slot:"0"});
+  assert.ok(ctx.samePoint(asked,v));
+  assert.ok(!ctx.samePoint(asked,{...v,symbol:"YY"}));
+  assert.ok(!ctx.samePoint(asked,{...v,day:"2021-01-11"}));
+  assert.ok(!ctx.samePoint(asked,{...v,slot:2}));
+  assert.ok(!ctx.samePoint(asked,{...v,point:{}}));
+  assert.deepEqual(reload(saved,now-1),{});
+  assert.deepEqual(reload(saved,now+60000),{});
+  assert.deepEqual(reload("["),{});
+  assert.deepEqual(reload(JSON.stringify({...JSON.parse(saved),symbol:"A&b=2"})),{});
+  const outage={...v,slot:null,reason:"NO_ISSUED_SLOT"};
+  ctx.storePoint(outage);
+  const again=reload(s);
+  assert.deepEqual(again,{symbol:v.symbol,day:v.day});
+  assert.ok(ctx.samePoint(again,outage));
+  assert.ok(!ctx.samePoint(again,{...outage,slots:[{slot:0,issued:true}]}));
+  ctx.storePoint(null);
+  assert.equal(s,null);
+  const blocked=vm.createContext({});
+  vm.runInContext(fragment,blocked);
+  blocked.storePoint(v);
+  assert.deepEqual({...blocked.recallPoint(now)},asked);
+});

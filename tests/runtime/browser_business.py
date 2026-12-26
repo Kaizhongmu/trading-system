@@ -164,6 +164,29 @@ def exercise(page, width, destination, port):
         "history selection, four contributions, probability, gap, change, date and last slot",
         flush=True,
     )
+
+    def revisit(previous):
+        with page.expect_response(lambda r: "/api/history-point?" in r.url) as response:
+            page.reload()
+        readback = response.value.json()
+        field("时格").wait_for()
+        for k in ("day", "symbol", "slot", "point", "day_review", "follow_up", "status", "reason"):
+            assert readback[k] == previous[k], k
+        assert readback["checked_at"] > previous["checked_at"]
+        assert field("股票").input_value() == previous["symbol"]
+        assert field("日期").input_value() == previous["day"]
+        assert field("时格").input_value() == ("" if previous["slot"] is None else str(previous["slot"]))
+        if previous["point"]:
+            expected = previous["point"]
+            assert expected["version"][:12] in panel.inner_text()
+            assert f"{expected['mean_bps']:.4f} bp" in panel.inner_text()
+        day_review(readback)
+
+    revisit(end)
+    preheat = change("时格", 0)
+    revisit(preheat)
+    assert "不足 30 分钟" in panel.inner_text() and preheat["point"] is None
+
     # Visit a discontinuous member-day and a full outage inside the approved prefix.
     change("股票", 2)
     partial = change("日期", 4)
@@ -183,12 +206,16 @@ def exercise(page, width, destination, port):
     # Leave during a real poll. The outgoing request may be canceled by
     # navigation, unlike a read failure on the newly loaded page.
     page.wait_for_event("request", predicate=lambda q: "/api/desk?view=current" in q.url)
+    revisit(missing)
+    if missing["reason"] == "NO_ISSUED_SLOT":
+        assert "没有可核的已发时格" in panel.inner_text() and "全天未发" in field("时格").inner_text()
     with page.expect_response(lambda r: "/api/history-point?" in r.url) as pending:
-        page.reload()
+        panel.get_by_role("button", name="回到初始样本", exact=True).click()
     again = pending.value.json()
     field("时格").wait_for()
     assert again["day_review"] == source["day_review"]
     day_review(again)
+    print(width, "restored selected record, gap and full outage from a new source read", flush=True)
     page.locator("#environment").select_option(index=1)
     page.get_by_label("查看时格", exact=True).wait_for()
     assert not field("股票").count()

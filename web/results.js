@@ -502,7 +502,41 @@ function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=
 
 // Previously computed single-stock development sample. Its day, clock, model
 // and read permissions are independent of both the local and replay journals.
-let archivedPoint=null,pointTimer,pointChoice={};
+// Keep only an expiring cursor in this tab. Every render still reads the
+// authorized files. Do not restore a payload, an order or a live selection.
+const pointKey="research.history-point.v1";
+let pointChoice;
+function recallPoint(now){
+  try{
+    const s=pointChoice||JSON.parse(sessionStorage.getItem(pointKey));
+    if(s&&Number.isFinite(s.checked)&&Number.isFinite(s.until)&&s.checked<=now&&now<s.until&&
+      typeof s.symbol==="string"&&/^[A-Z][A-Z0-9.-]{0,11}$/.test(s.symbol)&&
+      typeof s.day==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s.day)&&
+      (s.slot===null||Number.isInteger(s.slot)&&s.slot>=0&&s.slot<1000)){
+      const ask={symbol:s.symbol,day:s.day};
+      if(s.slot!==null)ask.slot=String(s.slot);
+      return ask;
+    }
+  }catch{}
+  storePoint(null);
+  return {};
+}
+function storePoint(v){
+  pointChoice=v?{symbol:v.symbol,day:v.day,slot:v.slot??null,
+    checked:Date.parse(v.checked_at),until:Date.parse(v.valid_until)}:null;
+  try{
+    if(pointChoice)sessionStorage.setItem(pointKey,JSON.stringify(pointChoice));
+    else sessionStorage.removeItem(pointKey);
+  }catch{}
+}
+function samePoint(asked,v){
+  return (asked.symbol===undefined||asked.symbol===v.symbol)&&v.symbols.includes(v.symbol)&&
+    (asked.day===undefined||asked.day===v.day)&&v.days.includes(v.day)&&
+    (asked.slot===undefined||asked.slot===String(v.slot))&&
+    (v.slot==null?v.reason==="NO_ISSUED_SLOT"&&!v.slots.some(s=>s.issued):
+      v.slots.some(s=>s.slot===v.slot&&s.issued===Boolean(v.point)));
+}
+let archivedPoint=null,pointTimer;
 function forgetPoint(drop=false){
   clearTimeout(pointTimer);
   if(archivedPoint){
@@ -510,7 +544,7 @@ function forgetPoint(drop=false){
     archivedPoint.node.replaceChildren();
   }
   archivedPoint=null;
-  if(drop)pointChoice={};
+  if(drop)pointChoice=undefined;
 }
 function pointCurrent(now){
   if(!archivedPoint)return false;
@@ -626,32 +660,36 @@ function historyPoint(){
       if(!v.history_only||v.production!==false||v.orders!==false||v.day_credit!==0||v.eligible!==false||
         !["verified","gap","out_of_scope"].includes(v.status)||now<state.seen||
         !(Date.parse(v.as_of)<=checked&&checked<=now&&now<until)){
-        content.replaceChildren(p(pointMessages[v.status]||"本机历史材料当前不可用。","warn"),button("重新读取",()=>select({})));
+        content.replaceChildren(p(pointMessages[v.status]||"本机历史材料当前不可用。","warn"),button("重新读取",()=>select(options)));
         return;
       }
       state.until=until;state.seen=now;
       clearTimeout(pointTimer);
       pointTimer=setTimeout(()=>{if(archivedPoint===state){forgetPoint();reload()}},Math.min(2147483600,until-now+10));
       if(v.status==="out_of_scope"){
-        content.replaceChildren(p(pointMessages[v.reason]||"选择超出可核范围。"),button("选择可用范围",()=>select({})));
+        content.replaceChildren(p(pointMessages[v.reason]||"选择超出可核范围。"),button("选择可用范围",()=>{storePoint(null);select({});}));
         return;
       }
+      if(!samePoint(options,v))throw Error();
       const fields=box("pickers",
         stampedSelector("复盘股票",v.symbols.map(s=>[s,s]),v.symbol,s=>select({symbol:s,day:v.day})),
         stampedSelector("复盘日期",v.days.map(d=>[d,d]),v.day,d=>select({symbol:v.symbol,day:d})));
       if(v.slots.length){
-        fields.append(stampedSelector("复盘时格",v.slots.map(z=>[String(z.slot),hm(z.end)+(z.issued?"":" · 未发")]),
-          String(v.slot),k=>select({symbol:v.symbol,day:v.day,slot:k})));
+        const items=v.slots.map(z=>[String(z.slot),hm(z.end)+(z.issued?"":" · 未发")]);
+        if(v.slot==null)items.unshift(["","全天未发"]);
+        fields.append(stampedSelector("复盘时格",items,String(v.slot??""),
+          k=>select(k===""?{symbol:v.symbol,day:v.day}:{symbol:v.symbol,day:v.day,slot:k})));
       }
-      pointChoice={symbol:v.symbol,day:v.day};if(v.slot!=null)pointChoice.slot=String(v.slot);
+      fields.append(button("回到初始样本",()=>{storePoint(null);select({});}));
       if(v.point&&(!v.evidence?.checked_prices||v.slots.find(a=>a.slot===v.slot)?.end!==v.point.slot_end))throw Error();
       if(!dayReviewOK(v))throw Error();
       content.replaceChildren(fields,pointOutput(v));
+      storePoint(v);
     }catch{
       if(archivedPoint===state&&id===state.serial)content.replaceChildren(p("无法核对当时的价格或预测记录。","warn"),button("重读原件",()=>select(options)));
     }
   }
-  select(pointChoice);
+  select(recallPoint(Date.now()));
   return group;
 }
 

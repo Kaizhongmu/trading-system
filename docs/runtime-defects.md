@@ -266,3 +266,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT76-E | 升级后旧批仍有受限路径和标题 | 直链在来源、工作台和网页重新判定。未留网址的旧标题只凭同摘要原文件核对。test_search_index 覆盖不改旧账、重复件和无原件，离线浏览器复验两个屏宽 |
 | RT76-F | 旧订阅和研究笔记仍有受限网址 | 在已入账的索引、新闻、笔记及其检查项用同一条规则逐项筛选。test_search_index 核对混合条目顺序与旧载荷 |
 | RT77 | 三人分歧的事件被标为获准，下一次无变更时无法查到其去向 | 按当前研究的逐件核定结果和日卡关联显示变更、拒绝与增量。test_company_handoff 和 browser_ranking 从题目索引核到单件版本、重启、首格预测及独立收盘标签 |
+| RT78 | 按股复盘页刷新时跳回首股，整日未发还会选中第一格 | 当前标签页只沿用未过期选择，按原位读取时钟和原件。test_console 和 browser_business 核对同一笔预测、预热、整日缺口、重读和复位 |
