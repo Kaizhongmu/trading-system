@@ -156,6 +156,29 @@ class DailyRefresh:
         self.pending = None
         self.active = None
         self.cancel = None
+        self.recheck = None
+
+    def scheduled(self, book, settings, requested, due):
+        """A check begun before this deadline may still leave an uncovered close."""
+        if self.active:
+            running, started = self.active
+            if self.pending is not None or self.cancel.is_set():
+                return  # The new user selection is already next.
+            if names(settings) == names(running):
+                if instant(started) < due:
+                    # Do not discard the three good responses of a partial batch.
+                    self.recheck = due
+                return
+        else:
+            last = book.latest("daily_refresh", requested)
+            if (
+                last
+                and not last.get("interrupted")
+                and last["symbols"] == list(names(settings))
+                and instant(last["started"]) >= due
+            ):
+                return
+        self.request(settings, requested)
 
     def request(self, settings, requested):
         if self.active:
@@ -215,8 +238,8 @@ class DailyRefresh:
         except Empty:
             return None
         settings, requested = self.active
-        queued = self.pending
-        self.active = self.pending = None
+        queued, recheck = self.pending, self.recheck
+        self.active = self.pending = self.recheck = None
         try:
             finished = self.clock()
             reports = feed.archive(self.where, settings, as_of=finished)
@@ -260,3 +283,13 @@ class DailyRefresh:
         finally:
             if queued:
                 self.request(*queued)
+            elif recheck is not None and not self.stop.is_set():
+                # Sample the clock after the first batch, never backdate a fetch.
+                at = self.clock()
+                chosen = feed.book.latest("selection", at)
+                if (
+                    chosen
+                    and names(chosen) == names(settings)
+                    and not complete_refresh(feed.book, settings, at)
+                ):
+                    self.request(chosen, at)

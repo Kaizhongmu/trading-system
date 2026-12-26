@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from math import exp, sin
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Lock
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -57,14 +57,22 @@ class ScheduledDaily(TestCase):
         self.payload = {name: quote(name) for name in names(CFG)}
         self.due = et(FRI, "07:10")
 
-    def cycle(self, *, at, archive=False, missing=None, restart=False):
+    def cycle(self, *, at, archive=False, missing=None, restart=False, crossing=None):
         # Replay a provider response, not new price writes. No network, news or user action.
         root = self.root
         start = self.now
 
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+
         def wire(symbol):
-            self.calls.append((symbol, self.now >= at))
-            if self.now < at or symbol == missing:
+            early = self.now < at
+            self.calls.append((symbol, not early))
+            if early and crossing and symbol == names(CFG)[-1]:
+                entered.set()
+                if not release.wait(8):
+                    return "NETWORK", None
+            if (early and (not crossing or crossing == "all" or crossing == symbol)) or symbol == missing:
                 return "NETWORK", None
             return None, self.payload[symbol]
 
@@ -76,6 +84,15 @@ class ScheduledDaily(TestCase):
                 turns += 1
                 if runtime.get("error") or turns > 120 or restart:
                     stopped.set()
+                elif crossing and self.now < at:
+                    if not entered.wait(8):
+                        stopped.set()
+                        release.set()
+                        return
+                    self.now = at
+                elif crossing and not release.is_set():
+                    self.now = at + timedelta(seconds=1)
+                    release.set()
                 elif runtime.get("refreshing_daily"):
                     Event().wait(0.01)
                 elif self.now < at:
@@ -92,7 +109,13 @@ class ScheduledDaily(TestCase):
             notify.wait = wait
             return Mock()
 
-        clock = lambda: self.now
+        gate = Lock()
+
+        def clock():
+            with gate:
+                if crossing:
+                    self.now += timedelta(microseconds=300)
+                return self.now
 
         class PriceTime(datetime):
             @classmethod
@@ -162,6 +185,44 @@ class ScheduledDaily(TestCase):
             self.cycle(at=self.now, restart=True)
             self.assertEqual(len(self.calls), 8 if at == self.due else 12)
             self.assertEqual(self.book.verify()["inputs"], inputs)
+
+    def crossed(self, hour, kind, prior):
+        when = et(FRI, hour)
+        self.now = when - timedelta(seconds=2)
+        _, after = self.cycle(at=when, crossing=kind)
+        self.assertEqual(after["market"]["complete"], 4)
+        self.assertIsNotNone(after["provisional"]["mu_id"])
+        rows = self.book.history("daily_refresh", self.now.isoformat(), 10)
+        self.assertEqual([r["received"] for r in rows], [4, prior] if prior < 4 else [4])
+        self.assertEqual(len(self.calls), 8 if prior < 4 else 4)
+        self.assertEqual(self.book.verify()["inputs"], 84 * (4 + prior) if prior < 4 else 336)
+        intakes = [
+            t for t in self.book.history("task", self.now.isoformat(), 10) if t["task"] == "intake"
+        ]
+        due = [t for t in intakes if t.get("status") != "MISSED"]
+        self.assertEqual(len(due), 1)
+        self.assertTrue(due[0]["at"].startswith(when.isoformat()[:19]))
+        self.assertEqual(
+            [t["planned"] for t in intakes if t.get("status") == "MISSED"],
+            [self.due.isoformat()] if hour == "23:50" else [],
+        )
+        before = self.book.verify()
+        self.now += timedelta(seconds=4)
+        n = len(self.calls)
+        _, again = self.cycle(at=self.now, restart=True)
+        self.assertEqual(len(self.calls), n)
+        self.assertEqual(self.book.verify()["inputs"], before["inputs"])
+        self.assertEqual(self.book.history("daily_refresh", self.now.isoformat(), 10), rows)
+        self.assertEqual(after["provisional"]["mu_id"], again["provisional"]["mu_id"])
+
+    def test_pending_failures_cannot_swallow_a_morning_check(self):
+        self.crossed("07:10", "all", 0)
+
+    def test_partial_night_batch_preserves_good_inputs_and_runs_the_due_check(self):
+        self.crossed("23:50", CFG["market"], 3)
+
+    def test_complete_pending_batch_is_not_repeated(self):
+        self.crossed("07:10", "complete", 4)
 
     def test_missing_market_is_a_gap_not_a_complete_batch(self):
         _, after = self.cycle(at=self.due, missing=CFG["market"])

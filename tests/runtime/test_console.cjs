@@ -445,3 +445,46 @@ test("a running service distinguishes minute source, review, expiry and collecti
   data.market.phase="closed";
   assert.match(text(),/休市/);
 });
+
+test("editing an unrelated stock does not carry the previous live group into the new study",()=>{
+  const ctx={};
+  vm.runInNewContext(code.slice(code.indexOf("function companySelection("),code.indexOf("function setup(")),ctx);
+  const s={symbol:"AAA",market:"MKT",sector:"ONE",peers:["BBB","CCC","DDD"],category:"A"};
+  const selected=ctx.companySelection(s,{symbol:"ccc",category:"other"});
+  assert.equal(selected.category,"A");
+  assert.equal(selected.peers,"BBB, AAA, DDD");
+  const form=row=>({elements:Object.fromEntries(Object.entries(row).map(([k,value])=>[k,{value}]))});
+  assert(ctx.sameStudyGroup(form(selected),s));
+  assert(!ctx.sameStudyGroup(form({...selected,sector:"TWO"}),s));
+  for(const choice of [{symbol:"FFF",category:"B"},{category:"B"}]){
+    const draft=ctx.companySelection(s,choice);
+    assert.equal(draft.sector,"");
+    assert.equal(draft.peers,"");
+    assert.equal(draft.category,"B");
+    assert(!ctx.sameStudyGroup(form(draft),s));
+  }
+  assert.deepEqual(s.peers,["BBB","CCC","DDD"]);
+});
+
+test("a stock outside the verified replay list never submits the first symbol instead",async()=>{
+  const nodes=new Map(),posts=[];
+  const $=id=>{if(!nodes.has(id))nodes.set(id,{showModal(){},replaceChildren(){},append(){}});return nodes.get(id)};
+  const options={settings:{symbol:"AAA",peers:["BBB"],market:"MKT",sector:"ONE",minutes:2},latest:"2026-11-27",
+    version:"v",studies:[{run:"historic",symbol:"CCC",last:"2026-11-27"}]};
+  const ctx=vm.createContext({$,clearTimeout,AbortSignal,button:label=>label,selectOptions:(el,choices,v)=>el.value=v,
+    fetch:async(url,o)=>{if(o.method==="POST")posts.push(JSON.parse(o.body));return {ok:true,json:async()=>options}}});
+  vm.runInContext(require("node:fs").readFileSync(require.resolve("../../web/replay-dialog.js"),"utf8"),ctx);
+  ctx.replayDialog({replay_available:true,service:{workspace:"test"}},()=>{},"CCC");
+  await flush();
+  assert.equal($("replaySymbol").value,"CCC");
+  assert.match($("replayScope").textContent,/无法新建/);
+  assert.equal($("reuseReplay").hidden,false);
+  assert.equal($("runReplay").disabled,true);
+  $("replayForm").onsubmit({preventDefault(){}});
+  await flush();
+  assert.deepEqual(posts,[]);
+  $("replaySymbol").value="BBB";
+  $("replaySymbol").onchange();
+  assert.equal($("runReplay").disabled,false);
+  assert.match($("replayScope").textContent,/同业 AAA/);
+});

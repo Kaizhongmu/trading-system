@@ -46,13 +46,16 @@ class Daily(TestCase):
             return dict(status="error", error="NETWORK")
 
         pull.side_effect = get
-        self.refresh.request(CFG, AT)
+        started = et(FRI, "21:59:58").isoformat()
+        self.refresh.request(CFG, started)
         self.assertTrue(began.wait(2))
         self.assertIsNone(self.refresh.drain(self.feed))
+        self.refresh.scheduled(self.b, CFG, AT, et(FRI, "22:00"))
         self.refresh.request(CFG, AT)
         new = dict(CFG, symbol="EEE")
         self.refresh.request(new, AT)
         self.b.select(AT, **new)
+        self.refresh.scheduled(self.b, CFG, AT, et(FRI, "22:00"))
         release.set()
         abandoned = self.finish()
         self.assertTrue(abandoned["interrupted"])

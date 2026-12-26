@@ -30,7 +30,42 @@ def check(page, port, width, output):
         summaries = page.locator("summary").filter(has_text=symbol + " · " + company["detail"]["name"])
         section = summaries.last
         section.click()
-        root = section.locator("..").locator(".company-days")
+        owner = section.locator("..")
+        cfg = data["selection"]
+        if symbol != cfg["symbol"]:
+            owner.get_by_role("button", name="设置为关注股票", exact=True).click()
+            form = page.locator("#setup")
+            expect(form.locator("[name=symbol]")).to_have_value(symbol)
+            if symbol in cfg["peers"]:
+                for name in ["market", "sector", "category"]:
+                    expect(form.locator("[name=" + name + "]")).to_have_value(cfg[name])
+                swapped = [cfg["symbol"] if x == symbol else x for x in cfg["peers"]]
+                expect(form.locator("[name=peers]")).to_have_value(", ".join(swapped))
+            else:
+                for name in ["market", "sector", "peers"]:
+                    expect(form.locator("[name=" + name + "]")).to_have_value("")
+                assert not form.evaluate("el=>el.checkValidity()")
+            page.locator("#cancel").click()
+        with page.expect_response(lambda r: r.url.endswith("/api/replay")) as req:
+            owner.get_by_role("button", name="按 " + symbol + " 回放", exact=True).click()
+        options = req.value.json()
+        expect(page.locator("#replaySymbol")).to_have_value(symbol)
+        scope = page.locator("#replayScope")
+        if symbol in [cfg["symbol"], *cfg["peers"]]:
+            expect(scope).to_contain_text("板块 " + cfg["sector"])
+        else:
+            choice = options["price_list"].get("choices", {}).get(symbol)
+            if choice:
+                expect(scope).to_contain_text("板块 " + choice["sector"])
+                for peer in choice["peers"]:
+                    expect(scope).to_contain_text(peer)
+                expect(scope).to_contain_text("不运行盘中预测")
+            else:
+                expect(scope).to_contain_text("无法新建")
+                expect(page.locator("#runReplay")).to_be_disabled()
+        print(width, symbol, scope.inner_text()[:106], flush=True)
+        page.locator("#closeReplay").click()
+        root = owner.locator(".company-days")
         pick = root.get_by_label(symbol + " 的历史结果日期", exact=True)
         if i == 0 and width == 390:
             page.route("**/api/desk?run=*", lambda req: req.abort(), times=1)

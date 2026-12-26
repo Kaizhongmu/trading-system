@@ -210,7 +210,12 @@ function companies(list,heading,archive){
     const row=archive&&c.detail?.score_evidence?companyEvidence(c):reviewedCompany(c,state.research?.assessment_at);
     const saved=companyDays(state,c.symbol);
     if(saved)row.prepend(saved);
-    if(!mode&&c.symbol&&c.symbol!==state.selection?.symbol)row.append(button("设置为关注股票",()=>setup(c)));
+    if(!mode&&c.symbol){
+      const actions=box("row");
+      if(state.replay_available)actions.append(button("按 "+c.symbol+" 回放",()=>openStudyDialog(c.symbol)));
+      if(c.symbol!==state.selection?.symbol)actions.append(button("设置为关注股票",()=>setup(c)));
+      if(actions.childElementCount)row.append(actions);
+    }
     container.append(details((c.symbol||"标杆")+" · "+(c.detail?.name||c.category||"研究详情"),row));
   }
   return container;
@@ -967,12 +972,64 @@ function checkClock(){
   }
   return false;
 }
+function companySelection(saved,company){
+  const requested=company?.symbol?.trim().toUpperCase();
+  const direction=company?.category;
+  const changeDirection=!requested&&direction&&direction!==saved.category;
+  const known=requested&&saved.peers?.includes(requested);
+  const symbol=requested||saved.symbol||"";
+  // A dated price-study list does not set the user's live company group.
+  if(requested&&requested!==saved.symbol&&!known)return {
+    symbol,category:direction||"",market:"",sector:"",peers:"",
+    hint:"这家公司不在当前组。请指定市场和板块，按需填写同业。历史回放的分组只用于该次研究。"
+  };
+  if(changeDirection)return {
+    symbol,category:direction,market:saved.market||"",sector:"",peers:"",
+    hint:"方向已改变。请核对关注股，重新指定板块和同业。"
+  };
+  return {symbol,category:saved.category||"",market:saved.market||"",sector:saved.sector||"",
+    peers:(saved.peers||[]).map(x=>known&&x===requested?saved.symbol:x).join(", "),
+    hint:known?"本机同组换股。原关注股进入同业，沿用当前组的方向和基准。":""};
+}
+function editGroup(f,saved,company){
+  const manual=new Set();
+  const fields=["market","sector","category","peers"];
+  const apply=choice=>{
+    const draft=companySelection(saved,choice);
+    for(const key of fields)if(!manual.has(key))f.elements[key].value=draft[key];
+    $("groupHint").textContent=manual.size?"已手动编辑本组设置，保存前请核对公司、市场、板块和同业。":draft.hint;
+  };
+  f.elements.symbol.value=company?.symbol||saved.symbol||"";
+  apply(company);
+  for(const key of fields){
+    f.elements[key].oninput=()=>{manual.add(key);trial();};
+  }
+  f.elements.symbol.oninput=()=>{
+    const symbol=f.elements.symbol.value.trim().toUpperCase();
+    if(!symbol){
+      for(const key of fields)if(!manual.has(key))f.elements[key].value="";
+      $("groupHint").textContent="请填写关注股票。";
+    }else{
+      const known=(state.research?.companies||[]).find(x=>x.symbol===symbol);
+      const atSource=company?.symbol===symbol?company:null;
+      apply(atSource||known||{symbol});
+    }
+    trial();
+  };
+}
+function sameStudyGroup(f,s){
+  if(!s?.symbol)return false;
+  const code=k=>f.elements[k].value.trim().toUpperCase();
+  const peers=code("peers").split(/[,，\s]+/).filter(Boolean);
+  return code("market")===s.market&&code("sector")===s.sector&&f.elements.category.value.trim()===(s.category||"")&&
+    JSON.stringify([code("symbol"),...peers].sort())===JSON.stringify([s.symbol,...s.peers].sort());
+}
 function setup(company=null){
   if(refreshTrial())company=null;
   if(mode)return;
   const f=$("setup"),s=state.selection||{weights:state.weights};
-  const fields={symbol:company?.symbol||s.symbol,market:s.market,sector:s.sector,category:company?.category||s.category,
-    peers:company?.symbol&&s.peers?.includes(company.symbol)?[...new Set([s.symbol,...s.peers])].filter(v=>v!==company.symbol).join(", "):s.peers?.join(", "),
+  editGroup(f,s,company);
+  const fields={
     minutes:s.minutes||2,weeks:s.weeks||3,cohort:s.daily?.cohort_days||21};
   for(const [k,v] of Object.entries(fields))f.elements[k].value=v??"";
   $("expert").replaceChildren();
@@ -994,7 +1051,8 @@ function trial(){
     const valid=(state.research.companies||[]).filter(x=>x.status==="active"&&x.symbol);
     const result=ResearchRank.preview(valid.map(x=>({instrument_id:x.symbol,membership:x.start?"start":"regular",scores:x.scores})),w);
     target.replaceChildren(p("合计 100% · 原有分项不变，以下为改权预览。"));
-    if(result.ranked.length)target.append(table(["代码","名次","分数"],result.ranked.map(x=>[x.instrument_id,x.rank,num(x.total)])));
+    if(!sameStudyGroup($("setup"),state.selection))target.append(p("当前分组已改变。待新组的分项和资格核实后再排名。下方试阅区间仅用于参考。","note"));
+    else if(result.ranked.length)target.append(table(["代码","名次","分数"],result.ranked.map(x=>[x.instrument_id,x.rank,num(x.total)])));
     else target.append(p("未满分项的公司暂不参与排名。"));
     currentTrial(state.research,Date.now(),lastSeen);
     const arch=state.research.archive;
@@ -1023,10 +1081,13 @@ $("weights").oninput=trial;
 $("reset").onclick=()=>{for(const k of weightKeys)$("setup").elements[k].value=state.weights[k];trial()};
 $("cancel").onclick=()=>$("settings").close();
 $("change").onclick=()=>setup();
-$("openReplay").onclick=()=>replayDialog(state,(job,tab)=>{
-  mode=job.run;day=tab==="report"?"":job.selectedDay||job.last;slot="";filter="";lane="";
-  switchView(tab);
-});
+function openStudyDialog(symbol=null){
+  replayDialog(state,(job,tab)=>{
+    mode=job.run;day=tab==="report"?"":job.selectedDay||job.last;slot="";filter="";lane="";
+    switchView(tab);
+  },symbol);
+}
+$("openReplay").onclick=()=>openStudyDialog();
 $("refresh").onclick=async()=>{
   try{
     if(mode||page==="report"){await reload();return;}

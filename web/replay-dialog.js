@@ -16,13 +16,13 @@ function matchingStudy(items,symbol,day){
 }
 
 // This dialog never submits a selection or causes a market-data request.
-function replayDialog(d,openResult){
+function replayDialog(d,openResult,requested=null){
   if(!d?.replay_available)return;
   const dialog=$("replayDialog"),form=$("replayForm"),run=$("runReplay");
   const symbol=$("replaySymbol"),end=$("replayEnd"),scope=$("replayScope");
   const progress=$("replayProgress"),actions=$("replayActions");
   const key="local-replay-"+d.service.workspace;
-  let version=null,saved=null,extra={},timer=null,active=true,request=0;
+  let version=null,saved=null,extra={},timer=null,active=true,request=0,unavailable=null;
   function lastRun(value){
     try{
       if(value===null)sessionStorage.removeItem(key);
@@ -32,10 +32,15 @@ function replayDialog(d,openResult){
   }
   function lock(busy){
     const disabled=busy||(!saved&&!extra.pin);
-    run.disabled=symbol.disabled=end.disabled=disabled;
+    symbol.disabled=end.disabled=disabled;
+    run.disabled=disabled||Boolean(unavailable&&unavailable===symbol.value);
   }
   let mostRecent=null,catalog=d.studies||[];
   function selectionText(){
+    if(unavailable&&symbol.value===unavailable){
+      scope.textContent=unavailable+" 未在当前本机组或有效研究名单中。可查询已保存结果，无法新建该股回放。";
+      return;
+    }
     const other=extra.choices?.[symbol.value];
     if(other){
       scope.textContent="原研究名单 "+extra.scope.version+" · "+other.category+"。自 "+local(extra.scope.available_at)+
@@ -120,6 +125,7 @@ function replayDialog(d,openResult){
     };
   }
   function changed(){
+    if(!symbol.disabled)lock(false);
     selectionText();
     updateSaved();
     if(mostRecent?.status==="done"){
@@ -143,8 +149,10 @@ function replayDialog(d,openResult){
         const choices=saved?[saved.symbol,...saved.peers].map(x=>[x,x]):[];
         for(const x of Object.keys(extra.choices||{}))choices.push([x,x+" · 名单日线"]);
         const task=options.task;
-        const restore=task&&lastRun()===task.run&&choices.some(([s])=>task.symbol===s);
-        selectOptions(symbol,choices,restore?task.symbol:saved?.symbol||choices[0]?.[0]||"");
+        const restore=!requested&&task&&lastRun()===task.run&&choices.some(([s])=>task.symbol===s);
+        unavailable=requested&&!choices.some(([s])=>requested===s)?requested:null;
+        if(unavailable)choices.unshift([unavailable,unavailable+" · 当前不可新建"]);
+        selectOptions(symbol,choices,requested||(restore?task.symbol:saved?.symbol||choices[0]?.[0]||""));
         end.max=options.latest; end.value=restore?task.last:options.latest;
         selectionText();
       }
@@ -174,7 +182,7 @@ function replayDialog(d,openResult){
   }
   form.onsubmit=event=>{
     event.preventDefault();
-    if(!run.disabled){
+    if(!run.disabled&&symbol.value&&symbol.value!==unavailable){
       const body={symbol:symbol.value,last:end.value,version};
       if(extra.choices?.[symbol.value])body.price_list=extra.pin;
       submit(body);

@@ -22,6 +22,8 @@ def exercise(url):
             page.get_by_role("button", name="选用此方向", exact=True).click()
             assert page.locator("[name=category]").input_value() == "other"
             assert page.locator("[name=symbol]").input_value() == "UNIT"
+            assert not page.locator("[name=sector]").input_value()
+            assert not page.locator("[name=peers]").input_value()
             page.locator("#cancel").click()
             page.locator("summary").filter(has_text="核对公司来源").first.click()
             row = page.locator("tr").filter(has=page.get_by_text("FIND", exact=True))
@@ -31,7 +33,16 @@ def exercise(url):
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             row.get_by_role("button", name="研究此公司").click()
             assert page.locator("[name=symbol]").input_value() == "FIND"
-            assert "UNIT" not in page.locator("[name=peers]").input_value()
+            for key in ("market", "sector", "peers"):
+                assert page.locator(f"[name={key}]").input_value() == ""
+            assert not page.locator("#setup").evaluate("x=>x.checkValidity()")
+            page.locator("[name=market]").fill("BASE")
+            page.locator("[name=symbol]").fill("UNIT")
+            assert page.locator("[name=market]").input_value() == "BASE"
+            assert page.locator("[name=sector]").input_value() != ""
+            page.locator("[name=symbol]").fill("FIND")
+            assert page.locator("[name=market]").input_value() == "BASE"
+            assert not page.locator("[name=sector]").input_value()
             page.locator("#cancel").click()
             assert not failures, failures
             print(width, "scope, sources, unlisted and settings OK")

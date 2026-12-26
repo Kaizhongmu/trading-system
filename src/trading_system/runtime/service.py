@@ -230,7 +230,7 @@ def serve(
             # journal entry, settlement and post-receipt preview. Never wait
             # for a quote request on the scheduler thread.
             if prices and settings:
-                prices.request(settings, at)
+                prices.scheduled(book, settings, at, executing.when)
                 runtime.update(refreshing_daily=prices.active is not None)
             delivery = intake(
                 feed,
