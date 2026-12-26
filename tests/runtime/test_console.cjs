@@ -134,3 +134,27 @@ test("research refresh reacts to newly captured evidence and draft review",()=>{
   assert.notEqual(initial,received);
   data.briefs.rows.push({status:"rejected"});assert.notEqual(received,ctx.frontVersion(data));
 });
+
+test("an unverified outcome is never the default when a verified slot is available",()=>{
+  const results=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  let selected=null,select=null,choices;
+  const stub=()=>({append(){},replaceChildren(){}});
+  const ctx=vm.createContext({
+    p:stub,panel:stub,box:stub,hm:t=>t,
+    stampedSelector:(name,options,chosen,change)=>{
+      if(name.endsWith("时间")){select=change;choices=options;}
+    },
+    resultBlock:x=>{selected=x.slot;return stub()}
+  });
+  vm.runInContext(results.slice(results.indexOf("const localChoices"),results.indexOf("const shadowReasons")),ctx);
+  const rows=[{symbol:"AA",day:"2026-11-30",issued:true,labeled:null,slots:[[2,"09:36",true,false],[1,"09:34",true,null],[0,"09:32",true,true]]}];
+  ctx.journalPicker(rows,true);
+  assert.equal(selected,0);
+  assert.match(choices[1][1],/标签未通过/);
+  assert.doesNotMatch(choices[1][1],/已核结果/);
+  selected=null;
+  select("1");
+  assert.equal(selected,null);
+  select("2");
+  assert.equal(selected,2);
+});

@@ -606,7 +606,7 @@ function live(d){
 }
 function assessment(d){
   const r=d.report;
-  if(!r){screen(panel("隔离回放",empty(d.report_error?"回放文件校验失败。请用 ./trade verify --run 回放名称 核对原件。":"尚无完成的回放。请在项目目录运行 ./trade replay。")));return;}
+  if(!r){screen(panel("隔离回放",empty(d.report_error?"回放文件校验失败。请用 ./trade verify --run 回放名称 核对原件。":"尚无完成的回放。请先保存选股，再点「按日回放」。")));return;}
   let c=r.counts,x=r[metric],m=x.model, sel=node("select");
   selectOptions(sel,[["intraday","开盘至收盘"],["overnight","前收到开盘"],["close","前收到收盘"],["six_minutes","盘中六分钟"]],metric);
   sel.onchange=()=>{metric=sel.value;assessment(d)};sel.setAttribute("aria-label","评估目标");
@@ -829,6 +829,10 @@ $("weights").oninput=trial;
 $("reset").onclick=()=>{for(const k of weightKeys)$("setup").elements[k].value=state.weights[k];trial()};
 $("cancel").onclick=()=>$("settings").close();
 $("change").onclick=()=>setup();
+$("openReplay").onclick=()=>replayDialog(state,(job,tab)=>{
+  mode=job.run;day=tab==="report"?"":job.last;slot="";filter="";lane="";
+  location.hash=tab;switchView();
+});
 $("refresh").onclick=async()=>{
   try{
     if(mode||page==="report"){await reload();return;}
@@ -840,7 +844,7 @@ function switchView(){
   clearTimeout(expiryTimer);
   screen(empty("正在读取所选日期和版本…"));
   $("health").textContent="重新核验"; $("time").textContent="—";
-  $("change").hidden=true;
+  $("change").hidden=true;$("openReplay").hidden=true;
   $("categories").replaceChildren();$("trial").replaceChildren();
   state=null;slot="";reload();
 }
@@ -859,6 +863,7 @@ function render(){
   const opts=page==="report"?runs:[["","本机研究"],...runs];
   selectOptions($("environment"),opts,mode||(page==="report"?d.report?.run:""));
   $("environment").hidden=page==="report"&&runs.length<2;
+  $("openReplay").hidden=!d.replay_available;
   $("change").hidden=Boolean(mode)||page==="report";
   $("day").hidden=!mode||!["live","day","research"].includes(page);
   selectOptions($("day"),d.days.map(k=>[k,k]),d.day);

@@ -268,20 +268,21 @@ function journalPicker(rows,intraday,approved=false){
   const key=d=>d.day+"/"+d.symbol;
   function choose(row,which){
     const options=row.slots;
-    const entry=intraday&&(options.find(x=>x[0]===which)||options.find(x=>x[3])||options.find(x=>x[2])||options[0]);
+    const entry=intraday&&(options.find(x=>x[0]===which)||options.find(x=>x[3])||options.find(x=>x[2]&&x[3]!==null)||options[0]);
     const slot=entry?entry[0]:null;
     const choice={id:key(row),slot};
     localChoices.set(store,choice);
     try{sessionStorage.setItem(store,JSON.stringify(choice))}catch{}
     const dateField=stampedSelector(title+"交易日",days.map(d=>[key(d),d.symbol+" · "+d.day+
-      (d.issued?d.labeled?" · 已核结果":"":" · 未启用")]),key(row),k=>choose(days.find(d=>key(d)===k)));
+      (d.issued?d.labeled===null?" · 标签未通过":d.labeled?" · 已核结果":"":" · 未启用")]),key(row),k=>choose(days.find(d=>key(d)===k)));
     const bar=box("row",dateField);
     if(entry)bar.append(stampedSelector(title+"时间",options.map(([i,t,issued,labeled])=>
-      [String(i),hm(t)+(labeled?" · 已核结果":issued?" · 待标签":" · 停报")]),String(slot),i=>choose(row,Number(i))));
+      [String(i),hm(t)+(labeled===null?" · 标签未通过":labeled?" · 已核结果":issued?" · 待标签":" · 停报")]),String(slot),i=>choose(row,Number(i))));
     const query={symbol:row.symbol,day:row.day,slot,auto:true};
-    content.replaceChildren(bar,approved?approvedResult(query):resultBlock(query));
+    const rejected=entry?entry[3]===null:row.labeled===null;
+    content.replaceChildren(bar,rejected?p("此项标签的登记时间与结算任务不符。请核对原始收件记录，当前未计误差。","warn"):approved?approvedResult(query):resultBlock(query));
   }
-  choose(days.find(d=>key(d)===saved?.id)||days.find(d=>d.issued)||days[0],saved?.slot);
+  choose(days.find(d=>key(d)===saved?.id)||days.find(d=>d.issued&&(intraday?d.slots.some(x=>x[2]&&x[3]!==null):d.labeled!==null))||days[0],saved?.slot);
   return group;
 }
 

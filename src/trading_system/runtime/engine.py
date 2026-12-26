@@ -61,13 +61,15 @@ class Engine:
             (cp for cp in checkpoints if cp["revision"] == "v1"), checkpoints[0] if checkpoints else None
         )
 
-    def run(self, *, through=None, stop=None):
+    def run(self, *, through=None, stop=None, on_day=None):
         check(self.b.mode in ("fixture", "replay"), "NOT_REPLAY")
         end = through or et(self.last, "23:59:59").isoformat()
         check(self.first <= date_at(end) <= self.last, "END")
         for day in self.dates:
             if day < self.begin or day > date_at(end):
                 continue
+            if on_day:
+                on_day(day)
             self.b.initializing = day < self.first
             settings = self.b.latest("selection", et(day, "00:00").isoformat())
             check(settings, "NO_SELECTION")

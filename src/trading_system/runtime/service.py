@@ -233,6 +233,9 @@ def serve(
             book, day.isoformat(), (day + 7 * DAY).isoformat(), clock=now, intake=load, shadow=shadow
         )
         book.verify()
+        from .replay_request import ReplayRequest
+
+        studies = ReplayRequest(home, archive, reader, now, stop)
         http = server(
             home,
             port,
@@ -242,6 +245,7 @@ def serve(
             stopped=stop,
             notify=notify,
             runtime=runtime,
+            studies=studies,
         )
         thread = threading.Thread(target=http.serve_forever, daemon=True)
         thread.start()
@@ -422,6 +426,7 @@ def serve(
                     notify.wait(2)
         finally:
             stop.set()
+            studies.close()
             http.shutdown()
             http.server_close()
             book.close()

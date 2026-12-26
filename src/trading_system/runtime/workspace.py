@@ -298,6 +298,8 @@ def replay(
     end=None,
     as_of=None,
     stop=None,
+    on_day=None,
+    publish=True,
 ):
     if not resume:
         as_of = as_of or stamp()
@@ -383,7 +385,7 @@ def replay(
             warm = manifest["initialization"]
             engine = Engine(book, start, end, initialization=warm)
             through = min(et(end, "23:59:59"), instant(as_of))
-            engine.run(through=through.isoformat(), stop=stop)
+            engine.run(through=through.isoformat(), stop=stop, on_day=on_day)
             if stop and stop():
                 return dict(run=run, stopped=True)
             if through >= et(end, "23:59:45"):
@@ -412,7 +414,8 @@ def replay(
                 check(path.read_bytes() == raw, "RESULT_CHANGED")
             else:
                 save(path, raw)
-            save(home / "latest.json", canonical(dict(run=run, sha=digest(raw))), replace=True)
+            if publish:
+                save(home / "latest.json", canonical(dict(run=run, sha=digest(raw))), replace=True)
             return result
         finally:
             book.close()

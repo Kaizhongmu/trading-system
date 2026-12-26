@@ -422,6 +422,20 @@ class Rank(TestCase):
                         b.once("unrelated", at.isoformat(), lambda: [b.label(*r) for r in delayed])
                     ts = at.isoformat()
                     row = metrics.report(b, day, day, ts)["days"][0]
+                    (history,) = result.navigation(b, ts)
+                    slots = {x[0]: x[3] for x in history["slots"]}
+                    self.assertIs(history["labeled"], None if separate else True)
+                    self.assertIs(slots[1], None if separate else True)
+                    self.assertIs(slots[0], True)
+                    self.assertIs(slots[2], False)
+                    seen = result.project(b, ts, symbol="UNIT", day=day, slot=0)
+                    self.assertEqual(seen["status"], "mature")
+                    (event,) = seen["event_results"]
+                    if separate:
+                        self.assertEqual(event["reason"], "LABEL_TIMESTAMP")
+                        self.assertNotIn("id_bps", event)
+                    else:
+                        self.assertEqual(event["status"], "mature")
                     count = int(not separate)
                     self.assertEqual((row["checked"], row["issued"], row["labeled"]), (4, 4, 1 + count))
                     self.assertEqual(row["settled"], bool(count))

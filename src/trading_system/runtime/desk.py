@@ -23,6 +23,7 @@ WEB = REPO / "web"
 FILES = {
     "/": ("console.html", "text/html"),
     "/console.js": ("console.js", "text/javascript"),
+    "/replay-dialog.js": ("replay-dialog.js", "text/javascript"),
     "/results.js": ("results.js", "text/javascript"),
     "/research-evidence.js": ("research-evidence.js", "text/javascript"),
     "/console.css": ("console.css", "text/css"),
@@ -497,7 +498,7 @@ def display(home, params, archive, clock, mode, *, approved=False):
         book.close()
 
 
-def handler(home, archive, mode, clock, token, stopped, notify, runtime):
+def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -545,6 +546,8 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                     return self.reply(
                         200, dict(service="trading-research", mode=mode, token=token, **runtime.copy())
                     )
+                if self.path == "/api/replay" and mode == "local" and studies:
+                    return self.reply(200, studies.options())
                 if url.path == "/api/history-point" and mode == "local":
                     from .history_point import project as history_point
 
@@ -604,7 +607,15 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                         mode,
                         approved=runtime.get("approved_shadow") is True,
                     )
-                    return self.reply(200, dict(data, token=token, service=runtime.copy()))
+                    return self.reply(
+                        200,
+                        dict(
+                            data,
+                            token=token,
+                            service=runtime.copy(),
+                            replay_available=bool(studies) and mode == "local",
+                        ),
+                    )
                 return self.reply(404, dict(error="NOT_FOUND"))
             except (ValueError, TypeError, KeyError, sqlite3.Error, OSError):
                 return self.reply(400, dict(error="READ_FAILED"))
@@ -626,6 +637,19 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                     self.reply(200, dict(stopping=True))
                     stopped.set()
                     return
+                if self.path == "/api/replay" and mode == "local" and studies:
+                    try:
+                        return self.reply(202, studies.start(body))
+                    except ValueError as exc:
+                        if str(exc) in (
+                            "SELECTION_CHANGED",
+                            "REPLAY_BUSY",
+                            "NOT_CLOSED",
+                            "PLAN_MISSING",
+                            "STOPPING",
+                        ):
+                            return self.reply(409, dict(error=str(exc)))
+                        raise
                 if self.path == "/api/selection":
                     config = selection(**body)
                     book = Book(home / mode, mode)
@@ -649,6 +673,6 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
     return Handler
 
 
-def server(home, port, *, mode, clock, archive, stopped, notify, runtime):
-    route = handler(home, archive, mode, clock, secrets.token_hex(32), stopped, notify, runtime)
+def server(home, port, *, mode, clock, archive, stopped, notify, runtime, studies=None):
+    route = handler(home, archive, mode, clock, secrets.token_hex(32), stopped, notify, runtime, studies)
     return ThreadingHTTPServer(("127.0.0.1", port), route)

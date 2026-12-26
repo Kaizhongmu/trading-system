@@ -331,7 +331,14 @@ def _event_results(book, feed, row, at, decisions):
         if instant(at) < close:
             results.append(dict(info, status="pending", reason="BEFORE_CLOSE"))
             continue
-        label = book.recorded("event_window", key, at)
+        try:
+            label = book.recorded("event_window", key, at)
+        except ValueError as exc:
+            if str(exc) != "LABEL_TIMESTAMP":
+                raise
+            # An invalid event receipt cannot cancel an independent price result.
+            results.append(dict(info, status="unavailable", reason="LABEL_TIMESTAMP"))
+            continue
         observed = label.get("input_cutoff", label["available_at"]) if label else at
         check(close <= instant(observed) <= instant(at), "EVENT_TARGET_CLOCK")
         value, gap = _event_label(feed, dates, trading_days, item, origin, observed)
@@ -535,8 +542,21 @@ def navigation(book, at, *, approved=False):
     daily, slots = ("approved_day", "approved_forecast") if approved else ("daily", "slot")
     t = utc(at)
     days = {}
-    for key, raw, labeled in book.conn.execute(
-        """SELECT m.id,m.body,l.at FROM messages m
+
+    def registered(topic, rowid, received, body):
+        # False means pending. None means the receipt failed its clock check.
+        if rowid is None:
+            return False
+        try:
+            book.outcome(topic, rowid, received, body, strict=True)
+            return True
+        except ValueError as exc:
+            if str(exc) != "LABEL_TIMESTAMP":
+                raise
+            return None
+
+    for key, raw, *label in book.conn.execute(
+        """SELECT m.id,m.body,l.rowid,l.at,l.body FROM messages m
            LEFT JOIN labels l ON m.id=l.id AND m.topic=l.topic AND l.at<=?
            WHERE m.topic=? AND m.at<=? ORDER BY m.id DESC""",
         (t, daily, t),
@@ -544,22 +564,26 @@ def navigation(book, at, *, approved=False):
         row = decode(raw)
         if row["day"] == key and instant(row["at"]) <= instant(at):
             days[key] = dict(
-                day=key, symbol=row["symbol"], issued=row["issued"], labeled=bool(labeled), slots=[]
+                day=key,
+                symbol=row["symbol"],
+                issued=row["issued"],
+                labeled=registered(daily, *label),
+                slots=[],
             )
     if days:
         # The list contains no predictions or labels. They are verified again on each read.
-        for key, end, symbol, emitted, labeled in book.conn.execute(
+        for key, end, symbol, emitted, *label in book.conn.execute(
             """SELECT m.id, json_extract(CAST(m.body AS TEXT),'$.end'),
                    json_extract(CAST(m.body AS TEXT),'$.symbol'),
                    CASE WHEN m.topic='slot' THEN json_extract(CAST(m.body AS TEXT),'$.prediction.mean_bps') IS NOT NULL
-                        ELSE json_extract(CAST(m.body AS TEXT),'$.forecast.kind')='PREDICTION' END, l.at
+                        ELSE json_extract(CAST(m.body AS TEXT),'$.forecast.kind')='PREDICTION' END, l.rowid,l.at,l.body
                FROM messages m LEFT JOIN labels l ON m.id=l.id AND m.topic=l.topic AND l.at<=?
                WHERE m.topic=? AND m.at<=? ORDER BY m.at DESC,m.seq DESC""",
             (t, slots, t),
         ):
             day, i = key.split("/")
             if day in days and symbol == days[day]["symbol"] and instant(end) <= instant(at):
-                days[day]["slots"].append([int(i), end, bool(emitted), bool(labeled)])
+                days[day]["slots"].append([int(i), end, bool(emitted), registered(slots, *label)])
     return list(days.values())
 
 
