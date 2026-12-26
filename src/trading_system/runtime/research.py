@@ -104,7 +104,7 @@ def intraday_flag(*, settings, at, calendar, records, include_events=False):
     check(target is not None, "FLAG_CALENDAR")
     dates, start = _calendar(calendar, target, now)
     _, _, timeline, jobs, _, errors = register(records, at=at, start=start)
-    states = listing_states(settings, jobs, at, errors)
+    states = listing_states(settings, jobs, at, errors, timeline)
     symbol = settings["symbol"]
     state = states.get(
         symbol,
@@ -258,7 +258,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         for row in indicators(jobs["indicator"], evidence, errors)
         if row.get("purpose", "measurement") == "measurement"
     ]
-    states = listing_states(settings, jobs, at, errors)
+    states = listing_states(settings, jobs, at, errors, timeline)
     major = _major_events(settings, jobs, timeline, states, dates, target)
     assessed, trends, leads, companies, cycle = _assess(
         settings, at, previous, jobs, evidence, metrics, policy, errors, states, major

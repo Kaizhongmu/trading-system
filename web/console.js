@@ -249,7 +249,7 @@ function companies(list,heading,archive){
       c.provisional_interval?num(c.provisional_interval.lower)+" – "+num(c.provisional_interval.upper):"—",
       ...weightKeys.map(k=>c.scores[k])])));
   for(const c of list){
-    const row=archive&&c.detail?.score_evidence?companyEvidence(c):reviewedCompany(c,state.research?.assessment_at);
+    const row=archive&&c.detail?.score_evidence?companyEvidence(c):reviewedCompany(c,state.research?.assessment_at,state.research?.news);
     const saved=companyDays(state,c.symbol);
     if(saved)row.prepend(saved);
     if(!mode&&c.symbol){

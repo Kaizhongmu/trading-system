@@ -271,3 +271,6 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT78-B | 工作台按钮只更新主面板，历史原件撤下后仍见旧值 | 主动刷新立即撤销旧值，后台收件完再核原位。test_console 和 browser_business 核验排队与撤件，原反例两种屏宽均通过 |
 | RT79 | 文章到齐后空预览占用了三周评估，后到的已核趋势与首批公司没有分数。首评未先排除独立停牌的同业 | 按类别和原始公司档案锁定首次评估。每个可比项在合格同业首次满五家时才计算，之后沿用原组。test_research_runtime 覆盖分批、撤回、同业、停牌及旧版。test_company_handoff、browser_ranking 验证独立送审、调权、定时发卡和首格成熟 |
 | RT79-A | 三周回看多计一天或其部分时段 | 按含观察日的 21 个美东日期计算正文、指标的首日。test_research_runtime 核对首日午夜及前一分钟 |
+| RT79-B | 只有简介和上市状态的底稿被误作首次评分。旧空稿审结又挤掉内容较新的财报 | 仅有实质评分依据才锁原版，旧空锁按原件迁回待评。公司档案按形成时间取最新可用稿。test_research_runtime、test_company_handoff 覆盖补件、旧锁、晚审及周末重启 |
+| RT79-C | 检索、收件和方向判断对三周首日使用不同口径 | 同用美东日期边界，首日前一分钟不生成待核公司。test_research_scope 验证 |
+| RT79-D | 晚审旧稿或停牌公告换版会把停牌的主股或同业恢复为在列 | 确认时间管准入，原件及声明时间管状态次序。曾生效的中断需后续独立复牌确认。test_company_handoff 覆盖换版、晚审、独立恢复、周一首格和重启 |

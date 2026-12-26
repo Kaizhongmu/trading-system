@@ -259,7 +259,174 @@ def weekend_peer(root):
         raise
 
 
+def news_in(e, rows):
+    with e.b.transaction():
+        for item in rows:
+            e.feed.put(dict(fixture=True, kind="news", available_at=item["available_at"], record=item))
+
+
+def listing_cycle(root, *, target="UNIT", resume=False):
+    """An old issuer profile receives approval after a different, newer halt."""
+    e = Engine(Book(root / "fixture", "fixture"), first, day)
+    a, b = lab.article(), lab.article(lab.APPLE)
+    rows = lab.checked(a) + lab.checked(b)
+    for i, s in enumerate(lab.NAMES, 1):
+        rows += lab.checked(
+            lab.company([a, b], symbol=s, index=i), when=lab.clock("15:47" if s == target else "13:13")
+        )
+    notice = lab.article(
+        source_url="https://example.invalid/halt",
+        locator="halt",
+        article_id="halt",
+        title="Synthetic halt",
+        body_sha256=lab.ref("halt"),
+        published_at=lab.clock("15:00"),
+        first_seen_at=lab.clock("15:01"),
+        body_seen_at=lab.clock("15:02"),
+        first_knowable_at=lab.clock("15:03"),
+        available_at=lab.clock("15:04"),
+        symbols=[target],
+    )
+    hold = dict(
+        kind="listing",
+        symbol=target,
+        article_refs=[lab.ref(notice)],
+        status_ref=lab.ref(notice),
+        status="halted",
+        by="author",
+        available_at=lab.clock("15:05"),
+    )
+    amended = dict(
+        notice,
+        revision=2,
+        title="Synthetic correction",
+        updated_at=lab.clock("15:50"),
+        body_seen_at=lab.clock("15:51"),
+        first_knowable_at=lab.clock("15:52"),
+        available_at=lab.clock("15:53"),
+        body_sha256=lab.ref("amendment"),
+    )
+    rows += lab.checked(notice) + lab.checked(hold) + lab.checked(amended)
+    if resume:
+        release = dict(
+            hold,
+            status="active",
+            exchange="NYSE",
+            instrument="common",
+            valid_until=lab.clock("14:00", "2027-01-03"),
+            article_refs=[lab.ref(amended)],
+            status_ref=lab.ref(amended),
+            available_at=lab.clock("16:10"),
+        )
+        rows += lab.checked(release, when=lab.clock("16:11"))
+    try:
+        news_in(e, rows)
+        add_history(e)
+        e.b.select(lab.clock("14:00"), **old)
+        for minute in ("15:46", "15:48", "16:10", "16:11"):
+            service.preview(e, old, lab.clock(minute))
+        e.run(through=et(day, "09:38:08").isoformat())
+        return e
+    except BaseException:
+        e.b.close()
+        raise
+
+
 class Rank(TestCase):
+    def test_status_only_profile_then_saturday_first_financials_survive_restart(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            a, b = lab.article(), lab.article(lab.APPLE)
+            e = Engine(Book(root / "fixture", "fixture"), first, day)
+            friday = et(first, "23:59:45").isoformat()
+            end = et(day, "09:38:08").isoformat()
+            try:
+                news_in(
+                    e,
+                    lab.checked(a)
+                    + lab.checked(b)
+                    + lab.checked(lab.company([a, b], basis={}, quarters=[])),
+                )
+                add_history(e)
+                e.b.select(lab.clock("14:00"), **old)
+                e.run(through=friday)
+                initial = desk.project(e.b, at=friday)["research"]
+                self.assertIsNone(initial["score"])
+                e.b.verify()
+            finally:
+                e.b.close()
+            e = Engine(Book(root / "fixture", "fixture"), first, day)
+            try:
+                for j, sym in enumerate(lab.NAMES, 1):
+                    co = lab.company(
+                        [a, b], symbol=sym, index=j, available_at=lab.clock("17:10", "2026-12-26")
+                    )
+                    news_in(e, lab.checked(co, when=lab.clock("17:18", "2026-12-26")))
+                e.run(through=end)
+                active = desk.project(e.b, at=end)
+                research = active["research"]
+                self.assertEqual((research["score"], research["rank"]), (2.9, 6))
+                self.assertEqual(research["score_at"], lab.clock("23:59", "2026-12-27"))
+                self.assertEqual(sum(c["rank"] is not None for c in research["companies"]), 6)
+                outcome = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
+                self.assertEqual(outcome["status"], "mature")
+                self.assertEqual(outcome["card_version"], active["card"]["version"])
+                self.assertEqual(outcome["basis"]["company"]["score"], 2.9)
+                self.assertIsNone(outcome["basis"]["coefficient_inputs"]["score"])
+                self.assertEqual(outcome["basis"]["coefficient_inputs"]["multiplier"], 1.0)
+                self.assertEqual(desk.project(e.b, at=friday)["research"], initial)
+                e.b.verify()
+            finally:
+                e.b.close()
+
+    def test_late_old_profile_and_revised_halt_only_release_on_new_approved_status(self):
+        from trading_system.runtime.restrictions import intervals
+
+        for symbol in (lab.NAMES[0], lab.NAMES[-1]):
+            for resume in (False, True):
+                with self.subTest(symbol=symbol, resume=resume), TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    e = listing_cycle(root, target=symbol, resume=resume)
+                    end = et(day, "09:38:08").isoformat()
+                    try:
+                        for t in ("15:46", "15:48", "16:10", "16:11"):
+                            page = desk.project(e.b, at=lab.clock(t))["research"]
+                            company = next(c for c in page["companies"] if c["symbol"] == symbol)
+                            restored = resume and t == "16:11"
+                            self.assertEqual(company["status"], "active" if restored else "halted")
+                            self.assertEqual(
+                                company["status_at"], lab.clock("16:11" if restored else "15:05")
+                            )
+                            self.assertEqual(
+                                company.get("awaiting_resumption", False), not restored and t >= "16:10"
+                            )
+                            self.assertEqual(page["rank"], 6 if restored else None)
+                        self.assertIn(
+                            (
+                                instant(lab.clock("15:05")),
+                                instant(lab.clock("16:11")) if resume else None,
+                            ),
+                            intervals(e.feed, symbol, end),
+                        )
+                        current = desk.project(e.b, at=end)
+                        slot = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
+                        if resume:
+                            self.assertEqual(slot["status"], "mature")
+                            self.assertEqual(slot["card_version"], current["card"]["version"])
+                            self.assertEqual(slot["basis"]["company"]["score"], 2.9)
+                            self.assertEqual(slot["basis"]["coefficient_inputs"]["multiplier"], 0.99)
+                        else:
+                            self.assertIsNone(current["card"])
+                            self.assertEqual(slot["status"], "stopped")
+                        e.b.verify()
+                    finally:
+                        e.b.close()
+                    b = Book(root / "fixture", "fixture")
+                    try:
+                        self.assertEqual(result.project(b, end, symbol="UNIT", day=day, slot=0), slot)
+                    finally:
+                        b.close()
+
     def test_midcycle_first_score_enters_the_card_without_retrofitting_the_baseline(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

@@ -108,9 +108,18 @@ function fiscalPanel(c){
   }
   return out;
 }
-function reviewedCompany(c,assessedAt){
+function reviewedCompany(c,assessedAt,news=[]){
   const a=c.detail||{};
   const main=box("block");
+  if(c.status_at){
+    const origin=news.find(x=>x.ref===c.status_ref);
+    const line=box("listing-state",p("交易状态 · "+tr(c.status)+" · 核定 "+local(c.status_at)+" ET"));
+    if(c.awaiting_resumption)line.append(p("原停牌或退市依据已换版，尚无合格的恢复交易确认。","warn"));
+    if(origin)line.append(p("状态原件发布 "+local(origin.updated_at||origin.published_at)+" ET · "+short(c.status_ref),"note"),
+      details("核对交易状态来源",reportItem(origin)));
+    if(c.status!=="active")line.append(p("当前不参与有效排名。恢复交易或资格更新须由独立复核的有效原件确认。","note"));
+    main.append(line);
+  }
   if(a.name){
     main.append(p("资料截至 "+local(c.as_of)+" ET　·　资料版 "+short(c.source_version),"note"));
     if(c.score_source){

@@ -60,16 +60,21 @@ def _history(materials, symbol, peers):
             continue
         if last and not held and last.get("valid_until") and instant(last["valid_until"]) <= now:
             held = instant(last["valid_until"])
-        _, _, _, jobs, _, errors = register(
+        _, _, timeline, jobs, _, errors = register(
             known, at=t, start=instant(materials[0][0]) - timedelta(days=1)
         )
-        state = listing_states(settings, jobs, t, errors).get(symbol)
+        state = listing_states(settings, jobs, t, errors, timeline).get(symbol)
         if not state:
             if last and not held:
                 held = now
             continue
         evidence = next(
-            (r for r in (*jobs["company"], *jobs["listing"]) if r["ref"] == state["status_version"]), {}
+            (
+                r
+                for r in (*jobs["company"], *jobs["listing"], *jobs.get("retired_stops", ()))
+                if r["ref"] == state["status_version"]
+            ),
+            {},
         )
         submitted = instant(evidence.get("source_reviewed_at", state["status_at"]))
         if state["status"] != "active" or state["start"]:

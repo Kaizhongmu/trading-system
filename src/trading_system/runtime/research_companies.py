@@ -299,12 +299,23 @@ def _listing(job, at, selected):
     )
 
 
-def listing_states(settings, jobs, at, errors):
+def listing_clock(job, timeline):
+    # Arrival and review govern when a claim is admissible, not which fact
+    # it describes. Publication/edition and statement clocks resolve order.
+    source = job.get("status_ref")
+    item = timeline.get(source, {}) if isinstance(source, str) else {}
+    declared = instant(job["available_at"])
+    publication = item.get("updated_at") or item.get("published_at")
+    return (instant(publication) if publication else declared, declared)
+
+
+def listing_states(settings, jobs, at, errors, timeline):
     """RT07. Refresh trading status on every observation, including between scores."""
     selected = {settings["symbol"], *settings["peers"]}
-    states = {}
+    states, times = {}, {}
     for job in sorted(
-        [*jobs["company"], *jobs["listing"]], key=lambda item: (instant(item["reviewed_at"]), item["ref"])
+        [*jobs["company"], *jobs["listing"], *jobs.get("retired_stops", ())],
+        key=lambda item: (*listing_clock(item, timeline), item["ref"]),
     ):
         if job.get("symbol") is None:
             continue
@@ -313,10 +324,16 @@ def listing_states(settings, jobs, at, errors):
         except ERRORS:
             errors["LISTING_SYMBOL"] += 1
             continue
+        old = states.get(symbol)
+        prior_time = times.get(symbol)
+        times[symbol] = listing_clock(job, timeline)
         try:
             state = _listing(job, at, selected)
-            old = states.get(symbol)
-            if old and instant(old["status_at"]) == instant(state["status_at"]):
+            if not job["current"]:
+                state["awaiting_resumption"] = True
+            if old and (
+                prior_time == times[symbol] or instant(old["status_at"]) == instant(state["status_at"])
+            ):
                 check(
                     all(old[k] == state[k] for k in ("status", "valid_until", "start")),
                     "LISTING_CONFLICT",
@@ -432,6 +449,12 @@ def _blank(symbol, category):
     )
 
 
+def _scorable(row):
+    return any(v is not None for v in row["scores"].values()) or any(
+        row["_metrics"].get(k) is not None for k in ("growth", "profitability")
+    )
+
+
 def _peer_scores(rows, pins, at, states, latest):
     """Q09. Lock each comparable set only when its first estimate is possible."""
     by_group = defaultdict(list)
@@ -446,7 +469,7 @@ def _peer_scores(rows, pins, at, states, latest):
                 by_group[row["category"]].append(row)
     for row in rows:
         symbol = row["symbol"]
-        if not symbol:
+        if not symbol or not _scorable(row):
             continue
         pin = pins[symbol]
         row["first_scored_at"] = row["score_at"] = pin["at"]
@@ -483,8 +506,10 @@ def _peer_scores(rows, pins, at, states, latest):
             )
             row["score_at"] = max(row["score_at"], group["at"], key=instant)
     for row in rows:
+        row["score_version"] = (
+            ref([row["source_version"], row["scores"], row["reasons"]]) if _scorable(row) else None
+        )
         row.pop("_metrics")
-        row["score_version"] = ref([row["source_version"], row["scores"], row["reasons"]])
 
 
 def reweight(companies, weights):
@@ -547,7 +572,10 @@ def company_analysis(settings, jobs, evidence, at, errors, *, states, pins):
             if symbol not in selected and (not category or job["category"] != category):
                 continue
             key = symbol or ("benchmark", job["name"])
-            latest[key] = job
+            # Reviews set the admissible time. A late review of an earlier
+            # disclosure cannot replace the more recent company profile.
+            if key not in latest or instant(job["available_at"]) >= instant(latest[key]["available_at"]):
+                latest[key] = job
             by_version[job["ref"]] = job
         except ERRORS:
             errors["COMPANY_SCOPE"] += 1
@@ -564,9 +592,16 @@ def company_analysis(settings, jobs, evidence, at, errors, *, states, pins):
         try:
             read_at = pin["at"] if pin else at
             check(instant(original["reviewed_at"]) <= instant(read_at) <= instant(at), "SCORE_CLOCK")
-            scored[key] = _company(original, evidence, read_at, selected)
-            if not pin:
-                pins[tag] = dict(source=original["ref"], at=at)
+            profile = _company(original, evidence, read_at, selected)
+            # Recover status-only profiles pinned by the previous release.
+            if pin and not _scorable(profile):
+                del pins[tag]
+                pin = None
+                if job is not original:
+                    profile = _company(job, evidence, at, selected)
+            scored[key] = profile
+            if not pin and _scorable(profile):
+                pins[tag] = dict(source=job["ref"], at=at)
         except ERRORS:
             errors["COMPANY_INVALID"] += 1
     _peer_scores(list(scored.values()), pins, at, states, latest)

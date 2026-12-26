@@ -968,6 +968,50 @@ class ReviewRegressions(TestCase):
             run(changed + checked(data(revised, "17:00", "revise")), previous=revoked)["trends"], []
         )
 
+    def test_status_only_profile_never_locks_an_empty_score_or_prevents_weekly_recovery(self):
+        a, b = article(), article(APPLE)
+        empty = company([a, b], quarters=[], basis={})
+        rows = checked(a) + checked(b) + checked(empty)
+        before = run(rows, at=clock("13:10"))
+        selected = self.selected(before)
+        self.assertEqual(selected["status"], "active")
+        self.assertEqual(selected["source_version"], ref(empty))
+        self.assertIsNone(selected["score_version"])
+        self.assertNotIn("UNIT", before.get("assessment_inputs", {}).get("profiles", {}))
+        for i, s in enumerate(NAMES, 1):
+            rows += checked(company([a, b], symbol=s, index=i, available_at=clock("14:00")))
+        incoming = run(rows)
+        self.assertEqual((incoming["score"], incoming["rank"]), (2.9, 6))
+        prior = {k: v for k, v in before.items() if k != "version"}
+        prior["assessment_inputs"] = dict(
+            profiles={"UNIT": dict(source=ref(empty), at=before["at"])}, trends={}
+        )
+        for previous in (before, dict(prior, version=ref(prior))):
+            with self.subTest(legacy="assessment_inputs" in previous):
+                out = run(rows, previous=previous)
+                self.assertEqual(
+                    self.selected(out)["score_version"], self.selected(incoming)["score_version"]
+                )
+                self.assertEqual(sum(c["rank"] is not None for c in out["companies"]), 6)
+                self.assertEqual(out["next_assessment_at"], before["next_assessment_at"])
+                self.assertEqual(out["score_at"], out["at"])
+        late = rows[:4] + checked(empty, when=clock("15:47")) + rows[6:]
+        for earlier in (None, run(late, at=clock("15:46"))):
+            after = run(late, at=clock("15:48"), previous=earlier)
+            self.assertEqual((after["score"], after["rank"]), (2.9, 6))
+            self.assertEqual(len(self.selected(after)["detail"]["quarters"]), 4)
+            self.assertEqual(
+                self.selected(after)["source_version"], self.selected(incoming)["source_version"]
+            )
+        # Even a partial substantive assessment stays frozen.
+        partial = company([a, b], quarters=[], available_at=clock("13:12"))
+        more = rows + checked(partial)
+        early = run(more, at=clock("13:30"))
+        current = run(more, previous=early)
+        self.assertEqual(self.selected(current)["score_source"], ref(partial))
+        self.assertEqual(self.selected(current)["score_version"], self.selected(early)["score_version"])
+        self.assertIsNone(current["rank"])
+
     def test_rt07_frozen_assessment_always_refreshes_trading_state(self):
         a, b = article(), article(APPLE)
         source = checked(a) + checked(b)

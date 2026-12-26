@@ -378,9 +378,23 @@ def register(records, *, at, start):
             archived_prior = (
                 not current and row["kind"] == "indicator" and row.get("purpose") == "consensus"
             )
-            check(current or archived_prior or row["kind"] == "event", "SUPERSEDED")
             effective = max([reviewed, *(timeline[key]["reviewed_at"] for key in refs)], key=instant)
-            destination = inactive_priors if archived_prior else ready[row["kind"]]
+            # A previously received stop requires positive resumption evidence.
+            # A correction retires the item, not the unresolved interruption.
+            retired_stop = (
+                not current
+                and row["kind"] in ("company", "listing")
+                and row.get("symbol")
+                and row.get("status") in ("halted", "delisted", "unlisted", "expired")
+                and (withdrawn_on := retired_at(refs)) is not None
+                and instant(effective) < withdrawn_on
+            )
+            if retired_stop:
+                errors["NOT_REVIEWED_" + row["kind"].upper()] += 1
+                destination = ready["retired_stops"]
+            else:
+                check(current or archived_prior or row["kind"] == "event", "SUPERSEDED")
+                destination = inactive_priors if archived_prior else ready[row["kind"]]
             destination.append(
                 dict(
                     row,
@@ -469,10 +483,16 @@ def register(records, *, at, start):
     return news, evidence, timeline, ready, quality, errors
 
 
+def direction_start(at, weeks):
+    """S10. Include the observation date in the New York calendar window."""
+    return (instant(at).astimezone(ET) - timedelta(days=7 * weeks - 1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+
 def trend_analysis(evidence, jobs, at, weeks, errors):
     """Rank explicitly assessed hypotheses; unsupported categories remain leads."""
-    cutoff = instant(at).astimezone(ET)
-    begin = (cutoff - timedelta(days=weeks * 7 - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    begin = direction_start(at, weeks)
     by_category, current = defaultdict(list), {}
     for key, row in evidence.items():
         if instant(row["published_at"]) >= begin:
@@ -540,7 +560,7 @@ def metric_trends(metrics, evidence, at, weeks, policy, errors):
     A value is usable only when independent publications corroborate that
     measurement and unit. Overlapping quotations never create extra periods.
     """
-    begin = (instant(at).astimezone(ET).date() - timedelta(days=weeks * 7 - 1)).isoformat()
+    begin = direction_start(at, weeks).date().isoformat()
     series = defaultdict(lambda: defaultdict(list))
     for row in metrics:
         if (

@@ -2,18 +2,17 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import timedelta
 
-from ..core import instant, ET
+from ..core import instant
 from .book import ticker
-from .research_evidence import ref
+from .research_evidence import direction_start, ref
 
 
 def coverage(settings, at, articles, trends, companies, states):
     """Mentions are leads only. A covered public universe cannot be inferred from news."""
     chosen = settings["category"]
     limit = instant(at)
-    since = limit.astimezone(ET) - timedelta(weeks=settings["weeks"])
+    since = direction_start(at, settings["weeks"])
     exclude = {settings["sector"], settings["market"]}
     interests = {settings["symbol"], *settings["peers"]}
     sources = defaultdict(lambda: defaultdict(set))

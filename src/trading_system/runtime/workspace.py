@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime
 import fcntl
 from functools import lru_cache
 import os
@@ -14,6 +14,7 @@ from uuid import uuid4
 from .. import market_feed
 from ..core import ET, canonical, check, decode, digest, instant
 from . import research_sources
+from .research_evidence import direction_start
 from .book import Book
 from .clock import calendar, date_at, et, fortnight
 from .engine import Engine
@@ -239,9 +240,7 @@ def intake(
     if fetch or local_daily:
         delivery["daily"].extend(feed.archive(private(home / "received"), settings, as_of=stamp()))
     if reader:
-        both = research_sources.collect_routes(
-            since=(instant(at) - timedelta(weeks=settings["weeks"])).isoformat()
-        )
+        both = research_sources.collect_routes(since=direction_start(at, settings["weeks"]).isoformat())
         for channel, rows in both.items():
             ref = digest(canonical(rows))
             count = feed.news(rows, ref=ref, received=stamp())
@@ -389,7 +388,7 @@ def replay(
                     market=archive / "行情探测" if archive else None,
                     news=archive / "本期新闻" if archive else None,
                     reader=reader,
-                    floor=(instant(anchor) - timedelta(weeks=settings["weeks"])).isoformat(),
+                    floor=direction_start(anchor, settings["weeks"]).isoformat(),
                 )
                 if (home / "received").is_dir():
                     inputs["daily"].extend(feed.archive(home / "received", settings, as_of=as_of))

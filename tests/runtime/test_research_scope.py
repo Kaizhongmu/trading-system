@@ -24,6 +24,20 @@ from test_research_runtime import (
 
 
 class Scope(TestCase):
+    def test_mandate_and_discovery_use_the_same_twenty_one_et_dates(self):
+        for stamp, count in ((clock("23:59", "2026-12-03"), 0), (clock("00:00", "2026-12-04"), 1)):
+            proposal = article(symbols=["NEWCO"], published_at=stamp)
+            out = run(checked(proposal), at=clock("15:45"))
+            self.assertEqual(len(out["trend_leads"]), count)
+            self.assertEqual(out["universe"]["topics"][0]["mentions"], count)
+            self.assertEqual(
+                sum(
+                    x["scope"] == "NEWCO" and x["reason"] == "VERIFY_COMPANY_MEMBERSHIP"
+                    for x in out["tasks"]
+                ),
+                count,
+            )
+
     def test_research_queue_has_only_reviewed_current_sources_and_is_not_a_score(self):
         before = deepcopy(SETTINGS)
         one = article(symbols=["LEAD", "LEAD", "OTHER1", "MKT", "SECT", "1234", "A_B"])
