@@ -61,7 +61,7 @@ def exercise_model(factors=FACTORS, profile=PROFILE, indices=(6, 9)):
     return m, panels
 
 
-def evidence(model, panels, index, *, ready=True, supplied=None):
+def evidence(model, panels, index, *, ready=True, supplied=None, waiting=()):
     """Rebuild normalized inputs from raw minute OHLC, without the feature producer."""
     from fractions import Fraction
 
@@ -82,6 +82,17 @@ def evidence(model, panels, index, *, ready=True, supplied=None):
     end = instant(f["slot_end"])
     factors = []
     for name in sorted(history):
+        if name in waiting:
+            ev["approved_refs"].add(series_ref("AA", name, review["feeds"]))
+            factors.append(
+                dict(
+                    factor_id=name,
+                    source_bar_end=f["slot_end"],
+                    effective_from=f["slot_end"],
+                    value=dict(transform="MISSING", reason="RT18_CLOCK_WARMUP"),
+                )
+            )
+            continue
         other = supplied and name in supplied
         width = 2 if other else int(name[1 : name.index("_")])
         stop = len(rows) // width * width

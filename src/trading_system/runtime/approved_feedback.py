@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .. import kernel, realtime
+from .. import kernel, realtime, slot_opening
 from ..core import check, instant
 from ..slots import slot_schedule, variance_table
 from . import approved_settlement as outcome, approved_source as src, restrictions
@@ -49,19 +49,22 @@ def _point(row, rec, label, session, frozen):
     )
     branch, g = model["news" if major else "normal"]
     values = {x["factor_id"]: x["value"] for x in features["factors"]}
-    z = {k: v["centered"] if v["transform"] == "CENTER_BINARY" else v["z"] for k, v in values.items()}
+    z = {
+        k: v["centered"] if v["transform"] == "CENTER_BINARY" else v["z"]
+        for k, v in values.items()
+        if v["transform"] != "MISSING"
+    }
     win = frozen[0][end]
-    recomputed = kernel.forecast_values(
-        win,
-        mu_id_bps=p["mu_id_bps"],
-        r_sofar_bps=features["r_sofar_bps"],
-        weights=frozen[1],
-        g=g,
-        factors=z,
-    )
+    state = slot_opening.checked(row, rec)
+    waiting = state["waiting"] if state else []
+    args = dict(mu_id_bps=p["mu_id_bps"], r_sofar_bps=features["r_sofar_bps"], g=g)
+    if waiting:
+        recomputed = kernel.opening_values(win, **args)
+    else:
+        recomputed = kernel.forecast_values(win, weights=frozen[1], factors=z, **args)
     check(
         f["g_branch"] == branch
-        and len(z) == len(features["factors"])
+        and len(z) + len(waiting) == len(features["factors"])
         and all(f[k] == v for k, v in recomputed.items()),
         "SHADOW_FIT_CHANGED",
     )
@@ -71,6 +74,7 @@ def _point(row, rec, label, session, frozen):
         issued=rec["at"],
         ready=label["available_at"],
         z=z,
+        **(dict(application=state) if state else {}),
         market=rec["market_control"]["mean_bps"],
         major=major,
         realized=features["r_sofar_bps"],
@@ -96,6 +100,7 @@ def review(e, row, at, gaps):
     check(instant(session["close_at"]) <= instant(at), "INTRADAY_REVIEW")
     planned = slot_schedule(session, slot_minutes=2, as_of=at)
     pairs, points = [], []
+    opening_samples = 0
     missing = Counter()
     issued = 0
     frozen = _frozen(row, session)
@@ -123,6 +128,9 @@ def review(e, row, at, gaps):
                 points.append(_point(row, rec, label, session, frozen))
             else:
                 missing["NO_FROZEN_COMPARISON"] += 1
+            if slot_opening.warming(rec):
+                opening_samples += 1
+                controls = {}
             observed.add(slot)
             pairs.append((label["actual_bps"], f["r_hat_bps"], sigma, controls))
         except src.ERRORS as exc:
@@ -150,14 +158,17 @@ def review(e, row, at, gaps):
     version = None
     if not missing and len(points) == len(planned) == issued and issued:
         pts = sorted(points, key=lambda x: x["slot"])
-        factors = sorted(pts[0]["z"])
-        check(all(sorted(x["z"]) == factors for x in pts), "SHADOW_FACTOR_SCOPE")
+        factors = sorted(k for k, _ in frozen[1].entries)
+        for x in pts:
+            waiting = x.get("application", {}).get("waiting", ())
+            check(sorted([*x["z"], *waiting]) == factors, "SHADOW_FACTOR_SCOPE")
         panel = dict(
             day=day,
             at=at,
             symbol=row["symbol"],
             settings=bind(row["settings"]),
             factors=factors,
+            **(dict(opening_plan=row["opening_plan"]) if "opening_plan" in row else {}),
             prior=row["prior"]["prior_card_id"],
             model=row["model_digest"],
             rule=row["rule_version"],
@@ -173,6 +184,11 @@ def review(e, row, at, gaps):
         at=at,
         settings=bind(row["settings"]),
         planned=len(planned),
+        **(
+            dict(opening_samples=opening_samples, factor_samples=len(pairs) - opening_samples)
+            if "opening_plan" in row
+            else {}
+        ),
         issued=issued,
         missing=dict(missing),
         pairs=table,

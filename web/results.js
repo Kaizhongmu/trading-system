@@ -824,6 +824,12 @@ const shadowReasons={
   R02_MOMENTUM_REFERENCE:"动量对应的独立波动率核准记录不符，请检查日卡与复核原件。",
   R02_MOMENTUM_SCALE:"该回看窗口的日卡方差不足，无法计算动量，需重新复核波动率。",
   R02_MOMENTUM_CLOCK:"动量时间与已闭合的决策格不符，请检查分钟收件和日卡时段。",
+  R02_OPENING_PLAN:"开盘方案与模型因子或交易时段不一致。待独立复核新版本。",
+  R02_OPENING_REFERENCE:"缺本格开盘方案核准记录。本格停报，待核下一格。",
+  R02_OPENING_INTERRUPTED:"预热期间行情中断。等待连续行情及全部因子重新就绪。",
+  R02_OPENING_CLOCK:"开盘时格与预热方案不一致。本格停报。",
+  R02_OPENING_REQUIRED:"已到可用时点的因子缺失。待完整时格。",
+  R02_VOLUME_HISTORY:"同格历史量比无效。请核对原始成交量、历史均量及独立签件。",
   R02_VOLUME_PROFILE:"量比参考资料的版本、时格或成交量不符，请重新核准盘前资料。",
   R02_VOLUME_SCOPE:"量比窗口与当日股票、日历或收盘时格不符。",
   R02_VOLUME_DATES:"需要最近 20 个同长度交易日的相同时格，不得跳过缺日。",
@@ -983,9 +989,40 @@ function volumeReadings(r){
     details("查看 20 日计算依据",box("",p(b.days[0]+" 至 "+b.days[19]+" · "+span+" · "+b.feed.source_ref,"note"),
        table(["交易日","同格成交量"],b.days.map((day,i)=>[day,num(b.values[i],2)])))));
 }
+function openingUse(r,d){
+  const a=r.application,q=d.opening_plan;
+  if(!q&&!a)return null;
+  const f=r.forecast,values=r.features?.factors,starts=q?.starts,
+    i=r.slot,end=Date.parse(f.slot_end),first=q?.first_factor_slot;
+  if(!a||q?.method!=="reviewed-opening-drift/1"||!starts||!Array.isArray(values)||
+     !Number.isInteger(i)||i<0||!Number.isFinite(end)||!Number.isInteger(first)||first<=0||
+     a.first_factor_slot!==first||!a.plan_digest||!a.reference||!r.proof?.approved_refs?.includes(a.reference)||
+     !Object.values(starts).every(n=>Number.isInteger(n)&&n>=0)||Math.max(...Object.values(starts))!==first||
+     !Array.isArray(a.waiting)||new Set(values.map(row=>row.factor_id)).size!==values.length||
+     values.length!==Object.keys(starts).length||r.features?.prior_card_id!==f.prior_card_id||
+     r.features?.feature_snapshot_id!==f.feature_snapshot_id||Date.parse(r.features?.slot_end)!==end)throw Error();
+  const waiting=Object.keys(starts).filter(k=>starts[k]>i).sort(),warm=waiting.length>0;
+  if(a.model_used!==(warm?"WARMUP_DRIFT":"VALIDATED")||
+     waiting.length!==a.waiting.length||waiting.some((key,n)=>a.waiting[n]!==key)||
+     values.some(row=>!Object.hasOwn(starts,row.factor_id)||(waiting.includes(row.factor_id)?
+       row.value?.transform!=="MISSING"||row.value?.reason!=="RT18_CLOCK_WARMUP"||
+       Date.parse(row.source_bar_end)!==end||Date.parse(row.effective_from)!==end:
+       !["WINSOR_Z","CENTER_BINARY"].includes(row.value?.transform)))||
+     (warm?(f.contributions.length||f.drift_bps!==f.r_hat_bps):
+       f.contributions.length!==values.length||values.some(row=>!f.contributions.some(t=>t.factor_id===row.factor_id))))throw Error();
+  const at=n=>hm(new Date(end+(n-i)*120000).toISOString()),time=at(first)+" ET";
+  const info=box("opening-use",node("h4",warm?"开盘预热 · 仅先验漂移":"因子已就绪 · 完整模型"),
+    p("盘前已核准第 "+(first+1)+" 格起使用完整因子，首格时点 "+time+"。本格复核 "+short(a.reference)+"。","note"));
+  if(warm)info.append(p("本格只使用日卡和截至格末的价格计算漂移。仅核对预测误差，不作方向建议、模拟交易或因子训练。","note"),
+    table(["因子","最早可用 ET","本格状态"],Object.keys(starts).sort().map(k=>[k,at(starts[k]),
+       waiting.includes(k)?"窗口尚未闭合":"已核，暂不计入"])));
+  info.append(details("开盘规则及逐格回执",view({规则:q,本格:a})));
+  return {info,warm};
+}
 function verifiedIssue(r,d){
   const f=r.forecast;
   if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
+  const opening=openingUse(r,d);
   const z=(!r.current||f.cost.outcome==="UNKNOWN"||Date.parse(r.cost_proof?.valid_until)>Date.now())?
     f.cost:{outcome:"UNKNOWN",direction:"NONE"};
   const cost=z.outcome==="UNKNOWN"?"成本未知，不提供方向建议":z.outcome==="BELOW_COST"?"未覆盖往返成本，不提供方向建议":"已覆盖估计成本 · 仅供本机影子观察";
@@ -1001,6 +1038,8 @@ function verifiedIssue(r,d){
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
        view({输入截至:r.input_cutoff,分钟有效期:r.validity,特征:r.features,动量波动率:r.momentum,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+  if(opening)out.append(opening.info);
+  if(opening?.warm)return out;
   const candles=candleReadings(r);
   if(candles)out.append(candles);
   const momentum=momentumReadings(r);
@@ -1016,6 +1055,7 @@ function shadowExecution(x){
   const out=box("block",node("h4","可执行价格复盘 · "+label),
     p("按签发后可执行价格模拟，已核往返 "+r.execution.completed+" 次。无实际下单。","note"));
   if(x.excluded_tape)out.append(p("本格独立执行原件已排除，不能用于模型对照。"+tr(x.excluded_tape),"note"));
+  if(x.excluded_execution==="WARMUP_DRIFT")out.append(p("开盘预热格不模拟交易。","note"));
   if(x.excluded_execution==="OVERLAP")out.append(p("此格已有模拟持仓，日汇总不再开仓。","note"));
   if(x.excluded_execution==="NO_EXIT_WINDOW")out.append(p("本格签发后剩余交易时间不足，无法在收盘前完成六分钟持仓。","note"));
   if(leg?.status==="MEASURED"){
@@ -1034,6 +1074,8 @@ function shadowReview(x){
   const review=x.review,out=box("block",node("h4","收盘复盘与训练"));
   if(!review)out.append(p("尚无当日收盘复盘，保留已签发的逐格记录。","note"));
   else out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
+  if(review?.opening_samples!=null)out.append(p("已成熟的开盘漂移 "+review.opening_samples+" 格，完整因子 "+review.factor_samples+
+      " 格。全日误差包含预热格，因子配对与训练排除预热格。","note"));
   if(review?.pairs){
     out.append(p("计划 "+review.planned+" 格，发出 "+review.issued+" 格。"+
         (review.missing?.DISPUTED_MINUTE?"存在无法核实的分钟行情。保留当时记录，本日不参与训练。":
@@ -1056,6 +1098,7 @@ function shadowReview(x){
     if(note.decision==="RETAIN"){
       out.append(p("有效 "+note.complete+" / "+note.closed+" 个交易日，共 "+note.points+" 格。隔离最近 "+note.embargo+
         " 日后可拟合 "+note.train_days+" 日，所需样本外交易日 "+note.required_oos+"。","note"));
+      if(note.applicable_points!=null)out.append(p("完整日中符合因子时点的样本 "+note.applicable_points+" 格，已排除开盘预热，仍需满足隔离期和训练门槛。","note"));
       if(note.coverage)out.append(p("完整日入库资料（隔离前） · 成本 "+note.coverage.cost+" 格，真实盘口 "+
         note.coverage.flow+" 格，独立可执行价格 "+note.coverage.execution+" 格。可执行价格包括重叠窗口，净值只计不重叠的模拟成交。","note"));
       const plan=note.comparison_plan;
@@ -1080,6 +1123,7 @@ function firstUse(x){
       item.end!==x.first||!x.uses||!Number.isInteger(item.slot)||item.slot<0||!item.forecast_id)throw Error();
   const group=box("prior-usage",p("首个实际预测 "+short(item.forecast_id)+"　·　"+local(item.issued_at)+" ET　·　"+num(item.r_hat_bps,5)+" bp"),
     p("读取日卡 "+short(item.prior_card_id)+"　·　特征 "+short(item.feature_snapshot_id)+"　·　模型 "+short(item.model_digest),"note"));
+  if(item.model_used==="WARMUP_DRIFT")group.append(p("首格为已核准的开盘漂移，仅用于误差复盘。","note"));
   if(x.slot==null)group.append(button("查看首格预测与实际值",()=>{
     const key="research.journal.核准影子时格",choice={id:x.day+"/"+x.symbol,slot:item.slot};
     localChoices.set(key,choice);

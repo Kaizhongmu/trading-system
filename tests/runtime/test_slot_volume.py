@@ -31,7 +31,7 @@ VOLUMES = {
 }
 
 
-def build(volumes=VOLUMES, *, change=None):
+def build(volumes=VOLUMES, *, change=None, edit_panel=None):
     model, panels = exercise_model((NAME,), profile=None, indices=volumes.keys())
     saved = sf.daily("current")[1]
     review = model["factor_review"]
@@ -41,6 +41,22 @@ def build(volumes=VOLUMES, *, change=None):
         if row["session_date"] < DAY and row["session_type"] == "regular"
     ]
     profile = dict(basis=METHOD, days=sorted(dates)[-20:], slots={str(k): v for k, v in volumes.items()})
+    # Independent complete warm-up, then 252 each using their own preceding 20 days.
+    for offset, group in panels.items():
+        for bucket in range(13):
+            key = bucket * 15 + offset // 2
+            raw = [5 + (j + bucket) % 13 for j in range(272)]
+            if key in volumes:
+                raw[-20:] = volumes[key]
+            for j in range(20, 272):
+                before = raw[j - 20 : j]
+                ratio = None
+                if raw[j] is not None and None not in before and sum(before) > 0:
+                    ratio = raw[j] / (sum(before) / 20)
+                group[NAME][bucket * 252 + j - 20]["value"] = ratio
+        if edit_panel:
+            edit_panel(group[NAME])
+        review["history"][NAME][str(offset)] = bind(group[NAME])
     if change:
         change(profile)
     review["volume_profile"] = profile
@@ -168,6 +184,34 @@ class VolumeDelivery(TestCase):
         result = opened(self.b, model).activate()
         self.assertFalse(result["slot_ready"])
         self.assertIn("R02_VOLUME_DATES", result["gaps"])
+
+    def test_a_resealed_negative_history_never_produces_a_forecast(self):
+        def invalid(panel):
+            panel[251]["value"] = -3.0
+
+        m, p = build({0: [2] * 19 + [0], 3: [8] * 20}, edit_panel=invalid)
+        s = opened(self.b, m)
+        self.assertTrue(s.activate()["slot_ready"])
+        sf.propose(s, 0, verify=False, precomputed=original(m, p, 0))
+        f = s.slot(0)["forecast"]
+        self.assertEqual(f["reason_codes"], ["R02_VOLUME_HISTORY"])
+        self.assertNotIn("r_hat_bps", f)
+        self.assertFalse((s.delivery / "0.json").exists())
+
+    def test_zero_ratio_cannot_stand_for_a_positive_quantity_and_the_reverse(self):
+        from trading_system.factor_delivery import _history, series_ref, SampleGap
+
+        for i, value in ((250, 0.0), (251, 1.0), (250, False), (250, -0.1), (250, 4.0)):
+            with self.subTest(index=i, value=value):
+
+                def bad(panel):
+                    panel[i]["value"] = value
+
+                m, p = build({0: [2] * 19 + [0]}, edit_panel=bad)
+                r = m["factor_review"]
+                ref = series_ref("AA", NAME, r["feeds"])
+                with self.assertRaisesRegex(SampleGap, "R02_VOLUME_HISTORY"):
+                    _history(p[0][NAME], r, NAME, ref, 0, {}, sf.daily("current")[1]["clock"]["sessions"])
 
     def test_zero_current_is_observed_not_imputed(self):
         model, _ = build({0: [100] * 19 + [0]})

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ..core import check, instant
 from ..slots import Window, MINUTE, HORIZON
+from .. import slot_opening
 from . import approved_source as src, signal_training as train
 from .approved_feedback import REVIEW, PANEL
 from .approved_settlement import check_day
@@ -32,22 +33,34 @@ def _batch(day, panel, session, cutoff):
     duration = (close - opening) // MINUTE
     selection = scope(day["settings"])
     check(selection[3] == 2 and close <= instant(panel["at"]) <= cutoff, "SHADOW_TRAIN_CLOCK")
+    plan = day.get("opening_plan")
+    check(panel.get("opening_plan") == plan, "SHADOW_TRAIN_PLAN")
+    if plan:
+        slot_opening.validate(plan, panel["factors"], session)
     points = []
     for i, row in enumerate(panel["points"]):
         end, issued, ready = (instant(row[k]) for k in ("end", "issued", "ready"))
+        state = slot_opening.application(plan, p, end) if plan else None
+        waiting = state["waiting"] if state else []
         check(
-            i == row["slot"]
+            row.get("application") == state
+            and i == row["slot"]
             and opening + (i + 1) * 2 * MINUTE == end
             and end <= issued < end + HORIZON <= close
             and end + HORIZON <= ready <= instant(panel["at"])
-            and sorted(row["terms"]) == sorted(row["z"]) == panel["factors"],
+            and sorted([*row["z"], *waiting]) == panel["factors"]
+            and (
+                not row["terms"] and row["mean"] == row["drift"]
+                if waiting
+                else sorted(row["terms"]) == panel["factors"]
+            ),
             "SHADOW_TRAIN_POINT",
         )
         win = Window(
             row["end"], (end + HORIZON).isoformat(), row["fraction"], row["sigma"], row["sigma"] * 0.5
         )
         check(drift(win, card["mu_id"], row["realized"]) == row["drift"], "SHADOW_TRAIN_DRIFT")
-        cost = row["cost"]
+        cost = None if waiting else row["cost"]
         features = dict(
             scope=selection,
             duration=duration,
@@ -65,6 +78,7 @@ def _batch(day, panel, session, cutoff):
             features_digest=row["feature_ref"],
             model_version=day["model_digest"],
             contributions=row["terms"],
+            **(dict(model_used=state["model_used"], plan_digest=state["plan_digest"]) if state else {}),
             forecast_id=row["forecast"],
         )
         pred["digest"] = bind(pred)
@@ -127,6 +141,7 @@ def _panels(b, settings, dates, through, cutoff, root):
                 and doc["model"] == row["model_digest"] == r["model"]
                 and doc["feeds"] == bind(row["feeds"]) == bind(root["feeds"])
                 and doc["rule"] == row["rule_version"] == root["rule_version"]
+                and doc.get("opening_plan") == root.get("opening_plan")
                 and doc["factors"]
                 == sorted(x["factor_id"] for x in root["frozen_model"]["coefficients"]["trend"])
                 and len(doc["points"]) == r["issued"] == r["planned"] == r["metrics"]["n"]
@@ -292,6 +307,17 @@ def prepare(e, task):
             closed=len(days),
             complete=len(versions),
             points=sum(len(v) for v in panel.values()),
+            **(
+                dict(
+                    applicable_points=sum(
+                        p["row"]["prediction"].get("model_used") == slot_opening.ACTIVE
+                        for ps in panel.values()
+                        for p in ps
+                    )
+                )
+                if "opening_plan" in last
+                else {}
+            ),
             reasons=reasons,
             decisions=decisions,
         )

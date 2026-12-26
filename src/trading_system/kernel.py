@@ -88,6 +88,15 @@ def forecast_values(window, *, mu_id_bps, r_sofar_bps, weights, g, factors):
     """Formatting is separate from the hot arithmetic kernel."""
     keys = {key for key, _ in weights.entries}
     check(keys and set(factors) == keys and len(weights.entries) == len(keys), "FACTOR_SET")
+    return _checked_values(window, mu_id_bps, r_sofar_bps, weights, g, factors)
+
+
+def opening_values(window, *, mu_id_bps, r_sofar_bps, g):
+    """Only the predeclared opening branch. No invented values or factor contributions."""
+    return _checked_values(window, mu_id_bps, r_sofar_bps, FrozenWeights(()), g, {})
+
+
+def _checked_values(window, mu_id_bps, r_sofar_bps, weights, g, factors):
     check(0.5 <= _finite(g) <= 2 and _finite(window.sigma_bps) > 0
           and 0 < _finite(window.fraction) <= 1 and window.cap_bps == window.sigma_bps * 0.5,
           "SLOT_SCALE")

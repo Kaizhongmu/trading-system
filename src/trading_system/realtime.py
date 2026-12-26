@@ -9,7 +9,7 @@ from .costs import checked_cost, cost_display
 from .factor_delivery import (RULE, SampleGap, checked_values, delivery_hash, freeze_review,
                               inspect_minutes)
 from .health import stopped
-from .kernel import forecast_values, gate_branch, lookup, mix
+from .kernel import forecast_values, gate_branch, lookup, mix, opening_values
 from .sessions import validate_session
 from .trading_clock import recorded_checkpoint
 from .slots import HORIZON, latency_status, next_slot, step, variance_table
@@ -136,10 +136,13 @@ class Replay:
         self.model_digest = verified_digest
         self._review = None
         self._prior_expiry = None
+        self._first_factor_slot = 0
         if factor_review is not None:
             self._review = freeze_review(factor_review, inputs=inputs[:-1],
                                          required={k for k, _ in self.weights.entries})
             self._prior_expiry = instant(factor_review["prior_envelope"]["valid_until"])
+            if "opening_plan" in factor_review:
+                self._first_factor_slot = factor_review["opening_plan"]["first_factor_slot"]
         self._last = None
 
     def evaluate(self, signal, *, guard, health, halted, warm, features, cost, cost_ref,
@@ -211,9 +214,13 @@ class Replay:
                 values = _values(features["factors"], opening=self.opening, end=t,
                                  weights=self.weights, approved_refs=approved_refs)
             branch, g = self.gates[major]
-            numbers = forecast_values(self.windows[t], mu_id_bps=self.mu,
-                                  r_sofar_bps=features["r_sofar_bps"], weights=self.weights,
-                                  g=g, factors=values)
+            if (t - self.opening) // step(signal.slot_minutes) <= self._first_factor_slot:
+                numbers = opening_values(self.windows[t], mu_id_bps=self.mu,
+                                         r_sofar_bps=features["r_sofar_bps"], g=g)
+            else:
+                numbers = forecast_values(self.windows[t], mu_id_bps=self.mu,
+                                          r_sofar_bps=features["r_sofar_bps"], weights=self.weights,
+                                          g=g, factors=values)
             total = None
             if cost is not None:
                 check(cost_ref in approved_refs, "COST_REF")

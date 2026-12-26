@@ -7,6 +7,7 @@ import os
 from ..core import canonical, check, decode, digest, instant, validate
 from ..factor_delivery import DECISION, HistoryPanel, delivery_hash, observed_factor, snapshot
 from ..intraday import MinuteTape
+from .. import slot_opening
 from ..market_feed import _directory
 from ..shadow_exchange import private_read, store_new
 from ..slots import MINUTE, HORIZON, next_slot
@@ -114,6 +115,9 @@ def _factors(ctx, raw, history, available):
     fits = history.fits(ctx.calculation._review, end)
     output = []
     for key, fit in fits.items():
+        if key in raw.get("application", {}).get("waiting", ()):
+            output.append(slot_opening.marker(key, raw["slot_end"]))
+            continue
         binary = fit.binary
         v, bar_end = observed_factor(raw, key)
         score, reason = fit.apply(v, end, available)

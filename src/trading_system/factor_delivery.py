@@ -10,7 +10,7 @@ import re
 from types import MappingProxyType
 from typing import NamedTuple
 
-from . import slot_candles, slot_momentum, slot_volume
+from . import slot_candles, slot_momentum, slot_volume, slot_opening
 from .core import canonical, check, decode, digest, instant, validate
 from .desk_inputs import settings
 from .intraday import MinuteTape, _slot_position, raw_factors
@@ -62,7 +62,7 @@ def freeze_review(review, *, inputs, required):
     check(not extended or motion or review["feature_set"] == slot_candles.PROFILE, "R02_FEATURE_SET")
     volume = "volume_profile" in review
     check(not volume or slot_volume.NAME in required, "R02_VOLUME_PROFILE")
-    check(set(review) - {"feature_set", "volume_profile"} == {
+    check(set(review) - {"feature_set", "volume_profile", "opening_plan"} == {
         "decision", "method_ref", "feeds", "roster", "evaluation", "family", "t22",
         "training_end", "fit_at", "reviewed_at", "input_hash", "history", "training_digest",
         "prior_envelope", "prior_route",
@@ -101,6 +101,9 @@ def freeze_review(review, *, inputs, required):
         for pin in offsets.values():
             _sha(pin)
     frozen = {k: review[k] for k in ("history", "fit_at", "feeds")}
+    if "opening_plan" in review:
+        slot_opening.validate(review["opening_plan"], required, session)
+        frozen["opening_plan"] = review["opening_plan"]
     if volume:
         slot_volume.validate_profile(review, session, clock)
         frozen["volume_profile"] = review["volume_profile"]
@@ -233,11 +236,18 @@ def snapshot(tapes, prior, review, slot_end, available_at):
     if "volume_profile" in review:
         baseline = slot_volume.window(review, prior, instant(slot_end))
         slot_volume.denominator(baseline)
+    state = None
+    if "opening_plan" in review:
+        state = slot_opening.application(review["opening_plan"], prior, instant(slot_end))
+        if state["waiting"] and any(tape._reset for tape in tapes):
+            raise SampleGap("R02_OPENING_INTERRUPTED")
     raw = raw_factors(*tapes, slot_end=slot_end, available_at=available_at, slot_minutes=2,
                       previous_close=prior["previous_close"], sigma_day_bps=prior["sigma_day_bps"],
                       position_basis="signed_price_sigma" if candles else None,
                       momentum_scales=scales,
                       volume_history=baseline["values"] if baseline else ())
+    if state:
+        raw["application"] = state
     if baseline:
         raw["volume_reference"] = slot_volume.reference(tapes[0].calendar, baseline)
     if candles:
@@ -280,17 +290,27 @@ def _current(context, source_data, features):
     return raw
 
 
-def _history(points, review, key, ref, offset, traces):
+def _history(points, review, key, ref, offset, traces, sessions):
     pin = review["history"][key].get(str(offset))
     if not pin:
         raise SampleGap("R02_MISSING_PANEL")
     check(type(points) is list and digest(canonical(points)) == pin, "R02_PANEL_PIN")
+    amounts = slot_volume.quantities(review, sessions, offset) if key == slot_volume.NAME else {}
     seen = set()
     for p in points:
         check(set(p) == {"session_date", "slot_minutes", "slot_end", "available_at", "value",
                          "series_ref", "sources"} and p["series_ref"] == ref
               and p["slot_minutes"] == 2 and set(p["sources"]) == set(_FEEDS), "R02_POINT")
+        if key == slot_volume.NAME and p["value"] is not None and not slot_volume.valid_quantity(p["value"]):
+            raise SampleGap("R02_VOLUME_HISTORY")
         end, ready = instant(p["slot_end"]), instant(p["available_at"])
+        if amounts and p["value"] is not None:
+            match = amounts.get((p["session_date"], end))
+            if match:
+                amount, floor = match
+                if ((amount == 0) != (p["value"] == 0)
+                        or floor > 0 and p["value"] > amount / floor):
+                    raise SampleGap("R02_VOLUME_HISTORY")
         for name, source in p["sources"].items():
             check(type(source) is dict and set(source) == {"feed", "end", "available_at", "sha256"},
                   "R02_SOURCE_KEYS")
@@ -332,7 +352,7 @@ def _historical(frozen, end, raw):
     traces, result = {}, {}
     for key, points in sorted(history.items()):
         ref = series_ref(context["prior"]["instrument_id"], key, review["feeds"])
-        _history(points, review, key, ref, offset, traces)
+        _history(points, review, key, ref, offset, traces, context["sessions"])
         result[key] = seasonal_fit(target, points, sessions=context["sessions"],
                                    fit_at=review["fit_at"], series_ref=ref, binary=_binary(key))
     return MappingProxyType(result)
@@ -380,9 +400,25 @@ def checked_values(frozen, delivery, *, features, tapes, approved_refs):
           and set(delivery) == {"history", "minutes"} and set(delivery["minutes"]) == set(_FEEDS)
           and features["transform_audit_ref"] == delivery_hash(frozen, end, delivery), "R02_DELIVERY")
     raw = _current(context, tapes, features)
+    state = raw.get("application")
+    if state and state["reference"] not in approved_refs:
+        raise SampleGap("R02_OPENING_REFERENCE")
     values, traces = {}, {}
     for key, row in rows.items():
         binary = _binary(key)
+        if state and key in state["waiting"]:
+            ref = series_ref(raw["instrument_id"], key, review["feeds"])
+            check(ref in approved_refs and row == slot_opening.marker(key, features["slot_end"]),
+                  "R02_OPENING_CLOCK")
+            if prepared:
+                check(history[key].series_ref == ref and history[key].binary == binary, "R02_DELIVERY")
+            else:
+                _history(history[key], review, key, ref, raw["position"][1], traces, context["sessions"])
+                target = dict(session_date=features["target_session"], slot_end=features["slot_end"],
+                              slot_minutes=features["slot_minutes"])
+                seasonal_fit(target, history[key], sessions=context["sessions"],
+                             fit_at=review["fit_at"], series_ref=ref, binary=binary)
+            continue
         observed, bar_end = observed_factor(raw, key)
         if key == slot_volume.NAME and raw["volume_reference"] not in approved_refs:
             raise SampleGap("R02_VOLUME_REFERENCE")
@@ -395,7 +431,7 @@ def checked_values(frozen, delivery, *, features, tapes, approved_refs):
             score, reason = fit.apply(observed, end, raw["available_at"])
         else:
             points = history[key]
-            _history(points, review, key, ref, raw["position"][1], traces)
+            _history(points, review, key, ref, raw["position"][1], traces, context["sessions"])
             current = dict(session_date=raw["target_session"], series_ref=ref, slot_minutes=2,
                            slot_end=raw["slot_end"], available_at=raw["available_at"], value=observed)
             result = normalize_seasonal(current, points, sessions=context["sessions"],

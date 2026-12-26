@@ -56,6 +56,8 @@ def _day_view(book, row):
             "opening_pin",
         )
     }
+    if "opening_plan" in row:
+        d["opening_plan"] = row["opening_plan"]
     if row["issued"]:
         from .prior_poll import released_draft
 
@@ -118,6 +120,8 @@ def _slot_view(row, rec):
         )
     }
     if rec["forecast"]["kind"] == "PREDICTION":
+        if "application" in rec:
+            result["application"] = rec["application"]
         if "volume" in rec:
             result["volume"] = rec["volume"]
         scales = slot_momentum.reviewed(row, rec["features"], rec["proof"])
@@ -222,6 +226,7 @@ def project(book, at, *, symbol, day, slot=None):
                     feature_snapshot_id=f["feature_snapshot_id"],
                     model_digest=row["model_digest"],
                     r_hat_bps=f["r_hat_bps"],
+                    **(dict(model_used=r["application"]["model_used"]) if "application" in r else {}),
                 )
             usage.append(r["end"])
     review = book.read("approved_review", day)

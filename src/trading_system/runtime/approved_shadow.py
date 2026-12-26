@@ -8,7 +8,7 @@ from ..core import ET, check, instant, validate, _slot_validation
 from ..desk import dispatch_slot, ReviewedSlot
 from ..health import Guard, Signal, stopped
 from ..slots import MINUTE
-from .. import slot_volume
+from .. import slot_volume, slot_opening
 from . import approved_source as source, guard, restrictions
 from .outcomes import bind
 
@@ -48,6 +48,7 @@ def _envelope(row, issued, *, code):
             bind(issued["cost_proof"]) if issued.get("cost_proof") else None,
             bind(issued["market_control"]) if issued.get("market_control") else None,
             bind(issued["volume"]) if "volume" in issued else None,
+            bind(issued["application"]) if "application" in issued else None,
             bind(issued["flags"]) if "flags" in issued else None,
             bind(issued["validity"]) if "validity" in issued else None,
             issued.get("ofi_control", {}).get("issue_ref"),
@@ -224,6 +225,8 @@ class Session:
                 decision=model["reason"],
                 feeds=params["factor_review"]["feeds"],
             )
+            if "opening_plan" in params["factor_review"]:
+                row["opening_plan"] = params["factor_review"]["opening_plan"]
             if row["controls"]:
                 from .approved_flow import load_model
 
@@ -536,6 +539,8 @@ class Session:
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
                 comparison = source.bind_market(market, issue)
+                if "opening_plan" in row:
+                    rec["application"] = slot_opening.application(row["opening_plan"], row["prior"], end)
                 if "volume_profile" in ctx.model["factor_review"]:
                     rec["volume"] = slot_volume.observation(
                         ctx.model["factor_review"],

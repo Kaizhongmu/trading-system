@@ -49,3 +49,10 @@ D290 的 `volume_ratio` 仅接受有 `factor_review.volume_profile` 的已核模
 历史独立侧按每个交易日自身之前的 20 日先计算该日量比，另备 `R02` 冻结面板。量比序列引用追加 `same-slot-volume/1`。连续历史的 252 个量比均需当时可用的分母，从原量重建时最前面再多备 20 个同长度交易日。严禁整列共用当日分母。独立核准端先核三路的来源原件与接收时点，再将 `H([basis, calendar_version, baseline])` 加入当格 `approved_refs`。`baseline` 按 [slot_volume.window](../../src/trading_system/slot_volume.py) 构造，绑定当日卡、个股来源、完整格号、格末 UTC、20 个日期与原量以及 R02 面板摘要。06 和 36 分钟的格可能有相同的半小时内偏移，不能共享此核准。
 
 本格原量为最近两个已闭合分钟量之和。先求本格原量与历史简单均量之比，再做 R02 截尾和同位置标准化。缺原件、零分母、异格引用和无独立核准时不发。结算、历史页、当前页按原件重新核对，不从新版日卡改算。
+重叠的量比面板与同格成交量按日期及完整格号比对。零成交只能对应零量比，正成交只能对应正量比。分母中已披露的成交量给出最小均量，超出对应上限的值拒收。该检查无法重建未披露的成交历史，原始 272 日仍需在独立渠道复算。
+
+## RT18 开盘方案
+
+事前单独核准的 `factor_review.opening_plan` 使用 `method=reviewed-opening-drift/1`。`starts` 完整列出因子及其首格序号（从零起），`first_factor_slot` 等于各项最大值且必须留下可用的完整预测格。按 `signal_plan.first_slot` 的当日开盘边界唯一确定，不可按效果或收件情况延长。预热期间按日卡的剩余方差份额分摊未实现漂移并执行半个六分钟标准差上限。因子贡献为空。到期后全量计算。
+
+每格的独立读取方按 [slot_opening](../../src/trading_system/slot_opening.py) 中规定的字段和 UTC 时钟重算 `application.reference`，与历史序列引用一并交 `approved_refs`。所有原件含当格三路价格、历史面板、已到期因子均照常核验。未闭合因子只传 `MISSING` 与 `RT18_CLOCK_WARMUP`，时点为本格已读前缀末端。中断、迟到、无回执或已到期因子缺失不得使用此分支。`application` 随原预测在同一账本事务留存，收盘按每格实际采用的方法复算。

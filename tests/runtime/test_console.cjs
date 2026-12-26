@@ -1016,3 +1016,28 @@ test("volume ratio keeps zero prints, same slot dates and individual review",()=
     assert.match(ctx.volumeReadings({...entry,volume:{...volume,...delta}}),/暂不展示/);
   }
 });
+test("opening decisions show only the independently confirmed phase of that exact slot",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>({append:(...items)=>x.push(...items),x}),table:(_,rows)=>rows,
+    node:(_,x)=>x,hm:t=>new Date(t).toISOString().slice(11,19),short:x=>x,details:(_,v)=>v,view:v=>v};
+  vm.runInNewContext(source.slice(source.indexOf("function openingUse("),source.indexOf("function verifiedIssue(")),ctx);
+  const end="2026-03-31T13:32:00Z",d={opening_plan:{method:"reviewed-opening-drift/1",starts:{x:0,y:2},first_factor_slot:2}};
+  const link={slot_end:end,prior_card_id:"C",feature_snapshot_id:"B"};
+  const x={factor_id:"x",value:{transform:"WINSOR_Z"}};
+  const y={factor_id:"y",source_bar_end:end,effective_from:end,value:{transform:"MISSING",reason:"RT18_CLOCK_WARMUP"}};
+  const r={slot:0,features:{...link,factors:[x,y]},forecast:{...link,drift_bps:1,r_hat_bps:1,contributions:[]},
+    proof:{approved_refs:["first"]},application:{reference:"first",first_factor_slot:2,plan_digest:"model",waiting:["y"],model_used:"WARMUP_DRIFT"}};
+  const shown=ctx.openingUse(r,d);
+  assert.equal(shown.warm,true);
+  assert.match(shown.info.x[2],/13:36:00/);
+  for(const changed of [{slot:2},{proof:{approved_refs:["later"]}},{forecast:{...r.forecast,r_hat_bps:2}},
+     {features:{...r.features,factors:[x,x]}},{application:{...r.application,waiting:[]}}]){
+    assert.throws(()=>ctx.openingUse({...r,...changed},d));
+  }
+  assert.throws(()=>ctx.openingUse(r,{}));
+  assert.equal(ctx.openingUse({},{}),null);
+  const active={...r,slot:2,application:{...r.application,model_used:"VALIDATED",waiting:[]},
+    features:{...r.features,factors:[x,{...x,factor_id:"y"}]},
+    forecast:{...r.forecast,contributions:[{factor_id:"y"},{factor_id:"x"}]}};
+  assert.equal(ctx.openingUse(active,d).warm,false);
+});

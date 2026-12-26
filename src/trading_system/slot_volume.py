@@ -13,7 +13,7 @@ METHOD = "same-slot-volume/1"
 DAYS = 20
 
 
-def _quantity(x):
+def valid_quantity(x):
     return type(x) in (float, int) and isfinite(x) and x >= 0
 
 
@@ -55,7 +55,7 @@ def validate_profile(review, session, clock):
             and str(int(key) * 2 % 30) in review["history"][NAME]
             and type(values) is list
             and len(values) == DAYS
-            and all(x is None or _quantity(x) for x in values),
+            and all(x is None or valid_quantity(x) for x in values),
             "R02_VOLUME_PROFILE",
         )
 
@@ -85,10 +85,29 @@ def reference(calendar, baseline):
     return digest(canonical([METHOD, calendar, baseline]))
 
 
+def quantities(review, sessions, offset):
+    """Cross-check the overlapping raw days at the exact slot, including zero prints."""
+    profile = review["volume_profile"]
+    calendar = {s["session_date"]: s for s in sessions}
+    result = {}
+    for slot, values in profile["slots"].items():
+        if int(slot) * 2 % 30 == offset:
+            previous = []
+            for day, v in zip(profile["days"], values, strict=True):
+                at = instant(calendar[day]["open_at"]) + (int(slot) + 1) * 2 * MINUTE
+                # Older unobserved volumes are nonnegative. The observed
+                # subset of the previous 20 gives a lower bound on the mean.
+                if v is not None:
+                    result[day, at] = (v, fsum(previous) / DAYS)
+                    previous.append(v)
+    return result
+
+
 def denominator(baseline):
     values = baseline["values"]
     check(
-        type(values) is list and len(values) == DAYS and all(map(_quantity, values)), "R02_VOLUME_MISSING"
+        type(values) is list and len(values) == DAYS and all(map(valid_quantity, values)),
+        "R02_VOLUME_MISSING",
     )
     average = fsum(values) / DAYS
     check(average > 0 and isfinite(average), "R02_VOLUME_ZERO_MEAN")
@@ -101,7 +120,7 @@ def observation(review, prior, end, minutes, calendar):
     mean = denominator(baseline)
     equity = minutes["equity"][-2:]
     current = [decode(o["raw"].encode())["volume"] for o in equity]
-    check(len(current) == 2 and all(map(_quantity, current)), "R02_VOLUME_CURRENT")
+    check(len(current) == 2 and all(map(valid_quantity, current)), "R02_VOLUME_CURRENT")
     amount = fsum(current)
     return dict(
         baseline=baseline,
@@ -137,9 +156,9 @@ def checked(day, record):
         and obs["reference"] in record["proof"]["approved_refs"]
         and len(obs["inputs"]) == 2
         and obs["inputs"][-1] == record["anchors"]["equity"]["bar_hash"]
-        and _quantity(obs["volume"])
-        and _quantity(obs["mean"])
-        and _quantity(obs["ratio"])
+        and valid_quantity(obs["volume"])
+        and valid_quantity(obs["mean"])
+        and valid_quantity(obs["ratio"])
         and obs["mean"] == mean
         and obs["ratio"] == factor["value"]["raw"] == volume_ratio(obs["volume"], b["values"])
         and factor["value"]["transform"] == "WINSOR_Z"

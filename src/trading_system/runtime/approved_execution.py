@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .. import fills
+from .. import fills, slot_opening
 from ..core import instant, check
 from ..slots import HORIZON, slot_schedule
 from . import approved_source as src, approved_settlement as outcome, restrictions, review_io
@@ -179,7 +179,7 @@ def capture(e, row, at):
                 gaps[str(slot)] = src.reason(exc)
             continue
         rec = b.read(SLOT, ident)
-        if not rec or not rec.get("cost_proof"):
+        if not rec or not rec.get("cost_proof") or slot_opening.warming(rec):
             continue
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
@@ -250,6 +250,14 @@ def summarize(e, row, at, revision, errors):
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
             issues += 1
+            if slot_opening.warming(rec):
+                if proof:
+                    src.verify_cost(e.feed, row, rec, rec["input_cutoff"])
+                skipped[str(i)] = slot_opening.DRIFT
+                ledger.record(
+                    dict(prediction=dict(mean_bps=f["r_hat_bps"], model_used=slot_opening.DRIFT))
+                )
+                continue
             if instant(rec["at"]) + HORIZON >= close:
                 reasons["NO_EXIT_WINDOW"] += 1
                 skipped[str(i)] = "NO_EXIT_WINDOW"

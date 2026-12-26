@@ -64,7 +64,25 @@ def scales(prior, slot_end, keys, calendar):
 
 def reviewed(day, features, proof):
     """Rebuild signed scale provenance for maturity, historical and current views."""
-    rows = {f["factor_id"]: f for f in features["factors"] if f["factor_id"] in PERIODS}
+    from . import slot_opening
+
+    rows = {}
+    for f in features["factors"]:
+        k = f["factor_id"]
+        if k not in PERIODS:
+            continue
+        if f["value"]["transform"] == "MISSING":
+            check("opening_plan" in day, "R02_MOMENTUM_CLOCK")
+            end = features["slot_end"]
+            state = slot_opening.application(day["opening_plan"], day["prior"], instant(end))
+            check(
+                k in state["waiting"]
+                and state["reference"] in proof["approved_refs"]
+                and f == slot_opening.marker(k, end),
+                "R02_MOMENTUM_CLOCK",
+            )
+        else:
+            rows[k] = f
     if not rows:
         return []
     prior, approved_refs = day["prior"], proof["approved_refs"]
