@@ -92,6 +92,51 @@ class Interruption(TestCase):
         self.assertIsNone(crossed["prices"])
         self.assertIn(FIRST + "/3", labels)
 
+    def test_later_anchor_notice_excludes_only_the_affected_pair_after_restart(self):
+        from trading_system.runtime.result import project
+
+        for code, index, reason in (
+            ("AAA", 1, None),
+            ("AAA", 2, "ANCHOR_INTERRUPTED"),
+            ("BBB", 2, "ANCHOR_INTERRUPTED"),
+            ("CCC", 2, "ANCHOR_INTERRUPTED"),
+            ("AAA", 3, "WINDOW_INTERRUPTED"),
+        ):
+            with self.subTest(symbol=code, index=index):
+                self.start(code + str(index))
+                self.engine.run(through=self.at(2, 8))
+                issued = self.slot(0)
+                self.assertIsNotNone(issued["prediction"]["mean_bps"])
+                self.interrupt(code, index, lag=(8 - index) * 60 + 4)
+                at = self.at(8, 8)
+                self.engine.run(through=at)
+                expected = project(self.book, at, symbol="AAA", day=FIRST, slot=0)
+                self.assertEqual(expected["reason"], reason)
+                self.assertEqual(expected["points"][0]["actual_bps"] is None, bool(reason))
+                self.assertEqual(self.book.recorded("slot", FIRST + "/0", at) is None, bool(reason))
+                self.assertEqual(self.slot(0), issued)
+                saved = self.book.verify()
+                self.book.close()
+                self.book = Book(self.root / (code + str(index)), "fixture")
+                self.addCleanup(self.book.close)
+                Engine(self.book, FIRST, LAST).run(through=at)
+                self.assertEqual(expected, project(self.book, at, symbol="AAA", day=FIRST, slot=0))
+                self.assertEqual(saved, self.book.verify())
+
+    def test_training_drops_a_late_disputed_anchor_without_overwriting_the_label(self):
+        self.start()
+        at = self.at(10, 8)
+        self.engine.run(through=at)
+        ids = lambda clock: [x["slot"] for x in self.engine._samples(SETTINGS, clock)]
+        key = FIRST + "/0"
+        label = self.book.recorded("slot", key, at)
+        self.assertIsNotNone(label)
+        self.assertEqual(ids(at), [0, 1])
+        self.interrupt("BBB", 2, lag=8 * 60 + 9)
+        self.assertEqual(ids(at), [0, 1])
+        self.assertEqual(ids(self.at(10, 9)), [1])
+        self.assertEqual(self.book.recorded("slot", key, self.at(10, 10)), label)
+
     def test_label_uses_the_issued_series_and_never_a_faster_unrelated_print(self):
         from math import log
         from trading_system.runtime.result import project

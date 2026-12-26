@@ -211,6 +211,54 @@ class MinuteBridge(TestCase):
         self.assertFalse(any(self.rows(END + 4 * SECOND).values()))
         self.assertEqual(instant(self.rows(END + 6 * SECOND)["A"][0]["available_at"]), END + 5 * SECOND)
 
+    def test_current_or_previous_halt_while_importing_or_rereading(self):
+        for prior in (False, True):
+            for repeat in (False, True):
+                for micros in (4000000, 4000001, 6000000, 6000001):
+                    with self.subTest(previous=prior, duplicate=repeat, micros=micros):
+                        c = MinuteBridge()
+                        c.setUp()
+                        try:
+                            c.push()
+                            end = END + MINUTE if prior else END
+                            if prior:
+                                self.assertEqual(c.pull()["rows"], 3)
+                                c.push(end)
+                            if repeat:
+                                self.assertEqual(c.pull(end + 2 * SECOND)["rows"], 3)
+                            c.feed.put(
+                                dict(
+                                    fixture=True,
+                                    kind="minute",
+                                    symbol="A",
+                                    day=DAY,
+                                    source="notice",
+                                    start=(END - MINUTE).isoformat(),
+                                    end=END.isoformat(),
+                                    available_at=(end + timedelta(microseconds=micros)).isoformat(),
+                                    halt_status="halted",
+                                )
+                            )
+                            clocks = [end + offset * SECOND for offset in (3, 4, 5, 6)]
+                            with patch.object(bridge, "_observed", side_effect=clocks):
+                                result = c.pull(clocks[0])
+                            expected = next(
+                                (t for t in clocks if t >= end + timedelta(microseconds=micros)),
+                                clocks[-1],
+                            )
+                            self.assertEqual(instant(result["as_of"]), expected)
+                            blocked = micros <= 6000000
+                            self.assertEqual(
+                                result["reason_codes"], ["MINUTE_CONFLICT"] if blocked else []
+                            )
+                            self.assertEqual(result["duplicate"], repeat and not blocked)
+                            self.assertEqual(result["rows"], 0 if blocked or repeat else 3)
+                            n = int(prior) + int(repeat or not blocked)
+                            totals = c.book.verify()
+                            self.assertEqual((totals["inputs"], totals["imports"]), (1 + 3 * n, n))
+                        finally:
+                            c.doCleanups()
+
     def test_incomplete_decision_never_releases_a_batch(self):
         save = bridge._save
 

@@ -5,7 +5,7 @@ from datetime import timedelta
 from time import monotonic
 
 from ..core import ET, check, instant
-from ..slots import HORIZON
+from ..slots import HORIZON, MINUTE
 from . import guard, outcomes, review_io, restrictions
 from .clock import calendar, date_at, day_tasks, et
 from .inputs import Feed, utc
@@ -304,6 +304,7 @@ class Engine:
 
         fills = review_io.executions(self.feed, settings["symbol"], at)
         spans = {}
+        anchors = {}
         for _, item, label in self.b.rows("slot", at, labeled=True):
             if item["selection"] != bind(settings):
                 continue
@@ -328,6 +329,18 @@ class Engine:
                             )
                         }
                 spans[day] = trade_spans(self.feed, settings["symbol"], day, at, settings["peers"])
+                anchors[day] = (
+                    *spans[day],
+                    *trade_spans(self.feed, settings["market"], day, at, settings["peers"]),
+                    *trade_spans(self.feed, settings["sector"], day, at, settings["peers"]),
+                )
+            # A correction can arrive after a label was recorded. Keep the
+            # original as-of score, but exclude any now-disputed training pair.
+            end = instant(item["end"])
+            if any(a < end and (b is None or b > end - MINUTE) for a, b in anchors[day]):
+                continue
+            if any(a < end + HORIZON and (b is None or b > end) for a, b in spans[day]):
+                continue
             samples.append(
                 dict(
                     day=day,

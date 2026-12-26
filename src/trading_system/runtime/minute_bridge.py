@@ -293,12 +293,17 @@ def pull(feed, root=None, *, at, settings, approval_pin=None):
                 return report("APPROVED_SOURCE_ONLY")
             end = now.replace(second=0, microsecond=0)
             day = plan["session_date"]
-            old = _existing(feed, ids, approval_pin, day, end, as_of=now.isoformat())
-            if end > opening + MINUTE:
-                check(
-                    _existing(feed, ids, approval_pin, day, end - MINUTE, as_of=now.isoformat()),
-                    "MINUTE_GAP",
-                )
+
+            def snapshot(when):
+                stamp = when.isoformat()
+                current = _existing(feed, ids, approval_pin, day, end, as_of=stamp)
+                previous = None
+                if end > opening + MINUTE:
+                    previous = _existing(feed, ids, approval_pin, day, end - MINUTE, as_of=stamp)
+                    check(previous, "MINUTE_GAP")
+                return current, previous
+
+            old, previous = snapshot(now)
             if not old and latency_status(now - end) != "READY":
                 return report("BLOCKED", "LATE_MINUTE")
             try:
@@ -310,11 +315,10 @@ def pull(feed, root=None, *, at, settings, approval_pin=None):
             original_at = instant(old[ids[0]]["available_at"]) if old else now
             rows, status = _bars(fd, end, approval_pin, plan, sessions, ids, proof, original_at)
             with feed.book.transaction():
-                actual = _observed(now, fixture)
-                check(actual >= first_read, "CLOCK_REVERSED")
-                check(intake._approved(fd, root, approval_pin, actual)[0] == plan, "RECHECK")
-                seen = _existing(feed, ids, approval_pin, day, end, as_of=actual.isoformat())
-                check(seen == old, "MINUTE_CONFLICT")
+                now = _observed(now, fixture)
+                check(now >= first_read, "CLOCK_REVERSED")
+                check(intake._approved(fd, root, approval_pin, now)[0] == plan, "RECHECK")
+                check(snapshot(now) == (old, previous), "MINUTE_CONFLICT")
                 if old:
                     check(
                         original_at <= now
@@ -324,28 +328,38 @@ def pull(feed, root=None, *, at, settings, approval_pin=None):
                         ),
                         "MINUTE_CHANGED",
                     )
-                    return report(status, rows=0, duplicate=True)
-                now = _observed(actual, fixture)
-                check(actual <= now < instant(plan["valid_until"]), "RECHECK_CLOCK")
-                check(latency_status(now - end) == "READY", "LATE_MINUTE")
-                for row in rows:
-                    check(
-                        row["valid_until"] is None or now < instant(row["valid_until"]), "EXPIRED_MESSAGE"
+
+                before, now = now, _observed(now, fixture)
+                check(before <= now < instant(plan["valid_until"]), "RECHECK_CLOCK")
+                check(snapshot(now) == (old, previous), "MINUTE_CONFLICT")
+                stored = old
+                if not old:
+                    check(latency_status(now - end) == "READY", "LATE_MINUTE")
+                    stored = {}
+                    for row in rows:
+                        check(
+                            row["valid_until"] is None or now < instant(row["valid_until"]),
+                            "EXPIRED_MESSAGE",
+                        )
+                        stored[row["symbol"]] = dict(row, available_at=now.isoformat())
+                        feed.put(stored[row["symbol"]], received=now.isoformat())
+                    feed.db.execute(
+                        "INSERT INTO imports VALUES (?,?,?,?)",
+                        (_reference(ids, approval_pin, end), "minute", len(rows), None),
                     )
-                    feed.put(dict(row, available_at=now.isoformat()), received=now.isoformat())
-                feed.db.execute(
-                    "INSERT INTO imports VALUES (?,?,?,?)",
-                    (_reference(ids, approval_pin, end), "minute", len(rows), None),
-                )
-                finished = _observed(now, fixture)
-                check(now <= finished < instant(plan["valid_until"]), "COMPLETE_CLOCK")
-                check(latency_status(finished - end) == "READY", "LATE_MINUTE")
-                check(
-                    all(r["valid_until"] is None or finished < instant(r["valid_until"]) for r in rows),
-                    "EXPIRED_MESSAGE",
-                )
-                now = finished
-            return report(status, rows=len(rows))
+
+                before, now = now, _observed(now, fixture)
+                check(before <= now < instant(plan["valid_until"]), "COMPLETE_CLOCK")
+                if not old:
+                    check(latency_status(now - end) == "READY", "LATE_MINUTE")
+                    check(
+                        all(r["valid_until"] is None or now < instant(r["valid_until"]) for r in rows),
+                        "EXPIRED_MESSAGE",
+                    )
+                # A status receipt can become visible while the files or the
+                # write are checked. This last veto is inside the transaction.
+                check(snapshot(now) == (stored, previous), "MINUTE_CONFLICT")
+            return report(status, rows=0 if old else len(rows), duplicate=bool(old))
     except intake._ERRORS + (sqlite3.IntegrityError,) as exc:
         code = str(exc) if type(exc) is ValueError else ""
         return report("BLOCKED", code if re.fullmatch("[A-Z][A-Z0-9_]*", code) else "INVALID_MINUTE")

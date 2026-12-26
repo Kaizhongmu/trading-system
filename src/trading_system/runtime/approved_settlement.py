@@ -219,6 +219,14 @@ def minute_label(feed, row, rec, at):
         check(base == source.anchor(first), "SHADOW_ANCHOR")
         if "validity" in rec:
             check(rec["validity"]["anchors"][role] == first["valid_until"], "SHADOW_VALIDITY")
+        # Preserve the price actually used at issue. A halt or resumption
+        # confirming its own minute was interrupted invalidates this pair.
+        check(
+            not restrictions.window_interrupted(
+                feed, symbol, row["day"], at, start - MINUTE, start, row["settings"]["peers"]
+            ),
+            "SHADOW_ANCHOR_INTERRUPTED",
+        )
         check(
             not restrictions.window_interrupted(
                 feed, symbol, row["day"], at, start, stop, row["settings"]["peers"]

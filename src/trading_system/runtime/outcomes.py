@@ -375,6 +375,13 @@ def minute_targets(feed, sample, peers, at, *, legacy=False):
     t = instant(sample["end"])
     if instant(at) < t + HORIZON:
         return None, "BEFORE_WINDOW_END"
+    # A later interruption can disqualify the exact minute used to
+    # establish the start. Do not include an earlier disjoint halt or
+    # replace the anchor with a subsequent quote.
+    trio = sample["features"]["scope"][:3]
+    check(len(trio) == 3 and trio[0] == symbol, "TARGET_SCOPE")
+    if any(window_interrupted(feed, key, day, at, t - MINUTE, t, peers) for key in trio):
+        return None, "ANCHOR_INTERRUPTED"
     if window_interrupted(feed, symbol, day, at, t, t + HORIZON, peers):
         return None, "WINDOW_INTERRUPTED"
     reference = sample["features"]["quality"]["feeds"]["symbol"]

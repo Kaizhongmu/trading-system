@@ -233,6 +233,7 @@ function pendingWindow(r){
   const end=local(r.end)+" ET";
   switch(!r.reason&&r.window_ended===false?"BEFORE_WINDOW_END":r.reason){
     case "DAY_INTERRUPTED":return ["窗口中断 · 未计分",tr(r.reason)];
+    case "ANCHOR_INTERRUPTED":return ["起价中断 · 未计分","签发后确认起价所在分钟的个股、市场或板块有交易中断，保留原预测，不计实际值和误差。"];
     case "WINDOW_INTERRUPTED":return ["窗口中断 · 未计分","六分钟窗口内存在停牌或资格中断，已保留当时预测。"];
     case "BEFORE_WINDOW_END":return ["窗口尚未结束","目标窗口至 "+end+"，结束后再核对同一标的的实际行情。"];
     case "DAILY_CLOSE_MISSING":return ["缺收盘行情","窗口已于 "+end+" 结束。收到 "+r.symbol+" 当日日线后自动核对。"];
@@ -539,7 +540,7 @@ function journalPicker(rows,intraday,approved=false){
       (d.issued?d.labeled===null?" · 标签未通过":d.labeled?" · 已核结果":"":" · 未启用")]),key(row),k=>choose(days.find(d=>key(d)===k)));
     const bar=box("row",dateField);
     if(entry)bar.append(stampedSelector(title+"时间",options.map(([i,t,issued,labeled])=>
-      [String(i),hm(t)+(labeled===null?" · 标签未通过":labeled?" · 已核结果":issued?" · 待标签":" · 停报")]),String(slot),i=>choose(row,Number(i))));
+      [String(i),hm(t)+(labeled===null?" · 标签未通过":labeled?" · 已核结果":issued?" · 无标签":" · 停报")]),String(slot),i=>choose(row,Number(i))));
     const query={symbol:row.symbol,day:row.day,slot,auto:true};
     const rejected=entry?entry[3]===null:row.labeled===null;
     content.replaceChildren(bar,rejected?p("此项标签的登记时间与结算任务不符。请核对原始收件记录，当前未计误差。","warn"):approved?approvedResult(query):resultBlock(query));
@@ -564,6 +565,7 @@ const shadowReasons={
   SHADOW_MINUTE_GAP:"缺同一时格的三路完整行情",SHADOW_MINUTE_MISMATCH:"分钟行情与受验原件不一致",
   SHADOW_RECEIPT_CLOCK:"实收或复核时间不在准入窗口",SHADOW_SLOT_REVIEW:"本格独立回执未通过",
   SHADOW_MODEL_CLOCK:"模型尚未生效",LATE_COMPUTE:"本格计算已超过十秒",SHADOW_CODE_CHANGED:"盘中程序版本变化",
+  SHADOW_ANCHOR_INTERRUPTED:"起价所在分钟有交易中断，保留原预测，不计实际值和误差",
   SHADOW_LABEL_GAP:"缺少已核验的同窗价格，待原始行情到齐后由结算任务复核",
   SHADOW_LABEL_BASIS:"价格口径不一致，需核对币种、复权和交易场所",SHADOW_WINDOW_INTERRUPTION:"预测窗口内有停牌或交易中断，本格不计分",
   SHADOW_DAY_INTERRUPTION:"当日有交易中断，无法按完整交易日计分",SHADOW_ANCHOR:"原始起点行情不一致，需复核",

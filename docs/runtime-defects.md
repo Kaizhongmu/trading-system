@@ -242,3 +242,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT70-C | 完整和部分收件的原柱、信封与生产凭据复核不一致。丢失或撤换独立回执仍可能发出 | 首次消费核对整批原件，区分独立收件与本机采集，预热不提前缓存。test_minute_resume 与 browser_minute_start 核拒绝及正常发出、结算 |
 | RT72-A | 服务进程仍用先前版本时，新脚本请求未知的当前视图，导致首页不可用 | 首页先查实例所支持的读取方式。旧版取原首页后不展示其附带回放。新版异常不降级。test_console 与 test_cli_status 核路由和实例一致性 |
 | RT70-D | 重读已收批次时检索到同一分钟尚未收到的停牌通知，提前拒绝或给错原因 | 各入口按实际可见时钟限制冲突检查。test_approved_release、test_minute_bridge 和 test_minute_resume 覆盖签发前中断、签发后到达和重启 |
+| RT70-E | 读到回执后至写完之间，可见的停牌通知漏查，冲突回执还可能早于检查 | 同事务在写前和结束复查当前柱和上一柱。冲突回滚，重复收件不加行。test_minute_bridge 核 16 组写入和重读边界 |
+| RT70-F | 签发后一微秒的起价中断撤下实时预测，但仍在六分钟后写误差 | 两路均按标签时刻核实起价分钟的三路中断，原签发保留。后到否定不回写已登记标签，普通训练排除已知失效配对。test_approved_release、test_interruption 验证前后相邻柱、重启与评分 |

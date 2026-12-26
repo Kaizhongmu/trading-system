@@ -224,6 +224,17 @@ class Release(TestCase):
         self.assertIn("live", approved_view.current(self.book, r["at"], enabled=True))
         after = (self.now + timedelta(microseconds=1)).isoformat()
         self.assertNotIn("live", approved_view.current(self.book, after, enabled=True))
+        self.s.e.clock = None
+        mature = self.s.slot(3)["at"]
+        read = approved_view.project(self.book, mature, day=DAY, symbol="AA", slot=0)
+        self.assertEqual(read["settlement_gaps"], ["SHADOW_ANCHOR_INTERRUPTED"])
+        self.assertIsNone(read["label"])
+        self.s.e.execute(self.s.jobs["review", ""])
+        review = self.book.read("approved_review", DAY)
+        self.assertEqual((review["issued"], review["metrics"]["n"]), (1, 0))
+        self.assertIsNone(review["panel"])
+        self.assertEqual(self.book.read("approved_forecast", DAY + "/0"), r)
+        self.book.verify()
 
     def test_rollback_in_post_receipt_veto(self):
         rec = self._final_delay(-200)

@@ -202,7 +202,7 @@ def _primary_minute(feed, book, row, label, values):
     peers = book.read("daily", row["day"])["settings"]["peers"]
     legacy = len(z["quality"]["feeds"]["symbol"]["basis"]) < len(BASIS_FIELDS)
     bars, reason = minute_targets(feed, row, peers, cutoff, legacy=legacy)
-    check(reason != "WINDOW_INTERRUPTED", "AUDIT_MINUTE_HALT")
+    check(reason not in ("ANCHOR_INTERRUPTED", "WINDOW_INTERRUPTED"), "AUDIT_MINUTE_HALT")
     check(reason != "LABEL_BASIS_MISMATCH", "AUDIT_SLOT_SCOPE")
     reference = z["quality"]["feeds"]["symbol"]
     check(bars and label["source"] == digest(canonical(bars)), "AUDIT_MINUTE_LABEL")
