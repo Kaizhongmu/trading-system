@@ -20,6 +20,7 @@ def exercise(port):
             slot = page.get_by_label("本机研究时格时间", exact=True)
             out = page.locator(".outcome")
             expect(out).to_contain_text("等待独立标签")
+            expect(out).to_contain_text("往返成本不可核，不提供方向建议")
             with page.expect_response(
                 lambda r: "/api/result?" in r.url and "2026-11-27" in r.url
             ) as first:
@@ -42,6 +43,7 @@ def exercise(port):
             expect(date).to_have_value("2026-11-27/AAA")
             expect(slot).to_have_value("0")
             expect(out).to_contain_text("已核实际值")
+            expect(out).to_contain_text("往返成本不可核，不提供方向建议")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.locator('nav a[href="#day"]').click()
             d = page.get_by_label("本机研究日卡交易日", exact=True)

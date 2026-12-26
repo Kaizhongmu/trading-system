@@ -148,6 +148,32 @@ function trainingDisposition(t){
   }
   return block;
 }
+function issueDetails(r,model){
+  const c=r.cost_coverage||{outcome:"UNKNOWN"}, span=box("block");
+  span.append(p("签发 "+local(r.issued_at)+" ET　·　"+tr(r.model_used)+"　·　以下均按签发时的输入核对。","note"));
+  if(c.outcome==="UNKNOWN"){
+    const why={COST_EXPIRED_AT_ISSUE:"成本凭证在签发时已过期",CONFLICTING_COSTS:"同时收到不一致的成本凭证",
+      COST_INPUT_MISSING:"缺少签发时的行情",COST_INPUT_MISMATCH:"签发成本与原件不一致"};
+    span.append(p((why[c.reason]||"往返成本不可核")+"，不提供方向建议。","callout"));
+  }else{
+    const covered=c.outcome==="COVERED", estimate=Math.abs(model.mean_bps);
+    const precise=estimate!==c.round_trip_bps&&num(estimate,4)===num(c.round_trip_bps,4);
+    const amount=v=>(precise?String(v):num(v,4))+" bp";
+    span.append(p((covered?"已覆盖估计往返成本，仅作历史复盘。":"未覆盖往返成本，不提供方向建议。")+
+      " 预测幅度 "+amount(estimate)+(covered?" > ":" ≤ ")+amount(c.round_trip_bps),"callout"));
+    const f=c.basis, e=c.evidence;
+    span.append(details("签发时的成本依据",box("",
+      p("价差 "+amount(f.spread_bps)+" ＋ 入场滑点 "+amount(f.entry_slippage_bps)+" ＋ 退出滑点 "+amount(f.exit_slippage_bps)),
+      p("同一时段 "+count(f.sample_count)+" 个样本　·　中位 "+amount(c.round_trip_bps)+"　·　压力档 "+amount(c.stress_bps)),
+      p("样本截至 "+local(f.as_of)+" ET　·　收件 "+local(e.available_at)+" ET　·　有效至 "+local(e.valid_until)+" ET","note"),
+      view({成本版本:f.cost_version,时段:f.time_bucket,来源:e.source,核对引用:e.verified_ref,样本摘要:e.digest}))));
+  }
+  const parts=Object.entries(r.contributions||{}).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]));
+  span.append(p("日卡漂移 "+bp(r.drift)+"　·　门控 "+num(r.gate)+"　·　"+
+    (parts.length?"主要因子贡献（含门控）":r.model_used==="WARMUP_DRIFT"?"因子预热中，本格只用漂移":"本格仅有漂移贡献"),"note"));
+  if(parts.length)span.append(table(["因子","贡献"],parts.slice(0,5).map(([k,v])=>[candidateName(k),bp(v)])));
+  return span;
+}
 function pricingResult(r){
   if(r.status==="missing"||r.status==="stopped")
     return box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
@@ -177,6 +203,7 @@ function pricingResult(r){
   if(paired.length)out.append(details("同一窗口的基准与冻结版",box("",...paired.map(z=>box("",node("h4",scoreLabels[z.target]),
     table(cols,[scoreLine("model",z.model,z.actual_bps),...z.controls.map(x=>scoreLine(x.method,x,z.actual_bps))]))))));
   out.append(p("输入截止 "+local(isSlot?r.input_cutoff:r.cutoff)+" ET　·　日卡 "+short(r.card_version)+"　·　盘中参数 "+short(r.model_version),"note"));
+  if(isSlot)out.append(issueDetails(r,item.model));
   if(r.candidate)out.append(candidateComparison(r.candidate,item.actual_bps));
   if(r.basis)out.append(linkedResearch(r));
   const evidence=box("",table(["代码","交易日","终点","开盘","收盘","成交量","资料来源","可知时间 ET"],
@@ -186,8 +213,7 @@ function pricingResult(r){
       pct(r.regime.trend),pct(r.regime.range),pct(r.regime.event),r.calibration_errors]]),
     details("完整版本与输入引用",view({研究:r.research_ref,基线:r.baseline_version,先验:r.card_version,
       参数:r.model_version,模型记录:r.model_ref,特征:r.features_digest,预测:r.prediction_ref,实际值来源:r.source,估计参数:r.parameters})));
-  if(isSlot)evidence.append(p("签发 "+local(r.issued_at)+" ET　·　"+tr(r.model_used)+"　·　"+(r.cost_bps==null?"成本不可核，不给方向建议":"核过的往返成本 "+bp(r.cost_bps))),
-    view({漂移:r.drift,门控:r.gate,贡献:r.contributions}));
+  if(isSlot)evidence.append(view({漂移:r.drift,门控:r.gate,贡献:r.contributions}));
   out.append(details(isSlot?"核对同格输入与特征":"核对当时日线、三阶段估计和版本",evidence));
   if(r.minute_scheduled===false)out.append(p("本次未安排盘中预测，仅核对日线结果。"));
   else if(trip)out.append(p("同版日卡实际用于 "+trip.count+" 个盘中预测，停报 "+trip.stopped+" 格。"+

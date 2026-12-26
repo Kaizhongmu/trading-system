@@ -163,6 +163,18 @@ def _daily(feed, book, row, label, session, values):
 
 
 def _minute(feed, book, row, label, values):
+    """Whole-book evaluation additionally requires the trial to share the issue clock."""
+    p = row["prediction"]
+    check(
+        not p.get("shadow")
+        or instant(p["shadow"].get("issued_at", p["issued_at"])) == instant(row["at"]),
+        "AUDIT_SLOT_CLOCK",
+    )
+    return _primary_minute(feed, book, row, label, values)
+
+
+def _primary_minute(feed, book, row, label, values):
+    """Validate the primary and its label independently from optional comparisons."""
     cutoff = label.get("input_cutoff", label["available_at"])
     p, z = row["prediction"], row["features"]
     t = instant(row["end"])
@@ -174,10 +186,6 @@ def _minute(feed, book, row, label, values):
             not row.get("frozen")
             or not row["frozen"].get("issued_at")
             or instant(row["frozen"]["issued_at"]) == instant(row["at"])
-        )
-        and (
-            not p.get("shadow")
-            or instant(p["shadow"].get("issued_at", p["issued_at"])) == instant(row["at"])
         )
         and t + timedelta(minutes=6) <= instant(cutoff) <= instant(label["available_at"]),
         "AUDIT_SLOT_CLOCK",

@@ -607,7 +607,7 @@ def _daily(book, row, at, feed, base):
     )
 
 
-def _shadow_forecast(model, p, label):
+def _shadow_forecast(model, p, label, *, card=None, features=None):
     """Only compare a contender actually recorded alongside this issue."""
     trial = model.get("shadow")
     plan = (trial or {}).get("comparison_plan")
@@ -640,7 +640,7 @@ def _shadow_forecast(model, p, label):
         return dict(data, status="ineligible")
     if shadow is None:
         return data
-    check(paired_issue(p, trial), "SHADOW_ISSUE_MISMATCH")
+    check(paired_issue(p, trial, card=card, features=features), "SHADOW_ISSUE_MISMATCH")
     actual = label["actual_bps"] if label else None
     return dict(
         data,
@@ -650,6 +650,61 @@ def _shadow_forecast(model, p, label):
         contributions=shadow["contributions"],
         gate=shadow["gate"],
         forecast_digest=shadow["digest"],
+    )
+
+
+def _issue_cost(sample, bars):
+    """Only reconstruct the historical coverage test, never a current direction."""
+    from ..costs import cost_display
+    from .signal_factors import _get_cost
+
+    pred, feature = sample["prediction"], sample["features"]
+    quality = feature["quality"]
+    unknown = dict(outcome="UNKNOWN")
+    if pred.get("cost_bps") is None:
+        if quality.get("cost_expired"):
+            return dict(unknown, reason="COST_EXPIRED_AT_ISSUE")
+        if "cost_evidence" in quality.get("supplement_conflicts", ()):
+            return dict(unknown, reason="CONFLICTING_COSTS")
+        return dict(unknown, reason="UNVERIFIED_COST")
+    if not bars:
+        return dict(unknown, reason="COST_INPUT_MISSING")
+    last = bars[-1]
+    end, cutoff = instant(sample["end"]), instant(sample["input_cutoff"])
+    if instant(last["end"]) != end or last["close"] != feature["close"]:
+        return dict(unknown, reason="COST_INPUT_MISMATCH")
+    value, receipt = _get_cost(last, sample["symbol"], sample["slot"], end, cutoff)
+    if (
+        not receipt
+        or receipt != quality.get("cost_receipt")
+        or value != pred["cost_bps"]
+        or value != feature.get("cost_bps")
+        or instant(pred["issued_at"]) >= instant(receipt["valid_until"])
+    ):
+        return dict(unknown, reason="COST_INPUT_MISMATCH")
+    display = cost_display(pred["mean_bps"], value, receipt["verified_ref"])
+    if pred.get("cost") != display or pred.get("direction") != display["direction"]:
+        return dict(unknown, reason="COST_INPUT_MISMATCH")
+    base = last["cost_evidence"]["costs"][0]
+    return dict(
+        outcome=display["outcome"],
+        round_trip_bps=value,
+        stress_bps=receipt["pressure_bps"],
+        evidence={
+            k: receipt[k] for k in ("source", "available_at", "valid_until", "verified_ref", "digest")
+        },
+        basis={
+            k: base[k]
+            for k in (
+                "as_of",
+                "spread_bps",
+                "entry_slippage_bps",
+                "exit_slippage_bps",
+                "sample_count",
+                "cost_version",
+                "time_bucket",
+            )
+        },
     )
 
 
@@ -672,6 +727,15 @@ def _minute(book, row, at, feed, base, slot):
         and p["model_version"] == base["model_version"]
         and p["state_digest"] == model["digest"]
         and p["features_digest"] == features["digest"]
+        and features["digest"] == digest(canonical({k: v for k, v in features.items() if k != "digest"}))
+        and instant(sample["at"]) == instant(p["issued_at"])
+        and instant(sample["end"])
+        <= instant(sample["input_cutoff"])
+        <= instant(sample["at"])
+        <= instant(sample["end"]) + timedelta(seconds=10)
+        and p["slot"] == slot
+        and p["day"] == sample["day"]
+        and instant(p["slot_end"]) == instant(sample["end"])
         and p["digest"] == digest(canonical({k: v for k, v in p.items() if k != "digest"}))
         and instant(p["horizon_end"]) == instant(sample["end"]) + timedelta(minutes=6),
         "SLOT_BINDING",
@@ -681,7 +745,12 @@ def _minute(book, row, at, feed, base, slot):
     prices = None
     if label:
         check(instant(label["end"]) == instant(p["horizon_end"]), "SLOT_WINDOW")
-        evaluation._minute(feed, book, sample, label, values)
+        # A bad nested clock is reported by _shadow_forecast below. Only
+        # the original full-ledger check applies to pre-plan historical rows.
+        if (model.get("shadow") or {}).get("comparison_plan"):
+            evaluation._primary_minute(feed, book, sample, label, values)
+        else:
+            evaluation._minute(feed, book, sample, label, values)
         prices = dict(
             base=features["close"],
             last=_source(
@@ -697,11 +766,12 @@ def _minute(book, row, at, feed, base, slot):
         if p["model_used"] == "WARMUP_DRIFT":
             values["six_minutes"] = [(label["actual_bps"], p["mean_bps"], p["sigma_bps"], {})]
     try:
-        candidate = _shadow_forecast(model, p, label)
+        candidate = _shadow_forecast(model, p, label, card=row["card"], features=features)
     except (KeyError, TypeError, ValueError, OverflowError):
         # The comparison never supplants the independently bound primary issue.
         candidate = dict(status="invalid")
     series = feed.minutes(row["settings"], sample["input_cutoff"], row["day"], sample["end"])
+    cost = _issue_cost(sample, series.get(sample["symbol"]))
     inputs = [
         _bar(rows[-1]) if rows and instant(rows[-1]["end"]) == instant(sample["end"]) else None
         for rows in series.values()
@@ -719,7 +789,8 @@ def _minute(book, row, at, feed, base, slot):
         input_cutoff=sample["input_cutoff"],
         features_digest=features["digest"],
         model_used=p["model_used"],
-        cost_bps=p["cost_bps"],
+        cost_bps=cost.get("round_trip_bps"),
+        cost_coverage=cost,
         prediction_ref=p["digest"],
         candidate=candidate,
         contributions=p["contributions"],

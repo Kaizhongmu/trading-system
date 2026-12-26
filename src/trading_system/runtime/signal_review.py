@@ -70,7 +70,9 @@ def _shadow_day(slot_rows, shadow, close, now):
                 continue
             if p.get("comparison_mode") != "TRUE_OFI" or not p.get("comparison_ref"):
                 return None
-            if not number(pred.get("standardized", {}).get("ofi")) or not paired_issue(pred, shadow):
+            if not number(pred.get("standardized", {}).get("ofi")) or not paired_issue(
+                pred, shadow, card=p["card"], features=feature
+            ):
                 return None
         if not planned(p, expected):
             continue

@@ -46,12 +46,20 @@ def inspect(port, output):
                 days.select_option("2026-11-23/TEST")
                 slots.select_option("0")
                 expect(out).to_contain_text("本格不在共同窗口内")
+                expect(out).to_contain_text("往返成本不可核，不提供方向建议")
+                expect(out).not_to_contain_text("签发时的成本依据")
                 with page.expect_response(
                     lambda r: "/api/result?" in r.url and "slot=1" in r.url
                 ) as response:
                     slots.select_option("1")
                 trace = response.value.json()
                 trial = trace["candidate"]
+                assert trace["cost_coverage"]["outcome"] == "BELOW_COST"
+                expect(out).to_contain_text("未覆盖往返成本，不提供方向建议")
+                out.get_by_text("签发时的成本依据", exact=True).click()
+                expect(out).to_contain_text("价差 0.1000 bp ＋ 入场滑点 0.1000 bp ＋ 退出滑点 0.1000 bp")
+                expect(out).to_contain_text("0.2510 bp ≤ 0.3000 bp")
+                expect(out).to_contain_text("本格仅有漂移贡献")
                 bar = trace["prices"]
                 actual = 10000 * log(bar["last"]["close"] / bar["base"])
                 assert isclose(
@@ -81,6 +89,9 @@ def inspect(port, output):
                 page.reload()
                 expect(slots).to_have_value("1")
                 expect(out).to_contain_text(trial["version"][:12])
+                slots.select_option("50")
+                expect(out).to_contain_text("已覆盖估计往返成本，仅作历史复盘")
+                expect(out).to_contain_text("0.6808 bp > 0.3000 bp")
                 days.select_option("2026-11-24/TEST")
                 expect(out).to_contain_text("2026-11-24")
                 slots.select_option("1")

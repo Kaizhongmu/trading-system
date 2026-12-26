@@ -136,6 +136,32 @@ class Pairs(TestCase):
             with self.assertRaisesRegex(ValueError, "SHADOW_ISSUE_PLAN"):
                 result._shadow_forecast(model, signed, None)
 
+    def test_contributions_have_to_match_the_frozen_trial_not_just_each_other(self):
+        from trading_system.runtime.signal_kernel import finish_issue, paired_issue
+
+        clock.ClockPlan.setUpClass()
+        t = clock.ClockPlan()
+        control = t.model([], shadow=["c2_upper_long"], active=False)
+        trial = control["shadow"]
+        trial.update(
+            comparison_plan=comparison_plan(["c2_upper_long"], 2),
+            effective_from=t.day,
+            validation=dict(common_sessions=60),
+        )
+        control["warmup_plan"] = frozen_plan(control["study"], trial, 2)
+        pred = t.issue(clock.seal(control), 1)
+        features, signed = finish_issue(t.prefix(1), pred, pred["issued_at"])
+        params = dict(card=t.context()["card"], features=features)
+        self.assertTrue(paired_issue(signed, trial, **params))
+        c = signed["shadow"]
+        c["contributions"]["c2_upper_long"] += 0.7
+        c["mean_bps"] = c["g_equal_one"] = c["drift"] + sum(c["contributions"].values())
+        clock.seal(c)
+        clock.seal(signed)
+        self.assertFalse(paired_issue(signed, trial, **params))
+        with self.assertRaisesRegex(ValueError, "SHADOW_ISSUE_MISMATCH"):
+            result._shadow_forecast(control, signed, None, **params)
+
     def test_day_evidence_includes_the_opening_issue_and_its_independent_label(self):
         f = numeric.Training()
         f.setUp()
@@ -198,6 +224,9 @@ class Pairs(TestCase):
         for edits in (
             {"issued_at": rows[1]["ready"].isoformat()},
             {"drift": 42.0},
+            {"mean_bps": 500.0},
+            {"g_equal_one": -10.0},
+            {"gate": 0.1},
             {"sigma_bps": 4.0},
             {"digest": "bad"},
         ):

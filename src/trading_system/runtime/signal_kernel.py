@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import date
 from functools import lru_cache
-from math import erfc, expm1, fsum, sqrt
+from math import erfc, expm1, fsum, isclose, sqrt
 
 from .. import kernel
 from ..core import check, instant
@@ -177,10 +177,10 @@ def eligible_shadow(trial, frozen, day, opening):
         return False
 
 
-def paired_issue(prediction, trial):
+def paired_issue(prediction, trial, *, card=None, features=None):
     """The trial must be sealed with this issue, never added after a label."""
     paired = prediction.get("shadow")
-    return bool(
+    if not (
         prediction.get("pair_applicable") is True
         and verified(paired)
         and paired.get("version") == trial["version"]
@@ -195,6 +195,33 @@ def paired_issue(prediction, trial):
         and type(paired.get("contributions")) is dict
         and set(paired["contributions"]) == set(trial["fit"].get("factors", []))
         and all(number(x) for x in paired["contributions"].values())
+        and 0.5 <= paired["gate"] <= 2
+    ):
+        return False
+    # The kernel adds terms in sorted factor order, with the gate already applied.
+    terms = [paired["contributions"][k] for k in sorted(paired["contributions"])]
+    if paired["mean_bps"] != paired["drift"] + sum(terms):
+        return False
+    if card is not None and features is not None and "duration" in features:
+        try:
+            end = instant(prediction["slot_end"])
+            win = window(card, prediction["slot"], end, features["duration"], features["scope"][3])
+            expected = estimate(
+                win,
+                card,
+                features["r_sofar_bps"],
+                prediction["standardized"],
+                trial["fit"],
+                major=major_event(prediction.get("event"), end),
+            )
+            return all(paired.get(k) == v for k, v in expected.items())
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, ZeroDivisionError):
+            return False
+    return isclose(
+        paired["g_equal_one"],
+        paired["drift"] + sum(terms) / paired["gate"],
+        abs_tol=1e-10,
+        rel_tol=1e-12,
     )
 
 

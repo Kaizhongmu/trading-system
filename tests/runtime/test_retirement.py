@@ -209,7 +209,11 @@ class Retirement(TestCase):
         for d in self.dates[383:393]:
             p = deepcopy(self.panel[d][0])
             f = p["row"]["features"]
-            mu = p["drift"] * (-1 if losing else 1)
+            mu = p["drift"]
+            if losing:
+                # Opposite realized market, identical frozen trial.
+                p["y"] = -p["y"]
+                p["row"]["execution"]["points"][-1]["adjusted_price"] = 100 * exp(p["y"] / 10000)
             contender = dict(
                 version=trial["version"], sigma_bps=5.0, mean_bps=mu, g_equal_one=mu, contributions={}
             )
