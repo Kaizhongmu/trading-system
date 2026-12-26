@@ -169,14 +169,29 @@ def retain(book, row, obs):
     book.label(_topic(row, i), _key(obs, i), dict(version=obs["version"], accepted=True))
 
 
-def _normalize(e, row, obs):
+def warm(e, row, index, at):
+    """Prepare one closed slot's arithmetic, without publishing or accepting the receipt."""
+    try:
+        obs = e.b.read(_topic(row, index), _key(row, index))
+        if not obs or obs["mode"] != TRUE or not _pinned(obs) or instant(obs["at"]) > at:
+            return None
+        memo = {}
+        _normalize(e, row, obs, memo)
+        return memo
+    except src.ERRORS:
+        # All checks still run at the scheduled issue, even after a failed warm-up.
+        return None
+
+
+def _normalize(e, row, obs, memo=None):
     ref = obs["series"]
     fit = row["at"]
     day = obs["day"]
     sessions = [x for x in e.calendar if x["session_date"] <= day and x["open_at"]]
     t = sessions[-1]
     length = instant(t["close_at"]) - instant(t["open_at"])
-    n = live_settings()["R02"]["winsor_sessions"]
+    live = live_settings()
+    n = live["R02"]["winsor_sessions"]
     same = [
         s["session_date"]
         for s in sessions[:-1]
@@ -203,6 +218,13 @@ def _normalize(e, row, obs):
             history.append(_value(old))
             pins.append(old["version"])
         sessions = [s for s in sessions if s["session_date"] >= same[0]]
+    # Re-read and validate every accepted original. Reuse only the arithmetic on
+    # the identical inputs for this one slot. Never reuse a review or an approval.
+    pinned = bind(pins)
+    if memo is not None:
+        key = bind([live, fit, ref, sessions, obs, pinned])
+        if memo and memo.get("proof") == bind([key, memo.get("result")]):
+            return memo["result"]
     result = normalize_seasonal(
         _value(obs), history, sessions=sessions, fit_at=fit, series_ref=ref, binary=False
     )
@@ -221,15 +243,18 @@ def _normalize(e, row, obs):
             "series_ref",
         )
     }
-    return dict(
+    norm = dict(
         info,
         position=list(result["position"]),
         bounds=list(result["bounds"]) if result["bounds"] else None,
         buckets=list(result["buckets"]),
-        history=bind(pins),
+        history=pinned,
         sources=len(pins),
         required=n,
     )
+    if memo is not None:
+        memo.update(result=norm, proof=bind([key, norm]))
+    return norm
 
 
 def _model_topic(row):
@@ -301,12 +326,12 @@ def inspect(e, row, i, end, at, gap=None):
         return dict(empty, reason=src.reason(exc))
 
 
-def estimate(e, row, observation):
+def estimate(e, row, observation, memo=None):
     if not observation or observation["mode"] != TRUE:
         return observation
     obs = observation["raw"]
     try:
-        norm = _normalize(e, row, obs)
+        norm = _normalize(e, row, obs, memo)
         model = row.get("ofi_model")
         value = norm["value"]
         beta = model["beta"] if model else None

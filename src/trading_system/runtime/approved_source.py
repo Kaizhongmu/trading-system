@@ -210,7 +210,7 @@ class Opening:
         private_read(self.delivery / "model.json", self.plan["model_pin"])
         self.check_minute(home, settings, at, self.model["factor_review"]["feeds"])
 
-    def slot(self, feed, settings, index, end, at):
+    def slot(self, feed, settings, index, end, at, *, warmed_panel=None):
         """Only a separately witnessed payload can supply references to the computation."""
         mode = feed.book.mode
         name = str(index) + ".json"
@@ -285,12 +285,24 @@ class Opening:
         )
         from .feature_producer import PRODUCER, panel
 
+        bound_panel = None
         if packet["producer"] == PRODUCER:
             compact = inputs["delivery"]
             check(set(compact) == {"history_ref", "minutes"}, "R02_DELIVERY")
-            history = panel(self, 2 * index % 30)
-            check(digest(canonical(history)) == compact["history_ref"], "R02_PANEL_PIN")
-            inputs = dict(inputs, delivery=dict(history=history, minutes=compact["minutes"]))
+            review = self.model["factor_review"]["history"]
+            bound_panel = (
+                digest(canonical([self.pin, index, witness["payload"], review])),
+                compact["history_ref"],
+            )
+            if warmed_panel is not None:
+                # The same ReviewedSlot has already used the fully decoded history.
+                # Reopen the exact bytes and permissions again, never a derived cache file.
+                check(warmed_panel == bound_panel, "R02_PANEL_PIN")
+                confirm_panel(self, index, bound_panel)
+            else:
+                history = panel(self, 2 * index % 30)
+                check(digest(canonical(history)) == compact["history_ref"], "R02_PANEL_PIN")
+                inputs = dict(inputs, delivery=dict(history=history, minutes=compact["minutes"]))
         cutoff, verified = instant(inputs["at"]), instant(witness["verified_at"])
         check(
             end <= cutoff <= verified <= instant(at) < instant(witness["valid_until"])
@@ -352,14 +364,27 @@ class Opening:
             witness,
             anchors,
             digest(canonical(points)),
+            bound_panel,
         )
 
 
-def confirm_slot(opening, index, proof):
+def confirm_panel(opening, index, bound_panel):
+    if bound_panel is None:
+        return
+    path = opening.delivery / ("r02-" + str(2 * index % 30) + ".json")
+    try:
+        raw = private_read(path)
+    except FileNotFoundError:
+        raise ValueError("R02_MISSING_PANEL") from None
+    check(digest(raw) == bound_panel[1], "R02_PANEL_PIN")
+
+
+def confirm_slot(opening, index, proof, bound_panel=None):
     name = str(index) + ".json"
     current = _read(opening.verifier / name, missing="NO_SLOT_REVIEW")
     check(canonical(current) == canonical(proof), "SHADOW_SLOT_CHANGED")
     private_read(opening.delivery / name, proof["payload"])
+    confirm_panel(opening, index, bound_panel)
 
 
 def _cost(stock, symbol, index, end, cutoff):

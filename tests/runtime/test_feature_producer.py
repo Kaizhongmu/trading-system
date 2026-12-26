@@ -93,6 +93,30 @@ class Producer(TestCase):
                 (et(DAY, "09:32") + timedelta(seconds=2)).isoformat(),
             )
 
+    def test_prepared_panel_is_reopened_and_checked_again_at_release(self):
+        from unittest.mock import patch
+        from trading_system.runtime import approved_shadow as shadow
+
+        s = self.s
+        propose(s, 0)
+        path = s.delivery / "r02-0.json"
+        with path.open("ab") as out:
+            out.write(b" ")
+        self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["R02_PANEL_PIN"])
+        propose(s, 1)
+        path = s.delivery / "r02-2.json"
+        before = shadow._message
+
+        def remove_during_send(*args, **kw):
+            data = before(*args, **kw)
+            if path.exists():
+                path.rename(s.delivery / "withdrawn.original")
+            return data
+
+        with patch.object(shadow, "_message", side_effect=remove_during_send):
+            self.assertEqual(s.slot(1)["forecast"]["reason_codes"], ["R02_MISSING_PANEL"])
+        self.b.verify()
+
     def test_two_phases_same_slot_only(self):
         from trading_system import core
         from unittest.mock import patch

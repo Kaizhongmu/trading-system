@@ -151,6 +151,7 @@ class Session:
         self.prepared = None
         self.attempted = None
         self.flow_gap = None
+        self._flow_warm = None
         self.last_execution_poll = None
         self._schemas = None
         self.produce = produce
@@ -322,7 +323,7 @@ class Session:
             settings = row["settings"]
             at = now.isoformat()
             ctx.current(self.home, settings, at, e.b.mode)
-            signal, inputs, proof, anchors, prefix = ctx.slot(e.feed, settings, index, end, at)
+            signal, inputs, proof, anchors, prefix, panel = ctx.slot(e.feed, settings, index, end, at)
             self.attempted = key
             circuit = Guard({})
             phase = (
@@ -331,11 +332,32 @@ class Session:
             self._schemas = None
             with phase(key, final=True):
                 ready = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
-            self.prepared = (key, bind([row["opening_pin"], proof, anchors, prefix]), ready, circuit)
+            self.prepared = (
+                key,
+                bind([row["opening_pin"], proof, anchors, prefix]),
+                ready,
+                circuit,
+                panel,
+            )
         except source.ERRORS:
             # The single scheduled decision always reopens the source, including
             # after incomplete transport or a verifier that was not yet ready.
             self.prepared = None
+        finally:
+            if (
+                index
+                and "best_quotes" in row.get("controls", {})
+                and (not self._flow_warm or self._flow_warm[0] != key)
+            ):
+                # Leave the main calculation and independent witness first in line.
+                # A late quote is evaluated at the scheduled issue as before.
+                latest = e.clock() if e.clock else now
+                if now <= latest < end + timedelta(seconds=7):
+                    from .approved_flow import warm
+
+                    snapshot = warm(e, row, index, latest)
+                    if snapshot:
+                        self._flow_warm = (key, snapshot)
 
     def _slot(self, e, task, settings, at):
         self._schemas = None
@@ -366,6 +388,7 @@ class Session:
         from . import approved_flow as flow
 
         gap = self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None
+        memo, self._flow_warm = self._flow_warm, None
         observation = flow.inspect(e, row, index, end, at, gap)
         signal = Signal(symbol, day, settings["minutes"], end.isoformat(), rec["run"])
         circuit = Guard({})
@@ -399,10 +422,13 @@ class Session:
                     check(
                         source.digest(private_payload) == self.delivery[1]["payload"], "FEATURE_CHANGED"
                     )
-            signal, inputs, proof, anchors, prefix = ctx.slot(e.feed, settings, index, end, at)
-            if self.prepared and self.prepared[0] == key:
-                _, binding, prepared, circuit = self.prepared
-                self.prepared = None
+            warm = self.prepared if self.prepared and self.prepared[0] == key else None
+            self.prepared = None
+            signal, inputs, proof, anchors, prefix, panel = ctx.slot(
+                e.feed, settings, index, end, at, warmed_panel=warm[4] if warm else None
+            )
+            if warm:
+                _, binding, prepared, circuit, _ = warm
                 check(
                     binding == bind([row["opening_pin"], proof, anchors, prefix])
                     and prepared.model == row["model_digest"],
@@ -418,7 +444,11 @@ class Session:
             )
             cost_proof = source.slot_cost(e.feed, settings, day, index, end, at, inputs)
             market = source.market_from_feed(e.feed, row, rec) if not prepared.stop else None
-            independent = flow.estimate(e, row, observation) if not prepared.stop else None
+            independent = (
+                flow.estimate(e, row, observation, memo[1] if memo and memo[0] == key else None)
+                if not prepared.stop
+                else None
+            )
             issue = dispatch_slot(signal, clock=now, prepared=prepared, cost_proof=cost_proof)
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
@@ -488,7 +518,7 @@ class Session:
                 # Veto only. The original input cutoff remains frozen, and
                 # time reading the final receipts counts against the deadline.
                 ctx.current(self.home, settings, sent, e.b.mode)
-                source.confirm_slot(ctx, index, proof)
+                source.confirm_slot(ctx, index, proof, panel)
                 if observation and "raw" in observation:
                     reason = flow.withdrawal(e.b, row, observation["raw"])
                     if reason:

@@ -121,6 +121,12 @@ def preview(engine, settings, at):
     book.once("preview/" + at, at, publish_preview)
 
 
+def _wait_for_job(queue, current):
+    if queue and queue[0].name == "slot":
+        return max(0.0, min(0.45, (queue[0].when - current).total_seconds()))
+    return 0.45
+
+
 def _backup(book, home, day):
     directory = private(home / "backups")
     if not (directory / day).exists():
@@ -409,7 +415,9 @@ def serve(
                         job=queue[0].name if queue else None,
                         error=None,
                     )
-                    notify.wait(0.45)
+                    # Wake at the scheduled instant if a normal poll would sleep
+                    # through it. The engine still uses its actual arrival clock.
+                    notify.wait(_wait_for_job(queue, now()))
                 except Exception as exc:
                     code = type(exc).__name__
                     fault = dict(at=stamp(), error=code, task=executing.name if executing else "refresh")

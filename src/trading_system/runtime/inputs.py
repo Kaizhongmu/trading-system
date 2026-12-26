@@ -1,7 +1,10 @@
 """Versioned local input adapters. Never infer availability from candle dates."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from copy import deepcopy
 from datetime import date, timedelta
+from functools import lru_cache
 from math import isfinite
 from pathlib import Path
 import re
@@ -209,6 +212,7 @@ class Feed:
         self.book = book
         self.db = book.conn
         self.restrictions = {}
+        self._slot_decoder = None
 
     def put(self, row, *, received=None):
         if not self.db.in_transaction:
@@ -463,6 +467,35 @@ class Feed:
                 )
         return result
 
+    @contextmanager
+    def slot_reads(self):
+        """Only reuse decoding of identical raw rows inside one issue transaction."""
+        check(self._slot_decoder is None, "SLOT_READ_NESTED")
+
+        @lru_cache(maxsize=1200)
+        def read(raw):
+            data = decode(raw)
+            nested = tuple(k for k, v in data.items() if isinstance(v, (list, dict)))
+            return data, nested
+
+        self._slot_decoder = read
+        try:
+            yield
+        finally:
+            self._slot_decoder = None
+            read.cache_clear()
+
+    def _minute(self, raw):
+        if self._slot_decoder is None or not self.db.in_transaction or not self.book.job:
+            return decode(raw)
+        item, nested = self._slot_decoder(raw)
+        # Supplements and interruptions mutate the projection. Never share
+        # a caller's modified row, or reuse eligibility, price or review decisions.
+        row = item.copy()
+        for k in nested:
+            row[k] = deepcopy(item[k]) if item[k] else item[k].copy()
+        return row
+
     def minutes(self, settings, at, day, end):
         from .restrictions import apply_to_minutes, interrupted
 
@@ -475,7 +508,7 @@ class Feed:
             (day, utc(at), utc(end)),
         ):
             if symbol in result:
-                result[symbol].setdefault(stop, []).append(decode(data))
+                result[symbol].setdefault(stop, []).append(self._minute(data))
         minutes = {k: _minute_series(v) for k, v in result.items()}
         apply_to_minutes(self, settings, at, minutes)
         # Only supplement the actual final minute used in this decision.

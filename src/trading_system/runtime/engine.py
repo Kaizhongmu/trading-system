@@ -198,6 +198,9 @@ class Engine:
             self.b.send("task", task.key, result)
             self.b.send("timing", task.key, dict(task=task.name, seconds=monotonic() - t0))
 
+        if self.shadow and task.name == "slot":
+            with self.feed.slot_reads():
+                return self.b.once(task.key, at, job)
         return self.b.once(task.key, at, job)
 
     def settle(self, at):
