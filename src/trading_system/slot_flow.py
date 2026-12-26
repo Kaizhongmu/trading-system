@@ -198,9 +198,14 @@ def observation(profile, packet, *, day, index, end, opening, reset, minute, cut
         and proof["series_ref"] == profile["series_ref"]
         and proof["review_ref"] == evidence["verified_ref"]
         and pin(dict(record=record, minute_ref=minute)) == proof["payload"]
-        and instant(evidence["available_at"]) <= instant(proof["verified_at"]) <= cutoff,
+        and instant(evidence["available_at"]) <= instant(proof["verified_at"]),
         "R02_FLOW_PROOF",
     )
+    # A file can appear between the recorded poll and the actual read.
+    # Only a fully bound, in-window proof may be reconsidered on a later poll.
+    verified = instant(proof["verified_at"])
+    check(verified <= end + LIMIT, "R02_FLOW_CLOCK")
+    check(verified <= cutoff, "R02_FLOW_PENDING")
     manifest = evidence["manifests"][KIND][2]
     ticks = [decode(q.encode()) for q in evidence["trades"]]
     window = [q for q in ticks if instant(q["exchange_at"]) >= end - 2 * MINUTE]

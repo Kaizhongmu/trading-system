@@ -350,6 +350,37 @@ class Flow(TestCase):
         self.assertFalse(list(self.b.rows(flow._topic(row, 1), r["at"], labeled=True)))
         self.b.verify()
 
+    def test_conflicting_quote_at_issue_does_not_enter_the_control_or_training(self):
+        from unittest.mock import patch
+        from trading_system.runtime import restrictions
+
+        s = self.s
+        when = s.jobs["slot", "1"].when
+        later = when + timedelta(milliseconds=500)
+        now = [when]
+        original_check = restrictions.next_veto_clock
+
+        def slow(*a, **kw):
+            result = original_check(*a, **kw)
+            now[0] = later
+            return result
+
+        row = s.activate()
+        s.deliver(1)
+        _, sig, ev = original(1, s.event)
+        received = flow_packet(s, 1, sig, ev)
+        s.e.shadow.prime(s.e, received)
+        flow_packet(s, 1, sig, ev, delay=8.5, proof=False, source="other")
+        s.e.clock = lambda: now[0]
+        with patch.object(restrictions, "next_veto_clock", side_effect=slow):
+            r = s.slot(1)
+        self.assertEqual(r["forecast"]["kind"], "PREDICTION", r)
+        self.assertEqual(instant(r["at"]), later)
+        self.assertEqual(r["ofi_control"]["mode"], "MISSING")
+        self.assertEqual(r["ofi_control"]["reason"], "FLOW_CHANGED")
+        self.assertFalse(list(self.b.rows(flow._topic(row, 1), r["at"], labeled=True)))
+        self.b.verify()
+
     def test_only_rechecked_quotes_warm_future_days(self):
         from trading_system.runtime.engine import Engine
         from trading_system.runtime.clock import et

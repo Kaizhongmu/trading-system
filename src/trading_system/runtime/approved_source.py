@@ -692,6 +692,16 @@ def trade_observation(row, index, rows, end, sampled, packet):
     )
 
 
+def next_supplement(feed, row, rec, after, deadline):
+    """Only a clock can advance this check. No future payload reaches the model."""
+    clock = feed.db.execute(
+        "SELECT min(ready) FROM inputs WHERE kind IN ('flow_evidence','cost_evidence') "
+        "AND symbol=? AND day=? AND stop=? AND ready>? AND ready<=?",
+        (row["symbol"], row["day"], utc(rec["end"]), utc(after), utc(deadline.isoformat())),
+    ).fetchone()[0]
+    return instant(clock) if clock else None
+
+
 def checked_trade(feed, row, rec, *, at=None, verifier=None):
     obs = rec["primary_flow"]
     cutoff = at or rec["input_cutoff"]

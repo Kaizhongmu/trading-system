@@ -391,7 +391,7 @@ class Session:
                             self._schemas = (key, end, phase)
                         except source.ERRORS as exc:
                             fault = source.reason(exc)
-                            if fault in ("R02_FLOW_MISSING", "R02_FLOW_REVIEW"):
+                            if fault in ("R02_FLOW_MISSING", "R02_FLOW_REVIEW", "R02_FLOW_PENDING"):
                                 self.primary_gap = (key, fault)
                                 return
                             if fault in (
@@ -675,8 +675,6 @@ class Session:
                     if reason:
                         observation = None
                         rec["ofi_control"] = dict(mode="MISSING", mean_bps=None, reason=reason)
-                if "primary_flow" in rec:
-                    source.checked_trade(e.feed, row, rec, at=now(), verifier=ctx.verifier)
                 release = now()
                 actual = instant(release)
                 check(actual >= instant(inspected), "SHADOW_CLOCK")
@@ -686,6 +684,17 @@ class Session:
                 deadline = end + timedelta(seconds=10)
                 # Each additional pass crosses at least one new journal
                 # timestamp. Never spin on mere sub-millisecond clock movement.
+                # The issue clock includes the time spent reopening the last
+                # trade evidence. Recheck when another supplement can be seen
+                # by that clock, even exactly at the receipt timestamp.
+                supplements = bool(
+                    "primary_flow" in rec
+                    or rec.get("cost_proof")
+                    or (observation and observation.get("raw"))
+                )
+                new_input = (
+                    source.next_supplement(e.feed, row, rec, at, deadline) if supplements else None
+                )
                 while True:
                     if actual > t:
                         check(
@@ -701,7 +710,33 @@ class Session:
                                 e.feed, settings[leg], release, settings["peers"]
                             )
                         )
+                    if new_input is not None and actual >= new_input:
+                        if (
+                            rec.get("cost_proof")
+                            and source.slot_cost(e.feed, settings, day, index, end, release, inputs)
+                            != rec["cost_proof"]
+                        ):
+                            from ..costs import cost_display
+
+                            rec.pop("cost_proof")
+                            rec["forecast"]["cost"] = cost_display(
+                                rec["forecast"]["r_hat_bps"], None, None
+                            )
+                        if observation and "raw" in observation:
+                            latest = flow.inspect(e, row, index, end, release)
+                            if latest != observation:
+                                observation = None
+                                rec["ofi_control"] = dict(
+                                    mode="MISSING",
+                                    mean_bps=None,
+                                    reason=(latest or {}).get("reason", "FLOW_CHANGED"),
+                                )
+                        new_input = source.next_supplement(e.feed, row, rec, release, deadline)
+                    if "primary_flow" in rec:
+                        source.checked_trade(e.feed, row, rec, at=release, verifier=ctx.verifier)
                     next_at = restrictions.next_veto_clock(e.feed, release, deadline)
+                    if new_input is not None and (next_at is None or new_input < next_at):
+                        next_at = new_input
                     stamped = now()
                     final = instant(stamped)
                     check(final >= actual, "SHADOW_CLOCK")

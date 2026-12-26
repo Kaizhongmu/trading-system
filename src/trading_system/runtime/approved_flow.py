@@ -64,15 +64,24 @@ def _raw(e, row, i, end, at, verifier):
     )
     feeds = row["controls"]
     manifests = evidence["manifests"]
+    # A tape can carry both legs. Absence of permission for one excludes
+    # that leg only, and never grants it to the other route.
+    permitted = {}
+    problem = "FLOW_SOURCE"
     for name, group in ((QUOTE, "quotes"), ("trade", "trades")):
-        if evidence.get(group):
-            check(feeds.get(name) and manifests[name][:2] == feeds[name], "FLOW_SOURCE")
-            check(
-                all(
-                    instant(decode(raw.encode())["available_at"]) <= published for raw in evidence[group]
-                ),
-                "FLOW_SOURCE_CLOCK",
-            )
+        if name not in feeds or not evidence.get(group):
+            continue
+        try:
+            if manifests[name][:2] != feeds[name]:
+                continue
+            records = [raw.encode() for raw in evidence[group]]
+            if not all(instant(decode(raw)["available_at"]) <= published for raw in records):
+                problem = "FLOW_SOURCE_CLOCK"
+                continue
+            permitted[name] = records
+        except src.ERRORS:
+            continue
+    check(permitted, problem)
     # Only a quote packet actually received by t+7 s can enter the true comparator.
     eligible = instant(at) <= end + 7 * SECONDS
     result = flow.choose_flow(
@@ -82,8 +91,8 @@ def _raw(e, row, i, end, at, verifier):
         frozen_at=at,
         valid_from=last_reset.isoformat(),
         manifests=manifests,
-        quotes=[q.encode() for q in evidence.get("quotes", [])] if eligible else [],
-        trades=[q.encode() for q in evidence.get("trades", [])],
+        quotes=permitted.get(QUOTE, []) if eligible else [],
+        trades=permitted.get("trade", []),
     )
     mode = result["ofi_mode"]
     check(mode in (TRUE, PROXY) and number(result["value"]), "FLOW_NOT_ELIGIBLE")

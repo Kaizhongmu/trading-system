@@ -131,15 +131,17 @@ def fixture(indices=(0, 1, 4)):
     return model, panels
 
 
-def opened(book, model, *, authority=True, primary=None):
-    alter = dict(producer=PRODUCER, controls=ROUTES)
+def opened(book, model, *, authority=True, primary=None, controls=ROUTES):
+    alter = dict(producer=PRODUCER, controls=controls)
     if authority:
         alter["primary_flow"] = primary or model["factor_review"]["flow_profile"]
     with patch.object(sf, "original", return_value=(model, None, None)):
         return sf.Sample(book, event="current", alter=alter)
 
 
-def source(s, i, end, ev, *, delay=3, approval=True, skip=False, dual=True, quantity=12):
+def source(
+    s, i, end, ev, *, delay=3, approval=True, skip=False, dual=True, quantity=12, review_delay=None
+):
     record = evidence(end, skip=skip, dual=dual, quantity=quantity)
     minute = ev["delivery"]["minutes"]["equity"][-1]["sha256"]
     payload = dict(record=record, minute_ref=minute)
@@ -167,12 +169,27 @@ def source(s, i, end, ev, *, delay=3, approval=True, skip=False, dual=True, quan
         purpose="M3_FACTOR",
         series_ref=s.plan["primary_flow"]["series_ref"],
     )
+    if review_delay is not None:
+        proof["verified_at"] = (end + timedelta(seconds=review_delay)).isoformat()
     sf.store_new(s.verifier / ("primary-flow-" + str(i) + ".json"), canonical(proof))
     packet = dict(evidence=dict(record, minute_ref=minute, transport_at=utc(at)), proof=proof)
     ev["delivery"]["flow"] = packet
 
 
-def issue(s, m, panels, i, *, approval=True, skip=False, dual=True, quantity=12, delay=3, withdraw=False):
+def issue(
+    s,
+    m,
+    panels,
+    i,
+    *,
+    approval=True,
+    skip=False,
+    dual=True,
+    quantity=12,
+    delay=3,
+    withdraw=False,
+    review_delay=None
+):
     d = sf.daily("current")[1]
     _, sig, ev = deepcopy(sf.original(i, "current"))
     end = instant(sig.slot_end)
@@ -197,8 +214,23 @@ def issue(s, m, panels, i, *, approval=True, skip=False, dual=True, quantity=12,
     value = dict(transform="MISSING", reason="RT18_CLOCK_WARMUP")
     if i:
         assert not (s.delivery / (str(i) + ".json")).exists()
-        source(s, i, end, ev, approval=approval, skip=skip, dual=dual, quantity=quantity, delay=delay)
+        source(
+            s,
+            i,
+            end,
+            ev,
+            approval=approval,
+            skip=skip,
+            dual=dual,
+            quantity=quantity,
+            delay=delay,
+            review_delay=review_delay,
+        )
         s.e.shadow.prime(s.e, end + timedelta(seconds=delay))
+        if review_delay is not None:
+            assert not (s.delivery / (str(i) + ".json")).exists()
+            delay = review_delay
+            s.e.shadow.prime(s.e, end + timedelta(seconds=delay))
         if not approval or skip or delay > 7:
             return s.slot(i)
         target = dict(
@@ -302,6 +334,77 @@ class PrimaryTrades(TestCase):
         row = s.activate()
         self.assertTrue(row["slot_ready"])
         return s, m, panels
+
+    def test_delayed_review_can_prime_after_a_poll_with_only_quotes_as_control(self):
+        m, panels = fixture()
+        s = opened(self.b, m, controls={"best_quotes": ROUTES["best_quotes"]})
+        self.assertTrue(s.activate()["slot_ready"])
+        r = issue(s, m, panels, 1, review_delay=4)
+        self.assertEqual(r["forecast"]["kind"], "PREDICTION")
+        self.assertEqual(r["primary_flow"]["raw"], 12)
+        self.assertEqual(r["ofi_control"]["mode"], "TRUE_OFI")
+        self.assertEqual(r["ofi_control"]["raw"]["raw"], 5)
+        view = approved_view.current(self.b, r["at"], enabled=True)
+        self.assertEqual(view["live"]["forecast"], r["forecast"])
+
+    def test_final_conflict_includes_equal_timestamp_and_allows_retransmission(self):
+        from trading_system.runtime import approved_source as src
+
+        m, panels = fixture()
+        for ms, amount, valid in (
+            (400, -12, True),
+            (500, -12, False),
+            (501, -12, False),
+            (501, 12, True),
+        ):
+            with self.subTest(ms=ms, amount=amount), TemporaryDirectory() as folder:
+                b = Book(Path(folder).resolve() / "fixture", "fixture")
+                try:
+                    s = opened(b, m)
+                    self.assertTrue(s.activate()["slot_ready"])
+                    release = s.slot
+
+                    def before(i):
+                        when = s.jobs["slot", str(i)].when
+                        end = instant(when.isoformat()) - timedelta(seconds=8)
+                        minute = sf.original(i, "current")[2]["delivery"]["minutes"]["equity"][-1][
+                            "sha256"
+                        ]
+                        s.e.feed.put(
+                            dict(
+                                fixture=True,
+                                kind="flow_evidence",
+                                available_at=(when + timedelta(milliseconds=500)).isoformat(),
+                                minute_ref=minute,
+                                record=evidence(end, quantity=amount),
+                            )
+                        )
+                        now = [when]
+                        s.e.clock = lambda: now[0]
+                        check = src.checked_trade
+
+                        def slow(*a, **kw):
+                            result = check(*a, **kw)
+                            now[0] = when + timedelta(milliseconds=ms)
+                            return result
+
+                        with patch.object(src, "checked_trade", side_effect=slow):
+                            return release(i)
+
+                    s.slot = before
+                    r = issue(s, m, panels, 1)
+                    self.assertEqual(r["forecast"]["kind"], "PREDICTION" if valid else "NO_PREDICTION")
+                    v = approved_view.current(b, r["at"], enabled=True)
+                    self.assertEqual(bool(v.get("live")), valid)
+                    if valid:
+                        self.assertEqual(r["primary_flow"]["raw"], 12)
+                        self.assertEqual(r["ofi_control"]["raw"]["raw"], 5)
+                    else:
+                        self.assertEqual(r["forecast"]["reason_codes"], ["R02_FLOW_CHANGED"])
+                        self.assertFalse(r.get("features") or r.get("primary_flow"))
+                    self.assertEqual(b.verify()["pending"], 0)
+                finally:
+                    b.close()
 
     def test_control_permission_alone_does_not_admit_a_primary_factor(self):
         m, _ = fixture()

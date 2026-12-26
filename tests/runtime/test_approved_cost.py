@@ -114,6 +114,48 @@ class Cost(TestCase):
                 self.assertEqual(read["issue"]["forecast"], f)
         self.assertEqual(self.b.verify()["labels"], 2)
 
+    def test_cost_conflict_at_issue_withdraws_only_the_direction(self):
+        from unittest.mock import patch
+        from trading_system.runtime import restrictions
+
+        s = self.s
+        when = s.jobs["slot", "1"].when
+        later = when + timedelta(milliseconds=500)
+        now = [when]
+        original_check = restrictions.next_veto_clock
+
+        def slow(*a, **kw):
+            result = original_check(*a, **kw)
+            now[0] = later
+            return result
+
+        m, sig, ev = qa._slot_inputs(s.daily, 1, rising=True, spread=0.01)
+        args, refs, packet = cost_packet(1, sig, ev, 0.01)
+        s.deliver(
+            1,
+            source=(m, sig, args),
+            witness=dict(receipt=witnessed(m, vars(sig), args, refs), approved_refs=refs),
+        )
+        s.e.feed.put(packet)
+        s.e.feed.put(
+            dict(
+                packet,
+                available_at=later.isoformat(),
+                record=dict(packet["record"], verified_ref="other"),
+            )
+        )
+        s.e.clock = lambda: now[0]
+        with patch.object(restrictions, "next_veto_clock", side_effect=slow):
+            r = s.slot(1)
+        self.assertEqual(r["forecast"]["kind"], "PREDICTION", r)
+        self.assertEqual(instant(r["at"]), later)
+        self.assertNotIn("cost_proof", r)
+        self.assertEqual(
+            r["forecast"]["cost"], dict(outcome="UNKNOWN", direction="NONE", reason="UNVERIFIED_COST")
+        )
+        self.assertEqual(view.current(self.b, r["at"], enabled=True)["live"]["forecast"], r["forecast"])
+        self.b.verify()
+
     def test_actual_same_minute_below_cost(self):
         r = costs(self.s, 0)
         self.assertEqual(r["forecast"]["cost"]["outcome"], "BELOW_COST")
