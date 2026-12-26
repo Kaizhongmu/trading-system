@@ -47,7 +47,7 @@ def exercise_model(factors=FACTORS, profile=PROFILE, indices=(6, 9)):
         for name in factors:
             ref = series_ref("AA", name, review["feeds"])
             history = sf.qa._panel(review["feeds"], ref, offset)
-            if name == "c12_upper_long":
+            if name in ("c12_upper_long", "c2_near"):
                 history = [
                     dict(row, value=bool(row["value"] % 2))
                     for j, row in enumerate(history)
@@ -61,7 +61,7 @@ def exercise_model(factors=FACTORS, profile=PROFILE, indices=(6, 9)):
     return m, panels
 
 
-def evidence(model, panels, index, *, ready=True):
+def evidence(model, panels, index, *, ready=True, supplied=None):
     """Rebuild normalized inputs from raw minute OHLC, without the feature producer."""
     from fractions import Fraction
 
@@ -82,13 +82,25 @@ def evidence(model, panels, index, *, ready=True):
     end = instant(f["slot_end"])
     factors = []
     for name in sorted(history):
-        width = int(name[1 : name.index("_")])
+        other = supplied and name in supplied
+        width = 2 if other else int(name[1 : name.index("_")])
         stop = len(rows) // width * width
         bars = rows[stop - width : stop]
         a, z = bars[0]["open"], bars[-1]["close"]
         h, l = max(x["high"] for x in bars), min(x["low"] for x in bars)
-        if name == "c2_close_pos":
+        if other:
+            value, reference = supplied[name]
+            ev["approved_refs"].add(reference)
+        elif name == "c2_close_pos":
             value = float((z - l) / (h - l))
+        elif name == "c2_near":
+            before = rows[stop - 12 : stop - 2]
+            assert len(before) == 10
+            spans = [
+                max(x["high"] for x in before[j : j + 2]) - min(x["low"] for x in before[j : j + 2])
+                for j in range(0, 10, 2)
+            ]
+            value = 25 * abs(a - before[-1]["close"]) <= sum(spans)
         elif name == "c12_upper_long":
             value = h - max(z, a) > abs(z - a)
         elif name == "c6_marubozu_x_high_distance":

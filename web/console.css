@@ -124,3 +124,19 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
   .used-candles td:nth-child(5)::before{content:"标准化值"}
   .used-candles td:nth-child(6)::before{content:"贡献 bp"}
 }
+@media(max-width:680px){
+  .used-momentum table,.used-momentum tbody{display:block}
+  .used-momentum thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .used-momentum tr{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px 8px;padding:11px 0;border-top:1px solid #dbe8e5}
+  .used-momentum td{grid-column:span 2;padding:0;border:0;min-width:0;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+  .used-momentum td:nth-child(-n+4){grid-column:span 3}
+  .used-momentum td:first-child{font-weight:650}
+  .used-momentum td:nth-child(2)::before{content:"起于 "}
+  .used-momentum td:nth-child(2)::after{content:" ET"}
+  .used-momentum td:nth-child(n+3)::before{display:block;color:var(--dim);font-size:12px}
+  .used-momentum td:nth-child(3)::before{content:"收益 bp"}
+  .used-momentum td:nth-child(4)::before{content:"波动 σ bp"}
+  .used-momentum td:nth-child(5)::before{content:"收益 / σ"}
+  .used-momentum td:nth-child(6)::before{content:"标准化值"}
+  .used-momentum td:nth-child(7)::before{content:"贡献 bp"}
+}

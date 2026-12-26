@@ -31,3 +31,13 @@ RUN-01.6 还要在 factor_review 交 prior_envelope 和 prior_route，分别为�
 以上为原路径，原系列摘要不变。`factor_review.feature_set` 为 `closed-candles/1` 时才额外接受 [闭合形态定义](../../src/trading_system/slot_candles.py)中的 `c2_`、`c6_`、`c12_` 字段。新键的序列引用追加该版本，原键继续用原引用。每次换版需重新复核开盘件，包含至少一个该版字段。几何标记减同位置加权比例，连续量及标记与位置的乘积沿用连续项规则。
 
 `source_bar_end` 为开盘对齐、在连续有效分钟内已闭合的最后一根该周期柱末。形态与本格距离的交互使用两者的较晚时刻。`effective_from` 一律是本次决策格末，历史点同样按决策格取得对应偏移。未闭合或缺参考窗时不得使用上一日的柱或补零。见[接入流程](../../docs/runtime-approved-shadow.md)。
+
+D262 的近距、远距、等距比较当前开盘与上一根收盘的绝对距离。只用之前五根的平均振幅，在十进制阈值上精确判定。实体标准分的十根预热不阻塞这三项。
+
+## 本机动量尺度与复核
+
+`feature_set` 为 `closed-bars/2` 的新复核件至少选择 `momentum_5m`、`momentum_15m`、`momentum_30m` 之一。可同时使用原六因子和已支持的闭合形态。形态保留原定义和序列引用，动量在各自的 `series_ref` 末项追加 `closed-bars/2`。开盘件和整体模型仍需重新冻结。没有这一复核件时不得添加动量。
+
+按 D292，期限 n 取 5、15、30。冻结日卡方差桶按实际分钟均分为 w，经过 i 分钟的格末取 `sigma_day_bps * sqrt(fsum(w[i-n:i]) / fsum(w))`。该分配是沿用时钟模块的工程近似。分母只依赖盘前冻结的权重。起价为 n 分钟前的收盘，恰好积满 n 根时用首根开盘。复牌从连续有效段重新计数。零方差、分钟缺口、独立引用不足均不输出该格。原动量为分钟对数基点收益除以该尺度，历史序列按相同方法准入，随后执行 R02。
+
+按 [slot_momentum.scales](../../src/trading_system/slot_momentum.py)，独立核准引用为 `H(["closed-bars/2", factor_id, H(prior), calendar_version, effective, end, scale])`，其中 effective 为正盘开盘，end 为本格末，均用 UTC `isoformat()`。每条引用必须由复核者从当日日卡和完整原件重算后加入独立 `approved_refs`。签发端检查引用，结算和读取时从同一日卡重建。本机无自动签件。

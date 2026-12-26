@@ -65,11 +65,12 @@ def _shape_fields(shapes, ends, width, end, *, ratio):
         scale = sqrt(fsum((x - center) ** 2 for x in bodies) / 10)
         if scale:
             fields["body_z"] = (fields["body"] - center) / scale
-        ranges = [float(s.width) for s in history[-5:]]
-        if min(ranges) > 0:
-            flags.update(candles.distance_flags(float(current.opening - history[-1].close), ranges))
     else:
         missing.append("REFERENCE_WINDOW")
+    if len(shapes) >= 6:
+        ranges = tuple(s.width for s in shapes[-6:-1])
+        if min(ranges) > 0:
+            flags.update(candles._distance_flags(current.opening - shapes[-2].close, ranges))
     if levels[-1] is None:
         missing.append("ATR_WARMUP")
     if len(shapes) < 15 or candles._trend(shapes[:-1], levels[-2]) is None:
@@ -170,4 +171,7 @@ def calculate(tape, raw, slot_end):
     A standalone candle retains its original close. A position interaction
     also consumes the current slot's distance and is clocked to this slot.
     """
-    return _periods(tape._rows, tape._reset, tape.opening, slot_end, 2, raw, ratio=None)
+    periods = _periods(tape._rows, tape._reset, tape.opening, slot_end, 2, raw, ratio=None)
+    for width in PERIODS:
+        periods[str(width)]["completed"] = len(intraday._blocks(len(tape._rows), tape._reset, width))
+    return periods

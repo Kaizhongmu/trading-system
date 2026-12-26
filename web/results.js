@@ -812,7 +812,19 @@ const shadowReasons={
   R02_CANDLE_2M_WARMUP:"等待第一根完整的 2 分钟 K 线，开盘连续时最早 09:32 ET。",
   R02_CANDLE_6M_WARMUP:"等待第一根完整的 6 分钟 K 线，开盘连续时最早 09:36 ET。",
   R02_CANDLE_12M_WARMUP:"等待第一根完整的 12 分钟 K 线，开盘连续时最早 09:42 ET。",
-  R02_FEATURE_SET:"形态版本与盘前批准不符，请重新核对模型与来源。",
+  R02_DISTANCE_2M_WARMUP:"距离形态需要前五根完整的 2 分钟柱，开盘连续时最早 09:42 ET。",
+  R02_DISTANCE_6M_WARMUP:"距离形态需要前五根完整的 6 分钟柱，开盘连续时最早 10:06 ET。",
+  R02_DISTANCE_12M_WARMUP:"距离形态需要前五根完整的 12 分钟柱，开盘连续时最早 10:42 ET。",
+  R02_MOMENTUM_5M_WARMUP:"5 分钟动量预热中，开盘连续时最早 09:36 ET。复牌后重新累计。",
+  R02_MOMENTUM_15M_WARMUP:"15 分钟动量预热中，开盘连续时最早 09:46 ET。复牌后重新累计。",
+  R02_MOMENTUM_30M_WARMUP:"30 分钟动量预热中，开盘连续时最早 10:00 ET。复牌后重新累计。",
+  R02_MOMENTUM_5M_REFERENCE:"缺 5 分钟动量对应的独立波动率核准记录，本格停报。",
+  R02_MOMENTUM_15M_REFERENCE:"缺 15 分钟动量对应的独立波动率核准记录，本格停报。",
+  R02_MOMENTUM_30M_REFERENCE:"缺 30 分钟动量对应的独立波动率核准记录，本格停报。",
+  R02_MOMENTUM_REFERENCE:"动量对应的独立波动率核准记录不符，请检查日卡与复核原件。",
+  R02_MOMENTUM_SCALE:"该回看窗口的日卡方差不足，无法计算动量，需重新复核波动率。",
+  R02_MOMENTUM_CLOCK:"动量时间与已闭合的决策格不符，请检查分钟收件和日卡时段。",
+  R02_FEATURE_SET:"因子版本与盘前批准不符，请重新核对模型与来源。",
   R02_UNSUPPORTED:"该版未核准这些因子，需匹配的模型、历史及独立复核。",
   R02_MA10_WARMUP:"十格均线预热中。需从开盘或复牌起积满十根完整的两分钟柱，开盘连续时最早 09:50 ET 可计算。",
   R02_MISSING_CURRENT:"本格缺少模型要求的原始值，待下一格三路输入齐全后重算。",
@@ -889,7 +901,7 @@ function candleReadings(r){
     !Number.isFinite(end)||end!==Date.parse(x.slot_end)||end!==Date.parse(r.end))return fail();
   const elapsed=2*(r.slot+1),rows=[];
   const labels={body_ratio:"实体占比",close_pos:"收盘位置",doji_body_ratio:"十字星",marubozu:"光头光脚",
-    upper_long:"长上影",lower_long:"长下影",spinning_top:"螺旋桨",harami:"孕线",body_z:"实体标准分"};
+    upper_long:"长上影",lower_long:"长下影",spinning_top:"螺旋桨",harami:"孕线",body_z:"实体标准分",near:"近距",far:"远距",equal:"等距"};
   for(const item of bars){
     const key=item.factor_id,[,minutes,field]=key.match(/^c(2|6|12)_(.*)$/),span=Number(minutes);
     const close=end-(elapsed%span)*60000,intersection=field.includes("_x_");
@@ -905,6 +917,35 @@ function candleReadings(r){
   return box("used-candles",node("h4","本格使用的已闭合 K 线"),
     table(["周期","收盘 ET","形态或数值","原值","标准化值","贡献 bp"],rows),
     p("以开盘为起点，按最后一根完整 K 线计算。"+note,"note"));
+}
+function momentumReadings(r){
+  const f=r.forecast,x=r.features;
+  const inputs=(x?.factors||[]).filter(a=>/^momentum_(5|15|30)m$/.test(a.factor_id));
+  if(!inputs.length&&!r.momentum?.length)return null;
+  const fail=()=>p("动量与日卡、窗口或波动率核准记录不符，暂不展示分项。","warn");
+  const end=Date.parse(f.slot_end),approved=new Set(r.proof?.approved_refs||[]);
+  if(!Array.isArray(r.momentum)||r.momentum.length!==inputs.length||x?.slot_minutes!==2||
+     x.instrument_id!==r.symbol||x.target_session!==r.day||!x.feature_snapshot_id||
+     x.feature_snapshot_id!==f.feature_snapshot_id||x.prior_card_id!==f.prior_card_id||
+     !Number.isInteger(r.slot)||r.slot<0||end!==Date.parse(x.slot_end)||end!==Date.parse(r.end))return fail();
+  const rows=[],seen=new Set();
+  for(const m of r.momentum){
+    const key=m.factor_id,n=m.minutes,bar=inputs.find(t=>t.factor_id===key),v=bar?.value;
+    const delta=f.contributions.find(t=>t.factor_id===key)?.contribution_bps;
+    if(![5,15,30].includes(n)||n>2*(r.slot+1)||key!=="momentum_"+n+"m"||seen.has(key)||
+      !bar||!approved.has(m.reference_ref)||m.instrument_id!==r.symbol||Date.parse(m.slot_end)!==end||
+      Date.parse(m.start)!==end-n*60000||Date.parse(m.available_at)!==end-2*(r.slot+1)*60000||
+      Date.parse(bar.source_bar_end)!==end||Date.parse(bar.effective_from)!==end||
+      !Number.isFinite(m.sigma_bps)||m.sigma_bps<=0||!Number.isFinite(delta)||
+      v?.transform!=="WINSOR_Z"||!Number.isFinite(v.raw)||!Number.isFinite(v.z)||
+      !Number.isFinite(v.raw*m.sigma_bps))return fail();
+    seen.add(key);
+    rows.push([n+" 分钟",hm(m.start),num(v.raw*m.sigma_bps,5),num(m.sigma_bps,5),
+      num(v.raw,5),num(v.z,5),num(delta,5)]);
+  }
+  return box("used-momentum",node("h4","截至 "+hm(end)+" ET 的动量"),
+    table(["回看","起点 ET","收益 bp","波动 σ bp","收益 / σ","标准化值","贡献 bp"],rows),
+    p("收益由原始动量乘以对应波动率换算。每个窗口只累计日卡中已过去的分钟方差。","note"));
 }
 function verifiedIssue(r,d){
   const f=r.forecast;
@@ -923,9 +964,11 @@ function verifiedIssue(r,d){
       p("原格没有预存市场 β 基准。","note"),
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
-       view({输入截至:r.input_cutoff,分钟有效期:r.validity,特征:r.features,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+       view({输入截至:r.input_cutoff,分钟有效期:r.validity,特征:r.features,动量波动率:r.momentum,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
   const candles=candleReadings(r);
   if(candles)out.append(candles);
+  const momentum=momentumReadings(r);
+  if(momentum)out.append(momentum);
   if(r.ofi_control)out.append(orderComparison(r.ofi_control));
   return out;
 }

@@ -10,7 +10,7 @@ import re
 from types import MappingProxyType
 from typing import NamedTuple
 
-from . import slot_candles
+from . import slot_candles, slot_momentum
 from .core import canonical, check, decode, digest, instant, validate
 from .desk_inputs import settings
 from .intraday import MinuteTape, _slot_position, raw_factors
@@ -38,10 +38,14 @@ def series_ref(instrument, factor, feeds):
     parts = [DECISION, instrument, factor, feeds, 2]
     if slot_candles.definition(factor):
         parts.append(slot_candles.PROFILE)
+    elif factor in slot_momentum.PERIODS:
+        parts.append(slot_momentum.PROFILE)
     return digest(canonical(parts))
 
 
 def _binary(key):
+    if key in slot_momentum.PERIODS:
+        return False
     definition = slot_candles.definition(key)
     return definition[1] if definition else key not in _RAW
 
@@ -52,7 +56,8 @@ def freeze_review(review, *, inputs, required):
     config, rules = settings(), overlay()
     check(type(review) is dict, "R02_REVIEW_KEYS")
     extended = "feature_set" in review
-    check(not extended or review["feature_set"] == slot_candles.PROFILE, "R02_FEATURE_SET")
+    motion = review.get("feature_set") == slot_momentum.PROFILE
+    check(not extended or motion or review["feature_set"] == slot_candles.PROFILE, "R02_FEATURE_SET")
     check(set(review) - {"feature_set"} == {
         "decision", "method_ref", "feeds", "roster", "evaluation", "family", "t22",
         "training_end", "fit_at", "reviewed_at", "input_hash", "history", "training_digest",
@@ -84,15 +89,17 @@ def freeze_review(review, *, inputs, required):
     check(set(review["history"]) == required, "R02_FACTORS")
     for key, offsets in review["history"].items():
         check(key in _RAW or key.startswith("candle_2m.") and key[10:].strip()
-              or extended and slot_candles.definition(key) is not None, "R02_UNSUPPORTED")
+              or extended and slot_candles.definition(key) is not None
+              or motion and key in slot_momentum.PERIODS, "R02_UNSUPPORTED")
         check(type(offsets) is dict and set(offsets) <= {str(i) for i in range(0, 30, 2)},
               "R02_OFFSETS")
         for pin in offsets.values():
             _sha(pin)
     frozen = {k: review[k] for k in ("history", "fit_at", "feeds")}
     if extended:
-        check(any(slot_candles.definition(k) for k in required), "R02_FEATURE_SET")
-        frozen["feature_set"] = slot_candles.PROFILE
+        supported = slot_momentum.PERIODS.get if motion else slot_candles.definition
+        check(any(supported(k) for k in required), "R02_FEATURE_SET")
+        frozen["feature_set"] = review["feature_set"]
     return canonical(dict(review=frozen, prior=prior, session=session, sessions=clock["sessions"],
                           as_of=as_of))
 
@@ -210,11 +217,15 @@ def inspect_minutes(frozen, minutes, *, health):
 def snapshot(tapes, prior, review, slot_end, available_at):
     """Only raw values. The producing and independent reading paths call this separately."""
     profile = review.get("feature_set")
-    check(profile in (None, slot_candles.PROFILE), "R02_FEATURE_SET")
+    check(profile in (None, slot_candles.PROFILE, slot_momentum.PROFILE), "R02_FEATURE_SET")
+    scales = (slot_momentum.scales(prior, slot_end, review["history"], tapes[0].calendar)
+              if profile == slot_momentum.PROFILE else None)
+    candles = profile and any(slot_candles.definition(k) for k in review["history"])
     raw = raw_factors(*tapes, slot_end=slot_end, available_at=available_at, slot_minutes=2,
                       previous_close=prior["previous_close"], sigma_day_bps=prior["sigma_day_bps"],
-                      position_basis="signed_price_sigma" if profile else None)
-    if profile:
+                      position_basis="signed_price_sigma" if candles else None,
+                      momentum_scales=scales)
+    if candles:
         raw["periods"] = slot_candles.calculate(tapes[0], raw["raw"], instant(slot_end))
     return raw
 
@@ -222,6 +233,12 @@ def snapshot(tapes, prior, review, slot_end, available_at):
 def observed_factor(raw, key):
     """Keep the exact close of the latest fully observed bar for this feature."""
     at = raw["slot_end"]
+    if key in slot_momentum.PERIODS:
+        n = slot_momentum.PERIODS[key]
+        if raw["post_reset_minutes"] < n:
+            raise SampleGap("R02_MOMENTUM_" + str(n) + "M_WARMUP")
+        check(key in raw["momentum_scale_refs"], "R02_MOMENTUM_SCALE")
+        return raw["raw"][key], at
     candle = slot_candles.definition(key)
     if not candle:
         value = raw["raw"][key] if key in _RAW else raw["candles"][2]["flags"].get(key[10:])
@@ -230,6 +247,9 @@ def observed_factor(raw, key):
     bar = raw["periods"][str(period)]
     if bar["end"] is None:
         raise SampleGap("R02_CANDLE_" + str(period) + "M_WARMUP")
+    field = key.partition("_")[2].partition("_x_")[0]
+    if field in ("near", "far", "equal") and bar["completed"] < 6:
+        raise SampleGap("R02_DISTANCE_" + str(period) + "M_WARMUP")
     return raw["raw"].get(key), at if interaction else bar["end"]
 
 
@@ -347,6 +367,8 @@ def checked_values(frozen, delivery, *, features, tapes, approved_refs):
     for key, row in rows.items():
         binary = _binary(key)
         observed, bar_end = observed_factor(raw, key)
+        if key in slot_momentum.PERIODS and raw["momentum_scale_refs"][key] not in approved_refs:
+            raise SampleGap("R02_MOMENTUM_" + str(slot_momentum.PERIODS[key]) + "M_REFERENCE")
         ref = series_ref(raw["instrument_id"], key, review["feeds"])
         if prepared:
             fit = history[key]

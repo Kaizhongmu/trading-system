@@ -962,3 +962,27 @@ test("a reviewed multi-period candle has its own close and the current decision 
   assert.match(read({},{feature_snapshot_id:"old"}),/无法核对/);
   assert.equal(read({factor_id:"spread_bps"}),null);
 });
+
+test("reviewed momentum uses the signed past window, scale and original card",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>x,table:(_,rows)=>rows,node:(_,x)=>x,hm:t=>new Date(t).toISOString().slice(11,19),num:x=>x};
+  vm.runInNewContext(source.slice(source.indexOf("function momentumReadings("),source.indexOf("function verifiedIssue(")),ctx);
+  const day="2026-03-31",end=day+"T14:00:00Z",start=day+"T13:55:00Z",active=day+"T13:30:00Z";
+  const factor_id="momentum_5m",link={slot_end:end,feature_snapshot_id:"fixed",prior_card_id:"card"};
+  const forecast={...link,contributions:[{factor_id,contribution_bps:-1.5}]};
+  const value={transform:"WINSOR_Z",z:-0.5,raw:1.25};
+  const bar={factor_id,source_bar_end:end,effective_from:end,value};
+  const features={...link,slot_minutes:2,target_session:day,instrument_id:"AA",factors:[bar]};
+  const scale={factor_id,instrument_id:"AA",reference_ref:"s",minutes:5,start,slot_end:end,available_at:active,sigma_bps:2};
+  const entry={forecast,day,symbol:"AA",slot:14,end,features,proof:{approved_refs:["s"]},momentum:[scale]};
+  const result=ctx.momentumReadings(entry);
+  assert.deepEqual(Array.from(result[2][0]),["5 分钟","13:55:00",2.5,2,1.25,-0.5,-1.5]);
+  for(const changes of [{minutes:15},{sigma_bps:null},{sigma_bps:0},{reference_ref:"old"},
+      {start:active},{slot_end:start},{available_at:end},{instrument_id:"BB"}]){
+    assert.match(ctx.momentumReadings({...entry,momentum:[{...scale,...changes}]}),/暂不展示/);
+  }
+  for(const delta of [{proof:null},{momentum:null},{features:{...features,prior_card_id:"old"}},
+    {features:{...features,factors:[{...bar,value:{...value,raw:null}}]}}]){
+    assert.match(ctx.momentumReadings({...entry,...delta}),/暂不展示/);
+  }
+});

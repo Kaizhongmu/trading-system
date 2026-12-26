@@ -5,6 +5,7 @@ from datetime import date
 import re
 
 from ..core import check, instant, decode
+from .. import slot_momentum
 from . import approved_settlement as scoring, approved_source as src, guard, restrictions
 from .approved_shadow import DAY, SLOT
 from .book import Book, ticker
@@ -92,8 +93,8 @@ def _day_view(book, row):
     return d
 
 
-def _slot_view(rec):
-    return {
+def _slot_view(row, rec):
+    result = {
         k: rec.get(k)
         for k in (
             "day",
@@ -116,6 +117,11 @@ def _slot_view(rec):
             "proof",
         )
     }
+    if rec["forecast"]["kind"] == "PREDICTION":
+        scales = slot_momentum.reviewed(row, rec["features"], rec["proof"])
+        if scales:
+            result["momentum"] = scales
+    return result
 
 
 def project(book, at, *, symbol, day, slot=None):
@@ -157,7 +163,7 @@ def project(book, at, *, symbol, day, slot=None):
                 scoring.minute_label(feed, row, rec, label["available_at"]) == label,
                 "SHADOW_LABEL_CHANGED",
             )
-        payload.update(issue=_slot_view(rec))
+        payload.update(issue=_slot_view(row, rec))
     else:
         ok = row["issued"]
         label = _label(book, DAY, day, at)
@@ -375,7 +381,7 @@ def current(b, at, *, enabled):
 
         if reason := display_gap(feed, row["settings"], rec, at):
             return dict(result, gaps=[reason])
-        visible = _slot_view(rec)
+        visible = _slot_view(row, rec)
         if (visible["ofi_control"] or {}).get("raw"):
             from .approved_flow import withdrawal
 
