@@ -115,7 +115,7 @@ function gaps(items){return p([...new Set(items||[])].map(tr).join(" · ")||"未
 function button(str,fn){const n=node("button",str);n.type="button";n.addEventListener("click",fn);return n;}
 let state=null,mode="",day="",slot="",page="",epoch=0,reading=0,lastSeen=0,filter="",lane="",metric="intraday";
 let expiryTimer,updateTimer;
-let openingStudy=studyLocation(location.search);
+let openingStudy=studyLocation(location.search),deskSearch=location.search;
 const body=$("body");
 function message(txt=""){$("notice").textContent=txt;$("notice").hidden=!txt;}
 function screen(s){body.replaceChildren(s);}
@@ -902,6 +902,7 @@ function syncStudyAddress(d){
     if(slot!==""&&page==="live")url.searchParams.set("slot",slot);
   }
   history.replaceState({desk:true},"",url.href);
+  deskSearch=url.search;
 }
 function studySelect(d){
   const choice=$("studySymbol"),list=latestStudies(d.studies);
@@ -1014,6 +1015,9 @@ async function reload(quietDay=false){
       mode=d.run;openingStudy=null;filter="";lane="";
     }
     if(mode&&(d.mode!=="replay"||d.run!==mode))throw Error("run");
+    // A selected run can open at its own default date. Reuse exactly
+    // what the user sees, including before the first bookmark refresh.
+    if(mode&&location.hash!=="#report")day=d.day;
     if(!mode&&location.hash==="#report"){
       await soleStudy(d);
       if(id!==epoch)return;
@@ -1041,8 +1045,12 @@ async function reload(quietDay=false){
   }finally{if(id===reading)reading=0;}
 }
 window.addEventListener("popstate",e=>{
-  if(!e.state?.desk)return;
-  openingStudy=studyLocation(location.search);mode="";day="";slot="";
+  // The original local page can have a null history state. A query change
+  // still changes workspaces even when the browser emits no hashchange.
+  if(!e.state?.desk&&location.search===deskSearch)return;
+  deskSearch=location.search;
+  openingStudy=studyLocation(deskSearch);mode="";day="";slot="";filter="";lane="";
+  state=null;screen(empty("正在重新读取当前页面…"));
   reload();
 });
 window.addEventListener("hashchange",()=>{slot="";reload()});

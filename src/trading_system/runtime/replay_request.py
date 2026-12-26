@@ -136,6 +136,7 @@ class ReplayRequest:
                 "REPLAY_REQUEST",
             )
             first, last = plan["first"], plan["last"]
+            workspace.check_study(run, plan["settings"], last)
             check(_days(last, at) == first and instant(plan["as_of"]) <= instant(at), "REPLAY_DATES")
             options = dict(resume=True)
         else:

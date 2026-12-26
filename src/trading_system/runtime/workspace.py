@@ -285,6 +285,23 @@ def initialization(feed, settings, start, end):
     )
 
 
+STUDY_NAME = re.compile(r"study-([0-9]{8})-([A-Z][A-Z0-9.-]{0,9})-[a-f0-9]{16}")
+
+
+def check_study(run, settings, last):
+    """Reserved stock names must describe their frozen selection and end date."""
+    check(isinstance(run, str), "RUN_NAME")
+    match = STUDY_NAME.fullmatch(run)
+    if match:
+        check(
+            isinstance(settings, dict)
+            and isinstance(last, str)
+            and match[2] == settings.get("symbol")
+            and match[1] == last.replace("-", ""),
+            "STUDY_IDENTITY",
+        )
+
+
 def replay(
     home,
     run,
@@ -318,6 +335,7 @@ def replay(
             "NOT_CLOSED",
         )
         check(settings, "SETTINGS_REQUIRED")
+        check_study(run, settings, end)
         if price_study is not None:
             check(
                 not publish
@@ -344,6 +362,7 @@ def replay(
                     manifest and (directory / "plan.json").read_bytes() == canonical(manifest),
                     "PLAN_CHANGED",
                 )
+                check_study(run, manifest["settings"], manifest["last"])
                 check(manifest["code"] == code_version(), "CODE_CHANGED_NEW_RUN_REQUIRED")
                 check(
                     manifest.get("environment") == runtime_versions(),
@@ -449,6 +468,7 @@ def _report_witness(folder, fingerprint):
         sealed = book.read("result", "final")
         original = book.read("plan", "plan")
         check(sealed and sealed["plan"] == digest(canonical(original)), "REPORT_NOT_SEALED")
+        check_study(folder.name, original["settings"], original["last"])
         return sealed
     finally:
         book.close()
@@ -483,7 +503,9 @@ def read_report(home, run=None):
         and digest((folder / "plan.json").read_bytes()) == witness["plan"],
         "REPORT_CHANGED",
     )
-    return decode(raw)
+    report = decode(raw)
+    check(report["run"] == run, "REPORT_CHANGED")
+    return report
 
 
 def snapshot(book, location):

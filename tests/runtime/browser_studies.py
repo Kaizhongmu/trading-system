@@ -93,6 +93,23 @@ def inspect_saved(page, port, output, width):
         page.locator("#environment").select_option("")
         page.wait_for_function("s=>state?.mode==='local'&&state?.selection.symbol===s", arg=initial)
         assert not urlsplit(page.url).query
+    # Back from a stock shortcut needs to restore the initial local page,
+    # which carries neither a query nor a custom history state.
+    page.goto(site + "#research")
+    page.wait_for_function("()=>!reading&&page==='research'&&state?.mode==='local'")
+    pick.select_option(choices[-1])
+    page.wait_for_function(
+        "s=>!reading&&state?.mode==='replay'&&state.selection.symbol===s&&page==='day'", arg=choices[-1]
+    )
+    page.go_back()
+    page.wait_for_function(
+        "s=>!reading&&state?.mode==='local'&&page==='research'&&state.selection.symbol===s", arg=initial
+    )
+    assert not urlsplit(page.url).query and urlsplit(page.url).fragment == "research"
+    page.go_forward()
+    page.wait_for_function(
+        "s=>!reading&&state?.mode==='replay'&&state.selection.symbol===s&&page==='day'", arg=choices[-1]
+    )
     page.goto(site + "?study=" + "0" * 24 + "&day=2026-11-30#day")
     page.get_by_text("该回放暂时未能核验", exact=False).first.wait_for()
     assert not page.locator(".outcome").count()

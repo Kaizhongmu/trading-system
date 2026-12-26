@@ -147,3 +147,40 @@ class Request(TestCase):
         self.assertEqual(data, workspace.read_report(self.home))
         self.assertEqual(self.b.verify(), before)
         self.assertEqual(self.b.latest("selection", self.now.isoformat()), app.SETTINGS)
+
+    def test_reserved_names_are_checked_for_creation_restart_default_and_details(self):
+        self.now = et("2026-11-27", "14:00")
+        options = dict(
+            settings=app.SETTINGS, start="2026-11-27", end="2026-11-27", as_of=self.now.isoformat()
+        )
+        for label in ("20261127-EEE", "20261125-AAA", "20261166-AAA"):
+            run = "study-" + label + "-0123456789abcdef"
+            folder = self.home / "replays" / run
+            with self.assertRaisesRegex(ValueError, "STUDY_IDENTITY"):
+                workspace.replay(self.home, run, **options)
+            self.assertFalse(folder.exists())
+            if label.endswith("66-AAA"):
+                continue
+            # Simulate a completely sealed pre-fix book, not an altered report.
+            with patch.object(workspace, "check_study"):
+                workspace.replay(self.home, run, **options)
+            self.assertTrue((folder / "report.json").exists())
+            for which in (None, run):
+                with self.assertRaisesRegex(ValueError, "STUDY_IDENTITY"):
+                    workspace.read_report(self.home, which)
+            with self.assertRaisesRegex(ValueError, "STUDY_IDENTITY"):
+                workspace.replay(self.home, run, resume=True)
+            self.request("/api/replay", {"resume": run}, self.headers, status=400)
+            self.request("/api/desk?run=" + run, status=400)
+            self.request("/api/desk?study=" + desk.study_key(run), status=400)
+            self.request("/api/result?run=" + run + "&symbol=AAA&day=2026-11-27", status=400)
+            page = self.request("/api/desk")
+            self.assertEqual(page["report_error"], "REPORT_UNVERIFIED")
+            self.assertIsNone(page["report"])
+            self.assertNotIn(run, page["runs"])
+            self.assertEqual(page["studies"], [])
+            self.assertEqual(page["selection"]["symbol"], "AAA")
+        legacy = "study-20261127-0123456789abcdef"
+        workspace.replay(self.home, legacy, **options)
+        self.assertEqual(workspace.read_report(self.home)["run"], legacy)
+        self.assertEqual(self.request("/api/desk")["runs"], [legacy])

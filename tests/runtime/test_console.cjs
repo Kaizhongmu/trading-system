@@ -244,3 +244,22 @@ test("completed interrupted day is distinguished from an outstanding outcome",as
   project.observed=true;
   assert.match(await run(),/已结算/);
 });
+
+test("the default date displayed before reload follows a stock change when covered",async()=>{
+  let received;
+  const choice={},entries=[{run:"current",symbol:"B",last:"2026-11-30"}];
+  const ctx=vm.createContext({$:()=>choice,URLSearchParams,AbortSignal,selectOptions(){},
+    mode:"earlier",day:"",slot:"",epoch:0,openingStudy:null,state:null,archivedPoint:null,pastPanel:null,
+    refreshTrial(){},message(){},render(){},syncStudyAddress(){},location:{hash:"#day"},page:"day",
+    fetch:async()=>({ok:true,json:async()=>({mode:"replay",run:"earlier",day:"2026-11-27",studies:entries})}),
+    switchView(){received=[ctx.mode,ctx.day]}});
+  vm.runInContext(code.slice(code.indexOf("function latestStudies("),code.indexOf("function syncStudyAddress("))+
+    code.slice(code.indexOf("function studySelect("),code.indexOf("function switchView("))+
+    code.slice(code.indexOf("async function reload("),code.indexOf('window.addEventListener("popstate"')),ctx);
+  await ctx.reload();
+  ctx.studySelect(ctx.state);
+  choice.value="B";choice.onchange();
+  assert.deepEqual(received,["current","2026-11-27"]);
+  ctx.day="2026-11-16";choice.onchange();
+  assert.deepEqual(received,["current","2026-11-30"]);
+});

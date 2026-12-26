@@ -17,7 +17,7 @@ from .approved_view import current as shadow_current, historical as shadow_outco
 from .clock import date_at, day_tasks, et, SCHEDULE_NOTICE
 from ..trading_clock import calendar_rows
 from .inputs import utc
-from .workspace import REPO, child, read_report
+from .workspace import REPO, STUDY_NAME, child, check_study, read_report
 
 WEB = REPO / "web"
 FILES = {
@@ -490,8 +490,15 @@ def _run_names(home, selected):
         try:
             path = child(folder, run.name) / "report.json"
             if not path.is_symlink() and path.is_file():
+                # Navigation does not open every journal. Exclude conflicting
+                # names before the UI can offer them as a company or a date.
+                if STUDY_NAME.fullmatch(run.name):
+                    file = run / "plan.json"
+                    check(not file.is_symlink() and file.is_file(), "PLAN_MISSING")
+                    plan = decode(file.read_bytes())
+                    check_study(run.name, plan["settings"], plan["last"])
                 found.append((run.name == selected, path.stat().st_mtime_ns, run.name))
-        except (ValueError, OSError):
+        except (ValueError, OSError, KeyError, TypeError, AttributeError):
             continue
     return [key for _, _, key in sorted(found, reverse=True)]
 
@@ -505,7 +512,7 @@ def study_index(names):
     """Navigation hints only. Never use directory names as prices or evidence."""
     items = []
     for run in names:
-        match = re.fullmatch(r"study-([0-9]{8})-([A-Z][A-Z0-9.-]{0,9})-[a-f0-9]{16}", run)
+        match = STUDY_NAME.fullmatch(run)
         if not match:
             continue
         try:
