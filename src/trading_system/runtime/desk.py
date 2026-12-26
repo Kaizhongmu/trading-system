@@ -233,7 +233,9 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
     current_settings = daily["settings"] if daily else settings
     incidents, clearances = guard.status(book, Feed(book), at, (current_settings or {}).get("symbol"))
     active_holds = (
-        sorted({"HOLD_" + r["part"] for r in incidents}) if book.mode == "local" and slot is None else []
+        sorted({"HOLD_" + r["part"] for r in incidents})
+        if book.mode in ("local", "fixture") and slot is None
+        else []
     )
     restricted = bool(current_settings and blocked(Feed(book), current_settings, at))
     selected_restricted = (
@@ -313,9 +315,16 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
     if (
         live
         and slot is None
+        and not active_holds
         and book.mode in ("local", "fixture")
         and live["prediction"].get("mean_bps") is not None
-        and guard.withdrawn_since(book, current["symbol"], current["at"], at)
+        and guard.withdrawn_since(
+            book,
+            current["symbol"],
+            current["at"],
+            at,
+            source=("slot", current["day"] + "/" + str(current["slot"])),
+        )
     ):
         interruptions.append("WAIT_NEW_SLOT")
     if live and (

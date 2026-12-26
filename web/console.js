@@ -508,7 +508,7 @@ function daily(d){
   let out=box("",title("02　每日跟踪",(c?s.symbol:d.selection.symbol)+" · "+target,
     "先验卡使用盘前锁定的参数。前一交易日的结果仅在实际可知后进入下一轮。"));
   if(d.price_study)out.append(p(priceStudyLine(d.price_study),"callout"));
-  if(d.incidents?.some(r=>r.part==="PART1"))out.append(recoveryPanel(d,"PART1"));
+  if(d.incidents?.some(r=>r.part==="PART1")||d.clearances?.some(r=>r.part==="PART1"))out.append(recoveryPanel(d,"PART1"));
   if(d.inactive_peers?.length)out.append(p("制卡组别受限 · "+d.inactive_peers.join("、")+"。本次保留完整同业组，暂停发卡。","warn"));
   const proposals=priorDrafts(d);
   if(proposals)out.append(proposals);
@@ -770,7 +770,7 @@ function recoveryPanel(d,scope){
   const clear=(d.clearances||[]).filter(x=>scope!=="PART1"||x.part==="PART1");
   const title=scope==="log"?"停报与恢复":notices.length?"当前停报范围":"最近解除记录";
   const body=box("recovery");
-  const steps={HEALTH:"待健康检查",REVIEW:"待独立复核",MU:"待 Mu 确认",REUSED:"凭据引用冲突，需单独复核",READY:"待系统登记"};
+  const steps={HEALTH:"待健康检查",REVIEW:"待独立复核",MU:"待 Mu 确认",CHANGED:"复核件已变化或不可用，须重新提交复核",REUSED:"凭据引用冲突，需单独复核",READY:"待系统登记"};
   const affected=x=>(x.scope==="ALL"?"全部股票":x.scope)+" · "+(x.part==="PART1"?"日频":"盘中");
   for(const x of notices){
     const step=x.progress?.stage||"HEALTH";

@@ -32,14 +32,27 @@ def outstanding(book, at, symbol, part):
     ]
 
 
-def withdrawn_since(book, symbol, start, at):
-    """Clearance admits a fresh decision only. It cannot revive an interrupted one."""
-    return any(
-        issue["scope"] in ("ALL", symbol)
-        and not issue["initialization"]
-        and instant(start) < instant(issue["at"]) <= instant(at)
-        for _, issue, _ in book.rows("incident", at)
-    )
+def withdrawn_since(book, symbol, start, at, *, source=None):
+    """An interruption after publication retires that value, even on a clock tie."""
+    issued, through = instant(start), instant(at)
+    for key, issue, _ in book.rows("incident", at):
+        when = instant(issue["at"])
+        if (
+            issue["scope"] not in ("ALL", symbol)
+            or issue["initialization"]
+            or not issued <= when <= through
+        ):
+            continue
+        if when == issued and source:
+            order = book.conn.execute(
+                "SELECT i.seq > f.seq FROM messages i, messages f "
+                "WHERE i.topic='incident' AND i.id=? AND f.topic=? AND f.id=?",
+                (key, *source),
+            ).fetchone()
+            if order and not order[0]:
+                continue
+        return True
+    return False
 
 
 def _hard(reasons):
@@ -92,7 +105,8 @@ def recover(book, feed, at, symbol):
     if book.mode not in ("local", "fixture") or getattr(book, "initializing", False):
         return []
     active, _, used = _issues(book, at, symbol)
-    responses = pending_responses(book, feed, at, active, used, symbol, inspect=True)
+    changes = {}
+    responses = pending_responses(book, feed, at, active, used, symbol, changes=changes)
     pending = [
         (key, state, pin)
         for key, (state, pin) in responses.items()
@@ -102,11 +116,13 @@ def recover(book, feed, at, symbol):
             "SELECT 1 FROM labels WHERE topic='incident' AND id=?", (key,)
         ).fetchone()
     ]
-    if not pending:
+    if not pending and not changes:
         return []
     closed = []
 
     def consume():
+        for key, notice in changes.items():
+            book.send("recovery_change", key, notice)
         for key, state, pin in pending:
             if not book.read("attestation", pin["receipt"]):
                 book.send("attestation", pin["receipt"], pin)
@@ -118,7 +134,12 @@ def recover(book, feed, at, symbol):
         consume()
     else:
         identity = digest(
-            canonical([[key, pin["receipt"], state.get("approval")] for key, state, pin in pending])
+            canonical(
+                [
+                    sorted(changes),
+                    [[key, pin["receipt"], state.get("approval")] for key, state, pin in pending],
+                ]
+            )
         )
         job = "recovery/" + identity
         if not book.has(job):

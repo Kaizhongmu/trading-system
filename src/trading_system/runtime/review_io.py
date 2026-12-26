@@ -10,6 +10,7 @@ from collections import Counter
 import os
 
 from ..core import canonical, check, decode, digest, instant
+from .clock import date_at
 
 
 def reviewed_fill(record):
@@ -60,7 +61,7 @@ def _pin(book, row, at, *, capture=True):
     """Check a separate reviewer record on first use. Journal its original digest."""
     key = digest(canonical(row))
     old = book.read("attestation", key)
-    if old:
+    if old and (capture or row.get("purpose") != "recovery"):
         return old if instant(old["seen"]) <= instant(at) else None
     folder = book.root.parent.resolve() / "reviews"
     path = folder / (key + ".json")
@@ -104,6 +105,14 @@ def _pin(book, row, at, *, capture=True):
     if capture:
         book.send("attestation", key, entry)
     return entry
+
+
+def _unique_receipts(feed, at):
+    """Redelivery changes the transport clock, not the identity of the reviewed document."""
+    rows = {}
+    for received, record in feed.envelopes("review_receipt", at):
+        rows.setdefault(digest(canonical(record)), (received, record))
+    return rows.values()
 
 
 def admitted(book, feed, at, settings, old_model):
@@ -163,6 +172,8 @@ def _confirmation(book, at, issue, row, pin):
             and doc["review_pin"] == pin["source"]
             and doc["part"] == issue["part"]
             and doc["scope"] == issue["scope"]
+            and doc.get("symbol", row["symbol"]) == row["symbol"]
+            and doc.get("day", row["day"]) == row["day"]
             and all(doc[k] == row[k] for k in ("incident", "health_ref", "review_ref"))
             and _ref(doc["mu_approval_ref"])
             and instant(issue["at"]) <= instant(doc["notified_at"]) <= instant(doc["approved_at"])
@@ -180,11 +191,12 @@ def _confirmation(book, at, issue, row, pin):
         return None
 
 
-def _recovery(book, at, issue, row, *, inspect):
+def _recovery(book, at, issue, row, *, changes):
     if book.mode not in ("local", "fixture") or row.get("mode") != book.mode:
         return None
     if not (
         row.get("scope") == issue["scope"]
+        and row["day"] == date_at(row["available_at"])
         and row.get("part", issue["part"]) == issue["part"]
         and row.get("cause_resolved") is True
         and _ref(row.get("health_ref"))
@@ -196,8 +208,6 @@ def _recovery(book, at, issue, row, *, inspect):
     pin = book.read("attestation", key)
     if pin and instant(pin["seen"]) > instant(at):
         pin = None
-    if inspect and not pin:
-        pin = _pin(book, row, at, capture=False)
     item = dict(
         stage="REVIEW",
         receipt=key,
@@ -205,6 +215,16 @@ def _recovery(book, at, issue, row, *, inspect):
         review_ref=row["review_ref"],
         health_at=row["available_at"],
     )
+    withdrawn = book.read("recovery_change", key)
+    if withdrawn and instant(withdrawn["at"]) <= instant(at):
+        return dict(item, stage="CHANGED", changed_at=withdrawn["at"]), None
+    if changes is not None:
+        fresh = _pin(book, row, at, capture=False)
+        if pin and (not fresh or pin["source"] != fresh["source"]):
+            if not withdrawn:
+                changes[key] = dict(at=at, incident=row["incident"], receipt=key, previous=pin["source"])
+            return dict(item, stage="CHANGED", changed_at=at), None
+        pin = pin or fresh
     if not pin or pin["review"].get("incident") != row["incident"]:
         return item, None
     if any(
@@ -214,6 +234,7 @@ def _recovery(book, at, issue, row, *, inspect):
             ("scope", issue["scope"]),
             ("health_ref", row["health_ref"]),
             ("symbol", row["symbol"]),
+            ("day", row["day"]),
             ("fixture", book.mode == "fixture"),
         )
     ):
@@ -224,18 +245,18 @@ def _recovery(book, at, issue, row, *, inspect):
         reviewed_at=pin["review"]["reviewed_at"],
         review_pin=pin["source"],
     )
-    if inspect and issue["requires_mu"]:
+    if changes is not None and issue["requires_mu"]:
         evidence = _confirmation(book, at, issue, row, pin)
         if evidence:
             item.update(stage="READY", **evidence)
     return item, pin
 
 
-def pending_responses(book, feed, at, open_issues, used, symbol, *, inspect=False):
+def pending_responses(book, feed, at, open_issues, used, symbol, *, changes=None):
     """Only the scheduler reads new authorizations. The desk reads as-of journal data."""
     if not open_issues or book.mode not in ("local", "fixture"):
         return {}
-    rows = feed.envelopes("review_receipt", at)
+    rows = _unique_receipts(feed, at)
     reviews = Counter(r["review_ref"] for _, r in rows)
     candidates = {}
     for seen, row in rows:
@@ -247,7 +268,7 @@ def pending_responses(book, feed, at, open_issues, used, symbol, *, inspect=Fals
             or key not in open_issues
         ):
             continue
-        info = _recovery(book, at, open_issues[key], row, inspect=inspect)
+        info = _recovery(book, at, open_issues[key], row, changes=changes)
         if not info:
             continue
         item, pin = info
@@ -256,7 +277,7 @@ def pending_responses(book, feed, at, open_issues, used, symbol, *, inspect=Fals
         if reviews[row["review_ref"]] != 1 or len(set(refs)) != len(refs) or used.intersection(refs):
             item = dict(stage="REUSED")
             pin = None
-        priority = {"READY": 3, "MU": 2, "REVIEW": 1, "REUSED": 0}
+        priority = {"READY": 3, "MU": 2, "REVIEW": 1, "REUSED": 0, "CHANGED": 0}
         if key not in candidates or priority[item["stage"]] >= priority[candidates[key][0]["stage"]]:
             candidates[key] = (item, pin)
     # Two pending faults must never consume the same receipt on the same tick.

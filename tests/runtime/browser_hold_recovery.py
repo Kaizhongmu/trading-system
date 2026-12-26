@@ -19,6 +19,9 @@ def serve(driver):
         k = trigger(e, stamp("09:31"))
         e.run(through=stamp("09:32:08"))
         item = Receipt(e, k, stamp("09:32:11")).review(stamp("09:32:13"))
+        e.feed.put(
+            dict(kind="review_receipt", fixture=True, record=item.row, available_at=stamp("09:32:12"))
+        )
         assert not e.receive_clearances(stamp("09:32:14"), SETTINGS)
         b.close()
         b = Book(root / "fixture", "fixture")

@@ -86,7 +86,7 @@ class Receipt:
             notified_at=self.issue["at"],
             mu_approval_ref="synthetic-" + self.key,
             fixture=True,
-            **{k: self.row[k] for k in ("incident", "part", "scope", "health_ref", "review_ref")}
+            **{k: self.row[k] for k in ("incident", "part", "scope", "health_ref", "review_ref")},
         )
         doc.update(changes)
         self.save(self.confirmation, at, doc)
@@ -219,6 +219,8 @@ class Recover(TestCase):
             {"approved_at": stamp("09:01:59")},
             {"notified_at": stamp("08:59")},
             {"health_ref": "wrong"},
+            {"day": "2099-12-31"},
+            {"symbol": "BBB"},
             {"approved_by": "professional_supervisor"},
             {"mu_approval_ref": item.row["review_ref"]},
         ):
@@ -317,12 +319,88 @@ class Recover(TestCase):
         self.assertFalse(live["daily"]["slot_ready"])
         self.assertNotIn("live", live)
 
+    def test_same_clock_after_prediction_cannot_reopen_prior_value(self):
+        self.setup_day("09:32:08")
+        previous = self.b.read("slot", FIRST + "/0")
+        key = trigger(self.e, previous["at"])
+        self.assertIn("HOLD_PART2", self.status("09:32:08")["live"]["prediction"]["gaps"])
+        item = (
+            Receipt(self.e, key, stamp("09:32:11")).review(stamp("09:32:12")).approved(stamp("09:32:13"))
+        )
+        self.e.feed.put(
+            dict(kind="review_receipt", fixture=True, record=item.row, available_at=stamp("09:32:14"))
+        )
+        self.assertEqual(self.receive("09:32:15"), [key])
+        self.reopen()
+        restored = self.status("09:32:16")
+        self.assertEqual(
+            instant(restored["clearances"][0]["clearance"]["health_seen"]), instant(stamp("09:32:11"))
+        )
+        self.assertIn("WAIT_NEW_SLOT", restored["live"]["prediction"]["gaps"])
+        self.assertIsNone(restored["live"]["prediction"]["mean_bps"])
+        self.e.run(through=stamp("09:34:08"))
+        self.assertIsNotNone(self.status("09:34:08")["live"]["prediction"]["mean_bps"])
+        self.assertEqual(self.b.read("slot", FIRST + "/0"), previous)
+
+    def test_distinct_receipts_cannot_share_a_reference_even_with_a_retry(self):
+        self.setup_day()
+        key = trigger(self.e, stamp("09:30"))
+        item = (
+            Receipt(self.e, key, stamp("09:30:01")).review(stamp("09:30:02")).approved(stamp("09:30:03"))
+        )
+        self.e.feed.put(
+            dict(kind="review_receipt", fixture=True, record=item.row, available_at=stamp("09:30:04"))
+        )
+        Receipt(self.e, key, stamp("09:30:05"), health_ref="different")
+        self.assertFalse(self.receive("09:31"))
+        self.assertEqual(self.status("09:31")["incidents"][0]["progress"]["stage"], "REUSED")
+        self.e.run(through=stamp("09:32:08"))
+        self.assertIn("HOLD_AAA", self.status("09:32:08")["live"]["prediction"]["gaps"])
+
+    def test_unavailable_or_changed_review_requires_fresh_evidence_across_restart(self):
+        self.setup_day()
+        key = trigger(self.e, stamp("09:30"))
+        for n in range(3):
+            t = lambda offset: stamp(f"09:30:{10*n+offset:02d}")
+            fresh = dict(health_ref=f"health-{n}", review_ref=f"proof-{n}")
+            item = Receipt(self.e, key, t(1), **fresh).review(t(2))
+            self.assertEqual(self.receive(t(3)[11:19]), [])
+            item.approved(t(4))
+            if n == 0:
+                item.pin.rename(item.pin.with_suffix(".away"))
+            elif n == 1:
+                item.pin.chmod(0o644)
+            else:
+                item.review(t(5), decision="withdrawn")
+            self.reopen()
+            self.assertFalse(self.e.receive_clearances(t(6), SETTINGS))
+            self.assertEqual(self.b.read("recovery_change", item.key)["at"], t(6))
+            self.assertEqual(self.status(t(3)[11:19])["incidents"][0]["progress"]["stage"], "MU")
+            item.review(t(2))
+            self.assertFalse(self.e.receive_clearances(t(7), SETTINGS))
+        self.e.run(through=stamp("09:32:08"))
+        state = self.status("09:32:08")
+        self.assertEqual(state["incidents"][0]["progress"]["stage"], "CHANGED")
+        self.assertIn("HOLD_AAA", state["live"]["prediction"]["gaps"])
+        Receipt(self.e, key, stamp("09:32:14")).review(stamp("09:32:16")).approved(stamp("09:33"))
+        self.e.run(through=stamp("09:34:08"))
+        self.assertIsNotNone(self.status("09:34:08")["live"]["prediction"]["mean_bps"])
+
+    def test_future_health_day_is_not_a_recovery(self):
+        self.setup_day()
+        key = trigger(self.e, stamp("09:30"))
+        Receipt(self.e, key, stamp("09:30:01"), day="2099-12-31").review(stamp("09:30:02")).approved(
+            stamp("09:30:03")
+        )
+        self.e.run(through=stamp("09:32:08"))
+        self.assertIn("HOLD_AAA", self.status("09:32:08")["live"]["prediction"]["gaps"])
+
     def test_recovered_guard_does_not_unfreeze_a_withdrawn_approved_slot(self):
         s = Sample(self.b)
         s.activate()
         s.deliver(0)
         issue = s.slot(0)
-        k = trigger(s.e, stamp("09:32:11", DAY), scope="AA")
+        k = trigger(s.e, issue["at"], scope="AA")
         Receipt(s.e, k, stamp("09:32:12", DAY)).review(stamp("09:32:13", DAY)).approved(
             stamp("09:32:15", DAY)
         )
