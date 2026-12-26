@@ -42,3 +42,8 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
 .decision-list td:nth-child(4){grid-column:1/-1}
 }
 @media(max-width:760px){.bar #environment{max-width:100%}.bar #studySymbol{max-width:100%}.bar .buttons{align-items:center}}
+
+.observation-prices table{table-layout:fixed;white-space:normal;overflow-wrap:anywhere}
+.observation-prices :is(td,th):not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
+.observation-prices :is(td,th):first-child{width:28%;color:var(--dim)}
+@media(max-width:620px){.observation-prices :is(td,th){padding:8px 2px;font-size:13px}.observation-prices :is(td,th):first-child{padding-left:0}}

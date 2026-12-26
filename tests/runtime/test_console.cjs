@@ -313,3 +313,16 @@ test("slot failures and missing deliveries do not fall back to the previous issu
     assert.ok(ctx.slotMessage("STOPPED",["HOLD_ALL",reason]).includes(label));
   }
 });
+
+test("never link to warm-up or to another stock outside a selected study",()=>{
+  const ctx={};
+  vm.runInNewContext(code.slice(code.indexOf("function previousIssue"),code.indexOf("function slotMessage")),ctx);
+  const before={symbol:"AAA",day:"2026-11-27",slot:3},info={last:before,symbol:"AAA"};
+  const page={day:"2026-11-30",study_range:["2026-11-30","2026-12-01"]};
+  assert.equal(ctx.previousIssue(info,page,true),null);
+  assert.equal(ctx.previousIssue(info,page,false),before);
+  page.study_range[0]=before.day;
+  assert.equal(ctx.previousIssue(info,page,true),before);
+  info.symbol="NEW";
+  assert.equal(ctx.previousIssue(info,page,true),null);
+});

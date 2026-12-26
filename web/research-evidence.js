@@ -120,3 +120,61 @@ function dailyEvidence(r,selection){
   }
   return out;
 }
+
+function marketObservation(row,r){
+  const linked=r.observation_inputs?.[row.symbol]||{};
+  const pair=row.days.map(x=>({x,y:linked[x.day]?.snapshot_ref===x.snapshot_ref?linked[x.day]:null}));
+  const label=d=>d.x.day;
+  const columns=["交易观测",...pair.map(label)];
+  const metric=(name,get)=>[name,...pair.map(({x,y})=>get(x,y))];
+  const observed=[
+    metric("收盘",(x,y)=>money(y?.close)),metric("成交量",(x,y)=>count(y?.volume)),
+    metric("当日涨跌",x=>changeNode(x.return_bps)),metric("跳空",x=>changeNode(x.gap_bps)),
+    metric("量比",x=>num(x.volume_ratio)),metric("开盘位置",x=>pct(x.open_position)),
+    metric("收盘位置",x=>pct(x.close_position)),metric("盘后涨跌",x=>ret(x.after_hours_bps)),
+    metric("距均线 σ",x=>num(x.ma_distance_sigma)),metric("形态",x=>x.pattern_text)
+  ];
+  const basis=box("observation-prices",table(columns,observed));
+  const source=box("observation-prices",table(["计算输入",...pair.map(label)],[
+    metric("收盘类型",(x,y)=>tr(y?.session)),metric("前收",(x,y)=>money(y?.previous_close)),
+    ...[["开盘","open"],["最高","high"],["最低","low"]].map(([k,v])=>metric(k,(x,y)=>money(y?.[v]))),
+    metric("20 日均价",(x,y)=>num(y?.ma20,5)),metric("日收益 σ",(x,y)=>pct(y?.sigma,5)),
+    metric("σ 样本",(x,y)=>y?y.sigma_observations+" / "+y.sigma_days:"—"),
+    metric("同类日量",(x,y)=>y?y.volume_count+" / 20":"—"),metric("20 日均量",(x,y)=>num(y?.volume_mean)),
+    metric("涨跌 bp",x=>num(x.return_bps,4)),metric("跳空 bp",x=>num(x.gap_bps,4))
+  ]));
+  for(const {x,y} of pair){
+    if(!y){
+      basis.append(p(x.day+(x.snapshot_ref?" · 观测原件未匹配，保留原登记值。":" · 缺当日合格行情。"),"warn"));
+      continue;
+    }
+    if(y.different_basis.length)basis.append(p(x.day+" · "+y.different_basis.length+" 日来源或价格口径不同，影响相应跨日计算。","warn"));
+    if(x.volume_ratio==null){
+      const other=y.other_session_days.length;
+      const why=y.volume_count<20?"此前 20 日仅 "+y.volume_count+" 日有同口径、同时长的成交量"+(other?"，其中 "+other+" 日时长不同":""):"此前 20 日均量为零";
+      basis.append(p(x.day+" · "+why+"，量比留空。","note"));
+    }
+    const basisName=({raw:"原价",adjusted:"复权价"})[y.adjustment]||"复权未核";
+    source.append(node("h4",x.day+" · "+basisName+" · "+y.source),
+      p("该日行情可用 "+local(y.available_at)+" ET"+(y.edition?"，价格版本 "+y.edition:"")+"。","note"),
+      p(y.previous_day?"前收来自 "+y.previous_day+"，可用 "+local(y.previous_at)+" ET。":"缺可比前收，涨跌与跳空不计算。","note"),
+      p("观测快照 "+short(x.snapshot_ref)+"。"+(y.post_at?"盘后行情可用 "+local(y.post_at)+" ET。":"未收到可用的盘后行情。"),"note"));
+  }
+  source.append(p("涨跌和跳空均以可比前收为起点，分别算到收盘和开盘。距均线用收盘价减 20 日均价，再除以收盘价和日对数收益标准差。量比使用当日以前的 20 个交易日。","note"));
+  const h=row.history;
+  const why={NO_RECENT_DAY:"缺最近交易日行情",INCOMPLETE_FEATURES:"缺少完整量比、涨跌或跳空，无法匹配",
+    ADJUSTMENT_UNVERIFIED:"缺同版复权序列",INSUFFICIENT_MATURED_RESIDUALS:"成熟的次日残差不足",ZERO_FEATURE_VARIANCE:"历史特征没有足够变化",NO_MATCH:"没有同时满足条件的样本"};
+  const inference=box("",node("h4","市场推断"));
+  if(!row.inferences?.length)inference.append(p("没有可验证的推断。"));
+  for(const item of row.inferences||[])inference.append(p(item.text),p((item.basis==="two_closes"?"两日收盘位置":"已核新闻")+" · 置信度 "+pct(item.confidence),"note"));
+  const result=panel(row.symbol+" · 交易观测",p("研究截止 "+local(r.at)+" ET　·　版本 "+short(r.version),"note"),basis,
+    details("计算依据与收件时间",source),
+    box("cols",inference,box("",node("h4","历史契合 · "+h.sample_count+" 例"),
+      p(h.summary||why[h.reason]||"暂无可评价的历史样本。"),
+      h.confidence!=null?p("置信度 "+pct(h.confidence),"note"):p("样本不足时不估置信度。","note"))),
+    details("匹配规则、推断与行情原件",view({市场推断:row.inferences,历史契合:h,观测输入:linked,数据缺项:row.gaps})),
+    details("事件、预定事项与论点失效条件",view({新闻:row.news,将发生:row.upcoming,失效条件:row.invalidation})));
+  result.classList.add("observation");
+  result.dataset.symbol=row.symbol;
+  return result;
+}

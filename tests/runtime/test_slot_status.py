@@ -99,6 +99,32 @@ class SlotStatus(TestCase):
         self.assertIsNone(end["next_end"])
         self.assertEqual(end["closing"], et(FIRST, "13:00").isoformat())
 
+    def test_only_deployed_rows_can_link_to_prior_issue(self):
+        from unittest.mock import patch
+
+        self.book.select(et(FIRST, "00:00").isoformat(), **SETTINGS)
+        cold = Engine(self.book, LAST, LAST, initialization=dict(first=FIRST, minute_from=FIRST))
+        save = cold.feed.put
+
+        def historical(row, **kwargs):
+            if row["kind"] != "minute" or row["day"] != LAST:
+                return save(row, **kwargs)
+
+        with patch.object(cold.feed, "put", side_effect=historical):
+            fill(cold, n=8)
+        cold.run(through=et(LAST, "09:32:08").isoformat())
+        self.assertIsNotNone(self.book.read("slot", FIRST + "/3")["prediction"]["mean_bps"])
+        blocked = self.page("09:32:08", LAST)
+        self.assertEqual(blocked["slot_status"]["state"], "STOPPED")
+        self.assertIsNone(blocked["slot_status"]["last"])
+
+    def test_report_first_day_limits_navigation_but_not_local_history(self):
+        self.start()
+        point = self.page("08:30", LAST)["slot_status"]["last"]
+        self.assertEqual(point["day"], FIRST)
+        self.assertEqual(self.page("08:30", LAST, first=FIRST)["slot_status"]["last"], point)
+        self.assertIsNone(self.page("08:30", LAST, first=LAST)["slot_status"]["last"])
+
     def test_approved_history_is_not_passed_to_the_next_company(self):
         s = Sample(self.book)
         s.activate()

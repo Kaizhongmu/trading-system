@@ -418,15 +418,15 @@ class Feed:
             rows.append(record)
         return rows
 
-    def panel(self, settings, at, target, *, only=None):
+    def panel(self, settings, at, target, *, only=None, since=""):
         ids = names(settings) if only is None else frozenset(only)
         result = {}
         for day, symbol, data in self.db.execute(
             """
             SELECT day,symbol,data FROM inputs WHERE
-            ((kind='daily' AND day<?) OR (kind='pre' AND day=?)) AND ready<=?
+            ((kind='daily' AND day<?) OR (kind='pre' AND day=?)) AND ready<=? AND day>=?
             ORDER BY day,symbol,ready""",
-            (target, target, utc(at)),
+            (target, target, utc(at), since),
         ):
             if symbol in ids:
                 # An automatic raw-price refresh is a separate diagnostic series.
@@ -443,9 +443,9 @@ class Feed:
                 group[symbol] = current
         for day, symbol, data in self.db.execute(
             """
-            SELECT day,symbol,data FROM inputs WHERE kind='pre' AND day<? AND ready<=?
+            SELECT day,symbol,data FROM inputs WHERE kind='pre' AND day<? AND ready<=? AND day>=?
             ORDER BY day,symbol,ready""",
-            (target, utc(at)),
+            (target, utc(at), since),
         ):
             if symbol in result.get(day, {}):
                 pre = decode(data)

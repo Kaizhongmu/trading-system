@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from fractions import Fraction
+from math import fsum
 from operator import eq, ge, gt, le, lt
 from statistics import mean, stdev
 
@@ -10,6 +11,7 @@ from ..candles import _atr, _patterns, _shape
 from ..core import ET, check, instant
 from ..observations import historical_match, log_bps, ma_distance, range_position, volume_ratio
 from .daily_data import safe_fields
+from .integrity import price_scope, scope_ok
 from .source_rules import subjects
 from .outcomes import _adjusted, _residual_fit
 from .research_evidence import ERRORS, number, ref, text
@@ -67,8 +69,6 @@ def _rows(symbol, days, dates, panel, end, errors):
                 if stamp <= end:
                     # RT06. Filter every optional receipt family before checking
                     # values or hashing the rolling sequence of source rows.
-                    from .integrity import scope_ok
-
                     check(scope_ok(raw, symbol, day), "BAR_IDENTITY")
                     raw = dict(safe_fields(raw, end), symbol=symbol, day=day)
                     check(
@@ -90,16 +90,28 @@ def _rows(symbol, days, dates, panel, end, errors):
     return out
 
 
-def _observe(i, rows, days, dates, policy, detailed=False):
+def _comparable(rows, i, count):
+    """Keep original dates. Never join two vendors or two adjustment editions."""
+    identity = price_scope(rows[i])
+    return [v if v and price_scope(v) == identity else None for v in rows[max(0, i - count) : i + 1]]
+
+
+def _history_volume(i, rows, days, dates):
+    session = dates[days[i]]["session_type"]
+    return [
+        v["volume"] if v and dates[d]["session_type"] == session else None
+        for d, v in zip(days[max(0, i - 20) : i], _comparable(rows, i, 20)[:-1])
+    ]
+
+
+def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
     r = rows[i]
     if not r:
         return None
     day = days[i]
-    recent = [
-        v["volume"] if v and dates[d]["session_type"] == dates[day]["session_type"] else None
-        for d, v in zip(days[max(0, i - 20) : i], rows[max(0, i - 20) : i])
-    ]
-    prev = rows[i - 1]["close"] if i and rows[i - 1] else None
+    recent = _history_volume(i, rows, days, dates)
+    pair = _comparable(rows, i, 1)
+    prev = pair[0]["close"] if i and pair[0] else None
     result = dict(
         day=day,
         return_bps=log_bps(prev, r["close"]) if prev else None,
@@ -107,11 +119,11 @@ def _observe(i, rows, days, dates, policy, detailed=False):
         volume_ratio=volume_ratio(r["volume"], recent),
     )
     if detailed:
-        sample = rows[max(0, i - policy.sigma_days) : i + 1]
+        sample = _comparable(rows, i, policy.sigma_days)
         sigma = None
         if len(sample) == policy.sigma_days + 1 and all(sample):
             sigma = stdev(log_bps(a["close"], b["close"]) for a, b in zip(sample, sample[1:])) / 10000
-        closes = [b["close"] if b else None for b in rows[max(0, i - 19) : i + 1]]
+        closes = [b["close"] if b else None for b in _comparable(rows, i, 19)]
         adjusted = bool(i and rows[i - 1] and _adjusted(rows[i - 1], r))
         post_at = r.get("post_at", r["available_at"])
         after = r.get("post_bps") if instant(post_at) > instant(dates[day]["close_at"]) else None
@@ -122,14 +134,94 @@ def _observe(i, rows, days, dates, policy, detailed=False):
             close_position=range_position(r["close"], r["low"], r["high"]),
             after_hours_bps=after,
             ma_distance_sigma=ma_distance(closes, sigma),
-            pattern_text=_pattern(rows[max(0, i - 20) : i + 1]),
+            pattern_text=_pattern(_comparable(rows, i, 20)),
             basis="adjusted" if adjusted else "unverified",
             snapshot_ref=ref(rows[max(0, i - max(policy.sigma_days, 20)) : i + 1]),
         )
         if after is not None:
             result["post_at"] = post_at
+        if inputs is not None:
+            history = days[max(0, i - 20) : i]
+            count = sum(x is not None for x in recent)
+            average = fsum(recent) / 20 if count == 20 else None
+            inputs.update(
+                snapshot_ref=result["snapshot_ref"],
+                session=dates[day]["session_type"],
+                source=r["source"],
+                available_at=r["available_at"],
+                adjustment=r.get("adjustment"),
+                edition=r.get("adjustment_version"),
+                previous_close=prev,
+                previous_day=days[i - 1] if prev else None,
+                **{k: r[k] for k in ("open", "high", "low", "close", "volume")},
+                volume_count=count,
+                volume_mean=average,
+                volume_window=history,
+                other_session_days=[
+                    d for d in history if dates[d]["session_type"] != dates[day]["session_type"]
+                ],
+                different_basis=[
+                    d
+                    for d, v in zip(
+                        days[max(0, i - max(20, policy.sigma_days)) : i],
+                        rows[max(0, i - max(20, policy.sigma_days)) : i],
+                    )
+                    if v and price_scope(v) != price_scope(r)
+                ],
+                close_count=sum(x is not None for x in closes),
+                ma20=fsum(closes) / 20 if len(closes) == 20 and None not in closes else None,
+                sigma_days=policy.sigma_days,
+                sigma=sigma,
+                sigma_observations=sum(bool(a and b) for a, b in zip(sample, sample[1:])),
+                previous_at=pair[0]["available_at"] if prev else None,
+                post_at=result.get("post_at"),
+            )
         result["missing_fields"] = sorted(k for k, v in result.items() if v is None)
     return result
+
+
+def observation_inputs(feed, analysis):
+    """Open only the exact two-day observation snapshots used at the research cutoff."""
+    from collections import Counter
+    from .clock import calendar
+    from .research_policy import ResearchPolicy
+
+    targets = {
+        group["symbol"]: group["days"]
+        for group in analysis.get("observations", [])
+        if any(r.get("snapshot_ref") for r in group["days"])
+    }
+    if not targets:
+        return {}
+    cutoff, target = analysis["at"], analysis["target"]
+    policy = ResearchPolicy(sigma_days=analysis["policy"]["sigma_days"])
+    at = instant(cutoff)
+    dates = {
+        row["session_date"]: row
+        for row in calendar(target, target)
+        if row["session_date"] <= target and row["close_at"] and instant(row["close_at"]) <= at
+    }
+    days = list(dates)[-(max(policy.sigma_days, 20) + 2) :]
+    if not days:
+        return {}
+    panel = feed.panel(None, cutoff, target, only=targets, since=days[0])
+    evidence = {}
+    for symbol, pair in targets.items():
+        source = _rows(symbol, days, dates, panel, at, Counter())
+        entries = {}
+        for row in pair:
+            day = row["day"]
+            if not row.get("snapshot_ref") or day not in days:
+                continue
+            details = {}
+            rebuilt = _observe(
+                days.index(day), source, days, dates, policy, detailed=True, inputs=details
+            )
+            if rebuilt == row:
+                entries[day] = details
+        if entries:
+            evidence[symbol] = entries
+    return evidence
 
 
 def _changes(bars):

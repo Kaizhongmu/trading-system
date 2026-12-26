@@ -546,14 +546,7 @@ function daily(d){
   if(d.study_card)out.append(panel("已验证的独立研究对照",p("仅本机对照，继续单独保留原先验和盘中输入。"),
     details("对照版本",view(d.study_card))));
   out.append(dailyEvidence(r,d.selection));
-  for(const row of r.observations||[]){
-    out.append(panel(row.symbol+" · 交易观测",table(["交易日","涨跌","跳空","量比","开盘位置","收盘位置","盘后","距均线 σ","形态"],
-      row.days.map(x=>[x.day,ret(x.return_bps),ret(x.gap_bps),num(x.volume_ratio),pct(x.open_position),pct(x.close_position),
-        ret(x.after_hours_bps),num(x.ma_distance_sigma),x.pattern_text])),
-      box("cols",box("",node("h4","市场推断"),row.inferences?.length?view(row.inferences):p("没有可验证的推断")),
-        box("",node("h4","历史契合 · "+row.history.sample_count+" 例"),view(row.history))),
-      details("事件、预定事项与论点失效条件",view({新闻:row.news,将发生:row.upcoming,失效条件:row.invalidation})),gaps(row.gaps)));
-  }
+  for(const row of r.observations||[])out.append(marketObservation(row,r));
   if(r.event_tracking?.events.length)out.append(panel("事件跟踪 · 按交易日",
     p("使用本页截止时已登记的标签。市场 "+r.event_tracking.market+" · 板块 "+r.event_tracking.sector+"。","note"),
     eventWindows(r.event_tracking.events,r.event_tracking.windows)));
@@ -590,6 +583,12 @@ function draw(canvas,series){
     });
     ctx.stroke();
   }
+}
+function previousIssue(info,d,inStudy){
+  const last=info?.last;
+  if(!last||last.symbol!==info.symbol||last.day>d.day)return null;
+  if(inStudy&&(!d.study_range||last.day<d.study_range[0]||last.day>d.study_range[1]))return null;
+  return last;
 }
 function slotMessage(state,reasons){
   const labels={CLOSED:"休市",BEFORE:"盘前",FIRST_SLOT:"开盘预热中",PROCESSING:"等待本格回执",
@@ -644,7 +643,7 @@ function slotNotice(d,s,model){
   if(reasons.some(k=>k.startsWith("HOLD_")))region.append(p("停报范围须通过健康检查和独立复核，解除后才能恢复。","note"));
   if(reasons.includes("NO_USABLE_PRIOR"))region.append(p("当日缺有效先验，需在后续交易日重新制卡并启用。"));
   if(paused||reasons.includes("NO_USABLE_PRIOR"))region.append(button("查看每日估计",()=>{location.hash="day"}));
-  const last=info.last;
+  const last=previousIssue(info,d,Boolean(mode));
   region.append(p(last?"同股最近签发时格　"+last.day+" "+hm(last.end)+" ET":"本次记录中该股尚无已签发的六分钟预测。","note"));
   if(mode&&last&&(last.day!==d.day||last.slot!==info.slot))region.append(button("查看上次签发与误差",()=>{
     day=last.day;slot=String(last.slot);reload();

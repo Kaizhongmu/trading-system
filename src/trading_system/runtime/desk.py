@@ -53,14 +53,17 @@ def _slot_plan(day, width):
     return session["next_session"], session["open_at"], session["close_at"], jobs
 
 
-def _last_issue(book, symbol, at):
+def _last_issue(book, symbol, at, first):
     # No value or label is shown here. Detail remains in the dated history.
     found = book.conn.execute(
-        """SELECT id,body FROM messages WHERE topic='slot' AND at<=?
-           AND json_extract(CAST(body AS TEXT),'$.symbol')=?
-           AND json_type(CAST(body AS TEXT),'$.prediction.mean_bps') IN ('integer','real')
-           ORDER BY at DESC,seq DESC LIMIT 1""",
-        (utc(at), symbol),
+        """SELECT m.id,m.body FROM messages m JOIN messages task
+           ON task.topic='task' AND task.id=m.job
+           WHERE m.topic='slot' AND m.at<=? AND m.at>=?
+           AND json_extract(CAST(m.body AS TEXT),'$.symbol')=?
+           AND json_type(CAST(m.body AS TEXT),'$.prediction.mean_bps') IN ('integer','real')
+           AND coalesce(json_extract(CAST(task.body AS TEXT),'$.initialization'),0)=0
+           ORDER BY m.at DESC,m.seq DESC LIMIT 1""",
+        (utc(at), utc(et(first, "00:00").isoformat()) if first else "", symbol),
     ).fetchone()
     if found:
         key, raw = found
@@ -71,7 +74,7 @@ def _last_issue(book, symbol, at):
             return dict(symbol=symbol, day=row["day"], slot=row["slot"], end=row["end"])
 
 
-def _slot_status(book, day, at, requested, settings, daily, current):
+def _slot_status(book, day, at, requested, settings, daily, current, first):
     """Describe only what had arrived for the selected company at this cursor."""
     if not settings:
         return None
@@ -84,7 +87,7 @@ def _slot_status(book, day, at, requested, settings, daily, current):
         next_day=following,
         opening=opening,
         closing=closing,
-        last=_last_issue(book, symbol, at),
+        last=_last_issue(book, symbol, at, first),
     )
     if daily and not daily.get("minute_scheduled", True):
         return dict(result, state="DAILY_ONLY")
@@ -117,7 +120,7 @@ def _slot_status(book, day, at, requested, settings, daily, current):
     return dict(result, state="PROCESSING" if now <= due.when + timedelta(seconds=2) else "NO_RECEIPT")
 
 
-def project(book, *, at, day=None, slot=None, archive=None):
+def project(book, *, at, day=None, slot=None, archive=None, first=None):
     wall = at
     # Navigation can list other dates. All detail panels share one strict cursor.
     days = [r["target"] for r in book.history("calendar", at, 40)]
@@ -276,7 +279,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
     if current and instant(current["at"]) > instant(at):
         current = None
     locked_settings = daily["settings"] if daily else settings
-    slot_status = _slot_status(book, day, at, slot, locked_settings, daily, current)
+    slot_status = _slot_status(book, day, at, slot, locked_settings, daily, current, first)
     if (
         current
         and slot_status
@@ -460,6 +463,10 @@ def project(book, *, at, day=None, slot=None, archive=None):
         from .research_visible import daily as daily_news
 
         visible["daily_news"] = daily_news(visible, symbol=visible["symbol"])
+        if slot is None and visible.get("observations"):
+            from .research_market import observation_inputs
+
+            visible["observation_inputs"] = observation_inputs(Feed(book), visible)
         if (
             slot is None
             and visible.get("events")
@@ -647,7 +654,9 @@ def display(home, params, archive, clock, mode, *, approved=False):
     try:
         book.conn.execute("PRAGMA query_only=ON")
         book.conn.execute("BEGIN")
-        value = project(book, at=at, day=day, slot=slot, archive=archive)
+        value = project(
+            book, at=at, day=day, slot=slot, archive=archive, first=summary["first"] if run else None
+        )
         value["report"] = None if day or slot is not None else summary
         if run:
             value["price_study"] = (summary.get("initialization") or {}).get("price_study")
