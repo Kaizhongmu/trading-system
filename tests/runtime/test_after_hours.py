@@ -72,6 +72,27 @@ def prepare(home):
     return b, engine
 
 
+def submit_rule(feed):
+    import test_research_runtime as lab
+    from trading_system.runtime.research_evidence import ref
+
+    with patch.object(lab, "clock", when), patch.object(lab, "NAMES", ["AAA", "DDD", "EEE"]):
+        domain = SETTINGS["category"]
+        a, b = (lab.article(c, domains=[domain]) for c in (lab.WEB, lab.APPLE))
+        condition = dict(
+            metric="after_hours_bps",
+            unit="bps",
+            op="gt",
+            threshold=300,
+            condition="fixture",
+            horizon=2,
+            source_ref=ref(a),
+        )
+        company = lab.company([a, b], symbol="AAA", category=domain, invalidations=[condition])
+        for record in lab.checked(a) + lab.checked(b) + lab.checked(company):
+            feed.put(dict(fixture=True, kind="news", available_at=record["available_at"], record=record))
+
+
 class ExtendedMarket(TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -212,22 +233,22 @@ class ExtendedMarket(TestCase):
                 after_close(self.feed, bar, when("18:07"))["post_close"]["reason"], "POST_INTERRUPTED"
             )
 
+    def decision(self, t):
+        service.preview(self.engine, SETTINGS, when(t))
+        r = desk.project(self.book, at=when(t))["research"]
+        group = next(v for v in r["observations"] if v["symbol"] == "AAA")
+        (result,) = group["invalidation"]
+        self.assertEqual(group["days"][-1]["after_hours_bps"], result["value"])
+        return r["observation_inputs"]["AAA"][FIRST], result
+
     def test_batch_timestamp_preserves_distinct_originals_and_source_corrections(self):
+        submit_rule(self.feed)
         path = self.home / "slice.jsonl"
         a, b = packet(70), packet(71)
         path.write_bytes(b"".join(canonical(v) + b"\n" for v in (a, a, b)))
         self.feed.load(path, received=when("17:02"))
         self.assertEqual(self.feed.load(path, received=when("17:02")), 0)
-        from trading_system.runtime.research_market import _checks
-
-        def decision(t):
-            observed, evidence = self.view(t)
-            rule = dict(metric="after_hours_bps", unit="bps", op="gt", threshold=300)
-            stock = dict(symbol="AAA", as_of=when("12:58"), detail=dict(invalidations=[rule]))
-            (result,) = _checks(stock, [observed], [])
-            return evidence, result
-
-        gap, none = decision("17:02")
+        gap, none = self.decision("17:02")
         self.assertEqual(gap["post_gap"], "POST_CONFLICT")
         self.assertEqual(none["state"], "unknown")
         self.assertFalse(none["request_reassessment"])
@@ -235,8 +256,8 @@ class ExtendedMarket(TestCase):
         fix2 = packet(73, issued="17:04", received="17:06")
         path.write_bytes(b"".join(canonical(v) + b"\n" for v in (fix2, fix1)))
         self.feed.load(path, received=when("17:06"))
-        self.assertEqual(decision("17:05:59")[1], none)
-        inputs, triggered = decision("17:06")
+        self.assertEqual(self.decision("17:05:59")[1], none)
+        inputs, triggered = self.decision("17:06")
         self.assertEqual(inputs["post"]["close"], 73)
         self.assertTrue(triggered["request_reassessment"])
         self.assertAlmostEqual(triggered["value"], 10000 * log(73 / self.base))
@@ -245,3 +266,64 @@ class ExtendedMarket(TestCase):
         self.assertEqual(
             self.book.conn.execute("SELECT COUNT(*) FROM inputs WHERE kind='post'").fetchone()[0], 4
         )
+
+    def test_retransmitted_equivalent_original_keeps_the_first_local_receipt(self):
+        from trading_system.runtime.after_hours import after_close
+
+        submit_rule(self.feed)
+        first = packet(73)
+        utc = packet(73, received="17:08")
+        for k in ("bar_start", "bar_end", "received_at", "available_at", "corporate_action_as_of"):
+            utc["record"][k] = instant(first["record"][k]).isoformat()
+        repeated = packet(73.0, received="17:09", volume=450.0, missing_fields=["spread_bps", "vwap"])
+        distinct = packet(73, received="17:10", volume=451)
+        for raw in (first, utc, repeated, distinct):
+            self.feed.put(raw)
+        bar = self.feed.price("AAA", FIRST, when("17:02"))
+        receipt, rule = self.decision("17:02")
+        self.assertTrue(rule["request_reassessment"])
+        initial = after_close(self.feed, bar, when("17:02"))
+        for t in ("17:08", "17:09"):
+            self.assertEqual(self.decision(t), (receipt, rule))
+            self.assertEqual(after_close(self.feed, bar, when(t)), initial)
+        self.assertEqual(receipt["post"]["sha256"], digest(canonical(first)))
+        gap, retired = self.decision("17:10")
+        self.assertEqual(gap["post_gap"], "POST_CONFLICT")
+        self.assertFalse(retired["request_reassessment"])
+        self.assertEqual(
+            self.book.conn.execute("SELECT COUNT(*) FROM inputs WHERE kind='post'").fetchone()[0], 4
+        )
+
+    def test_equivalent_log_return_does_not_withdraw_the_company_check(self):
+        from trading_system.runtime.after_hours import after_close
+
+        submit_rule(self.feed)
+        base = self.feed.price("AAA", FIRST, when("17:00"))
+        direct = 10000 * log(73 / base["close"])
+        legacy = dict(base, post_bps=direct, post_at=when("17:01"), available_at=when("17:01"))
+        self.feed.put(legacy)
+        self.feed.put(packet(73))
+        for t in ("17:01", "17:02"):
+            inputs, check = self.decision(t)
+            self.assertNotIn("post_gap", inputs)
+            self.assertTrue(check["request_reassessment"])
+            self.assertAlmostEqual(check["value"], direct, places=9)
+        self.assertEqual(inputs["post"]["transport_at"], when("17:02"))
+        self.assertAlmostEqual(
+            after_close(self.feed, legacy, when("17:02"))["post_close"]["bps"], direct, places=9
+        )
+        wrong = dict(legacy, post_bps=direct + 0.000001, available_at=when("17:04"))
+        self.feed.put(wrong)
+        gap, held = self.decision("17:04")
+        self.assertEqual(gap["post_gap"], "POST_CONFLICT")
+        self.assertFalse(held["request_reassessment"])
+
+    def test_unusable_inline_value_cannot_displace_a_closed_slice(self):
+        from trading_system.runtime.after_hours import after_close
+
+        regular = self.feed.price("AAA", FIRST, when("17:02"))
+        self.feed.put(packet(71.5))
+        for fields in ({}, {"post_at": when("13:00")}, {"post_at": when("12:59")}, {"post_at": None}):
+            inline = dict(regular, post_bps=99, **fields)
+            report = after_close(self.feed, inline, when("17:02"))["post_close"]
+            self.assertAlmostEqual(report["bps"], 10000 * log(71.5 / self.base), places=9)

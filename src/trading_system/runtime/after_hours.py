@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from math import isclose
 
 from ..core import canonical, check, decode, digest, instant
 from ..observations import checked_bar, log_bps
@@ -38,6 +39,15 @@ def validate_post(row):
     return symbol, day, stop
 
 
+def _observation(bar):
+    """Compare the values of a validated observation, keeping both original receipts."""
+    comparable = dict(bar)
+    for k in ("bar_start", "bar_end", "received_at", "available_at", "corporate_action_as_of"):
+        comparable[k] = instant(bar[k])
+    comparable["missing_fields"] = sorted(bar["missing_fields"])
+    return comparable
+
+
 def _attach(daily, items, cutoff):
     # Only comparable regular and after-hours prices produce an observation.
     candidates = {}
@@ -55,26 +65,32 @@ def _attach(daily, items, cutoff):
         # Rank cumulative slices by end, then by the source revision time.
         # A retransmitted old print does not become a new revision.
         rank = (instant(bar["bar_end"]), instant(bar["available_at"]))
-        candidates.setdefault(rank, {}).setdefault(digest(canonical(bar)), (sha, row))
+        candidates.setdefault(rank, []).append((sha, row))
     if not candidates:
         return dict(daily, post_gap="POST_SCOPE")
     freshest = candidates[max(candidates)]
     result = {k: v for k, v in daily.items() if not k.startswith("post_")}
-    if len(freshest) != 1:
-        return dict(result, post_gap="POST_CONFLICT")
-    sha, row = next(iter(freshest.values()))
+    # In local receipt order. ISO offset spelling, equivalent JSON numbers
+    # and the order of missing field names do not supersede an original.
+    sha, row = freshest[0]
     bar = row["record"]
-    value = log_bps(daily["close"], bar["close"])
-    # A legacy attached figure has no bar end. Never silently replace it
-    # or read an inline figure that was still unavailable at this cutoff.
-    existing = daily.get("post_at", daily["available_at"])
-    if (
-        existing
-        and instant(existing) <= cutoff
-        and daily.get("post_bps") is not None
-        and daily["post_bps"] != value
-    ):
+    first = _observation(bar)
+    if any(_observation(other["record"]) != first for _, other in freshest[1:]):
         return dict(result, post_gap="POST_CONFLICT")
+    value = log_bps(daily["close"], bar["close"])
+    # Only compare a legacy observation that was eligible at this cutoff.
+    # log(end / start) and log(end) - log(start) may differ by a few ulps.
+    # This absolute bound matches the display check, never the source prices.
+    existing = daily.get("post_at", daily["available_at"])
+    if existing and daily.get("post_bps") is not None:
+        try:
+            known = instant(existing)
+        except (TypeError, ValueError):
+            return dict(result, post_gap="POST_CONFLICT")
+        if instant(bar["bar_start"]) < known <= cutoff and not isclose(
+            daily["post_bps"], value, rel_tol=0, abs_tol=1e-8
+        ):
+            return dict(result, post_gap="POST_CONFLICT")
     result.update(
         post_bps=value,
         post_at=row["available_at"],
