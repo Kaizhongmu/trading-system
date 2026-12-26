@@ -133,6 +133,58 @@ class Audit(TestCase):
         )
         self.assertIsNone(audit.result()["net_return"])
 
+    def test_verified_status_between_target_and_first_exit_blocks_cost_audit(self):
+        import test_research_runtime as lab
+        from trading_system.core import instant
+        from trading_system.runtime import restrictions
+
+        session = self.engine.dates[FIRST]
+        original = example(FIRST, session, 1)
+        row = original["row"]
+        f = dict(row["features"], cost_bps=original["cost"])
+        tape = dict(row["execution"], symbol="TEST")
+        issue = f["available_at"]
+        received = tape["available_at"]
+        feed = self.engine.feed
+        feed.put(dict(kind="execution", fixture=True, record=tape, available_at=received))
+        # The price label ends at 09:38:00, but the first executable exit is 09:38:03.
+        def clock(time):
+            return et(FIRST, time).isoformat()
+
+        a = lab.article(
+            published_at=clock("09:02"),
+            first_seen_at=clock("09:03"),
+            body_seen_at=clock("09:04"),
+            first_knowable_at=clock("09:05"),
+            available_at=clock("09:06"),
+            symbols=["TEST"],
+        )
+        hold = dict(
+            kind="listing",
+            by="author",
+            status_ref=lab.ref(a),
+            article_refs=[lab.ref(a)],
+            symbol="TEST",
+            status="halted",
+            available_at=clock("09:38:01"),
+        )
+        for item in (*lab.checked(a), *lab.checked(hold)):
+            feed.put(dict(kind="news", record=item, available_at=item["available_at"], fixture=True))
+        audit = ExecutionAudit(self.b, self.engine.dates, clock("10:00"))
+        pred = dict(issued_at=issue, mean_bps=2.0, direction="UP", cost_bps=original["cost"])
+        audit.record(dict(prediction=pred, day=FIRST, slot=0, symbol="TEST", features=f))
+        self.assertIsNone(audit.result()["net_return"])
+        self.assertEqual(audit.result()["execution"]["gaps"], {"TRADING_INTERRUPTION": 1})
+        spans = restrictions.intervals(feed, "TEST", clock("10:00"))
+        close = instant(session["close_at"])
+        self.assertIsNone(review_io.continuous_execution(tape, instant(issue), close, spans))
+        self.assertIs(
+            tape,
+            review_io.continuous_execution(
+                tape, instant(issue), close, [(instant(received) + timedelta(seconds=1), None)]
+            ),
+        )
+
     def test_interruption_blocks_label_then_allows_fresh_warmup(self):
         self.b.select(stamp(), **SETTINGS)
         fill(self.engine, n=10)

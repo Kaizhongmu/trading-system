@@ -200,7 +200,15 @@ def inbox(feed, home):
         try:
             n = feed.load(path, received=t)
             item = dict(file=key, received=t, rows=n, status="received")
-        except (KeyError, ValueError, TypeError, sqlite3.IntegrityError, OSError) as exc:
+        except (
+            KeyError,
+            ValueError,
+            TypeError,
+            OverflowError,
+            RecursionError,
+            sqlite3.IntegrityError,
+            OSError,
+        ) as exc:
             item = dict(file=key, received=t, rows=0, status="rejected", reason=type(exc).__name__)
         feed.book.once("inbox/" + key, t, lambda: feed.book.send("inbox", key, item))
         result.append(item)
@@ -245,12 +253,8 @@ def intake(feed, settings, at, *, home, archive, fetch=False, reader=False, fili
 def initialization(feed, settings, start, end):
     """Determine a historical prefix by genuine receipt clocks, never bar dates alone."""
     before = instant(et(start, "00:00").isoformat()).isoformat(timespec="microseconds")
-    dates = [
-        s["session_date"] for s in calendar(start, end) if s["open_at"] and s["session_date"] < start
-    ]
-    # 252 train + purge + 60 OOS + seasonal prefix. Up to 504 for market matching.
-    required = max(252 + 1 + 60 + 20, settings.get("research", {}).get("match_days", 252))
-    floor = dates[-required:][0] if dates else start
+    from .warmup import plan
+
     by = {
         kind: (first, n)
         for kind, first, n in feed.db.execute(
@@ -258,17 +262,17 @@ def initialization(feed, settings, start, end):
         )
     }
     observed = [date_at(t) for kind, (t, n) in by.items() if kind in ("daily", "minute", "pre", "news")]
-    first = max(floor, min(observed, default=start))
-    minute = max(first, date_at(by["minute"][0])) if "minute" in by else None
+    window = plan(
+        settings,
+        calendar(start, end),
+        first=start,
+        received_from=min(observed, default=None),
+        minute_from=date_at(by["minute"][0]) if "minute" in by else None,
+    )
     return dict(
-        first=first if first < start else None,
-        minute_from=minute,
-        through_exclusive=start,
-        required_sessions=required,
-        eligible_sessions=sum(d >= first for d in dates),
+        window,
         receipts={k: n for k, (_, n) in by.items()},
         missing=[k for k in ("daily", "minute", "pre", "news") if k not in by],
-        trading_credit=0,
     )
 
 
@@ -310,6 +314,7 @@ def replay(
         book = Book(directory, "replay")
         try:
             if resume:
+                book.verify()
                 manifest = book.read("plan", "plan")
                 check(
                     manifest and (directory / "plan.json").read_bytes() == canonical(manifest),
@@ -321,7 +326,6 @@ def replay(
                     "ENVIRONMENT_CHANGED_NEW_RUN_REQUIRED",
                 )
                 feed = Feed(book)
-                book.verify()
                 check(feed.fingerprint() == manifest["inputs"], "REPLAY_CHANGED")
                 start, end, as_of = (manifest[k] for k in ("first", "last", "as_of"))
             else:

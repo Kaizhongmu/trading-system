@@ -131,7 +131,8 @@ def intraday_flag(*, settings, at, calendar, records):
         intensity=event["intensity"] if event else 0.0,
         event_id=event["event_id"] if event else None,
         version=event["version"] if event else None,
-        available_at=event["assessed_at"] if event else at,
+        available_at=event["assessment_visible_at"] if event else at,
+        assessed_at=event["assessed_at"] if event else None,
         observed_at=at,
     )
 
@@ -142,7 +143,9 @@ def _assess(settings, at, previous, jobs, evidence, metrics, policy, errors, sta
     old = previous or {}
     old_time = old.get("assessment_at")
     last = instant(old_time).astimezone(ET) if old_time else None
-    material = any(last is None or instant(row["assessed_at"]) > last for row in material_events)
+    material = any(
+        last is None or instant(row["assessment_visible_at"]) > last for row in material_events
+    )
     due = (
         last is None
         or now >= last + timedelta(weeks=weeks)

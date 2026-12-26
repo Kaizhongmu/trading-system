@@ -537,7 +537,9 @@ class DailyHandoff(unittest.TestCase):
         review = daily.review(report=rpt)
         self.assertEqual(review["shadow"]["authorized_sessions"], 0)
         self.assertFalse(review["shadow"]["promotion"])
-        self.assertTrue(review["targets"]["close"]["coverage_warning"])
+        self.assertIsNone(review["targets"]["close"]["coverage_warning"])
+        self.assertEqual(review["targets"]["close"]["conformal"]["90"]["coverage"], 0.79)
+        self.assertFalse(any(t["reason"] == "T16_COVERAGE" for t in review["tasks"]))
         self.assertIsNone(review["targets"]["intraday"]["comparisons"]["zero"]["ahead"])
         self.assertFalse(review["targets"]["intraday"]["comparisons"]["market"]["ahead"])
         self.assertEqual(review["gap_counts"]["LAGGED_DAILY"], 1)
@@ -624,6 +626,75 @@ class DailyHandoff(unittest.TestCase):
         feedback[-1]["available_at"] = dates[-1]["open_at"]
         self.assertIn("IMMATURE_ERROR", card(args, b, base + feedback)["gaps"])
 
+    def test_t16_uses_trading_days_without_changing_aci_history(self):
+        args = sample()
+        args["calendar"] = calendar_rows(
+            date(2025, 1, 1), date(2026, 12, 31), available_at="2024-12-31T15:00:00-05:00"
+        )
+        dates = [d for d in args["calendar"] if d["open_at"] and d["session_date"] < args["target"]]
+        dates = dates[-310:]
+        b = estimate(args)
+        versions, bands, rates = set(), [], []
+        for start, mature, alert in ((120, 0, None), (189, 59, None), (190, 60, True), (250, 60, True)):
+            with self.subTest(first_miss=start):
+                history = [
+                    dict(
+                        day=d["session_date"],
+                        available_at=d["close_at"],
+                        error=i % 20,
+                        hits={"80": False, "90": False} if start <= i < start + 60 else None,
+                    )
+                    for i, d in enumerate(dates)
+                ]
+                c = card(args, b, {"id": history})
+                report = c["calibration"]["id"]
+                self.assertEqual(report["observations"], 310)
+                self.assertEqual(report["updates"], 60)
+                self.assertEqual(report["coverage_sessions"], 120)
+                self.assertEqual(report["coverage_start"], dates[190]["session_date"])
+                self.assertEqual(report["coverage_end"], dates[-1]["session_date"])
+                self.assertEqual(report["mature_sessions"], mature)
+                self.assertEqual(report["coverage"]["90"], 0.0 if mature else None)
+                self.assertIs(report["warning"], alert)
+                self.assertEqual("T16_COVERAGE_ID" in c["gaps"], alert is True)
+                versions.add(report["version"])
+                bands.append(c["bands"]["id"])
+                rates.append(report["rates"])
+        self.assertEqual(len(versions), 4)
+        self.assertTrue(all(band == bands[0] for band in bands))
+        self.assertTrue(all(rate == rates[0] for rate in rates))
+
+    def test_t16_sparse_labels_and_strict_coverage_boundary(self):
+        args = sample()
+        b = estimate(args)
+        dates = [d for d in args["calendar"] if d["open_at"] and d["session_date"] < args["target"]]
+        # Only alternate trading days have labels. The first one is just outside.
+        rows = [
+            dict(
+                day=d["session_date"],
+                available_at=d["close_at"],
+                error=10.0,
+                hits={"80": False, "90": False},
+            )
+            for d in dates[-121::2]
+        ]
+        seed = list(range(120))
+        stale = card(args, b, seed + rows[:-1])["calibration"]["id"]
+        self.assertEqual(stale["mature_sessions"], 59)
+        self.assertIsNone(stale["warning"])
+        future = dict(rows[-1], available_at=args["target"] + "T09:30:00-05:00")
+        self.assertEqual(stale, card(args, b, seed + rows[:-1] + [future])["calibration"]["id"])
+        for r in rows[1:49]:
+            r["hits"]["90"] = True
+        for key in ("on", "id", "close"):
+            report = card(args, b, {key: seed + rows})["calibration"][key]
+            self.assertEqual(report["updates"], 61)
+            self.assertEqual(report["mature_sessions"], 60)
+            self.assertEqual(report["coverage"]["90"], 0.8)
+            self.assertIs(report["warning"], False)
+        rows[48]["hits"]["90"] = False
+        self.assertIn("T16_COVERAGE_ID", card(args, b, seed + rows)["gaps"])
+
     def test_quarantined_backfill_is_never_an_event_exposure(self):
         args = sample()
         e = dict(event("held", args["target"]), is_backfill=True, available_at=args["at"])
@@ -653,3 +724,169 @@ class DailyHandoff(unittest.TestCase):
         (shape,) = estimate(args, labels)["responses"]["curves"].values()
         self.assertEqual(shape["group_events"], 14)
         self.assertIsNone(shape["h_id"][0])
+
+
+class DailyCoverageReview(unittest.TestCase):
+    """Dated synthetic intervals and receipts, isolated from any live journals."""
+
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        from trading_system.runtime.book import Book
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.book = Book(tmp.name, "fixture")
+        self.addCleanup(self.book.close)
+        self.settings = selection("AA", "MB", "SC")
+        sessions = calendar_rows(
+            date(2025, 12, 1), date(2026, 11, 27), available_at="2025-11-30T12:00:00-05:00"
+        )
+        self.days = [s for s in sessions if s["open_at"]][-200:]
+        self.last = self.days[-1]["session_date"]
+        self.at = self.last + "T18:00:00-05:00"
+
+    def record(self, session, hits, *, settings=None, warm=False, ready=None):
+        from trading_system.runtime.clock import et
+
+        day = session["session_date"]
+        issued = et(day, "09:00").isoformat()
+        settings = settings or self.settings
+        bands = {key: {"90": [-1.0, 1.0]} if value is not None else None for key, value in hits.items()}
+        card_data = dict(
+            version=day,
+            baseline_version="test",
+            status="research",
+            rv_basis="RV_5MIN",
+            iv_mode="OFF",
+            at=et(day, "08:30").isoformat(),
+            window_end=session["previous_session"],
+            mu_close=0.0,
+            mu_id=0.0,
+            mu_on=0.0,
+            sigma_on=1.0,
+            sigma_day=1.0,
+            sigma_yesterday=1.0,
+            market_id=0.0,
+            market_on=0.0,
+            bands=bands,
+        )
+        row = dict(
+            day=day,
+            symbol="AA",
+            settings=settings,
+            at=issued,
+            issued=True,
+            gaps=[],
+            revision="v1",
+            card=card_data,
+            frozen=None,
+            checkpoint=dict(model="test", matured_errors=0),
+        )
+
+        def activate():
+            self.book.send("daily", day, row)
+            self.book.send("task", self.book.job, dict(initialization=warm))
+
+        self.book.once("activate/" + day, issued, activate)
+        label = dict(
+            available_at=ready or session["close_at"],
+            observed_at=session["close_at"],
+            basis="adjusted",
+            **{key: 0.0 if hit else 2.0 for key, hit in hits.items()},
+        )
+        self.book.once(
+            "label/" + day, label["available_at"], lambda: self.book.label("daily", day, label)
+        )
+
+    def test_review_window_not_period_totals_and_no_compressed_missing_days(self):
+        from trading_system.runtime.metrics import report
+
+        for i, s in enumerate(self.days):
+            self.record(s, dict(on=i < 169, id=80 <= i < 176, close=False if i < 139 else None))
+        full = report(self.book, self.days[0]["session_date"], self.last, self.at)
+        one = report(self.book, self.last, self.last, self.at)
+        self.assertEqual(full["part1_coverage"], one["part1_coverage"])
+        self.assertEqual(one["intraday"]["conformal"]["90"]["n"], 1)
+        self.assertEqual(full["intraday"]["conformal"]["90"]["coverage"], 0.48)
+        self.assertGreater(full["overnight"]["conformal"]["90"]["coverage"], 0.8)
+        self.assertEqual(full["close"]["conformal"]["90"]["n"], 139)
+        for source in (one, full):
+            review = daily.review(report=source)
+            monitors = review["targets"]
+            self.assertIs(monitors["intraday"]["coverage_warning"], False)
+            self.assertEqual(monitors["intraday"]["T16"]["coverage_pct"], 80.0)
+            self.assertIs(monitors["overnight"]["coverage_warning"], True)
+            self.assertEqual(monitors["close"]["T16"]["mature_sessions"], 59)
+            self.assertIsNone(monitors["close"]["coverage_warning"])
+            alerts = [r["scope"] for r in review["tasks"] if r["reason"] == "T16_COVERAGE"]
+            self.assertEqual(alerts, ["overnight"])
+        full["intraday"]["T16"]["would_alert"] = True
+        with self.assertRaisesRegex(ValueError, "REVIEW_T16_MISMATCH"):
+            daily.review(report=full)
+        one["part1_coverage"]["days"].pop(4)
+        with self.assertRaisesRegex(ValueError, "REVIEW_COVERAGE_VERSION"):
+            daily.review(report=one)
+
+    def test_last_closed_session_locks_selection_and_trial(self):
+        from trading_system.runtime.metrics import report
+
+        alternate = dict(self.settings, safety={"T16_gap_pp": 20})
+        for i, s in enumerate(self.days[-120:]):
+            settings = self.settings if i < 60 else alternate
+            self.record(s, dict(on=i >= 78, id=i >= 75, close=i >= 79), settings=settings)
+        self.book.select(self.last + "T12:00:00-05:00", **self.settings)
+        early = report(self.book, self.last, self.last, self.last + "T12:59:59-05:00")
+        self.assertEqual(early["part1_coverage"]["last"], "2026-11-25")
+        self.assertEqual(early["intraday"]["T16"]["mature_sessions"], 59)
+        latest = report(self.book, self.last, self.last, self.at)
+        self.assertEqual(latest["part1_coverage"]["last"], self.last)
+        self.assertEqual(latest["part1_coverage"]["selection_source"], "activation")
+        self.assertEqual(latest["part1_coverage"]["days"][0]["gap"], "OTHER_SELECTION")
+        self.assertEqual(latest["intraday"]["T16"]["gap_pp"], 20)
+        self.assertEqual(latest["intraday"]["T16"]["mature_sessions"], 60)
+        self.assertEqual(latest["intraday"]["T16"]["coverage_pct"], 75)
+        targets = daily.review(report=latest)["targets"]
+        self.assertFalse(targets["intraday"]["coverage_warning"])
+        self.assertIs(targets["overnight"]["coverage_warning"], False)
+        self.assertIs(targets["close"]["coverage_warning"], True)
+
+    def test_warmup_is_excluded_missing_and_delayed_labels_occupy_their_sessions(self):
+        from trading_system.runtime.metrics import report
+
+        for i, s in enumerate(self.days[-121:]):
+            if i != 80:
+                self.record(
+                    s,
+                    dict(on=False, id=False, close=False),
+                    warm=i < 60,
+                    ready=self.at if i == 120 else None,
+                )
+        first = self.days[-121]["session_date"]
+        initial = report(self.book, first, self.last, self.last + "T17:00:00-05:00")
+        self.assertEqual(initial["counts"]["sessions"], 61)
+        self.assertEqual(initial["counts"]["settled"], 59)
+        self.assertEqual(initial["part1_coverage"]["days"][20]["gap"], "NO_ACTIVATION")
+        self.assertEqual(initial["intraday"]["T16"]["sessions"], 61)
+        self.assertEqual(initial["intraday"]["T16"]["mature_sessions"], 59)
+        self.assertIsNone(initial["intraday"]["T16"]["would_alert"])
+        final = report(self.book, first, self.last, self.at)
+        self.assertTrue(final["intraday"]["T16"]["would_alert"])
+        self.assertEqual(final["intraday"]["conformal"]["90"]["n"], 60)
+        self.assertEqual(final["live_shadow_days"], 0)
+        self.assertEqual(daily.review(report=final)["shadow"]["authorized_sessions"], 0)
+
+    def test_last_day_without_activation_uses_frozen_v1_and_keeps_gap(self):
+        from trading_system.runtime.metrics import report
+
+        first = self.days[-61]["session_date"]
+        for s in self.days[-61:-1]:
+            self.record(s, dict(on=False, id=False, close=False))
+        at = "2026-11-26T23:59:00-05:00"
+        cp = dict(target=self.last, revision="v1", settings=self.settings)
+        self.book.once("v1", at, lambda: self.book.send("checkpoint", "v1", cp))
+        self.book.select(self.last + "T08:00:00-05:00", **dict(self.settings, minutes=3))
+        frozen = report(self.book, first, self.last, self.at)
+        self.assertEqual(frozen["part1_coverage"]["selection_source"], "v1")
+        self.assertEqual(frozen["part1_coverage"]["days"][-1]["gap"], "NO_ACTIVATION")
+        self.assertEqual(frozen["intraday"]["T16"]["mature_sessions"], 60)
+        self.assertTrue(frozen["intraday"]["T16"]["would_alert"])

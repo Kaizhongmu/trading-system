@@ -106,3 +106,32 @@ def verify(db):
             db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == start[table], "JOURNAL_ROW_COUNT"
         )
     return {**start, "receipts": index}
+
+
+def verify_terminal(db, counts):
+    """A replay's final result must be the very last transaction, in its entirety."""
+    row = db.execute("SELECT job,at,body FROM messages WHERE topic='result' AND id='final'").fetchone()
+    if row is None:
+        check(not db.execute("SELECT 1 FROM jobs WHERE id='seal/result'").fetchone(), "TERMINAL_MISSING")
+        return
+    job, at, raw = row
+    before = decode(raw).get("before")
+    check(
+        isinstance(before, dict)
+        and before.keys() == counts.keys()
+        and job == "seal/result"
+        and all(
+            type(before[k]) is int and n == before[k] + int(k in ("jobs", "messages", "receipts"))
+            for k, n in counts.items()
+        ),
+        "TERMINAL_COUNT",
+    )
+    check(
+        db.execute("SELECT id,at FROM jobs ORDER BY rowid DESC LIMIT 1").fetchone() == (job, at)
+        and db.execute("SELECT topic,id FROM messages ORDER BY rowid DESC LIMIT 1").fetchone()
+        == ("result", "final")
+        and db.execute("SELECT count(*) FROM messages WHERE job=?", (job,)).fetchone() == (1,),
+        "TERMINAL_MESSAGE",
+    )
+    previous = db.execute("SELECT ends FROM seals WHERE seq=?", (before["receipts"],)).fetchone()
+    check(previous and decode(previous[0]) == {k: before[k] for k in TABLES}, "TERMINAL_TRANSACTION")

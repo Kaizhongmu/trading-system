@@ -35,6 +35,24 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | QA08 | 缺格后持续停发，季节表无法恢复 | Training 分离原始特征日和成熟预测日，重积满完整行情窗口才恢复 | learn 的 recovery_after_a_gap |
 | QA09 | 迟交数月的成交证据进入历史共同日 | Training 同时核外层接收、证据、独立复核与当日检查截止 | audit 的 real_transport_clock，signal_review 的 late_review |
 
+## 固定提交 602e516 的复验与补充
+
+| 编号 | 复验问题 | 修复与回归 |
+|---|---|---|
+| RT07、QA06–07 | 停牌后旧排名和收盘价可能继续生效 | `restrictions` 依当时已收到的独立审核重建暂停区间，核到实际退出。`integrity` 的 halt、`audit` 的 verified_status |
+| RT10 | 旧 333 日前缀不足以保留合法折，只有日频输入也会触发分钟停报 | [预热计划](runtime-warmup.md)分开新闻、日频和分钟时钟，腿缺失仍停。`warmup` 及 `recovery` 的 daily_prefix、warm_minute |
+| RT11 | T16 窗口混入过期反馈或跳过缺日 | `daily` 的 review_window、aci 检查 0、59、60 份反馈，报告和复核重用交易日历 |
+| RT15、QA13 | 同代码异标的、复权或币种混入 | `integrity` 在输入、价格锁定、窗口与复算交叉核验。wrong_identifier、daily_and_event、wrong_instrument |
+| RT16 | 外层晚到，内层已核材料被提前采用 | 完整保存来源身份，以实际传输、复核和来源最晚时刻为准。`integrity` 的 transport、envelope |
+| RT17、QA11、QA17 | 计算跨过十秒，成本失效或用发出前价格结算 | 最终时钟和成本同时绑定预测摘要。`integrity` 的 inclusive_ten、issue_visibility |
+| QA10 | 嵌套测试材料可能混入研究账 | `integrity` 的 nested_and_source 在入口和历史校验双向阻断 |
+| QA12 | 历史日期格末不可直接选取或带入后见信息 | `desk` 可选格末并限制各面板时钟。`browser_check.py --replay` 检查历史导航 |
+| QA14 | 完整回放后仍可追加合法事务 | `seals` 拒绝变动，核终态计数和见证。`integrity` 的 seal |
+| QA15 | 恢复件可声明错误模块 | 按原事故派生恢复对象，核外部独立复核。`integrity` 的 recovery_uses |
+| QA16 | 异常成交量或收件前故障造成循环 | `integrity` 的 bad_volume 隔离输入，服务按实际执行阶段登记故障 |
+
+[T15 消融复检](runtime-retirement.md)、[七刊私有计划](runtime-apple-batch.md)、学习资料升级、跨越停牌的退出和隔离参数分别有 `retirement`、`apple_batch`、`readings` 和 `audit` 测试。前台操作只做匿名协议测试和编译，不作真实阅读凭证。
+
 ## 接线时的新反例
 
 - 分钟生产端同步失败曾留下可读取的决定。现在先同步回读终态，再创建摘要绑定的就绪标记。缺标记不收。已封停报的分钟重启不补收。指数缺量只保留原缺失声明。见 [分钟桥接](runtime-minute.md) 的接收和故障测试。

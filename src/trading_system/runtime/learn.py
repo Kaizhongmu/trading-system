@@ -4,6 +4,7 @@ from __future__ import annotations
 from .. import learning
 from ..core import check, instant
 from .signal_factors import pin, scope
+from .study_map import templates
 
 # Each template has one executable name. External text cannot introduce code.
 # Evidence must identify the actual passage and its first available time.
@@ -87,6 +88,8 @@ TEMPLATES = {
     ),
 }
 
+
+TEMPLATES.update(templates())
 
 # Data requirements are hard constraints. A signed tick series and true OFI
 # are deliberately separate. Continuous transforms have no candle cutpoint.

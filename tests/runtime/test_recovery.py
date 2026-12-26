@@ -181,6 +181,31 @@ class Recovery(TestCase):
         self.assertTrue(guard.outstanding(self.b, stamp(LAST, "09:35"), "OTHER", "PART2"))
         self.assertFalse(guard.outstanding(self.b, stamp(LAST, "09:35"), "AAA", "PART1"))
 
+    def test_daily_prefix_cannot_block_later_minute_initialization(self):
+        prior = "2026-11-25"
+        self.b.select(stamp(prior), **SETTINGS)
+        fill(self.engine)
+        engine = Engine(self.b, LAST, LAST, initialization=dict(first=prior, minute_from=FIRST))
+        engine.run(through=stamp(LAST, "09:32:08"))
+        self.assertTrue(self.b.read("daily", prior)["issued"])
+        self.assertEqual(self.b.read("review", prior)["counts"]["planned"], 0)
+        self.assertEqual(set(self.b.read("safety", prior)["parts"]), {"PART1"})
+        early = self.b.read("review", FIRST)
+        self.assertEqual(early["counts"]["planned"], 102)
+        self.assertEqual(early["counts"]["labeled"], 102)
+        self.assertEqual(self.b.read("safety", FIRST)["parts"]["PART2"]["T16"]["sessions"], 1)
+        self.assertEqual(self.b.latest("training", stamp(LAST, "09:33"))["samples"], 102)
+
+    def test_warm_minute_plan_preserves_missing_day_hold(self):
+        prior = "2026-11-25"
+        self.b.select(stamp(prior), **SETTINGS)
+        fill(self.engine)
+        engine = Engine(self.b, LAST, LAST, initialization=dict(first=prior, minute_from=prior))
+        engine.run(through=stamp(LAST, "00:00"))
+        self.assertEqual(self.b.read("review", prior)["counts"]["planned"], 192)
+        self.assertTrue(self.b.read("safety", prior)["parts"]["PART2"]["T18"]["would_alert"])
+        self.assertIn("HOLD_AAA", self.b.read("slot", FIRST + "/0")["prediction"]["gaps"])
+
     def test_prewarm_is_excluded_from_deployment(self):
         self.b.select(stamp(), **SETTINGS)
         fill(self.engine)

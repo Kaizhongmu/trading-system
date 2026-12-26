@@ -13,7 +13,7 @@
 
 按 Q24–31、S25–30、R09 和 [LIVE-01](../config/parameters/live-01.json)，格长允许 1、2、3、6 分钟，默认 2 分钟。格末 t 可用恰好结束的柱，目标始终是从 t 起的六分钟对数收益。按交易所实际收盘截断。格末后 10 秒含等时，超过即停，20 秒起取消。每路都核前缀顺序、连续性、来源、复权和可用时刻。股票停牌与恢复柱中断连续窗口，市场或板块故障在 `quality.global_stop` 单列。调用端负责保管跨格故障账。
 
-[signal_factors.py](../src/trading_system/runtime/signal_factors.py) 复用现有蜡烛图几何、精确阈值、Wilder ATR、形态确认、动量及标准化。每个周期按开盘对齐，只取完整 2、6、12 分钟柱。零实体或零幅标缺。单根反转按趋势和新高低限制，未确认保留 0.25，确认须在确认柱之后的下一格才生效。D282 的黄昏星中间实体比例仍未指定，该项标为缺失。已有前收时单列隔夜跳空，不从已实现日内收益再扣一次。
+[signal_factors.py](../src/trading_system/runtime/signal_factors.py) 复用现有蜡烛图几何、精确阈值、Wilder ATR、形态确认、动量及标准化。每个周期按开盘对齐，只取完整 2、6、12 分钟柱。零实体或零幅标缺。单根反转按趋势和新高低限制，未确认保留 0.25，确认须在确认柱之后的下一格才生效。D282 未给黄昏星中间实体比例。独立研究规则 `D282-study-1` 使用 `signal.evening_ratio`，默认 0.25，候选 0.20、0.25、0.35，允许 0.10 至 0.50。取四分之一可要求中间实体明显收窄，调高会增大命中率和假阳性风险。该值待确认，设为其他值时隔离历史，以 `quality.evening_rule` 和 `quality.evening_ratio` 随柱存证。D281 仍固定为 0.30，所有正式参数不变。已有前收时单列隔夜跳空，不从已实现日内收益再扣一次。
 
 每格保留形态连续量、标记、距高低和 VWAP 的位置交互，另算市场与板块残差、10 格均线距离、成交量以及 5、15、30 分钟动量。动量只除以各自过去窗口在冻结先验中的波动尺度。VWAP 缺失不拿收盘价代替。量比用此前同长度 20 日同格均量。连续因子先按相同长度和桶内偏移取 252 日的 1% 与 99% 线性分位缩尾，再取 20 日有限窗、半衰期 10 日的指数权重，以半小时桶常数和一阶 Fourier 平滑，尺度用加权均方根偏差。二值只减 20 日加权比例。短日另算，缺日占位，不顺延填数。
 
@@ -22,6 +22,10 @@
 [signal_kernel.py](../src/trading_system/runtime/signal_kernel.py) 按日卡方差表预计算所有六分钟窗口，漂移为日内预期减开盘至今收益，再乘未来六分钟占剩余方差的比例，绝对值不超过当窗半个标准差。复用原内核按先验概率混合三组系数。当前因子贡献为门控、混合权重和标准化值的乘积。方向概率为标准正态累计概率，百分比用对数收益还原。盘中事件只影响门控。T10 强度至少 0.8 且带重大标记时，在可知时刻之后的首个格末起生效，距可知时刻满十分钟失效。等时不可用。波动分位不足或门控未胜固定 1 时保持 1。成本采用价差加双边滑点，`slippage_bps` 为双边合计，也可分别交入场与出场滑点。只有数值时保留 `estimated_cost_bps`，方向为 `NONE`。进入方向判定须在最后一根分钟柱提供 `cost_evidence`，绑定 `source`、`verified_ref`、`instrument_id`、`slot`、`slot_end`、`available_at`、`effective_at`、`valid_until`，以及下文同一份 `costs` 和 `samples`。核验时刻不得早于格末或晚于特征冻结，签发时仍须有效。绝对幅度不超过成本时也不给方向。
 
 ## 学习输入和状态
+
+[学习登记](../src/trading_system/runtime/library.py)只在本机核验用户提供的尼森 2018 电子版。八章逐章保存锚点、文字量、摘要值和适用性。目录解析和指定位置的概念核对不能证明每幅图表都已读懂。无章节或关键词就不引用。第 1 章仅作背景，第 2 至 5 章可产生 13 个待验映射，含强弱十字星、上下影与截至格末的极值、突破后生效的锤子、流星、吞噬、启明星和趋势、均价偏离交互。第 6 至 8 章的三线反向突破、砖形和钥匙图依价格变化更新，暂不据此推断固定时间收益。
+
+[候选定义](../src/trading_system/runtime/study_map.py)列出公式、证据位置和松中严研究档。按设计的中央档生成一次可编码变化，替代档须另立候选再比较。新增观察不回填旧记录，已核过的相同段落和因子不刷新首次取得时钟。按固定格长先计算形态、确认及交互各自所需的最早可用时点。此后缺失仍算缺口。报价不连续、停牌或交易资格失效跨过首个可执行退出会阻断净收益，包括六分钟标签结束后但尚未成交的时间。参见 [T15 因子复检](runtime-retirement.md)。
 
 [learn.py](../src/trading_system/runtime/learn.py) 对照 D221–231 生成 0 至 3 张可执行候选卡。证据由总控从本机 `learning` 类型的输入记录按可知时刻读取，外层含 `kind`、`available_at`、`record`。仅有标题、事后证据、缺适用性审核或没有已实现公式时交空单。程序不会因为存在电子书就登记已读。每条 `record` 包括下列字段。
 
@@ -50,7 +54,7 @@
 
 - `flow_evidence` 还要有 `manifests`，以及 `quotes` 或 `trades` 中非空的逐件 UTF-8 信封字符串数组。按现有 [flow](../src/trading_system/flow.py) 重验完整性。格末超过七秒才可用的报价不算真实 OFI。逐笔方向量代理和缺失状态分别记录，不能替代仅 OFI 基准。
 - `cost_evidence` 还要有 `source,slot,effective_at,valid_until,costs,samples`。零起格号和同股同桶成本证据须匹配，失效时刻起拒绝。缺成本可以保留合格的概率研究值，不给出方向建议。预测时可核成本与事后可成交行情 `execution` 分开。
-- `review_receipt` 的记录包含 `symbol,day,purpose,mode,review_ref,available_at`。`shadow` 还需候选版本和样本摘要，`recovery` 还需 `scope,incident,cause_resolved,health_ref`。独立复核方另在工作目录 `reviews/<record摘要>.json` 中交付 `reviewer,decision,receipt,review_ref,purpose,reviewed_at`，恢复时也要绑定 `incident`。审核方须为独立监工或 QA，结论须为 `approved`。首次实际读到的时刻永久保存，不接受事后回填。日频另按[日频影子流程](runtime-daily-shadow.md)核对。两个角色之间的身份和授权隔离依赖独立线下保管，程序内摘要不能证明审核者身份。
+- `review_receipt` 的记录包含 `symbol,day,purpose,mode,review_ref,available_at`。`shadow` 还需候选版本和样本摘要，`recovery` 还需 `scope,incident,cause_resolved,health_ref`。恢复按已绑定的故障记录读取 `part`，如另填必须一致，值为 `PART1` 或 `PART2`。独立复核方另在工作目录 `reviews/<record摘要>.json` 中交付 `reviewer,decision,receipt,review_ref,purpose,reviewed_at`，恢复时也要绑定 `incident`。审核方须为独立监工或 QA，结论须为 `approved`。首次实际读到的时刻永久保存，不接受事后回填。日频另按[日频影子流程](runtime-daily-shadow.md)核对。两个角色之间的身份和授权隔离依赖独立线下保管，程序内摘要不能证明审核者身份。
 - T16–18 使用 [guard](../src/trading_system/runtime/guard.py) 的可逆研究默认值，来源和敏感性见[首批参数表](review/04-首批参数表.md)。缺公共基准可影响全域，个股问题单独保留。不得靠重启或以后某一格补齐就消除故障。连续有效实钟日另由[独立登记](runtime-streak.md)核算。
 
 ## 待确认的隔离研究设置
@@ -72,7 +76,7 @@
 每个历史评价日只认该日美东 23:59 与本次核验时刻中较早者之前或同时已知的标签、成交证据及影子回执。总控从独立复核记录中取 `reviewed_at` 和首次登记时刻 `seen`，二者必填且受同一截止时间限制。跨日到达不能补足此前缺失的配对日或恢复中断的连续日数。
 
 - 至少 60 个共同样本外交易日。三基准逐一要求单侧 t 大于 2。新增因子须先通过 t 大于 2，再满足 t 至少 3 或 BY 校正 q 小于 0.10。启用门控另须胜过固定 1。
-- 扣成本净增益须通过 t 大于 2，净额显著为负时否决。缺可成交证据时不计收益。可选的独立 `execution` 样本字段含 `verified_ref`、`instrument_id`、`day`、`slot`、`adjustment="adjusted"`、`interruptions`、`complete_through`、`available_at`、`points`、`costs`、`samples`。各点与两份历史滑点成本按 [fills](../src/trading_system/fills.py) 表示，时段键是零起格号的十进制字符串。发出后第一可成交点入，满六分钟后首个可成交点出。收盘前已无完整执行窗口的格预先排除在净额比较之外。
+- 扣成本净增益须通过 t 大于 2，净额显著为负时否决。缺可成交证据时不计收益。可选的独立 `execution` 样本字段含 `verified_ref`、`symbol`、`instrument_id`、`day`、`slot`、`adjustment="adjusted"`、`interruptions`、`complete_through`、`available_at`、`points`、`costs`、`samples`。各点与两份历史滑点成本按 [fills](../src/trading_system/fills.py) 表示，时段键是零起格号的十进制字符串。发出后第一可成交点入，满六分钟后首个可成交点出。收盘前已无完整执行窗口的格预先排除在净额比较之外。
 - 过样本外门槛才入影子。受审候选不影响原版本。独立实钟回执还须匹配 `day`、`candidate`、`samples`、`review_ref`、`available_at` 和已核验的 `mode="local"`、`verified=true`。其中 `samples` 为全部计划格依次取预测摘要、实际对数基点和 UTC 成熟时间戳组成三元数组后，按项目 canonical 与 digest 计算的摘要。接收端只核字段绑定，真实性及独立审核由外部见证负责。回放、夹具、缺测和迟到不增加实钟有效日。缺日重置连续日数。连续至少十日仍胜现行与三基准，且费用后表现合格，才可切换已验证研究版本。生产发布和自动下单始终关闭。
 
 在仓库根目录使用运行环境复验。测试只使用隔离夹具。

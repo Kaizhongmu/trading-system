@@ -1,7 +1,7 @@
 """Loopback-only research UI. The browser never receives raw archive or order APIs."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import secrets
@@ -10,7 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..core import ET, canonical, check, decode, instant
 from .book import Book, WEIGHTS, selection
-from .clock import date_at, et
+from .clock import date_at, day_tasks, et, SCHEDULE_NOTICE
+from ..trading_clock import calendar_rows
 from .inputs import utc
 from .workspace import REPO, child, read_report
 
@@ -45,11 +46,28 @@ def project(book, *, at, day=None, slot=None, archive=None):
         newest = book.latest("daily", at)
         day = newest["day"] if newest and book.mode != "local" else date_at(at)
     check(date.fromisoformat(day).isoformat() == day and day <= date_at(wall), "DAY")
+    navigation = {}
+    if book.mode != "local":
+        locked = book.read("daily", day)
+        if locked and instant(locked["at"]) <= instant(wall) and locked.get("minute_scheduled", True):
+            d = date.fromisoformat(day)
+            (session,) = calendar_rows(d, d, available_at=SCHEDULE_NOTICE)
+            navigation = {
+                int(job.part): job.when - timedelta(seconds=8)
+                for job in day_tasks(day, {day: session}, locked["settings"]["minutes"])
+                if job.name == "slot" and job.when <= instant(wall)
+            }
     selected = book.read("slot", day + "/" + str(slot)) if slot is not None else None
     if slot is not None:
-        check(selected and instant(selected["at"]) <= instant(wall), "NO_SLOT")
+        check(
+            (selected and instant(selected["at"]) <= instant(wall))
+            or (not selected and slot in navigation),
+            "NO_SLOT",
+        )
+        if not selected:
+            at = min(instant(wall), navigation[slot] + timedelta(seconds=10)).isoformat()
     at = (
-        min(instant(wall), instant(selected["at"]) if selected else et(day, "23:59:59.999999"))
+        min(instant(at), instant(selected["at"]) if selected else et(day, "23:59:59.999999"))
         .astimezone(ET)
         .isoformat()
     )
@@ -91,6 +109,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
                 "policy",
                 "diagnostic_status",
                 "trends",
+                "trend_leads",
                 "companies",
                 "observations",
                 "events",
@@ -115,9 +134,19 @@ def project(book, *, at, day=None, slot=None, archive=None):
         and card.get("symbol") == daily["symbol"]
         and card.get("sigma_day")
     )
+    from .inputs import Feed
+    from .restrictions import blocked
+
+    current_settings = daily["settings"] if daily else settings
+    restricted = bool(current_settings and blocked(Feed(book), current_settings, at))
+    if restricted:
+        active = False
+        preview_card = None
     if not active:
         card = None
-    stop_codes = daily["gaps"] if daily and not active else []
+    stop_codes = list(daily["gaps"]) if daily and not active else []
+    if restricted and "INACTIVE_TARGET" not in stop_codes:
+        stop_codes.append("INACTIVE_TARGET")
     baseline = book.read("baseline", cp["baseline"]) if cp and cp.get("baseline") else None
     if baseline:
         baseline = {
@@ -152,6 +181,11 @@ def project(book, *, at, day=None, slot=None, archive=None):
     if current and instant(current["at"]) > instant(at):
         current = None
     live = _brief(current)
+    if live and restricted:
+        from .signal_kernel import stopped
+
+        live["prediction"] = stopped("INACTIVE_TARGET")
+        live["frozen"] = None
     if live:
         live["quality"] = current["features"]["quality"]
         live["factors"] = current["features"]["raw"]
@@ -186,7 +220,24 @@ def project(book, *, at, day=None, slot=None, archive=None):
     }
     training = book.latest("training", at)
     if training and (len(canonical(training)) > 150000):
-        training = {k: v for k, v in training.items() if k != "review"}
+        overview = training.get("review") or {}
+        training = dict(
+            {k: v for k, v in training.items() if k != "review"},
+            review={
+                k: v
+                for k, v in overview.items()
+                if k
+                in (
+                    "retirement",
+                    "live_day_credit",
+                    "observed_sessions",
+                    "complete_sessions",
+                    "observations",
+                    "status",
+                    "exclusions",
+                )
+            },
+        )
     from . import daily_shadow
 
     locked_settings = daily["settings"] if daily else settings
@@ -208,6 +259,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
         baseline=baseline,
         live=live,
         series=ticks,
+        navigation=[[i, t.isoformat()] for i, t in navigation.items()],
         activated=active,
         day_gaps=stop_codes,
         provisional=preview_card,

@@ -33,7 +33,10 @@ def outstanding(book, at, symbol, part):
 def recover(book, receipts, at):
     closed = []
     for r in receipts:
-        for key, issue in outstanding(book, at, r["symbol"], r.get("part")):
+        original = book.read("incident", r["incident"])
+        if not original or r.get("part", original["part"]) != original["part"]:
+            continue
+        for key, issue in outstanding(book, at, r["symbol"], original["part"]):
             if (
                 key == r["incident"]
                 and issue["scope"] == r["scope"]
@@ -152,7 +155,10 @@ def assess(book, settings, dates, at, day):
         if review and instant(review["as_of"]) > instant(at):
             review = None
         history["PART1"].append(_daily(d, row, label))
-        history["PART2"].append(_minute(d, review))
+        # Exclude only an explicitly unplanned pre-initialization prefix.
+        # Once the plan starts, a missing daily or minute row is still a gap.
+        if not row or row.get("minute_scheduled", True):
+            history["PART2"].append(_minute(d, review))
     output = {}
     for part, items in history.items():
         if not items:

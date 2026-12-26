@@ -160,6 +160,7 @@ def serve(home, port, archive, *, fetch, reader, subscription=False, filings=Fal
         last_selection = None
         try:
             while not stop.is_set():
+                executing = None
                 try:
                     current = now()
                     at = current.isoformat()
@@ -241,10 +242,12 @@ def serve(home, port, archive, *, fetch, reader, subscription=False, filings=Fal
                     while queue and queue[0].when <= now() and not stop.is_set():
                         job = queue[0]
                         runtime.update(status="working", next=job.when.isoformat(), job=job.name)
+                        executing = job
                         engine.execute(job)
                         if job.name == "end":
                             _backup(book, home, job.target)
                         queue.pop(0)
+                        executing = None
                         if job.name == "activate":
                             rebuild = True
                             break
@@ -257,11 +260,11 @@ def serve(home, port, archive, *, fetch, reader, subscription=False, filings=Fal
                     notify.wait(0.45)
                 except Exception as exc:
                     code = type(exc).__name__
-                    fault = dict(at=stamp(), error=code, task=queue[0].name if queue else "refresh")
+                    fault = dict(at=stamp(), error=code, task=executing.name if executing else "refresh")
                     runtime.update(status="fault", error=code)
                     if not book.has("fault/" + at):
                         book.once("fault/" + at, stamp(), lambda: book.send("fault", at, fault))
-                    if queue and queue[0].when <= now():
+                    if executing is not None and queue and queue[0] is executing:
                         bad = queue.pop(0)
                         # Ancillary backups can fail after the scheduler task committed.
                         # Never replace a success with a second, differently timed job.

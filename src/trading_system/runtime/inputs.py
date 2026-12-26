@@ -10,6 +10,7 @@ from .. import market_feed
 from ..core import ET, canonical, check, decode, digest, instant
 from ..trading_clock import calendar_rows
 from .book import ticker
+from .integrity import require_environment, scope_ok
 
 
 def utc(at):
@@ -21,7 +22,7 @@ def names(settings):
 
 
 def _positive(x):
-    return type(x) in (int, float) and isfinite(x) and x > 0
+    return type(x) in (int, float) and 0 < x <= 1.7976931348623157e308
 
 
 def is_index_bar(row):
@@ -78,6 +79,7 @@ def validate_bar(row):
     symbol, source = ticker(row["symbol"]), row["source"]
     check(type(source) is str and source.strip() and len(source) <= 256, "SOURCE")
     day = date.fromisoformat(row["day"])
+    check(scope_ok(row, symbol, row["day"]), "PRICE_IDENTITY")
     ready = instant(row["available_at"])
     (s,) = calendar_rows(day, day, available_at=row["available_at"])
     check(row["day"] == s["session_date"] and s["open_at"], "NOT_SESSION")
@@ -128,7 +130,7 @@ def validate_bar(row):
             and absent_index_volume(row)
             or (
                 (
-                    _positive(row["volume"])
+                    (_positive(row["volume"]) and row["volume"] <= 2**63 - 1)
                     or (
                         row["kind"] == "minute"
                         and type(row["volume"]) in (int, float)
@@ -144,7 +146,9 @@ def validate_bar(row):
         if row.get(k) is not None:
             v = row[k]
             check(
-                type(v) in (int, float) and isfinite(v) and (k in ("ofi", "post_bps") or v >= 0),
+                type(v) in (int, float)
+                and abs(v) <= 1.7976931348623157e308
+                and (k in ("ofi", "post_bps") or v >= 0),
                 "BAR_FIELD",
             )
     return symbol, key
@@ -156,14 +160,13 @@ class Feed:
     def __init__(self, book):
         self.book = book
         self.db = book.conn
+        self.restrictions = {}
 
     def put(self, row, *, received=None):
         if not self.db.in_transaction:
             with self.book.transaction():
                 return self.put(row, received=received)
-        check(
-            type(row) is dict and row.get("fixture", False) is (self.book.mode == "fixture"), "MIXED_DATA"
-        )
+        require_environment(row, self.book.mode)
         ready = utc(row["available_at"])
         if received:
             check(ready <= utc(received), "FUTURE_INPUT")
@@ -335,7 +338,15 @@ class Feed:
         return [(ready, decode(data)["record"]) for ready, data in rows]
 
     def records(self, kind, at):
-        return [record for _, record in self.envelopes(kind, at)]
+        rows = []
+        for ready, record in self.envelopes(kind, at):
+            if kind == "news" and instant(ready) > instant(record["available_at"]):
+                # The envelope is a distinct clock. Never edit the reviewed inner object.
+                record = dict(kind="news", record=record, available_at=ready)
+            elif kind == "learning" and instant(ready) > instant(record["verified_at"]):
+                record = dict(record, original_verified_at=record["verified_at"], verified_at=ready)
+            rows.append(record)
+        return rows
 
     def panel(self, settings, at, target):
         ids = names(settings)
@@ -440,7 +451,11 @@ class Feed:
         first = None
         for (data,) in rows:
             row = decode(data)
-            if row.get("halted") or row.get("halt_status", "trading") != "trading":
+            if (
+                not scope_ok(row, symbol, day)
+                or row.get("halted")
+                or row.get("halt_status", "trading") != "trading"
+            ):
                 return None
             if first is None:
                 first = row

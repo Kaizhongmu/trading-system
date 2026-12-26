@@ -119,7 +119,29 @@ def _daily(feed, book, row, label, session, values):
     day = row["day"]
     bar = feed.price(row["symbol"], day, label["available_at"])
     old = feed.price(row["symbol"], session["previous_session"], label["available_at"])
-    check(label["source"] == digest(canonical([old, bar])), "AUDIT_LABEL_ORIGIN")
+    from .integrity import price_scope, scope_ok
+    from .restrictions import crosses, intervals
+
+    check(
+        not crosses(
+            intervals(feed, row["symbol"], label["available_at"], row["settings"]["peers"]),
+            instant(session["open_at"]),
+            instant(session["close_at"]),
+        ),
+        "AUDIT_DAILY_HALT",
+    )
+    check(
+        scope_ok(bar, row["symbol"], day)
+        and ("price_scope" not in row or row["price_scope"] == price_scope(bar))
+        and label["source"] == digest(canonical([old, bar])),
+        "AUDIT_LABEL_ORIGIN",
+    )
+    if label["on"] is not None or label["close"] is not None:
+        check(
+            scope_ok(old, row["symbol"], session["previous_session"])
+            and price_scope(old) == price_scope(bar),
+            "AUDIT_PAIR_SCOPE",
+        )
     for key, field in (("id", "intraday"), ("on", "overnight"), ("close", "close")):
         if label[key] is None:
             continue
@@ -143,7 +165,18 @@ def _minute(feed, book, row, label, values):
     p, z = row["prediction"], row["features"]
     t = instant(row["end"])
     check(
-        t <= instant(p["issued_at"]) <= t + timedelta(seconds=10)
+        t <= instant(p["issued_at"]) == instant(row["at"]) <= t + timedelta(seconds=10)
+        and t <= instant(row.get("input_cutoff", row["at"])) <= instant(row["at"])
+        and p["digest"] == digest(canonical({k: v for k, v in p.items() if k != "digest"}))
+        and (
+            not row.get("frozen")
+            or not row["frozen"].get("issued_at")
+            or instant(row["frozen"]["issued_at"]) == instant(row["at"])
+        )
+        and (
+            not p.get("shadow")
+            or instant(p["shadow"].get("issued_at", p["issued_at"])) == instant(row["at"])
+        )
         and t + timedelta(minutes=6) <= instant(label["available_at"]),
         "AUDIT_SLOT_CLOCK",
     )
@@ -160,13 +193,39 @@ def _minute(feed, book, row, label, values):
         )
         for n in range(1, 7)
     ]
+    from .integrity import basis, scope_ok
+    from .restrictions import crosses, intervals
+
+    check(
+        not crosses(
+            intervals(
+                feed,
+                row["symbol"],
+                label["available_at"],
+                book.read("daily", row["day"])["settings"]["peers"],
+            ),
+            t,
+            t + timedelta(minutes=6),
+        ),
+        "AUDIT_MINUTE_HALT",
+    )
+    reference = z["quality"]["feeds"]["symbol"]
     check(all(bars) and label["source"] == digest(canonical(bars)), "AUDIT_MINUTE_LABEL")
-    last = feed.price(row["symbol"], row["day"], row["at"], end=t.isoformat())
+    check(
+        all(
+            scope_ok(b, row["symbol"], row["day"])
+            and b["source"] == reference["source"]
+            and list(basis(b))[: len(reference["basis"])] == reference["basis"]
+            and instant(b["end"]) == t + timedelta(minutes=i)
+            for i, b in enumerate(bars, 1)
+        ),
+        "AUDIT_SLOT_SCOPE",
+    )
+    cutoff = row.get("input_cutoff", row["at"])
+    last = feed.price(row["symbol"], row["day"], cutoff, end=t.isoformat())
     # Price revisions known before issue may supersede the first print.
     if not last or last["close"] != z["close"]:
-        current = feed.minutes(
-            book.read("daily", row["day"])["settings"], row["at"], row["day"], row["end"]
-        )
+        current = feed.minutes(book.read("daily", row["day"])["settings"], cutoff, row["day"], row["end"])
         check(current[row["symbol"]][-1]["close"] == z["close"], "AUDIT_BASE")
     y = _value(z["close"], bars[-1]["close"])
     _same(label["actual_bps"], y, "AUDIT_SLOT_VALUE")

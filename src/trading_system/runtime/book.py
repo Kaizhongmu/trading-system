@@ -148,7 +148,10 @@ class Book:
         self.conn.execute("BEGIN IMMEDIATE")
         try:
             before = seals.begin(self.conn)
+            closed = self.mode == "replay" and self.read("result", "final") is not None
+            marker = self.conn.total_changes
             yield
+            check(not closed or self.conn.total_changes == marker, "REPLAY_SEALED")
             seals.commit(self.conn, before)
             self.conn.execute("COMMIT")
         except BaseException:
@@ -169,6 +172,12 @@ class Book:
             finally:
                 self.job = self.at = None
         return True
+
+    def advance(self, at):
+        """Move the current job's visibility forward without moving earlier receipts."""
+        stamp = instant(at).isoformat(timespec="microseconds")
+        check(self.job and stamp >= self.at, "BACKWARDS_JOB_CLOCK")
+        self.at = stamp
 
     def send(self, topic, key, body):
         raw = canonical(body)
@@ -258,6 +267,12 @@ class Book:
             "SELECT topic,id,at,body,version FROM messages"
         ):
             check(digest(canonical([topic, key, stamp, decode(data)])) == version, "MESSAGE_CHANGED")
+        from .integrity import require_environment
+
         for sha, raw in self.conn.execute("SELECT sha,data FROM inputs"):
             check(digest(raw) == sha, "INPUT_CHANGED")
-        return seals.verify(self.conn)
+            require_environment(decode(raw), self.mode)
+        counts = seals.verify(self.conn)
+        if self.mode == "replay":
+            seals.verify_terminal(self.conn, counts)
+        return counts

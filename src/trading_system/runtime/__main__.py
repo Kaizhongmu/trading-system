@@ -50,6 +50,8 @@ def _options():
             "subscription-status",
             "research",
             "capture-apple",
+            "prepare-apple",
+            "batch-apple",
             "filings",
             "streak",
             "daily-evidence",
@@ -65,6 +67,15 @@ def _options():
         "--public-filings", action="store_true", help="从私有 sources.json 读取获准的 SEC 和公司公告地址"
     )
     parser.add_argument("--minute-bridge", action="store_true", help="从私有 minutes.json 接收已通过核准的分钟流")
+    parser.add_argument("--plan", help="私有 apple-plans 目录中的计划名")
+    parser.add_argument("--plan-id")
+    parser.add_argument("--approve", action="append", default=[], help="逐件批准的 Apple 文章编号，可重复")
+    parser.add_argument("--enabled", action="store_true", help="只为本次已批准的 Apple 计划启用读取")
+    parser.add_argument("--open-approved", action="store_true", help="仅在 News 已位于前台时，允许其打开逐件批准的页")
+    parser.add_argument("--since")
+    parser.add_argument("--until")
+    parser.add_argument("--per-publisher", type=int, default=1)
+    parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--publisher")
     parser.add_argument("--title")
     parser.add_argument("--url")
@@ -280,6 +291,70 @@ def main():
             from .connections import receive_public
 
             return show(receive_public(feed, home, stamp()))
+        if action in ("prepare-apple", "batch-apple"):
+            from . import apple_batch
+
+            check(args.plan, "APPLE_PLAN_NAME")
+            path = child(private(home / "apple-plans"), args.plan)
+            book.verify()
+            if action == "prepare-apple":
+                check(
+                    args.since
+                    and len(args.file) <= 1
+                    and not args.enabled
+                    and not args.open_approved
+                    and not args.approve,
+                    "APPLE_PLAN_ARGUMENTS",
+                )
+                return show(
+                    apple_batch.prepare(
+                        path,
+                        since=args.since,
+                        until=args.until,
+                        per_publisher=args.per_publisher,
+                        extra=args.file[0] if args.file else None,
+                    )
+                )
+            check(
+                args.plan_id
+                and args.approve
+                and not args.file
+                and (args.enabled or not args.open_approved),
+                "APPLE_REQUIRE_ITEM_APPROVAL",
+            )
+            ingested = 0
+
+            def on_record(row):
+                nonlocal ingested
+                ingested += feed.news(
+                    [row], ref=digest(canonical(["apple_batch", args.plan_id, row])), received=stamp()
+                )
+                if row.get("item_id"):
+                    print(row["item_id"], row.get("reason", "已登记，待复核"), file=sys.stderr, flush=True)
+
+            rows = apple_batch.collect(
+                path,
+                plan_id=args.plan_id,
+                approved=args.approve,
+                enabled=args.enabled,
+                open_approved=args.open_approved,
+                delay_seconds=args.delay,
+                timeout_seconds=args.timeout,
+                on_record=on_record,
+            )
+            return show(
+                dict(
+                    rows=ingested,
+                    records=len(rows),
+                    approved=0,
+                    production=False,
+                    gaps=[
+                        dict(reason=r["reason"], recovery=r.get("recovery"))
+                        for r in rows
+                        if r.get("kind") == "gap"
+                    ],
+                )
+            )
         if action == "capture-apple":
             from .apple_intake import collect
 

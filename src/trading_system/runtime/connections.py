@@ -86,7 +86,7 @@ def receive_public(feed, home, at):
     finished = stamp()
     seen = {
         (r.get("channel"), r["article_id"], r["revision"])
-        for r in feed.records("news", finished)
+        for _, r in feed.envelopes("news", finished)
         if r.get("method") in ("issuer_feed", "sec_submissions") and r.get("article_id")
     }
     fresh, rejected = [], []

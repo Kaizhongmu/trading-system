@@ -22,6 +22,17 @@ WEIGHTS = seasonality._weights(RULE)
 PERIODS = (2, 6, 12)
 REGIMES = ("trend", "range", "event")
 RAW_VERSION = "D249-297/LIVE-01/1"
+# Optional additional output only. D282 does not specify a star width.
+# Keep its research version distinct from the D281 morning-star definition.
+EVENING_RULE = dict(key="D282-study-1", default=0.25, low=0.1, high=0.5, status="pending_confirmation")
+
+
+def evening_ratio(settings):
+    ratio = settings.get("signal", {}).get("evening_ratio", EVENING_RULE["default"])
+    check(number(ratio) and EVENING_RULE["low"] <= ratio <= EVENING_RULE["high"], "EVENING_RATIO")
+    return ratio
+
+
 _clock = lru_cache(maxsize=4096)(instant)
 
 
@@ -37,7 +48,15 @@ def scope(settings):
     trio = tuple(settings[n] for n in ("symbol", "market", "sector"))
     check(len(set(trio)) == 3 and all(type(x) is str and x.strip() for x in trio), "INSTRUMENTS")
     step(settings["minutes"])
-    return [*trio, settings["minutes"], RAW_VERSION]
+    ratio = evening_ratio(settings)
+    # Existing factors are bit-for-bit unchanged. Alternate research cutoffs
+    # cannot share histories even when the other settings are identical.
+    version = (
+        RAW_VERSION
+        if ratio == EVENING_RULE["default"]
+        else RAW_VERSION + "/" + EVENING_RULE["key"] + "/" + str(ratio)
+    )
+    return [*trio, settings["minutes"], version]
 
 
 def bounds(session):
@@ -98,6 +117,8 @@ def _minute_plan(opening, width):
 
 def _minutes(rows, symbol, opening, end, at, width, equity):
     """Require the actual contiguous prefix. No dropping, deduping or sorting."""
+    from .integrity import basis as price_basis, scope_ok
+
     count = (end - opening) // MINUTE
     check(type(rows) in (list, tuple) and rows, "NO_MINUTES")
     if len(rows) != count:
@@ -123,12 +144,13 @@ def _minutes(rows, symbol, opening, end, at, width, equity):
             "MINUTE_SYMBOL",
         )
         check(type(row["source"]) is str and row["source"].strip(), "MINUTE_SOURCE")
-        identity = (row.get("adjustment_version"), row.get("price_basis"), row.get("currency"))
+        identity = price_basis(row)
         if i:
             check((source, basis) == (row["source"], identity), "MINUTE_BASIS")
         source, basis = row["source"], identity
         action = row.get("corporate_action_as_of")
         check(action is None or _clock(action) <= known, "LATE_ADJUSTMENT")
+        check(scope_ok(row, symbol, day), "MINUTE_BASIS")
         check(row.get("is_gap", False) is False, "MINUTE_GAP")
         check(type(row.get("halted", False)) is bool, "HALT_STATUS")
         status = "halted" if row.get("halted") else row.get("halt_status", "trading")
@@ -183,13 +205,14 @@ def _levels(shapes):
     return levels
 
 
-def _shape_fields(shapes, ends, width, end):
+def _shape_fields(shapes, ends, width, end, *, ratio):
     """Shared exact threshold comparisons and Wilder recurrence from candles."""
     if not shapes:
         return {}, ["CANDLE_WARMUP"]
     levels = _levels(shapes)
-    flags, terms = candles._patterns(shapes, levels, None)
-    confirmed = candles._confirmed(shapes, levels, ends, step(width), end, None)
+    rule = candles._exact(ratio)
+    flags, terms = candles._patterns(shapes, levels, rule)
+    confirmed = candles._confirmed(shapes, levels, ends, step(width), end, rule)
     current = shapes[-1]
     missing = []
     if not current.width or not current.body:
@@ -239,6 +262,7 @@ def _shape_fields(shapes, ends, width, end):
             "bullish_engulfing",
             "bearish_engulfing",
             "morning_star",
+            "evening_star",
         ):
             if name.endswith("_engulfing") and len(shapes) < 16:
                 continue
@@ -248,11 +272,10 @@ def _shape_fields(shapes, ends, width, end):
                 (x["direction"] for x in confirmed if x["pattern"] == name), 0
             )
     fields.update(flags)
-    # D282 never supplied a size for the middle candle of an evening star.
     return fields, missing
 
 
-def _periods(rows, reset, opening, end, width, raw):
+def _periods(rows, reset, opening, end, width, raw, *, ratio):
     quality = {}
     for period in PERIODS:
         shapes, ends = [], []
@@ -267,7 +290,7 @@ def _periods(rows, reset, opening, end, width, raw):
                 )
             )
             ends.append(opening + (i + period) * MINUTE)
-        fields, missing = _shape_fields(shapes, ends, width, end)
+        fields, missing = _shape_fields(shapes, ends, width, end, ratio=ratio)
         prefix = f"c{period}_"
         raw.update({prefix + name: v for name, v in fields.items()})
         flags = {prefix + key: v for key, v in fields.items() if type(v) is bool}
@@ -327,7 +350,7 @@ def _flow(rows, end, symbol, valid_from, frozen):
     return signed, None, "SIGNED_VOLUME_PROXY" if signed is not None else "MISSING"
 
 
-def _raw(trio, opening, close, end, reset, width, card, symbol, frozen):
+def _raw(trio, opening, close, end, reset, width, card, symbol, frozen, *, ratio):
     equity, market, sector = trio
     rows = equity[reset:]
     opened, last = equity[0]["open"], rows[-1]["close"]
@@ -366,7 +389,7 @@ def _raw(trio, opening, close, end, reset, width, card, symbol, frozen):
     raw["signed_volume"], raw["ofi"], mode = _flow(
         rows[-width:], end, symbol, opening + reset * MINUTE, frozen
     )
-    periods = _periods(equity, reset, opening, end, width, raw)
+    periods = _periods(equity, reset, opening, end, width, raw, ratio=ratio)
     return raw, log_bps(opened, last), mode, periods
 
 
@@ -495,7 +518,16 @@ def features(*, settings, at, session, minutes, card, model=None):
             if card.get(field):
                 check(_clock(card[field]) < opening, "PRIOR_NOT_FROZEN")
         raw, realized, mode, periods = _raw(
-            (trio[2], trio[0], trio[1]), opening, close, end, reset, width, card, settings["symbol"], at
+            (trio[2], trio[0], trio[1]),
+            opening,
+            close,
+            end,
+            reset,
+            width,
+            card,
+            settings["symbol"],
+            at,
+            ratio=evening_ratio(settings),
         )
         if card.get("previous_close") is not None:
             raw["overnight_gap_bps"] = log_bps(card["previous_close"], trio[2][0]["open"])
@@ -528,7 +560,8 @@ def features(*, settings, at, session, minutes, card, model=None):
             supplement_conflicts=last.get("supplement_conflicts", []),
             restart_minute=reset,
             missing=[k for k, v in raw.items() if v is None],
-            evening_ratio="D282_UNSPECIFIED",
+            evening_ratio=evening_ratio(settings),
+            evening_rule=EVENING_RULE.copy(),
             ofi=mode,
             vwap=raw["vwap_distance"] is not None,
             interactions=["high_distance", "low_distance", "vwap_distance"],

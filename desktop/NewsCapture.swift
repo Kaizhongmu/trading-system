@@ -184,6 +184,7 @@ func object(_ value: Projection) throws -> Any {
 }
 
 #if CAPTURE_FIXTURE
+#if !CAPTURE_BATCH
 // Compile-time separation. The fixture reader cannot call any desktop routine.
 do {
     let raw = FileHandle.standardInput.readDataToEndOfFile()
@@ -192,6 +193,7 @@ do {
 } catch {
     emit(["error": (error as? Stop)?.code ?? "AX_STRUCTURE"])
 }
+#endif
 #else
 let expectedBundle = "com.apple.news", expectedPath = "/System/Applications/News.app"
 func micros() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000_000) }
@@ -232,13 +234,13 @@ final class Session {
     let deadline: TimeInterval
     var interrupted = false
 
-    init() throws {
+    init(seconds: TimeInterval = 16) throws {
         guard AXIsProcessTrusted() else { throw Stop("AX_PERMISSION") }
         pid = try news().processIdentifier
         application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.8)
         window = try child(application, "AXFocusedWindow")
-        deadline = ProcessInfo.processInfo.systemUptime + 16
+        deadline = ProcessInfo.processInfo.systemUptime + seconds
         try guardPage()
     }
 
@@ -342,8 +344,7 @@ final class Session {
     }
 }
 
-func capture() throws -> [String: Any] {
-    let session = try Session()
+func watchFront<Result>(_ session: Session, _ work: () throws -> Result) rethrows -> Result {
     let center = NSWorkspace.shared.notificationCenter
     let focus = center.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification,
         object: nil, queue: .main) { notification in
@@ -356,6 +357,10 @@ func capture() throws -> [String: Any] {
     let locked = desktop.addObserver(forName: Notification.Name("com.apple.screenIsLocked"),
         object: nil, queue: .main) { _ in session.interrupted = true }
     defer { center.removeObserver(focus); center.removeObserver(sleep); desktop.removeObserver(locked) }
+    return try work()
+}
+
+func capture(_ session: Session) throws -> [String: Any] {
     let (first, document, tab, t1) = try session.scan()
     RunLoop.current.run(until: Date().addingTimeInterval(0.18))
     let (last, current, currentTab, t2) = try session.scan()
@@ -372,14 +377,17 @@ func capture() throws -> [String: Any] {
             "second": try object(last.projection)]
 }
 
+#if !CAPTURE_BATCH
 let args = CommandLine.arguments
 guard args.count == 3, args[1] == "--front-document-only",
       args[2].range(of: #"^[a-f0-9]{32}$"#, options: .regularExpression) != nil else { exit(64) }
 do {
-    var result = try capture()
+    let session = try Session()
+    var result = try watchFront(session) { try capture(session) }
     result["nonce"] = args[2]
     emit(result)
 } catch {
     emit(["nonce": args[2], "error": (error as? Stop)?.code ?? "AX_STRUCTURE"])
 }
+#endif
 #endif

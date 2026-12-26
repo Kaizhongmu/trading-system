@@ -8,6 +8,7 @@ from ..core import instant
 from ..fills import _first_pair
 from ..slots import HORIZON
 from .inputs import Feed
+from .restrictions import intervals, crosses
 from .review_io import executions
 from .signal_checks import _execution, review_cutoff
 
@@ -73,6 +74,9 @@ class ExecutionAudit:
             self.gaps["CLOCK"] += 1
             return
         i, j = pair
+        if crosses(intervals(self.feed, symbol, self.end), issued, times[j]):
+            self.gaps["TRADING_INTERRUPTION"] += 1
+            return
         self.until = times[j]
         gross, stress = trade
         self.trades.append(

@@ -28,6 +28,10 @@ PYTHONPATH=src .venv/bin/python -B -m unittest discover -s tests/runtime -p 'tes
 
 在工作目录写入仅本用户可读的 `sources.json`。字段 `agent` 是可公开标识请求人的 HTTP User-Agent，`ciks` 为独立、非零的十进制字符串列表，`issuers` 每项含 `url,approved_host,publisher`。两路合计至多 12 个地址。只填得到许可的发布主机及不含查询参数的公开 HTTPS 地址。不得填密钥或伪造身份。`./trade filings` 收取一次，`--public-filings` 在应用收件周期内调用。已通过两家公开发布方的实连收件，SEC 解析和失败路径已验，尚未实连核验。新收件一律先算线索。
 
+新闻页在可核位置给出来源和时刻。仅经本机格式检查的 HTTPS 链接可点击，不预取页面，不传来路。可点击不能证明正文已审。读报题卡的可变链接不得回填到旧版本。已批准的七刊原文计划见[批次操作](runtime-apple-batch.md)。
+
+订阅角色使用固定的公开检索范围。Agent 1 使用配置的周数和公共技术领域，Agent 2 和 Agent 3 只接受通过格式校验的单个代码，Agent 3 从已收盘交易日的 07:00 美东起查，Learning 记录论文与软件来源的区别。选股理由、同业名单、评分和受限原文不会放进提示。每条返回线索以原始摘要与 `research_notes.checks` 的岗位、动作和时间绑定。完成检索不等于读到或核实原件。
+
 已登录的本机 Codex 订阅会话是独立的可选来源。`./trade subscription-status` 检查身份和配额。`--subscription` 开启后在美东 20:00 至 23:00 间排队，每个角色每个美东日最多一次，或在 18:00 至次日 07:00 之间按需用 `./trade research --role learning`。其余角色名为 `agent1,agent2,agent3`。只向外发送公开问题和相关标的代码，不发持仓、私有原件或未公开名单。无 API 退路。角色独立记录 `request,usage,research_notes`，检索结果按真实完成时刻进入 Web Search，绝不改写 Apple News 证据。原文、打分和审核仍各自过准入检查。
 
 事前按一次角色会话 90,000 token 估算，输入已含缓存，推理量不另与输出重复相加。超过估算两倍在台账附原因，未知保持缺测，窗口不明或有剩余额度不超过 5% 时停止派发。失败后查运行记录，排除问题再显式重启。卡片收件、模型估计、盘中计算及历史回放不会触发此会话。

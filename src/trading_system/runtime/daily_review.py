@@ -2,11 +2,61 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import date
 
+from .. import safety
 from ..baseline import _number
 from ..core import check, instant
 from ..desk_inputs import settings as run_settings
+from ..trading_clock import calendar_rows
+from .clock import SCHEDULE_NOTICE
 from .daily_data import pin
+
+
+TARGETS = (("on", "overnight"), ("id", "intraday"), ("close", "close"))
+
+
+def coverage_monitors(snapshot, at):
+    """Recompute T16 from dated, aligned pairs. Period totals cannot supply a window."""
+    if not snapshot:
+        return {name: None for _, name in TARGETS}
+    check(
+        snapshot["version"] == pin({k: v for k, v in snapshot.items() if k != "version"})
+        and instant(snapshot["as_of"]) == instant(at),
+        "REVIEW_COVERAGE_VERSION",
+    )
+    trial, days = snapshot["trial"], snapshot["days"]
+    safety._trial(trial)
+    check(
+        len(days) <= 120
+        and (days[-1]["day"] if days else None) == snapshot["last"]
+        and bool(trial) == bool(snapshot["selection_ref"]),
+        "REVIEW_COVERAGE_WINDOW",
+    )
+    if days:
+        calendar = calendar_rows(
+            date.fromisoformat(days[0]["day"]),
+            date.fromisoformat(snapshot["last"]),
+            available_at=SCHEDULE_NOTICE,
+        )
+        closed = [
+            s["session_date"] for s in calendar if s["close_at"] and instant(s["close_at"]) <= instant(at)
+        ]
+        check([r["day"] for r in days] == closed, "REVIEW_COVERAGE_CALENDAR")
+    result = {}
+    for key, name in TARGETS:
+        hits = [r["hits"][key] for r in days]
+        check(all(v is None or type(v) is bool for v in hits), "REVIEW_COVERAGE_HIT")
+        counts = [None if hit is None else (int(hit), 1) for hit in hits]
+        result[name] = dict(
+            safety._coverage(counts, trial),
+            first=days[0]["day"] if days else None,
+            last=snapshot["last"],
+            selection_ref=snapshot["selection_ref"],
+            gap_pp=trial["T16_gap_pp"] if trial else None,
+            source=snapshot["version"],
+        )
+    return result
 
 
 def _data_task(code):
@@ -57,7 +107,8 @@ def review(*, report):
         add(owner, gap, "daily", action, affected[gap])
 
     targets = {}
-    for name in ("overnight", "intraday", "close"):
+    monitors = coverage_monitors(report.get("part1_coverage"), report["as_of"])
+    for _, name in TARGETS:
         result = report[name]
         scores = result["model"]
         comparison = {}
@@ -86,8 +137,9 @@ def review(*, report):
                     "按相同预测日分开复核均值误差与波动尺度，登记候选后再检验",
                 )
         conformal = result["conformal"]
-        band = conformal["90"]
-        warning = band["n"] >= 60 and _number(band["coverage"]) < 0.8
+        monitor = monitors[name]
+        check(result.get("T16") == monitor, "REVIEW_T16_MISMATCH")
+        warning = monitor["would_alert"] if monitor else None
         if warning:
             add("Review", "T16_COVERAGE", name, "隔离欠覆盖序列，核对已发区间、IV 开关、量纲和延迟反馈")
         if not scores["n"]:
@@ -99,12 +151,13 @@ def review(*, report):
             brier=scores["brier"],
             ece=scores["ece"],
             conformal=conformal,
+            T16=monitor,
             coverage_warning=warning,
             comparisons=comparison,
         )
     minimum = run_settings()["shadow_minimum"]
     return dict(
-        version="part1-review-1",
+        version="part1-review-2",
         source=evidence,
         as_of=report["as_of"],
         mode=report["mode"],

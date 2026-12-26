@@ -159,6 +159,51 @@ def _https(url):
     return u
 
 
+def reference(url, channel=WEB):
+    """Only a user click can open an external source. No network request here."""
+    try:
+        u = _https(url)
+        host = u.hostname
+        check(
+            len(url) <= 1500
+            and u.netloc == host
+            and not u.query
+            and "?" not in url
+            and "#" not in url
+            and re.fullmatch(r"[a-z0-9][a-z0-9.-]*[.][a-z]{2,24}", host)
+            and all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in host.split(".")
+            )
+            and not any(part.startswith("xn--") for part in host.split("."))
+            and not host.endswith(
+                (".local", ".internal", ".test", ".invalid", ".localhost", ".onion", ".lan", ".arpa")
+            )
+            and not any(
+                token in u.path.lower()
+                for token in (
+                    "//",
+                    "..",
+                    "@",
+                    ";",
+                    "=",
+                    "%",
+                    "/token/",
+                    "/auth/",
+                    "/login/",
+                    "/signin/",
+                    "/logout/",
+                )
+            )
+            and re.fullmatch(r"[A-Za-z0-9_./~+-]*", u.path),
+            "PRIVATE_REFERENCE",
+        )
+        if channel == APPLE:
+            check(host == "apple.news" and re.fullmatch(r"/[A-Za-z0-9_-]+", u.path), "APPLE_REFERENCE")
+        return dict(host=host, url=url)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def _lead(publisher, title, url, topic, started, seen, *, tier="secondary", method="web_search"):
     _https(url)
     check(type(title) is str and title.strip(), "SOURCE_TITLE")

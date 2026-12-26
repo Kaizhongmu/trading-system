@@ -66,7 +66,10 @@ def _rows(symbol, days, dates, panel, end, errors):
                 if stamp <= end:
                     # RT06. Filter every optional receipt family before checking
                     # values or hashing the rolling sequence of source rows.
-                    raw = safe_fields(raw, end)
+                    from .integrity import scope_ok
+
+                    check(scope_ok(raw, symbol, day), "BAR_IDENTITY")
+                    raw = dict(safe_fields(raw, end), symbol=symbol, day=day)
                     check(
                         instant(dates[day]["close_at"]) <= stamp
                         and text(raw["source"])

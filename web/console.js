@@ -112,6 +112,16 @@ function screen(s){body.replaceChildren(s);}
 function selectOptions(select,options,value){
   select.replaceChildren(...options.map(([v,t])=>new Option(t,v,false,v===value)));
 }
+function referenceLink(ref){
+  if(!ref||typeof ref.url!=="string")return null;
+  try{
+    const u=new URL(ref.url);
+    if(u.protocol!=="https:"||u.search||u.hash||u.username||u.password||u.host!==ref.host)return null;
+    const a=node("a","查看来源 · "+u.host+" ↗","reference");
+    a.href=u.href;a.target="_blank";a.rel="noopener noreferrer nofollow";a.referrerPolicy="no-referrer";
+    return a;
+  }catch{return null;}
+}
 function sources(r){
   const feed=box("feed"),find=node("input"),route=node("select");
   find.placeholder="搜索标题、媒体或领域";find.value=filter;find.type="search";find.setAttribute("aria-label","检索新闻");
@@ -122,9 +132,12 @@ function sources(r){
     for(const a of rows){
       const depth=a.evidence_level==="body"?tr(a.coverage)+"正文":tr(a.evidence_level);
       let node0=details(a.title,view({channel:a.channel,published_at:a.published_at,observed_at:a.observed_at,
+        首次可知:a.first_knowable_at,本机收件:a.transport_at,核验后可用:a.available_at,读取方式:a.method,
         status:a.status,claim_type:a.claim_type,domains:a.domains,revision:a.revision,
         summary:a.usable?a.summary:"仅供核对线索",facts:a.facts,观点归属:a.attributed_opinions}),
         [a.publisher,a.channel,depth,tr(a.status),local(a.observed_at)].join(" · "));
+      const link=referenceLink(a.reference);
+      if(link)node0.append(link);
       feed.append(node0);
     }
   }
@@ -158,7 +171,8 @@ function research(d){
     rows.length?table(["来源","观察","读到正文","可用","缺口数"],rows):empty("暂无两路收件"),
     p("正文包括部分阅读。未经复核的内容保留为线索。"),details("逐源缺口",view(q.routes||{})),details("失败原因与次数",view(q.failures||[])));
   const trends=panel("方向与需求",r.trends?.length?view(r.trends):empty("暂无交叉验证充分的趋势。"),
-    p("方向周期为 "+d.selection.weeks+" 周，出现重大事件时提前复核。"));
+    p("方向周期为 "+d.selection.weeks+" 周，出现重大事件时提前复核。"),
+    details("尚待验证的方向（"+(r.trend_leads?.length||0)+"）",view(r.trend_leads||[])));
   screen(box("",title("01　研究范围",d.selection.category||"方向与公司",d.selection.symbol+"　/　同业 "+(d.selection.peers.join(" · ")||"未指定")+"　/　市场 "+d.selection.market+"　/　板块 "+d.selection.sector),
     stats([["关注股票",d.selection.symbol,"基准与同业可编辑"],["本机新闻",r.news?.length??0,"全部可见版本"],["已核依据",q.registered??0,"可用于研判"],["在列公司",(r.companies||[]).filter(x=>x.rank).length,"评分完整且可排名"]]),
     box("split",box("",left,trends),sources(r)),companies(r.companies,"公司研究与排名"),
@@ -235,10 +249,15 @@ function live(d){
   let show=valid&&model?.mean_bps!=null;
   const s=d.active_settings||d.selection;
   let out=box("",title("03　盘中预测",s.symbol+" · 未来六分钟",s.minutes+" 分钟一格，使用已经结束的行情柱。"+(mode?"仅展示隔离回放中写入的预测。":"过期或必需行情缺失时停止展示数值。")));
-  if(mode&&d.series.length){
+  if(mode&&(d.navigation?.length||d.series.length)){
     const choose=node("select");choose.setAttribute("aria-label","查看时格");
-    selectOptions(choose,d.series.map(x=>[String(x[0]),hm(x[1])+(x[2]===null?"  停报":"")]),slot||String(a?.slot));
-    choose.onchange=()=>{slot=choose.value;reload()};out.append(box("row block",pill("历史记录"),choose));
+    const options=d.navigation?.length?d.navigation:d.series;
+    const times=options.map(([i,t])=>[String(i),hm(t)]);
+    selectOptions(choose,times,slot||String(a?.slot??options.at(-1)[0]));
+    choose.onchange=()=>{slot=choose.value;reload()};
+    const nav=box("row block",pill("历史记录"),choose);
+    if(slot!=="")nav.append(button("返回日末",()=>{slot="";reload()}));
+    out.append(nav);
   }
   if(show){
     const note=model.cost_bps==null?"缺少往返成本，不提供方向建议":Math.abs(model.mean_bps)<=model.cost_bps?"预测幅度不够覆盖成本":"预测幅度超过估计往返成本，仅作研究";
@@ -247,7 +266,7 @@ function live(d){
       table(["漂移","门控 g","市场基准","OFI 基准"],[[bp(model.drift),num(model.gate),bp(model.controls.market),bp(model.controls.ofi)]]),
       Object.keys(model.contributions).length?table(["因子","贡献"],Object.entries(model.contributions).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).map(([k,v])=>[k,bp(v)])):p("尚无通过检验的因子权重，当前只含漂移。"),
       gaps(model.limitations),details("时格因子与质量",view({因子:a.factors,数据质量:a.quality}))));
-  }else out.append(panel("当前未发出可用预测",empty(!a?"尚未到达有效交易时格。":model.mean_bps==null?"停报 · "+hm(a.end)+"　"+model.gaps.map(tr).join(" · "):"上一格已经过期。"),
+  }else out.append(panel("当前未发出可用预测",empty(!a?(slot!==""?"这个时格没有签发记录。":"尚未到达有效交易时格。"):model.mean_bps==null?"停报 · "+hm(a.end)+"　"+model.gaps.map(tr).join(" · "):"上一格已经过期。"),
     p("需要个股、市场和板块的同步分钟柱，以及本交易日锁定的先验卡。无数据时不延用上一次的数值。")));
   if(d.series.some(x=>x[2]!==null)){
     const canvas=node("canvas"); canvas.setAttribute("aria-label","日内预测轨迹与上下一个标准差"); canvas.setAttribute("role","img");
@@ -281,6 +300,10 @@ function assessment(d){
       p("已检查 "+c.checked+" / "+c.planned+" 格。停报 "+c.no_prediction+" 格，错过 "+c.missed+" 格。"),
       warm?p("部署前可追溯 "+warm.eligible_sessions+" 个交易日，最长初始化需求 "+warm.required_sessions+" 日。实际可用程度按来源分开核对。"):p("无初始化记录。"),
       warm?table(["部署前来源","收到的版本"],[["日线","daily"],["盘前","pre"],["分钟","minute"],["新闻","news"]].map(([label,k])=>[label,warm.receipts?.[k]||0])):p(""),
+      warm?.prefix_upper_bounds?box("",
+        p("可核日历有 "+warm.prefix_upper_bounds.calendar_sessions+" 个交易日。按首次实收，部署前最多可见 "+warm.prefix_upper_bounds.minute_sessions+" 个分钟交易日。完整度还需逐格核对。"),
+        table(["时段","日历日","可见上限","分钟上限"],Object.entries(warm.by_duration).map(([k,v])=>[k==="210"?"早收":"正常",v.calendar_sessions,v.received_upper_bound,v.minute_upper_bound])),
+        details("窗口需求、分折及缺口",view({需求:warm.breakdown,分折:warm.folds,至少缺少:warm.shortfall_at_least}))):p(""),
       p("三路完整特征 "+(c.observed_days??"—")+" 日，六分钟三对照完整配对 "+(c.paired_days??"—")+" 日。"),
       p("研究影子计天 "+r.live_shadow_days+" / 10。回放状态与本机研究账本隔离。"))),
     details("六分钟成交与成本核验",view(r.execution)),
@@ -311,6 +334,7 @@ function logPage(d){
     forwardView(d),
     box("cols",panel("学习与训练",p(t?"最近训练 "+local(t.at)+" · 样本 "+t.samples:"等待首个训练周期"),
       p("盘中研究候选连续日 "+d.candidate_streak+" / 10，只核当前候选。"),gaps(t?.gaps),details("本机学习材料",view(d.library)),details("候选清单",view(d.learning)),
+      details("因子保留与移除复检",t?.review?.retirement?view(t.review.retirement):p("尚无满足同版检验条件的因子。")),
       details("训练与复核记录",view(t)),details("日频候选与前向检验",view(d.daily_study)),
       details("已隔离的候选故障",view(d.study_fault))),
     panel("来源与恢复",p(mode?"回放只读当时可用记录。":"自动匿名日线 "+(s.automatic_daily?"开":"关")+"　·　读取已存读报卡片 "+(s.reader?"开":"关")),
@@ -335,6 +359,7 @@ const expertFields=[
   ["research","confidence_strength","置信收缩",10,3,30,.1],
   ["signal","ridge","岭惩罚",.1,.01,1,.01],["signal","other_penalty","非核心项惩罚",2,1,5,.1],
   ["signal","gate_pseudocount","门控先验样本",10,1,60,.1],
+  ["signal","evening_ratio","黄昏星中间实体上限（待确认）",.25,.10,.50,.01],
   ["safety","T16_gap_pp","覆盖缺口（百分点）",10,5,20,.1],
   ["safety","T17_windows","连续落后窗口",3,2,6,1],["safety","T18_missing_pct","日缺失阈值（%）",1,.5,5,.1],
   ["daily","prior_days","日线先验样本",30,20,120,1],["daily","pre_loading","盘前系数",.1,0,.5,.01],

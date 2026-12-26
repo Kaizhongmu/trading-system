@@ -65,6 +65,8 @@ def train(
     observed=None,
 ):
     """Offline only. Nightly failures preserve the last accepted coefficients."""
+    from . import retirement
+
     check(type(weekly) is bool and mode in ("fixture", "local", "replay"), "TRAINING_MODE")
     stamp, options = instant(at), parameters(settings)
     if previous is not None:
@@ -92,6 +94,7 @@ def train(
         active=deepcopy(old.get("active")),
         study=deepcopy(old.get("study")),
         shadow=deepcopy(old.get("shadow")),
+        retirement=deepcopy(old.get("retirement")),
         rejections=deepcopy(old.get("rejections", [])),
         last_review=old.get("last_review"),
         last_fit=old.get("last_fit"),
@@ -162,12 +165,12 @@ def train(
     if refit:
         batch = eligible(panel, train_dates, names, as_of=stamp)
         info["fit_dates"] = sorted(set(p["day"] for p in batch))
-        if len(info["fit_dates"]) >= 2:
+        if names and len(info["fit_dates"]) >= 2:
             study = fit_model(batch, names, options)
             state["study"] = study
             info["refit"] = True
             state["last_fit"] = latest
-        else:
+        elif names:
             gaps.append("NO_ELIGIBLE_REGIME_WINDOW")
         beta = ofi_fit(eligible(panel, train_dates, ["ofi"], as_of=stamp), options)
         if beta is not None:
@@ -180,10 +183,12 @@ def train(
         updated["gate"] = deepcopy(baseline.get("gate", {}))
         state["active"] = dict(updated, evidence=baseline["evidence"], effective_from=target)
         info["validated_rule_refit"] = True
+    retirement.sync(state)
     if due and running:
         from .signal_review import factor_watch
 
         state["factor_reviews"] = factor_watch(panel, names, train_dates, stamp)
+        retirement.review(state, days, panel, stamp)
         state["last_review"] = latest
     state["failure_warnings"] = [
         dict(
@@ -195,7 +200,7 @@ def train(
         for report in state["factor_reviews"]
         if report["status"].startswith("REVIEW_")
     ]
-    if state["shadow"] or waiting or ((refit or due) and state["study"]):
+    if state["shadow"] or waiting or ((refit or due) and (state["study"] or state["active"])):
         from .signal_review import advance
 
         advance(state, days, panel, waiting, names, at, receipts)
@@ -210,5 +215,6 @@ def train(
     state["factors"] = selected.get("factors", [])
     state["seasonal_version"] = pin(seasonal)
     state["version"] = pin([state["scope"], options, selected, state["ofi_beta"]])
+    retirement.seal(state)
     state["digest"] = pin(state)
     return state

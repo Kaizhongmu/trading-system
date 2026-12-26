@@ -8,6 +8,8 @@ from statistics import mean
 from ..core import canonical, check, digest, instant
 from ..observations import log_bps, volume_ratio
 from ..slots import HORIZON, MINUTE
+from .integrity import basis, price_scope, scope_ok
+from .restrictions import crosses, intervals
 
 
 def bind(record):
@@ -59,7 +61,7 @@ def _beta(settings, feed, dates, traded, event, symbol, prior_events):
             values = []
             for k in (sym, market, sector):
                 a, b = panel.get(prev, {}).get(k), panel.get(day, {}).get(k)
-                if not a or not b or not _adjusted(a, b):
+                if not _observable(a, k, prev) or not _observable(b, k, day) or not _adjusted(a, b):
                     return []
                 values.append(log_bps(a["close"], b["close"]))
             out.append(values)
@@ -88,7 +90,12 @@ def _beta(settings, feed, dates, traded, event, symbol, prior_events):
 def _adjusted(a, b):
     value = a.get("adjustment_version")
     return (
-        isinstance(value, str)
+        a.get("symbol")
+        and a["symbol"] == b.get("symbol")
+        and scope_ok(a, a["symbol"], a.get("day"))
+        and scope_ok(b, a["symbol"], b.get("day"))
+        and price_scope(a) == price_scope(b)
+        and isinstance(value, str)
         and value.strip()
         and value == b.get("adjustment_version")
         and a.get("adjustment") == b.get("adjustment") == "adjusted"
@@ -139,8 +146,16 @@ def _event_label(feed, dates, traded, item, origin, at):
         return None, "NO_PRE_EVENT_BETA"
     nameset = (symbol, origin["market"], origin["sector"])
     prior = dates[d]["previous_session"]
+    if any(
+        crosses(intervals(feed, s, at), instant(dates[prior]["close_at"]), instant(dates[d]["close_at"]))
+        for s in nameset
+    ):
+        return None, "EVENT_INTERRUPTED"
     pair = [(feed.price(s, prior, at), feed.price(s, d, at)) for s in nameset]
-    if not all(a and b and _adjusted(a, b) for a, b in pair):
+    if not all(
+        _observable(a, s, prior) and _observable(b, s, d) and _adjusted(a, b)
+        for s, (a, b) in zip(nameset, pair)
+    ):
         return None, "ADJUSTED_LABEL_MISSING"
     prices = [b for _, b in pair]
     begin = [b["open"] for b in prices]
@@ -219,6 +234,7 @@ def _observable(bar, symbol, day):
         and bar.get("symbol") == symbol
         and bar.get("day") == day
         and bar.get("source")
+        and scope_ok(bar, symbol, day)
         and not bar.get("halted")
         and not bar.get("is_gap")
         and not bar.get("missing_fields")
@@ -232,13 +248,20 @@ def settle_daily(book, feed, dates, at):
         symbol, day = row["symbol"], row["day"]
         if not row["issued"] or day not in dates or instant(dates[day]["close_at"]) > instant(at):
             continue
+        spans = intervals(feed, symbol, at, row.get("settings", {}).get("peers", ()))
+        if crosses(spans, instant(dates[day]["open_at"]), instant(dates[day]["close_at"])):
+            continue
         bar = feed.price(symbol, day, at)
-        if not _observable(bar, symbol, day):
+        if not _observable(bar, symbol, day) or (
+            "price_scope" in row and price_scope(bar) != row["price_scope"]
+        ):
             continue
         prev_day = dates[day]["previous_session"]
         prev = feed.price(symbol, prev_day, at)
         same = (
             _observable(prev, symbol, prev_day)
+            and prev_day in dates
+            and not crosses(spans, instant(dates[prev_day]["close_at"]), instant(dates[day]["open_at"]))
             and all(
                 prev.get(k) == bar.get(k)
                 for k in (
@@ -286,15 +309,21 @@ def settle_minutes(book, feed, at, *, day=None):
         params.append(day)
     for key, d, symbol, start, base in book.conn.execute(query, params).fetchall():
         t = instant(start)
+        locked = book.read("daily", d) or {}
+        if crosses(
+            intervals(feed, symbol, at, locked.get("settings", {}).get("peers", ())), t, t + HORIZON
+        ):
+            continue
         bars = [feed.price(symbol, d, at, end=(t + j * MINUTE).isoformat()) for j in range(1, 7)]
-        if any(not x or x.get("halted") or x.get("halt_status", "trading") != "trading" for x in bars):
+        if any(
+            not _observable(x, symbol, d)
+            or instant(x["end"]) != t + j * MINUTE
+            or instant(x["start"]) != t + (j - 1) * MINUTE
+            for j, x in enumerate(bars, 1)
+        ):
             continue
         reference = book.read("slot", key)["features"]["quality"]["feeds"]["symbol"]
-        if any(
-            x["source"] != reference["source"]
-            or [x.get(k) for k in ("adjustment_version", "price_basis", "currency")] != reference["basis"]
-            for x in bars
-        ):
+        if any(x["source"] != reference["source"] or list(basis(x)) != reference["basis"] for x in bars):
             continue
         book.label(
             "slot",

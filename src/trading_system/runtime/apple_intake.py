@@ -6,11 +6,14 @@ only. It has no navigation, input, clipboard, credential, model or network API.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import fcntl
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 from tempfile import TemporaryDirectory, gettempdir
 import time
@@ -45,6 +48,7 @@ _FIELDS = {
     "articleRole",
 }
 _RECOVERY = {
+    "AX_BUSY": "已有前台核验在运行。等待完成，再单独启动下一次核验。",
     "AX_DISABLED": "仅在用户明确启用后检查一次当前文档。",
     "AX_OPTIONS": "核对七刊名称、标题、原始链接和延时范围。",
     "AX_BUILD": "检查本机 Swift 编译工具和桌面辅助程序源码。",
@@ -79,12 +83,35 @@ def _module_cache():
     return private_dir(cache)
 
 
+@contextmanager
+def _foreground_lock():
+    """Share one foreground seat with the batch driver, including the switch delay."""
+    file = Path(gettempdir()).resolve() / f"trade-news-front-{os.getuid()}.lock"
+    fd = os.open(file, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        check(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.getuid()
+            and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600,
+            "AX_BUSY",
+        )
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("AX_BUSY") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 def _native(nonce, delay):
     """Build a fixed local source, never accept a user-supplied executable or shell."""
     check(not _SOURCE.is_symlink() and _SOURCE.is_file(), "AX_BUILD")
     raw = _SOURCE.read_bytes()
     check(0 < len(raw) <= 256_000, "AX_BUILD")
-    with TemporaryDirectory(prefix="news-inspect-") as path:
+    with _foreground_lock(), TemporaryDirectory(prefix="news-inspect-") as path:
         root = Path(path).resolve()
         src, binary = root / "NewsCapture.swift", root / "NewsCapture"
         src.write_bytes(raw)

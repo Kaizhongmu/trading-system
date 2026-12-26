@@ -23,7 +23,7 @@ def date_at(at):
 
 def calendar(first, last):
     return calendar_rows(
-        max(date(2025, 1, 1), date.fromisoformat(first) - 780 * DAY),
+        date(2025, 1, 1),
         min(date(2027, 12, 31), date.fromisoformat(last) + 25 * DAY),
         available_at=SCHEDULE_NOTICE,
     )

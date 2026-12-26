@@ -396,6 +396,14 @@ def _cost(book, symbol, session, at):
 
 def _trade(book, issue, session, at, price):
     symbol, cost = issue["symbol"], issue["cost"]
+    from .restrictions import intervals, crosses
+
+    check(
+        not crosses(
+            intervals(Feed(book), symbol, at), instant(session["open_at"]), instant(session["close_at"])
+        ),
+        "DAILY_TRADE_INTERRUPTED",
+    )
     row, ref, ready = _feed_record(book, "daily_execution", symbol, session, at)
     check(row, "MISSING_DAILY_EXECUTION")
     check(

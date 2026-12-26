@@ -15,7 +15,7 @@ from ..events import _TIERS
 from ..intake import disposition, usable_claims
 from ..news_routes import APPLE, WEB, _MAGAZINES, merge_routes
 from .research_archive import archive_display, archive_item
-from .research_sources import WEB_TOPICS, _https
+from .research_sources import WEB_TOPICS, _https, reference
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
 _KINDS = (
@@ -65,7 +65,7 @@ def ref(row):
     return digest(canonical(row))
 
 
-def _verified(row, receipts):
+def _verified(row, receipts, arrivals):
     receipt = receipts.get(ref(row))
     check(
         receipt
@@ -78,7 +78,9 @@ def _verified(row, receipts):
         and instant(receipt["available_at"]) >= instant(row["available_at"]),
         "UNVERIFIED",
     )
-    return receipt["available_at"]
+    original = receipt["available_at"]
+    effective = max((original, arrivals[ref(row)], arrivals[ref(receipt)]), key=instant)
+    return original, effective
 
 
 def _claims(row):
@@ -153,12 +155,13 @@ def _check_chain(chain):
 def _load(records, end):
     chains, reviews, receipts, jobs = defaultdict(dict), defaultdict(dict), {}, []
     failures, errors, hash_seen, duplicates = [], Counter(), set(), 0
-    archived = {}
+    archived, arrivals = {}, {}
     for row in records:
         try:
             # Ignore future versions *before* hashing, reading claims, or counting.
             if instant(row["available_at"]) > end:
                 continue
+            arrival = row["available_at"]
             if row.get("kind") in ("news", "source_gap") and "record" in row:
                 check(
                     instant(row["record"]["available_at"]) <= instant(row["available_at"]),
@@ -171,6 +174,10 @@ def _load(records, end):
                 continue
             check(not row.get("archive_only"), "ARCHIVE_ROUTE")
             key = ref(row)
+            if key not in arrivals or instant(arrival) < instant(arrivals[key]):
+                arrivals[key] = (
+                    arrival if instant(arrival) > instant(row["available_at"]) else row["available_at"]
+                )
             if key in hash_seen:
                 duplicates += 1
                 continue
@@ -221,13 +228,22 @@ def _load(records, end):
         else:
             errors["CONFLICTING_REVIEWS"] += 1
     failures.sort(key=lambda r: (instant(r["observed_at"]), ref(r)))
-    return chains, receipts, jobs, failures, errors, duplicates, archive_display(list(archived.values()))
+    return (
+        chains,
+        receipts,
+        jobs,
+        failures,
+        errors,
+        duplicates,
+        archive_display(list(archived.values())),
+        arrivals,
+    )
 
 
 def register(records, *, at, start):
     """Reconstruct the as-of edition graph before addressing references."""
     end = instant(at)
-    chains, receipts, jobs, failures, errors, duplicates, archived = _load(records, end)
+    chains, receipts, jobs, failures, errors, duplicates, archived, arrivals = _load(records, end)
     streams = {APPLE: [], WEB: []}
     for (channel, _), chain in sorted(chains.items()):
         try:
@@ -262,6 +278,9 @@ def register(records, *, at, start):
         for entry in route["records"]:
             row, key = entry["item"], entry["ref"]
             public = {k: row.get(k) for k in _PUBLIC}
+            link = reference(row.get("source_url"), channel)
+            if link:
+                public["reference"] = link
             public.update(
                 domains=row.get("domains", []),
                 symbols=row.get("symbols", []),
@@ -273,14 +292,15 @@ def register(records, *, at, start):
                 usable=False,
                 observed_at=row.get("body_seen_at") or row["first_seen_at"],
                 registered_at=None if row.get("missing_original_clock") else row["available_at"],
+                transport_at=arrivals[key],
                 available_at=None,
                 status="lead" if entry["observation"] == "lead" else "pending",
             )
             if entry["observation"] == "body" and row["coverage"] == "complete":
                 try:
                     _claims(row)
-                    stamp = _verified(row, receipts)
-                    timeline[key] = dict(row, reviewed_at=stamp)
+                    original, stamp = _verified(row, receipts, arrivals)
+                    timeline[key] = dict(row, source_reviewed_at=original, reviewed_at=stamp)
                     if entry["latest"]:
                         evidence[key] = timeline[key]
                     public.update(
@@ -299,7 +319,7 @@ def register(records, *, at, start):
     ready = defaultdict(list)
     for row in jobs:
         try:
-            reviewed = _verified(row, receipts)
+            original, reviewed = _verified(row, receipts, arrivals)
             refs = row["article_refs"]
             check(
                 type(refs) is list
@@ -307,14 +327,19 @@ def register(records, *, at, start):
                 and len(set(refs)) == len(refs)
                 and all(
                     key in timeline
-                    and instant(timeline[key]["reviewed_at"]) <= instant(row["available_at"])
+                    and instant(timeline[key]["source_reviewed_at"]) <= instant(row["available_at"])
                     for key in refs
                 ),
                 "SUBJECT_RECEIPTS",
             )
             current = all(key in evidence for key in refs)
             check(current or row["kind"] == "event", "SUPERSEDED")
-            ready[row["kind"]].append(dict(row, reviewed_at=reviewed, current=current, ref=ref(row)))
+            effective = max([reviewed, *(timeline[key]["reviewed_at"] for key in refs)], key=instant)
+            ready[row["kind"]].append(
+                dict(
+                    row, source_reviewed_at=original, reviewed_at=effective, current=current, ref=ref(row)
+                )
+            )
         except ERRORS:
             errors["NOT_REVIEWED_" + row["kind"].upper()] += 1
     for tasks in ready.values():

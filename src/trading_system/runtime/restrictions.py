@@ -1,0 +1,126 @@
+"""As-received trading halts, withdrawals and independently confirmed resumptions."""
+from __future__ import annotations
+
+from datetime import timedelta
+from ..core import instant
+from .research_companies import listing_states
+from .research_evidence import register, ref
+
+
+def _relevant(rows, symbol):
+    """Keep article versions and review conflicts even if superseded by the current edition."""
+    materials = []
+    for ready, r in rows:
+        if r.get("kind") in ("company", "listing") and r.get("symbol") == symbol:
+            materials.append((ready, r))
+    if not materials:
+        return []
+    sources = {
+        key
+        for _, r in materials
+        if type(r.get("article_refs")) is list
+        for key in r["article_refs"]
+        if type(key) is str
+    }
+
+    def article_id(r):
+        return str(r.get("channel")), str(r.get("article_id"))
+
+    identities = {
+        article_id(r) for _, r in rows if r.get("kind", "article") == "article" and ref(r) in sources
+    }
+    materials.extend(
+        (t, r) for t, r in rows if r.get("kind", "article") == "article" and article_id(r) in identities
+    )
+    targets = {ref(r) for _, r in materials}
+    reviews = [(t, r) for t, r in rows if r.get("kind") == "verification"]
+    ids = {
+        r.get("review_ref")
+        for _, r in reviews
+        if type(r.get("review_ref")) is str and str(r.get("source_sha256")) in targets
+    }
+    materials.extend(
+        (t, r)
+        for t, r in reviews
+        if str(r.get("source_sha256")) in targets or str(r.get("review_ref")) in ids
+    )
+    return sorted(materials, key=lambda item: instant(item[0]))
+
+
+def _history(materials, symbol, peers):
+    settings = dict(symbol=symbol, peers=list(peers))
+    changes, known = [], []
+    last, held = None, None
+    for i, (t, row) in enumerate(materials):
+        now = instant(t)
+        known.append(dict(kind="news", available_at=t, record=row))
+        if i + 1 < len(materials) and instant(materials[i + 1][0]) == now:
+            continue
+        if last and not held and last.get("valid_until") and instant(last["valid_until"]) <= now:
+            held = instant(last["valid_until"])
+        _, _, _, jobs, _, errors = register(
+            known, at=t, start=instant(materials[0][0]) - timedelta(days=1)
+        )
+        state = listing_states(settings, jobs, t, errors).get(symbol)
+        if not state:
+            if last and not held:
+                held = now
+            continue
+        evidence = next(
+            (r for r in (*jobs["company"], *jobs["listing"]) if r["ref"] == state["status_version"]), {}
+        )
+        submitted = instant(evidence.get("source_reviewed_at", state["status_at"]))
+        if state["status"] != "active" or state["start"]:
+            held = held or now
+            if last:
+                submitted = max(submitted, last["submitted"])
+        elif held:
+            # A superseded or late pre-halt active report cannot release the hold.
+            if instant(state["status_at"]) <= held or (last and submitted <= last["submitted"]):
+                continue
+            changes.append((held, now))
+            held = None
+        last = dict(state, submitted=submitted)
+    if not held and last and last.get("valid_until"):
+        held = instant(last["valid_until"])
+    if held:
+        changes.append((held, None))
+    return tuple(changes)
+
+
+def intervals(feed, symbol, at, peers=()):
+    """Cache only the time-bounded news frontier. An expiry can lie after as-of."""
+    frontier = tuple(feed.marker(at))
+    if not frontier[0]:
+        return ()
+    key = symbol, tuple(peers), frontier
+    cache = feed.restrictions
+    if key not in cache:
+        materials = _relevant(feed.envelopes("news", at), symbol)
+        result = _history(materials, symbol, peers) if materials else ()
+        if len(cache) >= 32:
+            cache.clear()
+        cache[key] = result
+    return cache[key]
+
+
+def crosses(spans, start, end):
+    return any(a <= end and (b is None or b > start) for a, b in spans)
+
+
+def blocked(feed, settings, at):
+    t = instant(at)
+    return crosses(intervals(feed, settings["symbol"], at, settings["peers"]), t, t)
+
+
+def apply_to_minutes(feed, settings, at, minutes):
+    """Annotate a private working projection. Never alter original bars."""
+    stock = settings["symbol"]
+    spans = intervals(feed, stock, at, settings["peers"])
+    if not spans:
+        return
+    for bar in minutes.get(stock, ()):
+        start, end = instant(bar["start"]), instant(bar["end"])
+        if any(a < end and (b is None or b > start) for a, b in spans):
+            bar["halt_status"] = "halted"
+            bar["listing_interruption"] = True

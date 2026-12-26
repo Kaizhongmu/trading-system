@@ -28,7 +28,7 @@ def _poll(job, articles):
     """Three distinct judges and isolated receipt identities. Never create votes."""
     votes = job["ballots"]
     check(type(votes) is list and len(votes) == 3, "VOTE_COUNT")
-    ready = max(instant(r["reviewed_at"]) for r in articles)
+    ready = max(instant(r.get("source_reviewed_at", r["reviewed_at"])) for r in articles)
     for key in ("judge", "isolation"):
         check(all(text(v[key]) for v in votes) and len({v[key].strip() for v in votes}) == 3, "BLIND")
     check(all(ready <= instant(v["at"]) <= instant(job["available_at"]) for v in votes), "VOTE_CLOCK")
@@ -94,7 +94,8 @@ def _assessment(job, history, dates):
         first_published_at=first,
         session_type=session,
         available_at=job["reviewed_at"],
-        assessed_at=job["reviewed_at"],
+        assessed_at=job.get("source_reviewed_at", job["reviewed_at"]),
+        assessment_visible_at=job["reviewed_at"],
         source_tier=tier,
         credibility=overlay()["credibility"][tier],
         source_ref=refs[0],

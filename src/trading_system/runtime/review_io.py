@@ -31,6 +31,23 @@ def executions(feed, symbol, at):
     return {k: v for k, v in unique.items() if k not in conflicts}
 
 
+def continuous_execution(tape, issued, close, spans):
+    """A six-minute target may end before the first executable exit."""
+    if tape is None or not spans:
+        return tape
+    from ..fills import _first_pair
+    from .restrictions import crosses
+
+    try:
+        times = [instant(point["at"]) for point in tape["points"]]
+        pair, _ = _first_pair(times, issued, close)
+        if pair and not crosses(spans, issued, times[pair[1]]):
+            return tape
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError, OverflowError):
+        pass
+    return None
+
+
 def _pin(book, row, at):
     """Check a separate reviewer record on first use. Journal its original digest."""
     key = digest(canonical(row))
@@ -106,7 +123,9 @@ def admitted(book, feed, at, settings, old_model):
                 and row.get("health_ref")
                 and pin["review"].get("incident") == row["incident"]
             ):
-                recoveries.append(row)
+                issue = book.read("incident", row["incident"])
+                if issue and row.get("part", issue["part"]) == issue["part"]:
+                    recoveries.append(dict(row, part=issue["part"]))
         elif version and row.get("candidate") == version and row.get("samples"):
             candidates.append(
                 dict(row, verified=True, reviewed_at=pin["review"]["reviewed_at"], seen=pin["seen"])

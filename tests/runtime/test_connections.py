@@ -106,10 +106,54 @@ class Offline(TestCase):
         self.assertFalse(self.feed.records("news", START))
         self.assertEqual(self.feed.records("news", END)[0]["admission"], "lead")
         self.assertFalse(self.feed.records("learning", END))
-        self.assertFalse(self.b.latest("research_notes", END)["usable"])
+        from trading_system.core import digest
+
+        out = self.b.latest("research_notes", END)
+        self.assertFalse(out["usable"])
+        self.assertEqual(
+            out["checks"][0]["article_ref"], digest(canonical(self.feed.records("news", END)[0]))
+        )
+        self.assertEqual(out["checks"][0]["role"], "learning")
         self.assertTrue(self.b.verify()["messages"])
         with self.assertRaisesRegex(ValueError, "MODEL_SCOPE"):
             subscription.run(Mock(mode="replay"), CFG, "learning")
+
+    def test_research_scope_is_closed_calendar_and_public_only(self):
+        from trading_system.runtime.research_sources import reference
+        from trading_system.news_routes import APPLE
+
+        time = et("2026-12-27", "21:00").isoformat()
+        a = subscription._task("agent1", "UNIT", time, weeks=5)
+        self.assertIn("5 周", a)
+        self.assertIn("硅谷101", a)
+        self.assertNotIn("UNIT", a)
+        b = subscription._task("agent3", "UNIT", time)
+        self.assertIn("2026-12-24 07:00", b)
+        self.assertIn("UNIT", b)
+        self.assertIn("OFI", subscription._task("learning", "UNIT", time))
+        with self.assertRaises(ValueError):
+            subscription._task("agent1", "UNIT", time, weeks="private")
+        link = "https://www.sec.gov/Archives/edgar/data/1/report.htm"
+        self.assertEqual(reference(link), dict(host="www.sec.gov", url=link))
+        self.assertIsNone(reference(link, APPLE))
+        self.assertTrue(reference("https://apple.news/Aab_-23", APPLE))
+        for unsafe in (
+            "https://127.0.0.1/",
+            "https://localhost/",
+            "https://a.local/",
+            "https://[::1]/",
+            "https://a.b.localhost/",
+            "https://user@example.com/x",
+            "file:///x",
+            "http://example.com",
+            "https://a.example.com:8008/x",
+            "javascript:alert(1)",
+            link + "?token=example",
+            link + "#auth",
+            link + "%20",
+            "https://example.com/login/abc",
+        ):
+            self.assertIsNone(reference(unsafe), unsafe)
 
     def test_missing_usage_interrupted_run_and_night_only(self):
         with patch.object(

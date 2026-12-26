@@ -6,8 +6,11 @@ from math import erfc, hypot, sqrt
 from statistics import mean
 
 from ..calibration import log_score
-from ..core import instant
+from ..core import decode, instant
 from .clock import calendar, et
+from .daily_data import pin
+from .daily_review import TARGETS, coverage_monitors
+from .guard import thresholds
 
 
 def scores(triples):
@@ -74,16 +77,139 @@ def _point(card, k):
     return card["mu_close"], hypot(card["sigma_day"], card["sigma_on"])
 
 
+def _daily_history(book, begin, last, at):
+    """Read one date range, including the activation task's own initialization flag."""
+    cutoff = instant(at).isoformat(timespec="microseconds")
+    sql = """
+        SELECT m.id, m.body, m.at, y.body, y.at, t.body FROM messages m
+        LEFT JOIN labels y ON y.topic=m.topic AND y.id=m.id AND y.at<=?
+        LEFT JOIN messages t ON t.topic='task' AND t.id=m.job AND t.at<=?
+        WHERE m.topic='daily' AND m.id BETWEEN ? AND ? AND m.at<=? ORDER BY m.id
+    """
+    records, labels, warm = {}, {}, set()
+    for day, raw, sent, outcome, received, task in book.conn.execute(
+        sql, (cutoff, cutoff, begin, last, cutoff)
+    ):
+        row = decode(raw)
+        if row.get("initialization") or (task and decode(task).get("initialization")):
+            warm.add(day)
+        records[day] = row
+        if outcome and row["issued"]:
+            y = decode(outcome)
+            if (
+                instant(sent)
+                <= instant(y["observed_at"])
+                <= instant(y["available_at"])
+                <= instant(received)
+            ):
+                labels[day] = y
+    return records, labels, warm
+
+
+def _coverage_day(session, row, label, selection_ref):
+    day = session["session_date"]
+    hits = {k: None for k, _ in TARGETS}
+    item = dict(day=day, hits=hits)
+    if not row:
+        return dict(item, gap="NO_ACTIVATION")
+    if pin(row["settings"]) != selection_ref:
+        return dict(item, gap="OTHER_SELECTION")
+    if not row["issued"]:
+        return dict(item, gap="NO_ISSUE")
+    card = row["card"]
+    if not (instant(card["at"]) <= instant(row["at"]) < instant(session["open_at"])):
+        return dict(item, gap="ISSUE_CLOCK")
+    if not label:
+        return dict(item, gap="NO_MATURE_LABEL")
+    for key, _ in TARGETS:
+        band = (card["bands"].get(key) or {}).get("90")
+        due = session["open_at" if key == "on" else "close_at"]
+        if band and label[key] is not None and instant(due) <= instant(label["observed_at"]):
+            hits[key] = band[0] <= label[key] <= band[1]
+    return dict(item, evidence=pin([row["at"], card["version"], label]))
+
+
+def _coverage_snapshot(book, closed, records, labels, at):
+    """Pin the last closed session's selection, not the latest UI selection."""
+    settings = locked = source = None
+    if closed:
+        last = closed[-1]
+        locked = last["session_date"]
+        if locked in records:
+            settings = records[locked]["settings"]
+            source = "activation"
+        else:
+            checkpoints = [
+                cp
+                for cp in book.history("checkpoint", last["open_at"], 12)
+                if cp["target"] == locked and cp["revision"] in ("v1", "initialization")
+            ]
+            if checkpoints:
+                base = next((cp for cp in checkpoints if cp["revision"] == "v1"), checkpoints[0])
+                settings, source = base["settings"], base["revision"]
+            else:
+                settings = book.latest("selection", last["open_at"])
+                source = "open" if settings else None
+    ref = pin(settings) if settings else None
+    days = [
+        _coverage_day(s, records.get(s["session_date"]), labels.get(s["session_date"]), ref)
+        for s in closed
+    ]
+    snapshot = dict(
+        as_of=at,
+        last=locked,
+        selection_ref=ref,
+        selection_source=source,
+        trial=thresholds(settings) if settings else None,
+        days=days,
+    )
+    return dict(snapshot, version=pin(snapshot))
+
+
 def report(book, first, last, at):
     from .net import ExecutionAudit
 
-    sessions = {s["session_date"]: s for s in calendar(first, last) if first <= s["session_date"] <= last}
+    schedule = calendar(first, last)
+    sessions = {s["session_date"]: s for s in schedule if first <= s["session_date"] <= last}
+    plan = book.latest("plan", at) or {}
+    floor = plan.get("first") or (plan.get("initialization") or {}).get("through_exclusive")
+    cutoff = instant(at)
+    closed = [
+        s
+        for s in schedule
+        if s["close_at"]
+        and s["session_date"] <= last
+        and (not floor or s["session_date"] >= floor)
+        and instant(s["close_at"]) <= cutoff
+    ][-120:]
+    begin = min(first, closed[0]["session_date"]) if closed else first
+    daily_records, daily_labels, warm = _daily_history(book, begin, last, at)
+    if floor:
+        warm.update(day for day in sessions if day < floor)
+    if getattr(book, "initializing", False) and first == last:
+        # A warm-up job needs its own same-day quality report for the minute guard.
+        # Its measurements never enter the deployed rolling coverage or evaluation.
+        warm.clear()
+        closed = []
+    elif warm:
+        # A historical prefix is outside evaluation. Never remove a gap in the middle.
+        active = min((day for day in daily_records if day not in warm), default=None)
+        prefix = [day for day in warm if not active or day < active]
+        if prefix:
+            bound = max(prefix)
+            closed = [s for s in closed if s["session_date"] > bound]
+    for day in warm:
+        daily_records.pop(day, None)
+        daily_labels.pop(day, None)
+    snapshot = _coverage_snapshot(book, closed, daily_records, daily_labels, at)
+    monitors = coverage_monitors(snapshot, at)
     audit = ExecutionAudit(book, sessions, at)
     rows = {
         s["session_date"]: dict(
             day=s["session_date"],
             session=s["session_type"],
             planned=0,
+            minute_scheduled=False,
             checked=0,
             issued=0,
             labeled=0,
@@ -102,8 +228,10 @@ def report(book, first, last, at):
     daily, windows = defaultdict(list), []
     conformal = defaultdict(list)
     after = et(first, "00:00").isoformat()
-    daily_records = {key: r for key, r, _ in book.rows("daily", at, after=after) if key in rows}
     for day, line in rows.items():
+        if day in warm:
+            line["initialization"] = True
+            continue
         if line["session"] == "closed":
             continue
         issued = daily_records.get(day)
@@ -112,9 +240,13 @@ def report(book, first, last, at):
         )
         if selection:
             width = selection["minutes"]
+            scheduled = (issued or {}).get("minute_scheduled", True)
             line.update(
                 symbol=selection["symbol"],
-                planned=((210 if line["session"] == "early_close" else 390) - 6) // width,
+                minute_scheduled=scheduled,
+                planned=((210 if line["session"] == "early_close" else 390) - 6) // width
+                if scheduled
+                else 0,
             )
         if not issued:
             line["gaps"].append("NO_ACTIVATION")
@@ -146,9 +278,10 @@ def report(book, first, last, at):
             for k, bands in card["bands"].items():
                 if bands:
                     line.setdefault("bands", {})[k] = bands
-    for day, r, label in book.rows("daily", at, labeled=True, after=after):
-        if day not in rows:
+    for day, label in daily_labels.items():
+        if day not in rows or day in warm:
             continue
+        r = daily_records[day]
         c = r["card"]
         rows[day].update(
             settled=True,
@@ -181,11 +314,11 @@ def report(book, first, last, at):
                 for level, (low, high) in c["bands"][k].items():
                     conformal[k, level].append((low <= label[k] <= high, high - low))
     for _, r, _ in book.rows("slot", at, after=after):
-        if r["day"] in rows:
+        if r["day"] in rows and r["day"] not in warm:
             audit.record(r)
     for labeled in (True, False):
         for _, r, label in book.rows("slot", at, labeled=labeled, after=after):
-            if r["day"] not in rows:
+            if r["day"] not in rows or r["day"] in warm:
                 continue
             line = rows[r["day"]]
             line["checked"] += 1
@@ -230,7 +363,7 @@ def report(book, first, last, at):
         k: sum(x[k] for x in rows.values())
         for k in ("planned", "checked", "issued", "labeled", "daily", "settled")
     }
-    stats["sessions"] = sum(x["session"] != "closed" for x in rows.values())
+    stats["sessions"] = sum(x["session"] != "closed" and x["day"] not in warm for x in rows.values())
     stats["missed"] = stats["planned"] - stats["checked"]
     stats["no_prediction"] = stats["checked"] - stats["issued"]
     for line in rows.values():
@@ -258,10 +391,11 @@ def report(book, first, last, at):
         orders=False,
         live_shadow_days=0,
         candidate_streak=reviewed,
+        part1_coverage=snapshot,
         **audit.result(),
         six_minutes=compare(windows, ("zero", "market", "ofi", "unit_gate", "frozen")),
     )
-    for k, name in (("id", "intraday"), ("on", "overnight"), ("close", "close")):
+    for k, name in TARGETS:
         result[name] = compare(daily[k], ["zero", "market", "yesterday", "frozen"])
         intervals = {}
         for level in ("80", "90"):
@@ -272,4 +406,5 @@ def report(book, first, last, at):
                 width=mean(x[1] for x in obs) if obs else None,
             )
         result[name]["conformal"] = intervals
+        result[name]["T16"] = monitors[name]
     return result

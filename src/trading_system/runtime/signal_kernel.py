@@ -64,7 +64,9 @@ def major_event(event, end):
         and type(event["major"]) is bool,
         "EVENT_CLOCK_OR_SCOPE",
     )
-    return event["major"] and event["intensity"] >= 0.8 and end - known < 10 * MINUTE
+    assessed = instant(event["assessed_at"]) if event.get("assessed_at") else known
+    check(assessed <= known, "EVENT_CLOCK_OR_SCOPE")
+    return event["major"] and event["intensity"] >= 0.8 and end - assessed < 10 * MINUTE
 
 
 def branch(card, probs, major):
@@ -160,6 +162,32 @@ def verify_model(model, settings, before):
 def incumbent(model):
     comparison = model["shadow"]["incumbent"] if model.get("shadow") else model.get("study")
     return model.get("active") or comparison or {}
+
+
+def finish_issue(features, prediction, at):
+    """Use the completion time for the signed forecast and any cost decision."""
+    if not prediction or prediction.get("mean_bps") is None:
+        return features, prediction
+    check(instant(prediction["issued_at"]) <= instant(at), "BACKWARDS_ISSUE")
+    result = dict(prediction, input_cutoff=prediction["issued_at"], issued_at=at)
+    receipt = features["quality"].get("cost_receipt")
+    if result["cost_bps"] is not None and (not receipt or instant(at) >= instant(receipt["valid_until"])):
+        features = dict(features, cost_bps=None, quality=dict(features["quality"], cost_expired=True))
+        features["digest"] = pin({k: v for k, v in features.items() if k != "digest"})
+        display = cost_display(result["mean_bps"], None, "")
+        result.update(
+            cost_bps=None,
+            cost=display,
+            direction=display["direction"],
+            features_digest=features["digest"],
+            limitations=list(dict.fromkeys([*result["limitations"], "UNVERIFIED_COST"])),
+        )
+    if result.get("shadow"):
+        trial = dict(result["shadow"], issued_at=at)
+        trial["digest"] = pin({k: v for k, v in trial.items() if k != "digest"})
+        result["shadow"] = trial
+    result["digest"] = pin({k: v for k, v in result.items() if k != "digest"})
+    return features, result
 
 
 def predict(*, settings, at, session, slot, features, card, model, event=None):

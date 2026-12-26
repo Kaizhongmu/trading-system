@@ -7,10 +7,12 @@ from math import fsum
 from .. import training
 from ..core import check, instant
 from ..slots import latency_status
+from . import retirement
 from .signal_checks import (
     CONTROLS,
     GAINS,
     daily_deltas,
+    issued_under_rule,
     observations,
     planned,
     review_cutoff,
@@ -34,6 +36,12 @@ def _shadow_day(slot_rows, shadow, close, now):
             return None
         contender = pred.get("shadow")
         issued = instant(pred["issued_at"])
+        if shadow["candidate_id"].startswith(retirement.PREFIX) and (
+            not contender
+            or not issued_under_rule(p, shadow["control_versions"], shadow["incumbent"]["factors"])
+            or set(contender.get("contributions", {})) != set(shadow["fit"]["factors"])
+        ):
+            return None
         if (
             not contender
             or contender["version"] != shadow["version"]
@@ -94,6 +102,18 @@ def _receipt_ok(item, day, row, shadow, now, session):
 def assess_shadow(state, days, panel, at, receipts):
     current = state["shadow"]
     info = state["training"]
+    name = current["candidate_id"]
+    if name.startswith(retirement.PREFIX) and not retirement.valid_shadow(state, current):
+        # Older experiments may have started an unqualified removal. They
+        # cannot inherit receipts or alter the incumbent after an upgrade.
+        status = "UNVERIFIED_RETIREMENT"
+        retirement.close_shadow(state, current, status, at)
+        state["candidate_decisions"].append(
+            dict(candidate_id=name, status=status, version=current["version"], reasons=["T15_REQUIRED"])
+        )
+        state["completed_shadow"], state["shadow"] = current, None
+        info.update(shadow_days=0, live_day_credit=0)
+        return
     now = instant(at)
     reviewed = {r["day"]: r for r in receipts}
     check(len(reviewed) == len(receipts), "DUPLICATE_SHADOW_RECEIPTS")
@@ -153,7 +173,6 @@ def assess_shadow(state, days, panel, at, receipts):
         status = "VALIDATED_RESEARCH"
     else:
         status = "ROLLBACK_ALERT" if trend["shadow_alert"] else "SHADOW_LOSS"
-        name = current["candidate_id"]
         pending = state.get("candidate_pool", {}).get(name)
         if pending:
             card = pending["card"]
@@ -166,6 +185,8 @@ def assess_shadow(state, days, panel, at, receipts):
                     evidence_keys=[card["source"]["evidence_key"]],
                 )
             )
+    if name.startswith(retirement.PREFIX):
+        retirement.close_shadow(state, current, status, at)
     state["candidate_decisions"].append(
         dict(candidate_id=current["candidate_id"], status=status, version=current["version"], reasons=[])
     )
@@ -180,19 +201,17 @@ def _spec(before, after, *, base_gate=False, gate=False):
 def _specs(state, names, proposals):
     specs = {}
     active_gate = bool(incumbent(state).get("gate"))
-    if state["training"]["refit"] and not state["active"]:
+    if state["training"]["review_due"] and not state["shadow"]:
+        specs.update(retirement.proposals(state))
+    if names and state["training"]["refit"] and not state["active"]:
         specs["seed"] = _spec([], names)
-    if state["training"]["review_due"] and state.get("study") and len(names) > 1:
-        for key in names:
-            specs["remove/" + key] = _spec(
-                names, [x for x in names if x != key], base_gate=active_gate, gate=active_gate
-            )
-    if state["training"]["refit"] and not active_gate:
+    if names and state["training"]["refit"] and not active_gate:
         specs["gate_lookup"] = _spec(names, names, gate=True)
     for card in proposals:
         key = card["candidate_id"]
         if key == "gate_lookup":
-            specs[key] = _spec(names, names, gate=True)
+            if names:
+                specs[key] = _spec(names, names, gate=True)
         else:
             after = [
                 n
@@ -204,13 +223,18 @@ def _specs(state, names, proposals):
 
 
 def _open(state, name, spec, panel, at, results):
+    removal = name.startswith(retirement.PREFIX)
+    if removal and not retirement.may_open(state, name, results):
+        return False
     dates = list(panel)[-TRAIN - EMBARGO : -EMBARGO]
-    batch = eligible(panel, dates, spec["after"], as_of=instant(at))
+    batch = eligible(panel, dates, spec["before"] if removal else spec["after"], as_of=instant(at))
     if len({p["day"] for p in batch}) < OOS or not state["effective_from"]:
         return False
     fit = fit_model(
         batch, spec["after"], state["parameters"], gated=spec["gate"] and not spec["base_gate"]
     )
+    if removal and not spec["after"]:
+        fit = dict(factors=[], regimes={}, gate={})
     if spec["base_gate"] and spec["gate"]:
         fit["gate"] = deepcopy(incumbent(state)["gate"])
     version = pin([name, state["scope"], spec, fit, at, results])
@@ -225,12 +249,19 @@ def _open(state, name, spec, panel, at, results):
         validation=results,
         incumbent=deepcopy(state["active"] or (state["study"] if name != "seed" else None)),
     )
+    if removal:
+        key = name[len(retirement.PREFIX) :]
+        state["shadow"]["retirement_ref"] = state["retirement"]["factors"][key]["request"]["evidence"]
+        state["shadow"]["removal_spec"] = deepcopy(spec)
+        state["shadow"]["control_versions"] = []
     return True
 
 
 def advance(state, days, panel, proposals, names, at, receipts):
     if state["shadow"]:
         assess_shadow(state, days, panel, at, receipts)
+        if not state["shadow"]:
+            return
     info = state["training"]
     decisions = state["candidate_decisions"]
     ready = info["complete_sessions"] >= TRAIN + EMBARGO + OOS
@@ -244,7 +275,14 @@ def advance(state, days, panel, proposals, names, at, receipts):
     # An already used out-of-sample interval must not count a second time.
     registered = {c["candidate_id"]: c["session"] for c in proposals}
     for name in list(specs):
-        last = max(state["last_tests"].get(name, ""), registered.get(name, "")) or None
+        last = (
+            max(
+                state["last_tests"].get(name, ""),
+                registered.get(name, ""),
+                specs[name].get("after_day", ""),
+            )
+            or None
+        )
         specs[name]["after_day"] = last
         if last and sum(day > last for day in days) < OOS:
             decisions.append(dict(candidate_id=name, status="PENDING", reasons=["FRESH_OOS_REQUIRED"]))
@@ -259,7 +297,7 @@ def advance(state, days, panel, proposals, names, at, receipts):
         reasons = result["reasons"]
         if result["sessions"] >= OOS:
             state["last_tests"][key] = result["last"]
-        if key.startswith("remove/"):
+        if key.startswith(retirement.PREFIX):
             state["factor_reviews"].append(
                 dict(factor=key.split("/", 1)[1], ablation=result["comparisons"]["without"])
             )
@@ -273,6 +311,8 @@ def advance(state, days, panel, proposals, names, at, receipts):
             status = "PENDING"
             reasons = ["REFIT_OR_NEXT_SESSION_UNAVAILABLE"]
         decisions.append(dict(candidate_id=key, status=status, reasons=reasons, review=result))
+        if key.startswith(retirement.PREFIX):
+            retirement.set_status(state, key, status)
         if status == "REJECTED" and key in by_key:
             card = by_key[key]
             state["rejections"].append(
@@ -302,7 +342,8 @@ def factor_watch(panel, names, dates, at):
                 if (
                     not verified(pred)
                     or pred["features_digest"] != p["row"]["features"]["digest"]
-                    or key not in pred.get("contributions", {})
+                    or type(pred.get("contributions")) is not dict
+                    or not number(pred["contributions"].get(key))
                 ):
                     paired.clear()
                     break

@@ -49,7 +49,21 @@ with sync_playwright() as p:
             )
             page.locator('nav a[href="#live"]').click()
             page.locator('[aria-label="查看时格"]').wait_for()
-            assert page.locator('[aria-label="查看时格"] option').count() > 0
+            picker = page.locator('[aria-label="查看时格"]')
+            total = picker.locator("option").count()
+            assert total > 1
+            for index in (0, 1, total - 1):
+                with page.expect_response(
+                    lambda r: "/api/desk?" in r.url and ("slot=" + str(index)) in r.url
+                ) as response:
+                    picker.select_option(index=index)
+                body = response.value.json()
+                assert len(body["navigation"]) == total and all(len(x) == 2 for x in body["navigation"])
+                assert all(x[0] <= index for x in body["series"]) and body["report"] is None
+                page.get_by_role("button", name="返回日末").wait_for()
+                assert picker.locator("option").count() == total
+            page.get_by_role("button", name="返回日末").click()
+            page.get_by_role("button", name="返回日末").wait_for(state="hidden")
         print("width", width, "failures", failed)
         assert not failed
         page.close()

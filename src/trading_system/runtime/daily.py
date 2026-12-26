@@ -5,6 +5,7 @@ from fractions import Fraction
 from math import exp, sqrt
 from statistics import mean
 
+from .. import safety
 from ..baseline import _number
 from ..calibration import next_error_rate, rank
 from ..core import check, instant
@@ -22,7 +23,7 @@ def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar
     """Only actual issued coverage feedback drives ACI. Scalar errors seed ranks."""
     window = overlay["S22"]["window_sessions"]
     rates = {80: Fraction(1, 5), 90: Fraction(1, 10)}
-    values, last, feedback = [], "", []
+    values, dates, last, feedback = [], [], "", {}
     for r in records:
         if type(r) is dict:
             if r["day"] >= target or instant(r["available_at"]) > cutoff:
@@ -35,6 +36,7 @@ def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar
                 stamp = calendar[r["day"]]["open_at" if key == "on" else "close_at"]
                 check(instant(stamp) <= instant(r["available_at"]), "IMMATURE_ERROR")
             error = _number(r["error"])
+            dates.append((len(values), r["day"], r["available_at"]))
             if r.get("hits") is not None:
                 check(len(values) >= window, "EARLY_ACI_FEEDBACK")
                 for level, old in rates.items():
@@ -47,18 +49,29 @@ def _interval(records, center, cutoff, target, overlay, iv_mode, basis, calendar
                         gamma=overlay["T14"]["aci_gamma"],
                         window=window,
                     )
-                feedback.append(r["hits"])
+                feedback[r["day"]] = r["hits"]
         else:
             error = _number(r)
         values.append(abs(error))
-    coverage = {str(k): mean(r[str(k)] for r in feedback[-window:]) if feedback else None for k in rates}
+    # Only T16 uses a session window. A missing label or unissued band still
+    # occupies its trading day. ACI and conformal ranks keep the full history.
+    days = [day for day in calendar if day < target][-window:]
+    recent = [feedback.get(day) for day in days]
+    mature = [hits for hits in recent if hits is not None]
+    coverage = {str(k): mean(r[str(k)] for r in mature) if mature else None for k in rates}
+    trial = dict(T16_min_days=60, T16_gap_pp=gap_pp)
+    monitor = safety._coverage([(int(r["90"]), 1) if r is not None else None for r in recent], trial)
     report = dict(
         observations=len(values),
         updates=len(feedback),
         window=window,
-        version=pin([values, feedback]),
+        version=pin([key, basis, values, dates, feedback, days, trial]),
         coverage=coverage,
-        warning=len(feedback) >= 60 and coverage["90"] < (90 - gap_pp) / 100,
+        coverage_sessions=monitor["sessions"],
+        mature_sessions=monitor["mature_sessions"],
+        coverage_start=days[0] if days else None,
+        coverage_end=days[-1] if days else None,
+        warning=monitor["would_alert"],
         rates={str(k): float(v) for k, v in rates.items()},
     )
     if len(values) < window:

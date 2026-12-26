@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from ..core import canonical, check, digest, instant
+from .study_map import EXTRA, METHOD, PLAN
 
 # Hypotheses, not publisher thresholds. The study rules live in learn.TEMPLATES.
 PASSAGES = (
@@ -91,10 +92,33 @@ def inspect(path):
         )
     book = digest(path.read_bytes())
     topics = []
-    for key, lo, hi, keywords, rule in PASSAGES:
+    sections = {r["chapter"]: r for r in index}
+
+    def covers(number, lo, hi, keywords):
+        row = sections[number]
+        if row["first_anchor"] > lo or hi > row["last_anchor"]:
+            return False
         text = segment(lo, hi)
-        check(all(k in text for k in keywords), "EVIDENCE_MISSING")
-        chapter = "第2章 · EPUB p" + str(lo) + "–p" + str(hi)
+        return all(k in text for k in keywords)
+
+    for number, lo, hi, concepts, note in PLAN:
+        row = sections[number]
+        checked = covers(number, lo, hi, concepts)
+        row.update(
+            checked=checked,
+            title=chapters[number - 1][0],
+            applicability=note if checked else "本版未核对到相应锚点或关键词，暂不采用。",
+            factors=[],
+        )
+
+    required = [(key, 2, lo, hi, words, rule) for key, lo, hi, words, rule in PASSAGES]
+    for key, number, lo, hi, keywords, rule in (*required, *EXTRA):
+        if not covers(number, lo, hi, keywords):
+            check(key not in {r[0] for r in PASSAGES}, "EVIDENCE_MISSING")
+            continue
+        text = segment(lo, hi)
+        chapter = f"第{number}章 · EPUB p{lo}–p{hi}"
+        sections[number]["factors"].append(key)
         topics.append(
             dict(
                 work=title + " · " + author,
@@ -116,7 +140,7 @@ def register(book, path, clock):
 
     check(book.mode == "local", "LIBRARY_LOCAL_ONLY")
     source = inspect(path)
-    key = source["book"]
+    key = digest(canonical([METHOD, source["book"], source["index"], source["topics"]]))
     old = book.read("library", key)
     if old:
         return old
@@ -124,20 +148,29 @@ def register(book, path, clock):
     check(instant(at).year >= source["year"], "BOOK_DATE")
     feed = Feed(book)
     receipt = dict(
-        book=key,
+        book=source["book"],
         at=at,
         index=source["index"],
         candidates=len(source["topics"]),
-        method="local_epub_anchor_check",
+        method=METHOD,
         images_analyzed=False,
         production=False,
     )
 
     def work():
+        seen = {
+            (r["evidence_key"], r["verified_ref"], r["factor"])
+            for r in feed.records("learning", at)
+            if all(isinstance(r.get(k), str) for k in ("evidence_key", "verified_ref", "factor"))
+        }
+        receipt["inserted"] = 0
         for evidence in source["topics"]:
+            if (evidence["evidence_key"], evidence["verified_ref"], evidence["factor"]) in seen:
+                continue
             row = dict(evidence, first_known_at=at, verified_at=at)
             feed.put(dict(kind="learning", record=row, available_at=at), received=at)
+            receipt["inserted"] += 1
         book.send("library", key, receipt)
 
     book.once("library/" + key, at, work)
-    return receipt
+    return book.read("library", key)

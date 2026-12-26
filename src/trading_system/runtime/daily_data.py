@@ -5,6 +5,7 @@ from datetime import date
 from math import fsum, isclose, log, sqrt
 
 from ..baseline import _levels, _number
+from .integrity import scope_ok
 from ..core import ET, canonical, check, decode, digest, instant
 from ..desk_inputs import settings as run_settings
 from ..observations import log_bps, range_position
@@ -201,7 +202,7 @@ def _row(panel, day, name, close, cutoff):
         and row.get("halt_status", "trading") == "trading",
         "DAILY_HALT_OR_GAP",
     )
-    check(row.get("day", day) == day and row.get("symbol", name) == name, "DAILY_SCOPE")
+    check(scope_ok(row, name, day), "DAILY_SCOPE")
     for k in ("open", "close"):
         range_position(row[k], row["low"], row["high"])
     check(_number(row["volume"]) > 0, "NO_DAILY_VOLUME")
@@ -238,7 +239,15 @@ def history(panel, names, calendar, at, count):
             break
     check(len(selected) == count, "SHORT_DAILY_WINDOW")
     for s in names:
-        for key in ("currency", "venue_scope", "adjustment_version", "price_basis", "adjustment"):
+        for key in (
+            "source",
+            "currency",
+            "venue_scope",
+            "adjustment_version",
+            "price_basis",
+            "adjustment",
+            "instrument_kind",
+        ):
             check(len({x[s].get(key) for x in selected.values()}) == 1, "MIXED_PRICE_BASIS")
     for key in ("price_basis", "adjustment", "currency"):
         check(len({selected[days[-1 - lag]][s].get(key) for s in names}) == 1, "MIXED_PANEL_BASIS")

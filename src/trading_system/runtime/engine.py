@@ -6,11 +6,11 @@ from time import monotonic
 
 from ..core import ET, check, instant
 from ..slots import HORIZON
-from . import guard, outcomes, review_io
+from . import guard, outcomes, review_io, restrictions
 from .clock import calendar, date_at, day_tasks, et
 from .inputs import Feed, utc
 from .outcomes import bind
-from .signal_kernel import stopped
+from .signal_kernel import stopped, finish_issue
 
 
 class Engine:
@@ -27,6 +27,14 @@ class Engine:
         check((book.mode == "local") == (clock is not None), "CLOCK_MODE")
         self._frozen = {}
 
+    def minute_scheduled(self, day):
+        """A news or daily-only warm-up prefix has no minute observation plan."""
+        return (
+            self.b.mode == "local"
+            or day >= self.first
+            or day >= (self.initialization.get("minute_from") or self.first)
+        )
+
     def tasks(self, day, settings):
         state = self.b.read("daily", day)
         prepared = self._base(day, et(day, "09:00").isoformat())
@@ -37,7 +45,7 @@ class Engine:
             day == self.begin or (day == self.first and not self._base(day, et(day, "00:00").isoformat()))
         )
         scheduled = day_tasks(day, self.dates, width, deploy=deploy)
-        if day < self.first and day < (self.initialization.get("minute_from") or self.first):
+        if not self.minute_scheduled(day):
             scheduled = [t for t in scheduled if t.name not in ("slot", "settle")]
         return scheduled
 
@@ -73,7 +81,10 @@ class Engine:
         check(actual >= task.when, "TASK_NOT_DUE")
         at = actual.astimezone(ET).isoformat()
         limits = {"prepare": 60, "activate": 1800, "slot": 2, "intake": 540}
-        late = (actual - task.when).total_seconds() >= limits.get(task.name, 86400)
+        elapsed = (actual - task.when).total_seconds()
+        late = (
+            elapsed > limits["slot"] if task.name == "slot" else elapsed >= limits.get(task.name, 86400)
+        )
         if not late and task.name == "intake" and self.intake:
             self.intake(self.feed, self.b.latest("selection", at), at)
             at = self.clock().astimezone(ET).isoformat()
@@ -108,7 +119,7 @@ class Engine:
                     result["review"] = self.review(task.target, at)
             result.update(
                 task=task.name,
-                at=at,
+                at=result.get("completed_at", at),
                 part=task.part,
                 target=task.target,
                 mode=self.b.mode,
@@ -180,7 +191,10 @@ class Engine:
 
     def _samples(self, settings, at):
         samples, cards = [], {}
+        from .restrictions import intervals
+
         fills = review_io.executions(self.feed, settings["symbol"], at)
+        spans = intervals(self.feed, settings["symbol"], at, settings["peers"])
         for _, item, label in self.b.rows("slot", at, labeled=True):
             if item["selection"] != bind(settings):
                 continue
@@ -197,7 +211,12 @@ class Engine:
                     cost_bps=item["features"]["cost_bps"],
                     matured_at=label["available_at"],
                     prediction=item["prediction"],
-                    execution=fills.get((day, item["slot"])),
+                    execution=review_io.continuous_execution(
+                        fills.get((day, item["slot"])),
+                        instant(item["prediction"].get("issued_at") or item["at"]),
+                        instant(self.dates[day]["close_at"]),
+                        spans,
+                    ),
                 )
             )
         return samples
@@ -331,6 +350,8 @@ class Engine:
             holds.append("HOLD_PART1")
         if not findings["review"]["allow_prior"]:
             holds.append("AGENT3_BLOCKED")
+        if restrictions.blocked(self.feed, settings, at):
+            holds.append("INACTIVE_TARGET")
         usable = card.get("sigma_day") is not None and not holds
         model = old_model
         if not revision and (
@@ -481,7 +502,9 @@ class Engine:
                 and not any(gap.endswith("_PRE") for gap in revision["gaps"])
             ):
                 choice = rev
-        withdrawn = self._inactive(self._flag(settings, at), at)
+        withdrawn = self._inactive(self._flag(settings, at), at) or restrictions.blocked(
+            self.feed, settings, at
+        )
         issued = bool(choice and choice["eligible"] and not withdrawn)
         card = self.b.read("prior", choice["card"]) if choice else None
         frozen = self.b.read("prior", choice["frozen_card"]) if choice and choice["frozen_card"] else None
@@ -491,6 +514,7 @@ class Engine:
             at=at,
             symbol=settings["symbol"],
             issued=issued,
+            minute_scheduled=self.minute_scheduled(day),
             revision=choice["revision"] if choice else None,
             checkpoint=choice,
             card=card,
@@ -499,6 +523,13 @@ class Engine:
             if card
             else ["NO_CHECKPOINT"],
         )
+        if issued and card.get("window_end"):
+            from .integrity import price_scope
+
+            panel = self.feed.panel(settings, card["at"], day)
+            observed = panel.get(card["window_end"], {}).get(settings["symbol"])
+            if observed:
+                row["price_scope"] = price_scope(observed)
         if withdrawn:
             row["gaps"].append("INACTIVE_TARGET")
         self.b.send("daily", day, row)
@@ -535,7 +566,8 @@ class Engine:
         minutes = self.feed.minutes(settings, at, day, end.isoformat())
         before = (end - timedelta(microseconds=1)).isoformat()
         event = self._flag(settings, before)
-        inactive = self._inactive(event, at)
+        restrictions.apply_to_minutes(self.feed, settings, at, minutes)
+        inactive = self._inactive(event, at) or restrictions.blocked(self.feed, settings, at)
         if self.feed.marker(before) != self.feed.marker(at):
             inactive |= self._inactive(self._flag(settings, at), at)
 
@@ -553,20 +585,26 @@ class Engine:
             return features, signal.predict(**context, slot=slot, features=features, event=event)
 
         features, prediction = predict(row["card"] if row and row["issued"] else None, model)
-        frozen = None
+        frozen, frozen_features = None, None
         if fixed and row["frozen"] and row["frozen"].get("sigma_day"):
-            frozen = (
-                prediction
-                if row["frozen"] == row["card"] and fixed == model
-                else predict(row["frozen"], fixed)[1]
-            )
-        if self.clock and (self.clock() - end).total_seconds() > 10:
-            guard.slot_holds(self.b, settings["symbol"], at, ["LATE_COMPUTE"])
+            if row["frozen"] == row["card"] and fixed == model:
+                frozen_features, frozen = features, prediction
+            else:
+                frozen_features, frozen = predict(row["frozen"], fixed)
+        completed = self.clock().astimezone(ET).isoformat() if self.clock else at
+        self.b.advance(completed)
+        if (instant(completed) - end).total_seconds() > 10:
+            guard.slot_holds(self.b, settings["symbol"], completed, ["LATE_COMPUTE"])
             prediction, frozen = stopped("LATE_COMPUTE"), None
+        else:
+            features, prediction = finish_issue(features, prediction, completed)
+            if frozen:
+                _, frozen = finish_issue(frozen_features, frozen, completed)
         key = day + "/" + str(slot)
         rec = dict(
             day=day,
-            at=at,
+            at=completed,
+            input_cutoff=at,
             symbol=settings["symbol"],
             selection=bind(settings),
             slot=slot,
@@ -582,7 +620,9 @@ class Engine:
                 "INSERT INTO pending VALUES (?,?,?,?,?,?)",
                 (key, day, settings["symbol"], end.isoformat(), features["close"], due),
             )
-        return dict(status=prediction["status"], matured=matured, gaps=prediction["gaps"])
+        return dict(
+            status=prediction["status"], matured=matured, gaps=prediction["gaps"], completed_at=completed
+        )
 
     def review(self, day, at):
         from .metrics import report

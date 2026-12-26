@@ -1,6 +1,7 @@
 """Paired walk-forward checks. Controls use only the same frozen prefix."""
 from __future__ import annotations
 
+from fractions import Fraction
 from math import fsum
 
 from .. import fills, training
@@ -11,7 +12,7 @@ from ..observations import log_bps
 from ..slots import HORIZON
 from .clock import et
 from .signal_factors import number, pin
-from .signal_kernel import estimate
+from .signal_kernel import estimate, verified
 from .signal_training import OOS, eligible, fit_model, folds, ofi_fit
 
 CONTROLS = ("zero", "market", "ofi", "without")
@@ -26,17 +27,26 @@ def review_cutoff(day, now):
 
 def planned(p, names):
     """Clock-based warm-up only. An actual missing factor cannot shrink the plan."""
+    from .study_map import CONFIRM
+
     width = p["row"]["features"]["scope"][3]
     minimum = width
-    for name in names:
-        for period in (2, 6, 12):
-            if name.startswith(f"c{period}_"):
-                minimum = max(minimum, period)
-        for horizon in (5, 15, 30):
-            if name.startswith(f"momentum_{horizon}m"):
-                minimum = max(minimum, horizon)
-        if name == "ma10_distance":
-            minimum = max(minimum, 10 * width)
+    for factor in names:
+        for name in factor.split("_x_"):
+            for period in (2, 6, 12):
+                if name.startswith(f"c{period}_"):
+                    minimum = max(minimum, period)
+            for horizon in (5, 15, 30):
+                if name.startswith(f"momentum_{horizon}m"):
+                    minimum = max(minimum, horizon)
+            if name == "ma10_distance":
+                minimum = max(minimum, 10 * width)
+            if name in CONFIRM:
+                size = CONFIRM[name][0]
+                # D281 uses ATR including the first long candle. One- and
+                # two-bar patterns require a trend ending before the pattern.
+                prior = 13 if size == 3 else 14
+                minimum = max(minimum, 2 * (prior + size + 1) + 1)
     return (p["slot"] + 1) * width >= minimum
 
 
@@ -126,9 +136,27 @@ def _issued(p, model):
     return estimate(p["win"], p["card"], p["realized"], p["z"], model, major=p.get("major", False))
 
 
-def run_trial(spec, days, panel, partitions, params, at):
+def issued_under_rule(p, allowed, factors):
+    pred = p["row"].get("prediction")
+    if not verified(pred):
+        return False
+    version, terms = pred.get("model_version"), pred.get("contributions")
+    return (
+        type(version) is str
+        and version in allowed
+        and pred.get("features_digest") == p["row"]["features"]["digest"]
+        and pred.get("day") == p["day"]
+        and pred.get("slot") == p["slot"]
+        and type(terms) is dict
+        and set(terms) == set(factors)
+        and all(number(x) for x in terms.values())
+    )
+
+
+def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False):
     """Fit each side on one common row set, then issue before scoring."""
     names = list(dict.fromkeys([*spec["before"], *spec["after"]]))
+    allowed = set(spec["allowed_models"]) if "allowed_models" in spec else None
     daily, trace = {}, []
     for part in partitions:
         if spec.get("after_day") and part["test_dates"][0] <= spec["after_day"]:
@@ -158,10 +186,17 @@ def run_trial(spec, days, panel, partitions, params, at):
         model = fit_model(batch, spec["after"], params, gated=spec["gate"] and not spec["base_gate"])
         if spec["base_gate"] and spec["gate"] and model:
             model["gate"] = baseline["gate"]
-        beta = ofi_fit(batch, params)
+        trace[-1].update(before_model=pin(baseline), after_model=pin(model))
+        beta = None if ablation_only else ofi_fit(batch, params)
         for day in dates:
             cutoff = review_cutoff(day, at)
-            test = eligible(panel, [day], names, as_of=cutoff)
+            test = [p for p in eligible(panel, [day], names, as_of=cutoff) if planned(p, names)]
+            if not test or len(test) != sum(planned(p, names) for p in panel[day]):
+                continue
+            if allowed is not None and not all(
+                issued_under_rule(p, allowed, spec["before"]) for p in test
+            ):
+                continue
             # No future availability, end-of-day completeness or realized
             # direction is used in the fit, gate selection or baseline.
             pairs = [
@@ -172,6 +207,15 @@ def run_trial(spec, days, panel, partitions, params, at):
                 )
                 for p in test
             ]
+            if ablation_only:
+                # Use the same positive-improvement tail as the registered BY
+                # family. T15 reports the opposite (included minus removed).
+                daily[day] = [
+                    Fraction(str(log_score(p["y"], reduced["mean_bps"], p["win"].sigma_bps)))
+                    - Fraction(str(log_score(p["y"], full["mean_bps"], p["win"].sigma_bps)))
+                    for p, (reduced, full, _) in zip(test, pairs)
+                ]
+                continue
             close = instant(days[day]["close_at"])
             deltas = [
                 observations(
@@ -186,8 +230,7 @@ def run_trial(spec, days, panel, partitions, params, at):
                 )
                 for p, (mean, control, ofi) in zip(test, pairs)
             ]
-            if test and len(test) == sum(planned(p, names) for p in panel[day]):
-                daily[day] = daily_deltas(deltas)
+            daily[day] = daily_deltas(deltas)
     return dict(daily=daily, folds=trace, gated=spec["gate"])
 
 

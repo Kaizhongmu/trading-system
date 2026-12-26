@@ -9,13 +9,26 @@ from ..core import check, instant
 from ..history_fit import _solve
 from ..slots import HORIZON, MINUTE, latency_status
 from ..observations import volume_ratio
-from .signal_factors import REGIMES, RULE, bounds, normalize, number, pin, scope, table
+from .signal_factors import (
+    REGIMES,
+    RULE,
+    EVENING_RULE,
+    evening_ratio,
+    bounds,
+    normalize,
+    number,
+    pin,
+    scope,
+    table,
+)
 from .signal_kernel import branch, drift, major_event, probabilities, verified, window
 
 # S31-S35, R12 and Q34. A study fit has no effect on these gates.
 TRAIN, TEST, EMBARGO, OOS, RETEST, SHADOW = 252, 10, 1, 60, 5, 10
 SEED = ("c2_doji_body_ratio", "c2_upper_long", "c2_lower_long")
-DEFAULTS = dict(ridge=0.1, other_penalty=2.0, gate_pseudocount=10.0)
+DEFAULTS = dict(
+    ridge=0.1, other_penalty=2.0, gate_pseudocount=10.0, evening_ratio=EVENING_RULE["default"]
+)
 GATE_RANGES = dict(
     trend_strong=(1.5, 2.0),
     trend_weak=(1.1, 1.4),
@@ -29,6 +42,7 @@ def parameters(settings):
     options = settings.get("signal", {})
     check(type(options) is dict and options.keys() <= DEFAULTS.keys(), "SIGNAL_OPTIONS")
     out = dict(DEFAULTS, **options)
+    evening_ratio(settings)
     check(
         all(number(x) for x in out.values())
         and 0.01 <= out["ridge"] <= 1
