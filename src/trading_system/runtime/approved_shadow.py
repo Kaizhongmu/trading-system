@@ -1,0 +1,357 @@
+"""Local, opt-in shadow dispatch. Never an order path or a production release."""
+from __future__ import annotations
+
+from copy import copy
+from datetime import timedelta
+
+from ..core import ET, check, instant, validate
+from ..desk import dispatch_slot, ReviewedSlot
+from ..health import Guard, Signal, stopped
+from ..slots import MINUTE
+from . import approved_source as source, guard, restrictions
+from .outcomes import bind
+
+DAY = "approved_day"
+SLOT = "approved_forecast"
+
+
+def _unavailable(engine, settings, at):
+    if restrictions.blocked(engine.feed, settings, at) or engine._inactive(
+        engine._flag(settings, at), at
+    ):
+        return ["INACTIVE_TARGET"]
+    return [
+        "HOLD_" + part
+        for part in ("PART1", "PART2")
+        if guard.outstanding(engine.b, at, settings["symbol"], part)
+    ]
+
+
+def _message(row, issued, *, code):
+    """Build a separate communicate envelope. Never mutate the M2 prior."""
+    f = issued["forecast"]
+    ready = f["kind"] == "PREDICTION"
+    h = bind(f)
+    moment = issued["at"]
+    prior = row.get("prior_envelope") or {}
+    proof = issued.get("proof") or {}
+    inputs = [
+        v
+        for v in (
+            row.get("opening_pin"),
+            row.get("model_digest"),
+            prior.get("snapshot_hash"),
+            proof.get("payload"),
+            proof.get("receipt"),
+            issued.get("minute_prefix"),
+        )
+        if v
+    ]
+    versions = dict(
+        prior.get("versions") or dict(prompt=None, parameter=source.VERSION, rules=source.VERSION)
+    )
+    versions.update(
+        data=issued.get("minute_prefix") or source.VERSION,
+        code=code,
+        factor=row.get("rule_version"),
+        model=row.get("model_version"),
+    )
+    envelope = dict(
+        schema_version="0.1.0",
+        message_id=h,
+        run_id=issued["run"],
+        parent_run_id=prior.get("run_id"),
+        producer="part2",
+        consumer="review",
+        message_type="predictions.forecast",
+        snapshot_hash=h,
+        payload_ref="local:" + h,
+        as_of=f["slot_end"],
+        ingested_at=issued["input_cutoff"],
+        generated_at=moment,
+        available_at=moment,
+        effective_from=moment,
+        valid_until=issued.get("expires_at"),
+        time_zone="America/New_York",
+        calendar_version=row["calendar_version"],
+        versions=versions,
+        input_snapshot_refs=inputs,
+        status="READY" if ready else "NO_PREDICTION",
+        reason_codes=f.get("reason_codes", []),
+        missing_fields=[],
+        quality_ref=f["quality_ref"],
+        review_ref=proof.get("review_ref"),
+        is_shadow=True,
+        is_backfill=False,
+        approval_ref=row.get("opening_pin"),
+        depends_on=[prior["message_id"]] if prior else [],
+    )
+    validate("communicate.envelope", envelope)
+    return envelope
+
+
+def _base(day, settings, session, at):
+    return dict(
+        schema=source.VERSION,
+        day=day,
+        at=at,
+        symbol=settings["symbol"],
+        settings=settings,
+        issued=False,
+        slot_ready=False,
+        calendar_version=session["calendar_version"],
+        gaps=[],
+        production=False,
+        orders=False,
+        day_credit=0,
+    )
+
+
+class Session:
+    """One approved selection per session. Reopen from the exact premarket originals."""
+
+    def __init__(self, home):
+        from .workspace import code_version
+
+        self.home = home
+        self.code = code_version()
+        self.prepared = None
+        self.attempted = None
+        self.loaded = None
+
+    def _activate(self, e, day, settings, at):
+        session = e.dates[day]
+        row = _base(day, settings, session, at)
+        row["code"] = self.code
+        self.loaded = None
+        try:
+            status = _unavailable(e, settings, at)
+            check(not status, status[0] if status else "HOLD")
+            ctx = source.opening(self.home, settings, session, at, e.b.mode)
+            d = ctx.daily
+            row.update(
+                issued=True,
+                opening_pin=ctx.pin,
+                minute_pin=ctx.plan["minute_pin"],
+                version=d["version"],
+                reviewer=ctx.plan["reviewer"],
+                review_ref=ctx.plan["review_ref"],
+                valid_until=min((ctx.plan["valid_until"], d["valid_until"]), key=instant),
+                **{
+                    k: d[k]
+                    for k in (
+                        "prior",
+                        "prior_envelope",
+                        "prior_route",
+                        "effective_from",
+                        "received_at",
+                        "weekly_receipt",
+                        "reviewed_digest",
+                        "archive_digest",
+                        "sources",
+                        "weekly",
+                    )
+                },
+            )
+            ctx.bind(self.home, settings, at, e.b.mode)
+            params = ctx.model
+            model = params["model"]
+            row.update(
+                slot_ready=True,
+                rule_version=model["rule_version"],
+                model_version=model["candidate_model_version"],
+                model_digest=params["verified_digest"],
+                model_pin=ctx.plan["model_pin"],
+                model_review=model["review_ref"],
+                evaluation_id=model["evaluation_id"],
+                training_end=params["factor_review"]["training_end"],
+                disposition=model["disposition"],
+                samples=model["training_observations"],
+                decision=model["reason"],
+                feeds=params["factor_review"]["feeds"],
+            )
+            self.loaded = (day, ctx)
+        except source.ERRORS as exc:
+            row["gaps"] = list(getattr(exc, "reason_codes", None) or [source.reason(exc)])
+        actual = e.clock().astimezone(ET).isoformat() if e.clock else at
+        check(instant(actual) >= instant(at), "SHADOW_CLOCK")
+        if (
+            instant(actual) >= instant(session["open_at"])
+            or row["issued"]
+            and instant(actual) >= instant(row["valid_until"])
+        ):
+            row = _base(day, settings, session, actual)
+            row.update(gaps=["SHADOW_OPENING_LATE"], code=self.code)
+            self.loaded = None
+        e.b.advance(actual)
+        row["at"] = actual
+        e.b.send(DAY, day, row)
+        return dict(issued=row["issued"], ready=row["slot_ready"], gaps=row["gaps"], at=actual)
+
+    def _restore(self, e, row, at):
+        check(row["code"] == self.code, "SHADOW_CODE_CHANGED")
+        day, settings = row["day"], row["settings"]
+        if self.loaded is None or self.loaded[0] != day:
+            ctx = source.opening(self.home, settings, e.dates[day], row["at"], e.b.mode)
+            ctx.bind(self.home, settings, row["at"], e.b.mode)
+            check(
+                row["prior"] == ctx.daily["prior"]
+                and row["model_digest"] == ctx.model["verified_digest"],
+                "SHADOW_RESTART",
+            )
+            self.loaded = (day, ctx)
+        ctx = self.loaded[1]
+        check(ctx.pin == row["opening_pin"], "SHADOW_APPROVAL_CHANGED")
+        ctx.current(self.home, settings, at, e.b.mode)
+        return ctx
+
+    def prime(self, e, current):
+        """Process the independently witnessed closed bars as soon as they arrive.
+
+        No journal write or issue here. The scheduled job later requires the original
+        proof, raw payload, bars, scope and permissions to match again.
+        """
+        day = current.astimezone(ET).date().isoformat()
+        session = e.dates[day]
+        if not session["open_at"]:
+            return
+        now = instant(current.isoformat())
+        end = now.replace(second=0, microsecond=0)
+        elapsed = end - instant(session["open_at"])
+        if (
+            elapsed <= timedelta()
+            or elapsed % (2 * MINUTE)
+            or end + 6 * MINUTE > instant(session["close_at"])
+            or now - end >= timedelta(seconds=8)
+        ):
+            return
+        index = elapsed // (2 * MINUTE) - 1
+        key = day + "/" + str(index)
+        if self.attempted == key:
+            return
+        row = e.b.read(DAY, day)
+        if not row or not row["slot_ready"]:
+            return
+        try:
+            if not self.loaded or self.loaded[0] != day:
+                self._restore(e, row, now.isoformat())
+            ctx = self.loaded[1]
+            if not (ctx.verifier / (str(index) + ".json")).is_file():
+                return
+            settings = row["settings"]
+            at = now.isoformat()
+            ctx.current(self.home, settings, at, e.b.mode)
+            signal, inputs, proof, anchors, prefix = ctx.slot(e.feed, settings, index, end, at)
+            self.attempted = key
+            circuit = Guard({})
+            ready = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
+            self.prepared = (key, bind([row["opening_pin"], proof, anchors, prefix]), ready, circuit)
+        except source.ERRORS:
+            # The single scheduled decision always reopens the source, including
+            # after incomplete transport or a verifier that was not yet ready.
+            self.prepared = None
+
+    def _slot(self, e, task, settings, at):
+        day, index = task.target, int(task.part)
+        end = instant(task.when.isoformat()) - timedelta(seconds=8)
+        key = day + "/" + str(index)
+        row = e.b.read(DAY, day) or dict(_base(day, settings, e.dates[day], at), code=self.code)
+        symbol = row["symbol"]
+
+        def now():
+            return e.clock().astimezone(ET).isoformat() if e.clock else e.b.at
+
+        rec = dict(
+            schema=source.VERSION,
+            day=day,
+            slot=index,
+            symbol=symbol,
+            end=end.isoformat(),
+            run=bind([source.VERSION, day, index, symbol, row.get("opening_pin")]),
+            selection=bind(settings),
+            input_cutoff=at,
+            production=False,
+            orders=False,
+            day_credit=0,
+        )
+        signal = Signal(symbol, day, settings["minutes"], end.isoformat(), rec["run"])
+        circuit = Guard({})
+        state = []
+        try:
+            check(row["issued"] and row["slot_ready"], (row["gaps"] or ["NO_APPROVED_ACTIVATION"])[0])
+            check(settings == row["settings"] and instant(row["at"]) <= instant(at), "SHADOW_SELECTION")
+            check(instant(now()) - end <= timedelta(seconds=10), "LATE_COMPUTE")
+            state = _unavailable(e, settings, at)
+            if state:
+                for part in ("PART1", "PART2"):
+                    for _, incident in guard.outstanding(e.b, at, symbol, part):
+                        state.extend(incident["reasons"])
+                prices = e.feed.minutes(settings, at, day, end.isoformat())
+                if any(not rows or instant(rows[-1]["end"]) != end for rows in prices.values()):
+                    state.append("SHADOW_MINUTE_GAP")
+                raise ValueError(state[0])
+            ctx = self._restore(e, row, at)
+            signal, inputs, proof, anchors, prefix = ctx.slot(e.feed, settings, index, end, at)
+            if self.prepared and self.prepared[0] == key:
+                _, binding, prepared, circuit = self.prepared
+                self.prepared = None
+                check(
+                    binding == bind([row["opening_pin"], proof, anchors, prefix])
+                    and prepared.model == row["model_digest"],
+                    "SHADOW_SLOT_CHANGED",
+                )
+            else:
+                prepared = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
+            expires = min(end + 2 * MINUTE, instant(row["valid_until"]), instant(proof["valid_until"]))
+            ctx.current(self.home, settings, now(), e.b.mode)
+            check(
+                not restrictions.interruption_since(e.feed, settings, day, at, now()),
+                "ISSUE_INTERRUPTION",
+            )
+            issue = dispatch_slot(signal, clock=now, prepared=prepared)
+            if issue["kind"] == "PREDICTION":
+                check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
+                rec.update(
+                    proof=proof,
+                    anchors=anchors,
+                    minute_prefix=prefix,
+                    features=inputs["features"],
+                    expires_at=expires.isoformat(),
+                )
+        except source.ERRORS as exc:
+            issue = stopped(signal, now(), source.reason(exc), *state)
+        state = circuit.snapshot()
+        if state.get("global"):
+            guard.trip(e.b, now(), "PART2", "ALL", state["global"])
+        for who, causes in state.get("instruments", {}).items():
+            guard.trip(e.b, now(), "PART2", who, causes)
+        if "LATE_COMPUTE" in issue.get("reason_codes", []):
+            guard.slot_holds(e.b, symbol, now(), ["LATE_COMPUTE"])
+        rec.update(at=issue.get("issued_at") or now(), forecast=issue)
+        if issue["kind"] == "NO_PREDICTION":
+            issue["observed_at"] = rec["at"]
+        rec["envelope"] = _message(row, rec, code=self.code)
+        e.b.advance(rec["at"])
+        e.b.send(SLOT, key, rec)
+        return dict(
+            issued=issue["kind"] == "PREDICTION", at=rec["at"], gaps=issue.get("reason_codes", [])
+        )
+
+    def execute(self, e, task, at):
+        from .approved_settlement import settle
+
+        check(e.b.mode in ("fixture", "local"), "SHADOW_MODE")
+        day = task.target
+        current = e.b.read("daily", day)
+        if task.name not in ("activate", "slot", "settle", "review", "end", "intake"):
+            return None
+        if not current and task.name in ("slot", "activate"):
+            return dict(issued=False, gaps=["NO_ACTIVATION"])
+        if task.name == "activate":
+            return self._activate(e, day, current["settings"], at)
+        if task.name == "slot":
+            result = self._slot(e, task, current["settings"], at)
+        else:
+            result = {}
+        result.update(settle(e, e.b.at, day, task.name))
+        return result

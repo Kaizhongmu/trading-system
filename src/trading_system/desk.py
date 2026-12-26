@@ -9,7 +9,7 @@ import sys
 from uuid import uuid4
 
 from .closed_session import make_observation, market_rows
-from .core import ET, SafeParser, canonical, check, instant
+from .core import ET, SafeParser, canonical, check, digest, instant, validate
 from .desk_audit import audit, exclusive
 from .desk_inputs import code_version, load_plan
 from .health import Signal, stopped
@@ -193,6 +193,45 @@ def _stop_codes(alerts, lag):
     return codes
 
 
+class ReviewedSlot:
+    """Calculate after the independent receipt, issue only at the scheduler tick."""
+
+    def __init__(self, signal, reviewed, inputs, guard):
+        check(reviewed._review is not None and inputs.get("delivery")
+              and signal.slot_minutes == 2, "UNREVIEWED_SLOT")
+        self.signal = signal
+        self.model = reviewed.model_digest
+        self.prior = reviewed.prior_id
+        self.feature = inputs["features"]["feature_snapshot_id"]
+        self.receipt = inputs["receipt"]
+        self.as_of = inputs["at"]
+        self.stop, self.values = reviewed._compute(signal, guard=guard, **inputs)
+        self.used = False
+
+
+def dispatch_slot(signal, *, clock, reasons=(), prepared=None):
+    """Observe without authorization or consume a single checked slot."""
+    if prepared is None:
+        check(bool(reasons), "UNREVIEWED_SLOT")
+        return stopped(signal, clock(), *reasons, scope="ALL")
+    check(not reasons and type(prepared) is ReviewedSlot and prepared.signal == signal
+          and not prepared.used, "UNREVIEWED_SLOT")
+    prepared.used = True
+    issued = clock()
+    if prepared.stop:
+        return dict(prepared.stop, observed_at=issued)
+    lag = instant(issued) - instant(signal.slot_end)
+    check(instant(prepared.as_of) <= instant(issued), "UNRECEIVED_SLOT")
+    if lag > timedelta(seconds=10):
+        return stopped(signal, issued, "LATE_COMPUTE")
+    identity = [prepared.model, vars(signal), prepared.receipt, issued]
+    result = dict(vars(signal), **prepared.values, kind="PREDICTION", forecast_id=digest(canonical(identity)),
+                  prior_card_id=prepared.prior, feature_snapshot_id=prepared.feature,
+                  issued_at=issued, latency_ms=lag.total_seconds() * 1000)
+    validate("predictions.forecast", result)
+    return result
+
+
 def _withhold(bus, journal, data, session, quality):
     day, minutes = session["session_date"], data["params"]["slot_minutes"]
     report = bus.receive(quality, "part2", "communicate.quality")
@@ -214,7 +253,7 @@ def _withhold(bus, journal, data, session, quality):
             signal = Signal(symbol, day, minutes, current, quality)
             lag = instant(now) - instant(current)
             codes = _stop_codes(report["alerts"], lag)
-            packet = stopped(signal, now, *codes, scope="ALL")
+            packet = dispatch_slot(signal, clock=lambda: now, reasons=codes)
             messages[symbol] = bus.send(
                 "part2", "review", "predictions.forecast", packet, as_of=now,
                 key=symbol + "/" + current, reasons=packet["reason_codes"],

@@ -1,4 +1,4 @@
-"""Offline Part 2 rehearsal. No receiver, publication path, orders or online fit."""
+"""Part 2 input checks and offline rehearsal. No receiver, orders or online fit."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -8,7 +8,7 @@ from .core import canonical, check, digest, instant, validate
 from .costs import checked_cost, cost_display
 from .factor_delivery import RULE, SampleGap, checked_values, freeze_review, inspect_minutes
 from .health import stopped
-from .kernel import diagnostics, gate_branch, lookup, mix
+from .kernel import forecast_values, gate_branch, lookup, mix
 from .sessions import validate_session
 from .trading_clock import recorded_checkpoint
 from .slots import HORIZON, latency_status, next_slot, step, variance_table
@@ -143,6 +143,18 @@ class Replay:
 
     def evaluate(self, signal, *, guard, health, halted, warm, features, cost, cost_ref,
                  bucket, flags, approved_refs, at, receipt, delivery=None):
+        """Offline use always withholds. Diagnostics cannot authorize a slot."""
+        stop, values = self._compute(signal, guard=guard, health=health, halted=halted, warm=warm,
+                                     features=features, cost=cost, cost_ref=cost_ref, bucket=bucket,
+                                     flags=flags, approved_refs=approved_refs, at=at, receipt=receipt,
+                                     delivery=delivery)
+        if stop is None:
+            reasons = ("OFFLINE_ONLY",) if self._review else ("OFFLINE_ONLY", "R02_UNRESOLVED")
+            stop = stopped(signal, at, *reasons)
+        return dict(message=stop, diagnostic=values, published=False)
+
+    def _compute(self, signal, *, guard, health, halted, warm, features, cost, cost_ref,
+                 bucket, flags, approved_refs, at, receipt, delivery=None):
         """A slot is consumed once even if a source fails. No retries or retrofits."""
         t = instant(signal.slot_end)
         check((signal.instrument_id, signal.target_session, signal.slot_minutes) == self.identity
@@ -176,11 +188,11 @@ class Replay:
         stop = guard.inspect(signal, at=at, health=observed, halted=halted,
                              warm=warm, within_window=within_window)
         if stop:
-            return dict(message=stop, diagnostic=None, published=False)
+            return stop, None
         if self._prior_expiry is not None and instant(at) >= self._prior_expiry:
-            return dict(message=stopped(signal, at, "PRIOR_EXPIRED"), diagnostic=None, published=False)
+            return stopped(signal, at, "PRIOR_EXPIRED"), None
         if t not in self.windows:
-            return dict(message=stopped(signal, at, "NO_VARIANCE"), diagnostic=None, published=False)
+            return stopped(signal, at, "NO_VARIANCE"), None
         try:
             check(verified, "SLOT_BINDING")
             if self._review is not None:
@@ -200,7 +212,7 @@ class Replay:
                 values = _values(features["factors"], opening=self.opening, end=t,
                                  weights=self.weights, approved_refs=approved_refs)
             branch, g = self.gates[major]
-            numbers = diagnostics(self.windows[t], mu_id_bps=self.mu,
+            numbers = forecast_values(self.windows[t], mu_id_bps=self.mu,
                                   r_sofar_bps=features["r_sofar_bps"], weights=self.weights,
                                   g=g, factors=values)
             total = None
@@ -212,10 +224,7 @@ class Replay:
                            ofi_mode=features["ofi_mode"],
                            cost=cost_display(numbers["r_hat_bps"], total, cost_ref))
         except SampleGap as exc:
-            return dict(message=stopped(signal, at, str(exc)), diagnostic=None, published=False)
+            return stopped(signal, at, str(exc)), None
         except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, IndexError):
-            return dict(message=stopped(signal, at, "INVALID_OR_INCOMPLETE_SNAPSHOT"),
-                        diagnostic=None, published=False)
-        reasons = ("OFFLINE_ONLY",) if self._review else ("OFFLINE_ONLY", "R02_UNRESOLVED")
-        return dict(message=stopped(signal, at, *reasons),
-                    diagnostic=numbers, published=False)
+            return stopped(signal, at, "INVALID_OR_INCOMPLETE_SNAPSHOT"), None
+        return None, numbers

@@ -1,0 +1,388 @@
+"""External custodian inputs for the optional shadow route. This process never signs them."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+import re
+
+from .. import minute_intake
+from ..core import canonical, check, decode, digest, instant
+from ..health import Signal
+from ..market_feed import _directory
+from ..shadow_exchange import private_dir, private_read
+from ..slots import MINUTE
+from . import approved_daily, connections, minute_bridge, restrictions
+from .inputs import names, utc
+from .integrity import require_environment
+
+VERSION = "reviewed-shadow/1"
+ERRORS = (
+    ValueError,
+    LookupError,
+    ArithmeticError,
+    AttributeError,
+    OSError,
+    TypeError,
+    RecursionError,
+    StopIteration,
+)
+
+
+def reason(exc):
+    code = str(exc) if isinstance(exc, ValueError) else ""
+    return code if re.fullmatch("[A-Z][A-Z0-9_]{0,89}", code) else "SHADOW_INPUT_INVALID"
+
+
+def _read(path, pin=None, *, missing):
+    try:
+        raw = private_read(path, pin)
+    except FileNotFoundError:
+        raise ValueError(missing) from None
+    data = decode(raw)
+    check(canonical(data) == raw, "SHADOW_BYTES")
+    return data
+
+
+def _id(value):
+    return type(value) is str and value and value == value.strip()
+
+
+def _pin(value):
+    return _id(value) and re.fullmatch("[0-9a-f]{64}", value)
+
+
+def _location(directory):
+    info = directory.stat()
+    return digest(canonical([str(directory), info.st_dev, info.st_ino]))
+
+
+def _profile(home, day, mode):
+    cfg = connections.private_config(home, "shadow-inputs.json")
+    check(day in cfg, "NO_SHADOW_DAY")
+    settings = cfg[day]
+    check(
+        set(settings) == {"delivery", "verifier", "opening_pin", "reviewer"}
+        and _pin(settings["opening_pin"])
+        and _id(settings["reviewer"]),
+        "SHADOW_CONFIG",
+    )
+    delivery, verifier = (private_dir(Path(settings[k])) for k in ("delivery", "verifier"))
+    check(
+        delivery != verifier and delivery not in verifier.parents and verifier not in delivery.parents,
+        "SHADOW_INDEPENDENCE",
+    )
+    pin = settings["opening_pin"]
+    plan = _read(verifier / "opening.json", pin, missing="NO_SHADOW_REVIEW")
+    require_environment(plan, mode)
+    check(
+        set(plan)
+        == {
+            "schema",
+            "fixture",
+            "day",
+            "symbol",
+            "producer",
+            "reviewer",
+            "review_ref",
+            "verified_at",
+            "purpose",
+            "delivery",
+            "verifier",
+            "daily_pin",
+            "model_pin",
+            "minute_pin",
+            "valid_until",
+        }
+        and plan["schema"] == VERSION
+        and plan["purpose"] == "LOCAL_SHADOW"
+        and plan["day"] == day
+        and _id(plan["producer"])
+        and _id(plan["review_ref"])
+        and plan["reviewer"] == settings["reviewer"]
+        and plan["reviewer"].casefold()
+        not in {plan["producer"].casefold(), "part2", "data", "part1", "agent3"}
+        and plan["delivery"] == _location(delivery)
+        and plan["verifier"] == _location(verifier)
+        and all(_pin(plan[k]) for k in ("daily_pin", "model_pin", "minute_pin")),
+        "SHADOW_AUTHORITY",
+    )
+    return delivery, verifier, pin, plan
+
+
+@dataclass
+class Opening:
+    delivery: Path
+    verifier: Path
+    pin: str
+    plan: dict
+    daily: dict
+    model: dict | None = None
+    calculation: object = None
+
+    def bind(self, home, settings, at, mode):
+        """An M2 card is readable even when the matching M3 approval is missing."""
+        m = _read(self.delivery / "model.json", self.plan["model_pin"], missing="NO_VALIDATED_SLOT_MODEL")
+        require_environment(dict(fixture=mode == "fixture", model=m), mode)
+        calc = approved_daily.part2(self.daily, **m, at=at)
+        feeds = m["factor_review"]["feeds"]
+        peers = m["factor_review"]["roster"][settings["symbol"]]["peers"]
+        check(
+            settings["minutes"] == m["slot_minutes"] == 2
+            and sorted(settings["peers"]) == sorted(peers)
+            and tuple(feeds[k]["instrument_id"] for k in ("equity", "market", "sector"))
+            == names(settings)[:3],
+            "SHADOW_ROSTER",
+        )
+        check(instant(m["as_of"]) <= instant(self.plan["verified_at"]), "SHADOW_MODEL_CLOCK")
+        self.check_minute(home, settings, at, feeds)
+        self.model, self.calculation = m, calc
+
+    def check_minute(self, home, settings, at, feeds):
+        root, pin = connections.minute_source(home, self.plan["day"])
+        check(
+            pin == self.plan["minute_pin"] and root not in (self.delivery, self.verifier),
+            "SHADOW_MINUTE_PIN",
+        )
+        with _directory(root) as fd:
+            plan, _ = minute_intake._approved(fd, root, pin, instant(at))
+        ids = minute_bridge._selection(plan, settings)
+        for name, symbol in zip(("equity", "market", "sector"), ids):
+            source = plan["feeds"][symbol]
+            check(
+                symbol == feeds[name]["instrument_id"]
+                and all(
+                    source[k] == feeds[name][k]
+                    for k in ("source_ref", "venue_scope", "adjustment_version")
+                ),
+                "SHADOW_MINUTE_SOURCE",
+            )
+
+    def current(self, home, settings, at, mode):
+        check(
+            (self.delivery, self.verifier, self.pin, self.plan) == _profile(home, self.plan["day"], mode),
+            "SHADOW_APPROVAL_CHANGED",
+        )
+        check(
+            instant(at) < min(instant(self.plan["valid_until"]), instant(self.daily["valid_until"])),
+            "SHADOW_EXPIRED",
+        )
+        private_read(self.delivery / "daily.json", self.plan["daily_pin"])
+        private_read(self.delivery / "model.json", self.plan["model_pin"])
+        self.check_minute(home, settings, at, self.model["factor_review"]["feeds"])
+
+    def slot(self, feed, settings, index, end, at):
+        """Only a separately witnessed payload can supply references to the computation."""
+        mode = feed.book.mode
+        name = str(index) + ".json"
+        witness = _read(self.verifier / name, missing="NO_SLOT_REVIEW")
+        require_environment(witness, mode)
+        check(
+            set(witness)
+            == {
+                "schema",
+                "fixture",
+                "opening_pin",
+                "reviewer",
+                "review_ref",
+                "verified_at",
+                "valid_until",
+                "slot",
+                "payload",
+                "receipt",
+                "approved_refs",
+            }
+            and witness["schema"] == VERSION
+            and witness["opening_pin"] == self.pin
+            and witness["reviewer"] == self.plan["reviewer"]
+            and _id(witness["review_ref"])
+            and type(witness["slot"]) is int
+            and witness["slot"] == index
+            and _pin(witness["payload"])
+            and _pin(witness["receipt"]),
+            "SHADOW_SLOT_REVIEW",
+        )
+        refs = witness["approved_refs"]
+        check(
+            type(refs) is list and refs and all(_id(v) for v in refs) and sorted(set(refs)) == refs,
+            "SHADOW_REFERENCES",
+        )
+        packet = _read(self.delivery / name, witness["payload"], missing="NO_FEATURE_DELIVERY")
+        require_environment(packet, mode)
+        check(
+            set(packet) == {"schema", "fixture", "producer", "signal", "inputs"}
+            and packet["schema"] == VERSION
+            and packet["producer"] == self.plan["producer"],
+            "SHADOW_SLOT_PRODUCER",
+        )
+        signal = Signal(**packet["signal"])
+        check(
+            signal.instrument_id == settings["symbol"]
+            and signal.target_session == self.plan["day"]
+            and type(signal.slot_minutes) is int
+            and signal.slot_minutes == 2
+            and instant(signal.slot_end) == end
+            and _id(signal.quality_ref),
+            "SHADOW_SLOT_SCOPE",
+        )
+        inputs = packet["inputs"]
+        check(
+            set(inputs)
+            == {
+                "health",
+                "halted",
+                "warm",
+                "features",
+                "cost",
+                "cost_ref",
+                "bucket",
+                "flags",
+                "at",
+                "delivery",
+            }
+            and type(inputs["halted"]) is bool
+            and type(inputs["warm"]) is bool,
+            "SHADOW_SLOT_INPUTS",
+        )
+        cutoff, verified = instant(inputs["at"]), instant(witness["verified_at"])
+        check(
+            end <= cutoff <= verified <= instant(at) < instant(witness["valid_until"])
+            and instant(at) - end <= timedelta(seconds=10),
+            "SHADOW_RECEIPT_CLOCK",
+        )
+        if inputs["cost"] is None:
+            check(inputs["cost_ref"] is None, "COST_REF")
+        opening = instant(self.daily["session"]["open_at"])
+        tape = feed.minutes(settings, at, signal.target_session, end.isoformat())
+        points, anchors = {}, {}
+        for role, symbol in zip(("equity", "market", "sector"), names(settings)):
+            originals = inputs["delivery"]["minutes"][role]
+            rows = tape[symbol]
+            check(len(rows) == len(originals) == (end - opening) // MINUTE, "SHADOW_MINUTE_GAP")
+            for i, (item, bar) in enumerate(zip(originals, rows)):
+                moment = opening + (i + 1) * MINUTE
+                check(
+                    bar["symbol"] == symbol
+                    and bar["approval"] == self.plan["minute_pin"]
+                    and bar["bar_hash"] == item["sha256"] == digest(item["raw"].encode())
+                    and instant(bar["end"]) == moment
+                    and instant(bar["start"]) == moment - MINUTE
+                    and instant(bar["upstream_at"]) <= instant(item["frozen_at"]) <= cutoff
+                    and instant(bar["available_at"]) <= verified
+                    and not restrictions.interrupted(bar),
+                    "SHADOW_MINUTE_MISMATCH",
+                )
+                # The book may also hold manually supplied, unreviewed prices.
+                # An M3 import receipt, not a self-declared source field, is mandatory.
+                original = decode(item["raw"].encode())
+                check(
+                    all(
+                        bar[k] == original[k]
+                        for k in (
+                            "open",
+                            "high",
+                            "low",
+                            "close",
+                            "volume",
+                            "vwap",
+                            "spread_bps",
+                            "currency",
+                            "venue_scope",
+                            "adjustment_version",
+                            "price_basis",
+                            "halt_status",
+                        )
+                    )
+                    and original["source_ref"] == bar["source"],
+                    "SHADOW_MINUTE_CHANGED",
+                )
+                check_import(feed, settings, self.plan["minute_pin"], moment, bar, at)
+            last = rows[-1]
+            check(
+                last["valid_until"] is None or instant(at) < instant(last["valid_until"]),
+                "SHADOW_STALE_PRICE",
+            )
+            anchors[role] = anchor(last)
+            points[role] = [r["bar_hash"] for r in rows]
+        return (
+            signal,
+            dict(inputs, approved_refs=refs, receipt=witness["receipt"]),
+            witness,
+            anchors,
+            digest(canonical(points)),
+        )
+
+
+def anchor(row):
+    return {
+        k: row[k]
+        for k in (
+            "symbol",
+            "close",
+            "source",
+            "bar_hash",
+            "end",
+            "available_at",
+            "approval",
+            "receipt",
+            "decision",
+            "price_basis",
+            "adjustment_version",
+            "venue_scope",
+            "currency",
+        )
+    }
+
+
+def check_import(feed, settings, pin, moment, bar, at):
+    # A supplemental quote has its own topic. A second price version may not
+    # impersonate an independently received minute or alter an observed window.
+    records = feed.db.execute(
+        """SELECT sha,data FROM inputs WHERE kind='minute' AND symbol=? AND day=?
+                             AND stop=? AND ready<=?""",
+        (bar["symbol"], bar["day"], utc(moment.isoformat()), utc(at)),
+    ).fetchall()
+    check(len(records) == 1 and digest(records[0][1]) == records[0][0], "SHADOW_MINUTE_CONFLICT")
+    ref = minute_bridge._reference(names(settings)[:3], pin, moment)
+    check(
+        feed.db.execute("SELECT kind,count FROM imports WHERE ref=?", (ref,)).fetchone() == ("minute", 3)
+        and bar["fixture"] is (feed.book.mode == "fixture")
+        and bar["approval"] == pin
+        and all(_pin(bar[k]) for k in ("bar_hash", "receipt", "decision", "envelope")),
+        "SHADOW_MINUTE_IMPORT",
+    )
+
+
+def opening(home, settings, session, at, mode):
+    check(mode in ("fixture", "local"), "SHADOW_MODE")
+    day = session["session_date"]
+    delivery, verifier, pin, plan = _profile(home, day, mode)
+    check(settings["symbol"] == plan["symbol"], "SHADOW_SCOPE")
+    check(
+        instant(plan["verified_at"]) <= instant(at) < instant(plan["valid_until"])
+        and instant(plan["verified_at"]) < instant(session["open_at"]),
+        "SHADOW_OPENING_CLOCK",
+    )
+    d = approved_daily.load(
+        delivery / "daily.json", plan["daily_pin"], symbol=settings["symbol"], target_session=day, at=at
+    )
+    require_environment(dict(fixture=mode == "fixture", delivery=d), mode)
+    check(
+        instant(d["received_at"]) <= instant(plan["verified_at"])
+        and instant(d["effective_from"]) <= instant(plan["verified_at"])
+        and plan["reviewer"].casefold() not in {s.casefold() for s in d["prior_route"]}
+        and all(
+            session[k] == d["session"][k]
+            for k in (
+                "session_type",
+                "open_at",
+                "close_at",
+                "calendar_version",
+                "exchange",
+                "previous_session",
+                "next_session",
+            )
+        ),
+        "SHADOW_PRIOR_SCOPE",
+    )
+    return Opening(delivery, verifier, pin, plan, d)

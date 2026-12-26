@@ -1,0 +1,97 @@
+"""An isolated 390-minute market day, with only two deliberately issued test slots."""
+
+from contextlib import closing
+from copy import deepcopy
+from math import log
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from trading_system.core import canonical, digest, instant
+from trading_system.runtime import approved_settlement, approved_view
+from trading_system.runtime.book import Book
+from trading_system.runtime.clock import et
+
+if __package__:
+    from .approved_slot_fixture import DAY, SETTINGS, Sample, original, stocks
+else:
+    from approved_slot_fixture import DAY, SETTINGS, Sample, original, stocks
+
+
+class ApprovedClose(unittest.TestCase):
+    def test_original_issue_event_and_both_labels_survive_restart_and_close(self):
+        scope = dict(symbol=SETTINGS["symbol"], day=DAY)
+        before_close = et(DAY, "15:59:59").isoformat()
+        with TemporaryDirectory() as home:
+            path = Path(home).resolve() / "fixture"
+            with closing(Book(path, "fixture")) as book:
+                sample = Sample(book, event="current")
+                daily = sample.activate()
+                self.assertTrue(daily["issued"] and daily["slot_ready"])
+                sample.deliver(0)
+                first = sample.slot(0)
+                frozen = canonical(first)
+                self.assertEqual(first["forecast"]["kind"], "PREDICTION")
+                self.assertEqual(instant(first["end"]), instant(et(DAY, "09:32").isoformat()))
+                opening = approved_view.project(book, first["at"], slot=0, **scope)
+                self.assertEqual(opening["status"], "pending")
+                self.assertIsNone(opening["label"])
+
+            with closing(Book(path, "fixture")) as book:
+                sample.reopen(book)
+                sample.deliver(3)
+                observed = sample.slot(3)
+                minute = approved_view.project(book, observed["at"], slot=0, **scope)
+                self.assertEqual(minute["status"], "mature")
+                self.assertEqual(minute["issue"], opening["issue"])
+                label = minute["label"]
+                self.assertEqual(label["forecast_id"], first["forecast"]["forecast_id"])
+                self.assertEqual(instant(label["end"]), instant(et(DAY, "09:38").isoformat()))
+                actual = 10000 * log(102.6 / 102)
+                self.assertAlmostEqual(label["actual_bps"], actual)
+                self.assertAlmostEqual(label["error_bps"], actual - first["forecast"]["r_hat_bps"])
+
+                # Receive the remaining prices without fabricating intermediate forecasts.
+                final = original(194, sample.event)[2]
+                added = stocks.deliver(sample.root, sample.pin, sample.e.feed, SETTINGS, final)
+                self.assertEqual(len(added), 390 - 8)
+                self.assertIsNone(approved_view.project(book, before_close, **scope)["label"])
+                task = sample.jobs["settle", "194"]
+                sample.e.execute(task)
+                at = task.when.isoformat()
+                self.assertEqual(canonical(book.read("approved_forecast", DAY + "/0")), frozen)
+                self.assertEqual(approved_view.project(book, at, slot=0, **scope)["label"], label)
+                self.assertIsNone(approved_view.project(book, before_close, **scope)["label"])
+                report = approved_view.project(book, at, **scope)
+                self.assertEqual(
+                    (report["status"], report["uses"], report["day_credit"]), ("mature", 2, 0)
+                )
+                self.assertFalse(report["production"] or report["orders"])
+                card = report["daily"]["prior"]
+                sources = report["daily"]["source"]
+                (event,) = sources["records"]
+                self.assertEqual(len(event["blind_ballot_refs"]), 3)
+                self.assertTrue(event["point_digest"])
+                (article,) = event["article_refs"]
+                self.assertEqual(sources["articles"][article]["admission"], "evidence")
+                (curve,) = report["daily"]["weekly"]["responses"]
+                self.assertEqual(curve["response_id"], event["response_id"])
+                self.assertEqual(card["response_refs"], [curve["response_id"]])
+                result = report["label"]
+                self.assertEqual(result["prior_card_id"], card["prior_card_id"])
+                self.assertEqual(result["previous_close"], sources["previous_close"]["close"])
+                self.assertEqual((result["open"], result["close"]), (100, 140.8))
+                intraday = 10000 * log(140.8 / 100)
+                self.assertAlmostEqual(result["realized"]["intraday"], intraday)
+                self.assertAlmostEqual(result["errors"]["intraday"], intraday - card["mu_id_bps"])
+                ledger = book.verify()
+                self.assertEqual((ledger["imports"], ledger["inputs"]), (390, 1170))
+
+                # A different adjustment must still fail with a matching local bar digest.
+                wrong = deepcopy(daily)
+                bar = wrong["sources"]["previous_close"]
+                bar["adjustment_version"] = "other"
+                wrong["sources"]["previous_close_digest"] = digest(canonical(bar))
+                with self.assertRaisesRegex(ValueError, "SHADOW_LABEL_BASIS"):
+                    approved_settlement.daily_label(sample.e.feed, wrong, sample.e.dates[DAY], at)
+                self.assertEqual(book.verify(), ledger)

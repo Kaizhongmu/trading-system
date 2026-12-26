@@ -199,3 +199,140 @@ function historyPoint(){
   select(pointChoice);
   return group;
 }
+
+// Keep live tiles on their real clock. Browse the local journal independently of
+// today's selection. Remember the small navigation key, never a forecast or a label.
+const localChoices=new Map();
+function journalPicker(rows,intraday,approved=false){
+  const days=rows.filter(d=>!intraday||d.slots.length);
+  if(!days.length)return null;
+  const title=(approved?"核准影子":"本机研究")+(intraday?"时格":"日卡");
+  const store="research.journal."+title;
+  const content=box("block");
+  const group=panel(title+"复盘",p("按当日锁定的标的和时格查看历史。这里的选择不改变当前跟踪对象。","note"),content);
+  let saved=localChoices.get(store);
+  if(!saved)try{saved=JSON.parse(sessionStorage.getItem(store))}catch{}
+  const key=d=>d.day+"/"+d.symbol;
+  function choose(row,which){
+    const options=row.slots;
+    const entry=intraday&&(options.find(x=>x[0]===which)||options.find(x=>x[3])||options.find(x=>x[2])||options[0]);
+    const slot=entry?entry[0]:null;
+    const choice={id:key(row),slot};
+    localChoices.set(store,choice);
+    try{sessionStorage.setItem(store,JSON.stringify(choice))}catch{}
+    const dateField=stampedSelector(title+"交易日",days.map(d=>[key(d),d.symbol+" · "+d.day+
+      (d.issued?d.labeled?" · 已核结果":"":" · 未启用")]),key(row),k=>choose(days.find(d=>key(d)===k)));
+    const bar=box("row",dateField);
+    if(entry)bar.append(stampedSelector(title+"时间",options.map(([i,t,issued,labeled])=>
+      [String(i),hm(t)+(labeled?" · 已核结果":issued?" · 待标签":" · 停报")]),String(slot),i=>choose(row,Number(i))));
+    const query={symbol:row.symbol,day:row.day,slot,auto:true};
+    content.replaceChildren(bar,approved?approvedResult(query):resultBlock(query));
+  }
+  choose(days.find(d=>key(d)===saved?.id)||days.find(d=>d.issued)||days[0],saved?.slot);
+  return group;
+}
+
+const shadowReasons={
+  SHADOW_NOT_ENABLED:"未启用核准影子投递",NO_APPROVED_ACTIVATION:"本日尚无已启用的核准日卡",
+  CONFIG_MISSING:"缺少独立授权配置",NO_SHADOW_DAY:"当日不在获准日程内",SHADOW_INDEPENDENCE:"交付和验收来源未分开",
+  NO_SHADOW_REVIEW:"缺少盘前复核原件",SHADOW_EXPIRED:"盘前授权已过期",SHADOW_SLOT_EXPIRED:"本格已过期",
+  DAILY_ARCHIVE_UNAVAILABLE:"缺少已审核的日卡原件",NO_VALIDATED_SLOT_MODEL:"缺已验证的盘中模型",
+  SHADOW_ROSTER:"股票、同业或指数与获准名单不符",SHADOW_SELECTION:"所选组合与锁定版本不符",
+  WAITING_FOR_SLOT:"等待本日首个已闭合时格",NO_SLOT_REVIEW:"缺本格的独立回执",NO_FEATURE_DELIVERY:"缺本格特征原件",
+  SHADOW_MINUTE_GAP:"缺同一时格的三路完整行情",SHADOW_MINUTE_MISMATCH:"分钟行情与受验原件不一致",
+  SHADOW_RECEIPT_CLOCK:"实收或复核时间不在准入窗口",SHADOW_SLOT_REVIEW:"本格独立回执未通过",
+  SHADOW_MODEL_CLOCK:"模型尚未生效",LATE_COMPUTE:"本格计算已超过十秒",SHADOW_CODE_CHANGED:"盘中程序版本变化",
+  HOLD_PART1:"日频保护尚未解除",HOLD_PART2:"盘中保护尚未解除",INPUT_PIN:"原件与独立复核摘要不一致"
+};
+function shadowGaps(items){
+  return p(items.map(k=>shadowReasons[k]||tr(k)).join(" · "),"warn");
+}
+function verifiedDay(d){
+  if(!d.issued)return shadowGaps(d.gaps);
+  const c=d.prior,b=d.weekly.baseline,regime=c.regime;
+  const out=box("block",box("row",node("h4",d.symbol+"　"+d.day+"　"+d.version),pill("先验 "+short(c.prior_card_id))),
+    stats([["隔夜预期",ret(c.mu_on_bps),bp(c.mu_on_bps)],["日内预期",ret(c.mu_id_bps),bp(c.mu_id_bps)],
+      ["日内波动",bp(c.sigma_day_bps),c.rv_basis],["有效样本",count(b.effective_sessions),"截至 "+b.window_end]]),
+    table(["趋势","震荡","事件","市场 β","板块 β","前收"],[[pct(regime.trend),pct(regime.range_bound),pct(regime.event),
+        num(b.beta_market,4),num(b.beta_sector,4),money(c.previous_close)]]),
+    p("输入截止 "+local(c.cutoff_at)+" ET　·　启用 "+local(d.at)+" ET　·　"+(d.slot_ready?"盘中预载 "+short(d.model_digest):"盘中未就绪")),
+    details("同类估计、周基线和事件响应",view(d.weekly)),
+    details("核对获准事件、原件和版本",view({时点与来源:d.source,日卡:c,周度回执:d.weekly_receipt,
+           版本:d.archive_digest,复核:d.reviewed_digest,盘前授权:d.opening_pin})));
+  return out;
+}
+function verifiedIssue(r,d){
+  const f=r.forecast;
+  if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
+  const z=f.cost;
+  const cost=z.outcome==="UNKNOWN"?"成本未知，不提供方向建议":z.outcome==="BELOW_COST"?"未覆盖往返成本，不提供方向建议":"已覆盖估计成本 · 仅供本机影子观察";
+  const out=box("block",box("row",node("h4",r.symbol+"　"+r.day+"　"+hm(f.slot_end)+" – "+hm(f.horizon_end)+" ET"),
+       pill("模型 "+short(d.model_digest))),stats([["六分钟预期",ret(f.r_hat_bps),num(f.r_hat_bps,5)+" bp"],
+       ["上涨概率",pct(f.p_up,2),"正态分布估计"],["预测波动",bp(f.sigma_6min_bps),"六分钟尺度"],
+       ["往返成本",bp(z.round_trip_cost_bps),z.outcome==="UNKNOWN"?"未核":"已核"]]),p(cost,"callout"),
+    table(["主要贡献","对数基点"],[["先验漂移",num(f.drift_bps,5)],...f.contributions.slice().sort((a,b)=>
+      Math.abs(b.contribution_bps)-Math.abs(a.contribution_bps)).map(c=>[c.factor_id,num(c.contribution_bps,5)])]),
+    p("签发 "+hm(f.issued_at)+" ET　·　日卡 "+short(f.prior_card_id)+"　·　模型版本 "+d.model_version+"　·　订单流 "+(f.ofi_mode==="MISSING"?"缺失":tr(f.ofi_mode)),"note"),
+    details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
+       a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
+       view({输入截至:r.input_cutoff,特征:r.features,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+  return out;
+}
+function approvedResult({symbol,day,slot}){
+  const out=box("shadow-result",p("正在核对原件和事后标签…","note"));
+  async function load(){
+    const query=new URLSearchParams({symbol,day});
+    if(slot!=null)query.set("slot",slot);
+    try{
+      const response=await fetch("/api/shadow-result?"+query,{cache:"no-store",signal:AbortSignal.timeout(20000)});
+      if(!response.ok)throw Error();
+      const x=await response.json();
+      if(x.day!==day||x.symbol!==symbol||x.slot!==slot||x.schema!=="reviewed-shadow/1"||x.production!==false||x.day_credit!==0)throw Error();
+      const z=x.label;
+      out.replaceChildren(p((x.mode==="fixture"?"隔离测试":"本机影子")+" · 历史记录　"+day+"　"+symbol,"note"),
+        slot==null?verifiedDay(x.daily):verifiedIssue(x.issue,x.daily));
+      if(x.status==="stopped"){out.append(p("已停报，本格不计分。"));return;}
+      if(!z)out.append(p("等待同标的、同口径的独立标签。实际值与误差暂缺。","note"));
+      else if(slot==null)out.append(table(["目标","预测","实际","实际减预测"],["overnight","intraday","close"].map(
+          k=>[scoreLabels[k],bp(z.realized[k]-z.errors[k]),bp(z.realized[k]),bp(z.errors[k])])),p("结果登记 "+local(z.available_at)+" ET。"));
+      else{
+        const f=x.issue.forecast,cols=["估计","预测 bp","实际 bp","实际减预测 bp","对数得分"];
+        const line=(name,mu,delta,score)=>[name,num(mu,5),num(z.actual_bps,5),num(delta,5),num(score,5)];
+        out.append(node("h4","同一六分钟窗口的实际值与误差"),table(cols,[line("原预测",f.r_hat_bps,z.error_bps,z.log_score),
+            ...Object.entries(z.controls).map(([k,v])=>line(k==="drift"?"只用漂移":scoreLabels[k],v.mean_bps,v.error_bps,v.log_score))]),
+            p("起点 "+money(x.issue.anchors.equity.close)+"　终点 "+money(z.prices.equity.close)+"　·　登记 "+local(z.available_at)+" ET。"),
+            p("同窗市场实际 "+bp(z.realized.market)+"，板块实际 "+bp(z.realized.sector)+"。","note"));
+      }
+      out.append(p("同版先验实际进入 "+x.uses+" 个预测。"+(x.uses?"首末格 "+hm(x.first)+" 至 "+hm(x.last)+" ET。":"")));
+      if(x.review)out.append(p("收盘核对样本 "+x.review.metrics.n+"　·　平均绝对误差 "+bp(x.review.metrics.mae_bps)));
+      const n=x.next;
+      out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+
+          (n.first?"　首次实际使用 "+hm(n.first)+" ET。":"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));
+    }catch{
+      out.replaceChildren(p("未能核准这条记录，已撤下预测。","warn"),button("重新核对",load));
+    }
+  }
+  load();
+  return out;
+}
+function shadowArea(d,intraday){
+  const x=d.approved;
+  if(!x||mode)return null;
+  const out=box("");
+  const fixture=d.mode==="fixture";
+  const now=Date.now();
+  const dayReady=x.daily&&(fixture||Date.parse(x.daily.valid_until)>now&&Date.parse(x.daily.at)<=now);
+  const live=dayReady&&x.live&&(fixture||Date.parse(x.live.expires_at)>now&&Date.parse(x.live.at)<=now);
+  const title=(fixture?"隔离测试 · ":"")+"核准影子"+(intraday?"预测":"日卡");
+  if(intraday&&live)out.append(panel(title,verifiedIssue(x.live,x.daily)));
+  else if(!intraday&&dayReady)out.append(panel(title,verifiedDay(x.daily)));
+  else if(x.enabled){
+    const last=x.last_valid;
+    out.append(panel(title+" · 当前无结果",shadowGaps(x.gaps.length?x.gaps:["SHADOW_EXPIRED"]),
+      p((last?"最近可核记录 "+last.symbol+" "+local(last.end)+" ET。":"尚无可核记录。")+
+        "需有效日卡、同一版本模型、三路闭合行情和独立时格回执。缺失时格不补发。","note")));
+  }else if(intraday)out.append(p("核准影子未启用。当前仅显示本机研究或注明日期的历史样本。","note"));
+  const journal=journalPicker(x.history||[],intraday,true);
+  if(journal)out.append(journal);
+  return out;
+}

@@ -12,6 +12,8 @@
 
 7a9a7fd 独立复验退回的跨午夜显示、休眠时效和行情归属三项已修订。新增日卡、六分钟同窗误差和下一次真实使用版本的读取，接上旧个股逐格复盘与本机分钟生产端。按 `test_application`、`test_refresh`、`test_minute_producer` 和 `test_history_point` 查正反例，另跑 `node --test tests/runtime/test_console.cjs` 和 `python3 tests/runtime/browser_business.py`。两个屏宽已核日线、误差、换股、时格和预热撤数。下一步打通已核先验与分时影子分流，回交独立监工。实际三路授权和实人复核尚缺。
 
+`e0774ea` 的 RT31 补修本机跨日复盘、显式空运行名拒绝及刷新后的原选择。已在隔离应用完成[核准影子](docs/runtime-approved-shadow.md)从原事件、周签、先验、三路分钟、模型、逐格复核到同窗标签的正反例。`browser_journal.py`、`browser_shadow.py` 双宽度验证，`browser_research.py` 在本机原件验证方向、署名观点、分项来源、调权与历史更新。实际未配置独立影子授权，仍不实发或计日。继续接通准入范围内的特征投递与盘后处理，回交固定提交复验。
+
 ## LIVE-01.40　逐日收盘对账
 
 本机研究入口随 #78 合入 `2ca933c`。[逐日核验](milestones/M6/session-receipts.md)通过原收盘见证、独立账本、时格记录和原始行情核对，启动日只算一次。已重建启动、完整停报、早收全缺和休市四种情况。核实重叠日修订涉及原展示未包含的字段。独立留出复验维持冲突，无可计成绩。研究版仍缺有效同步分钟流和完整前瞻验证，未开启真实信号。

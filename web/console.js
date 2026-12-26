@@ -161,7 +161,7 @@ function companies(list,heading,archive){
       c.provisional_interval?num(c.provisional_interval.lower)+" – "+num(c.provisional_interval.upper):"—",
       ...weightKeys.map(k=>c.scores[k])])));
   for(const c of list){
-    const row=box("",gaps(c.gaps),view({detail:c.detail,reasons:c.reasons,加权贡献:c.contributions}));
+    const row=archive&&c.detail?.score_evidence?companyEvidence(c):box("",gaps(c.gaps),view({detail:c.detail,reasons:c.reasons,加权贡献:c.contributions}));
     if(!mode&&c.symbol&&c.symbol!==state.selection?.symbol)row.append(button("设置为关注股票",()=>setup(c)));
     container.append(details((c.symbol||"标杆")+" · "+(c.detail?.name||c.category||"研究详情"),row));
   }
@@ -431,7 +431,7 @@ function research(d){
     marketBlock(d),
     stats([["关注股票",d.selection.symbol,"基准与同业可编辑"],["本机新闻",r.news?.length??0,"全部可见版本"],["已核依据",q.registered??0,"可用于研判"],["在列公司",(r.companies||[]).filter(x=>x.rank).length,"评分完整且可排名"]]),
     r.at?p((r.updates_pending?"有更新待处理，以下是上一份研究快照。":"")+"研究资料截至 "+local(r.at)+" ET",r.updates_pending?"warn":""):box(""),
-    box("split",box("",left,trends),sources(r)),coveragePanel(r),companies((r.companies||[]).filter(c=>c.symbol),"公司研究与排名"),
+    box("split",box("",left,trends),sources(r)),trendHistory(r),coveragePanel(r),companies((r.companies||[]).filter(c=>c.symbol),"公司研究与排名"),
     (r.companies||[]).some(c=>!c.symbol)?companies(r.companies.filter(c=>!c.symbol),"未上市标杆 · 不计排名"):box(""),!mode?pendingResearch(d):p("回放仅读取截至当时已经复核交付的依据。"),
     archive?.companies?.length?companies(archive.companies,"既有公司深研 · 试阅",true):gaps(archive?.gaps),
     panel("复核与补件",details("查看处理清单（"+(r.review?.tasks?.length||0)+"）",view(r.review?.tasks||[])))));
@@ -441,6 +441,9 @@ function daily(d){
   const target=c?.target||study(d)?.card.target||r.target||d.day;
   let out=box("",title("02　每日跟踪",(c?s.symbol:d.selection.symbol)+" · "+target,
     "先验卡使用盘前锁定的参数。前一交易日的结果仅在实际可知后进入下一轮。"));
+  const approved=shadowArea(d,false);
+  if(approved)out.append(approved);
+  if(d.approved?.enabled)out.append(node("h3","本机日频研究"));
   if(d.activated&&c?.sigma_day){
     out.append(stats([["隔夜预期",ret(c.mu_on),bp(c.mu_on)],["日内预期",ret(c.mu_id),bp(c.mu_id)],
       ["日内波动",bp(c.sigma_day),tr(c.rv_basis)],["隐含收盘价",num(c.implied_close),c.previous_close?"参考前收 "+num(c.previous_close):"前收尚不可得"]]));
@@ -468,11 +471,14 @@ function daily(d){
     out.append(resultBlock({run:mode,symbol:c.symbol,day:d.day}));
   }else if(!mode){
     const dates=(d.report?.days||[]).filter(x=>x.symbol===d.selection.symbol&&x.daily).reverse().map(x=>x.day);
-    if(d.activated&&c)out.append(resultBlock({symbol:c.symbol,day:d.day,auto:true}));
+    const journal=journalPicker(d.local_history||[],false);
+    if(journal)out.append(journal);
+    else if(d.activated&&c)out.append(resultBlock({symbol:c.symbol,day:d.day,auto:true}));
     if(dates.length)out.append(resultBlock({run:d.report.run,symbol:d.selection.symbol,day:dates[0],choices:dates,auto:true}));
   }
   if(d.study_card)out.append(panel("已验证的独立研究对照",p("仅本机对照，继续单独保留原先验和盘中输入。"),
     details("对照版本",view(d.study_card))));
+  out.append(dailyEvidence(r,d.selection));
   for(const row of r.observations||[]){
     out.append(panel(row.symbol+" · 交易观测",table(["交易日","涨跌","跳空","量比","开盘位置","收盘位置","盘后","距均线 σ","形态"],
       row.days.map(x=>[x.day,ret(x.return_bps),ret(x.gap_bps),num(x.volume_ratio),pct(x.open_position),pct(x.close_position),
@@ -521,6 +527,9 @@ function live(d){
   let show=valid&&model?.mean_bps!=null;
   const s=d.active_settings||d.selection;
   let out=box("",title("03　盘中预测",s.symbol+" · 未来六分钟",s.minutes+" 分钟一格，使用已经结束的行情柱。"+(mode?"仅展示隔离回放中写入的预测。":"过期或必需行情缺失时停止展示数值。")));
+  const approved=shadowArea(d,true);
+  if(approved)out.append(approved);
+  if(d.approved?.enabled)out.append(node("h3","本机盘中研究"));
   if(mode&&(d.navigation?.length||d.series.length)){
     const choose=node("select");choose.setAttribute("aria-label","查看时格");
     const options=d.navigation?.length?d.navigation:d.series;
@@ -549,7 +558,11 @@ function live(d){
     out.append(panel("日内预测记录",p("深线为六分钟预测，浅线为上下一个标准差。缺口保留为空白。"),canvas));requestAnimationFrame(()=>draw(canvas,d.series));
   }
   if(mode&&show)out.append(resultBlock({run:mode,symbol:a.symbol,day:a.day,slot:a.slot}));
-  if(!mode&&d.market&&d.mode==="local")out.append(historyPoint(),historyPanel());
+  if(!mode){
+    const journal=journalPicker(d.local_history||[],true);
+    if(journal)out.append(journal);
+    if(d.market&&d.mode==="local")out.append(historyPoint(),historyPanel());
+  }
   if(!d.market||d.market.phase==="during"||d.series.length)out.append(panel("最近时格 · 历史",d.series.length?table(["格末","预测","上涨概率","波动","状态"],d.series.slice(-12).reverse().map(x=>[hm(x[1]),ret(x[2]),pct(x[4]),bp(x[3]),x[2]==null?"停报":"研究记录"])):p("等待第一格。")));
   screen(out);
 }
@@ -681,7 +694,8 @@ function trial(){
     target.replaceChildren(p("合计 100% · 原有分项不变，以下为改权预览。"));
     if(result.ranked.length)target.append(table(["代码","名次","分数"],result.ranked.map(x=>[x.instrument_id,x.rank,num(x.total)])));
     else target.append(p("未满分项的公司暂不参与排名。"));
-    const archived=state.research.archive?.companies||[];
+    const arch=state.research.archive;
+    const archived=arch&&Date.parse(arch.valid_until)>Date.now()?arch.companies||[]:[];
     if(archived.length)target.append(table(["试阅公司","可评分权重","分数区间"],archived.map(x=>{const y=ResearchRank.trial(x.scores,w);return [x.symbol,y.covered+"%",y.interval?.map(v=>num(v)).join(" – ")||"—"]})));
     return true;
   }catch{target.replaceChildren(p("六项权重须合计 100%，当前合计 "+num(Object.values(w).reduce((x,y)=>x+y,0))+"%。","warn"));return false;}
@@ -734,9 +748,13 @@ function render(){
   if(!d.selection&&page!=="report"){screen(panel("开始研究",p("先选择关注股票、市场与板块基准。"),button("设置股票",()=>setup())));return;}
   ({research,day:daily,live,report:assessment,log:logPage})[page](d);
   clearTimeout(expiryTimer);
-  const deadline=page==="live"&&d.live?.valid?d.live.prediction.expires_at:page==="research"?d.research.archive?.valid_until:null;
+  const deadlines=[page==="live"&&d.live?.valid?d.live.prediction.expires_at:null,
+    page==="research"||page==="day"?d.research.archive?.valid_until:null,
+    page==="live"?d.approved?.live?.expires_at:null,
+    page==="day"||page==="live"?d.approved?.daily?.valid_until:null];
+  const deadline=deadlines.filter(t=>Date.parse(t)>Date.now()).sort((a,b)=>Date.parse(a)-Date.parse(b))[0];
   if(deadline&&Date.parse(deadline)>Date.now()){
-    expiryTimer=setTimeout(()=>{screen(empty("正在核对时效…"));reload()},Math.min(2147483600,Date.parse(deadline)-Date.now()+10));
+    expiryTimer=setTimeout(()=>{if($("settings").open)trial();screen(empty("正在核对时效…"));reload()},Math.min(2147483600,Date.parse(deadline)-Date.now()+10));
   }
 }
 async function reload(){

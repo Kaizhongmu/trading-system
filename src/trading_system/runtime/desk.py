@@ -20,6 +20,7 @@ FILES = {
     "/": ("console.html", "text/html"),
     "/console.js": ("console.js", "text/javascript"),
     "/results.js": ("results.js", "text/javascript"),
+    "/research-evidence.js": ("research-evidence.js", "text/javascript"),
     "/console.css": ("console.css", "text/css"),
     "/rank.js": ("rank.js", "text/javascript"),
 }
@@ -32,9 +33,9 @@ def _brief(row):
 
 
 def _company_preview(archive, at, settings):
-    from .research_sources import candidate_records
+    from .research_visible import preview
 
-    return candidate_records(archive, at=at, weights=settings["weights"])
+    return preview(archive, at=at, weights=settings["weights"])
 
 
 def project(book, *, at, day=None, slot=None, archive=None):
@@ -303,6 +304,33 @@ def project(book, *, at, day=None, slot=None, archive=None):
         if analysis and analysis.get("selection_ref") != bind(settings):
             visible = {"archive": visible["archive"]} if "archive" in visible else {}
             visible["updates_pending"] = True
+    if visible.get("at") and visible.get("symbol"):
+        from .research_visible import daily as daily_news
+
+        visible["daily_news"] = daily_news(visible, symbol=visible["symbol"])
+    if settings and archive and book.mode == "local" and day == date_at(wall) and slot is None:
+        from .research_visible import history
+
+        # Only the local present-time view can read historical originals. Never
+        # add them to a past forecast, simulation, event library or today's news.
+        provenance = history(archive, at=wall)
+        visible["history"] = provenance
+        trial = visible.get("archive") or {}
+        if trial.get("companies"):
+            records = []
+            for company in trial["companies"]:
+                seen = history(archive, at=wall, symbol=company["symbol"], day=date_at(trial["as_of"]))
+                if seen["changes"]:
+                    records.append(
+                        dict(
+                            day=seen["day"],
+                            symbol=seen["symbol"],
+                            changes=seen["changes"],
+                            valid_until=seen["valid_until"],
+                            gaps=seen["gaps"],
+                        )
+                    )
+            visible["old_changes"] = records
     return dict(
         market=market,
         prepared=prepared,
@@ -376,7 +404,7 @@ def _run_names(home, selected):
     return [key for _, _, key in sorted(found, reverse=True)]
 
 
-def display(home, params, archive, clock, mode):
+def display(home, params, archive, clock, mode, *, approved=False):
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
     report_error = None
     try:
@@ -404,6 +432,12 @@ def display(home, params, archive, clock, mode):
         value["report"] = None if day or slot is not None else summary
         value["runs"] = _run_names(home, summary["run"] if summary else None)
         value["report_error"] = report_error
+        if mode != "replay" and not day and slot is None:
+            from .result import navigation
+            from .approved_view import current as shadow_current
+
+            value["local_history"] = navigation(book, at)
+            value["approved"] = shadow_current(book, at, enabled=approved)
         if mode == "local" and not day and slot is None:
             from .streak_view import summarize
 
@@ -485,6 +519,13 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                     return self.reply(
                         200, historical(archive, lambda: clock().astimezone(ET).isoformat())
                     )
+                if url.path == "/api/shadow-result":
+                    from .approved_view import historical as shadow_outcome
+
+                    params = parse_qs(
+                        url.query, max_num_fields=3, keep_blank_values=True, strict_parsing=True
+                    )
+                    return self.reply(200, shadow_outcome(home, params, mode, clock))
                 if url.path == "/api/result":
                     from .result import historical as outcome
 
@@ -500,7 +541,22 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime):
                         ),
                     )
                 if url.path == "/api/desk":
-                    data = display(home, parse_qs(url.query, max_num_fields=4), archive, clock, mode)
+                    params = parse_qs(
+                        url.query, max_num_fields=4, keep_blank_values=True, strict_parsing=True
+                    )
+                    check(
+                        set(params) <= {"run", "day", "slot"}
+                        and all(len(v) == 1 and v[0].strip() for v in params.values()),
+                        "DESK_QUERY",
+                    )
+                    data = display(
+                        home,
+                        params,
+                        archive,
+                        clock,
+                        mode,
+                        approved=runtime.get("approved_shadow") is True,
+                    )
                     return self.reply(200, dict(data, token=token, service=runtime.copy()))
                 return self.reply(404, dict(error="NOT_FOUND"))
             except (ValueError, TypeError, KeyError, sqlite3.Error, OSError):

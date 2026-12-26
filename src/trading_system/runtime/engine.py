@@ -14,7 +14,7 @@ from .signal_kernel import stopped, finish_issue
 
 
 class Engine:
-    def __init__(self, book, first, last, *, intake=None, clock=None, initialization=None):
+    def __init__(self, book, first, last, *, intake=None, clock=None, initialization=None, shadow=None):
         self.b = book
         self.feed = Feed(book)
         self.first, self.last = first, last
@@ -23,6 +23,8 @@ class Engine:
         self.calendar = calendar(self.begin, last)
         self.dates = {s["session_date"]: s for s in self.calendar}
         self.intake, self.clock = intake, clock
+        check(shadow is None or book.mode in ("fixture", "local"), "SHADOW_MODE")
+        self.shadow = shadow
         check(first in self.dates and last in self.dates and first <= last, "RUN_RANGE")
         check((book.mode == "local") == (clock is not None), "CLOCK_MODE")
         self._frozen = {}
@@ -117,6 +119,10 @@ class Engine:
                 result = self.settle(at)
                 if task.name == "review":
                     result["review"] = self.review(task.target, at)
+            if self.shadow and not late:
+                reviewed = self.shadow.execute(self, task, at)
+                if reviewed is not None:
+                    result["approved_shadow"] = reviewed
             result.update(
                 task=task.name,
                 at=result.get("completed_at", at),

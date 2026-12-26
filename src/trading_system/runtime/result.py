@@ -335,6 +335,39 @@ def project(book, at, *, symbol, day, slot=None):
     return dict(scope, **base, **detail)
 
 
+def navigation(book, at, *, approved=False):
+    """Only the local, present-time page gets this list. Use the locked symbol, never the new selection."""
+    daily, slots = ("approved_day", "approved_forecast") if approved else ("daily", "slot")
+    t = utc(at)
+    days = {}
+    for key, raw, labeled in book.conn.execute(
+        """SELECT m.id,m.body,l.at FROM messages m
+           LEFT JOIN labels l ON m.id=l.id AND m.topic=l.topic AND l.at<=?
+           WHERE m.topic=? AND m.at<=? ORDER BY m.id DESC""",
+        (t, daily, t),
+    ):
+        row = decode(raw)
+        if row["day"] == key and instant(row["at"]) <= instant(at):
+            days[key] = dict(
+                day=key, symbol=row["symbol"], issued=row["issued"], labeled=bool(labeled), slots=[]
+            )
+    if days:
+        # The list contains no predictions or labels. They are verified again on each read.
+        for key, end, symbol, emitted, labeled in book.conn.execute(
+            """SELECT m.id, json_extract(CAST(m.body AS TEXT),'$.end'),
+                   json_extract(CAST(m.body AS TEXT),'$.symbol'),
+                   CASE WHEN m.topic='slot' THEN json_extract(CAST(m.body AS TEXT),'$.prediction.mean_bps') IS NOT NULL
+                        ELSE json_extract(CAST(m.body AS TEXT),'$.forecast.kind')='PREDICTION' END, l.at
+               FROM messages m LEFT JOIN labels l ON m.id=l.id AND m.topic=l.topic AND l.at<=?
+               WHERE m.topic=? AND m.at<=? ORDER BY m.at DESC,m.seq DESC""",
+            (t, slots, t),
+        ):
+            day, i = key.split("/")
+            if day in days and symbol == days[day]["symbol"] and instant(end) <= instant(at):
+                days[day]["slots"].append([int(i), end, bool(emitted), bool(labeled)])
+    return list(days.values())
+
+
 def historical(home, params, mode, clock):
     check(
         set(params) <= {"symbol", "day", "slot", "run"} and all(len(v) == 1 for v in params.values()),
@@ -346,6 +379,7 @@ def historical(home, params, mode, clock):
         check(re.fullmatch(r"0|[1-9][0-9]{0,2}", slot), "SLOT")
         slot = int(slot)
     run = params.get("run", [None])[0]
+    check("run" not in params or run and run.strip() == run, "RESULT_RUN")
     if run:
         summary = read_report(home, run)
         check(

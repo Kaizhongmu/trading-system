@@ -79,6 +79,12 @@ def kernel(window: Window, mu_id_bps, r_sofar_bps, weights: FrozenWeights, g, fa
 
 
 def diagnostics(window, *, mu_id_bps, r_sofar_bps, weights, g, factors):
+    """Offline compatibility. The shadow writer calls the checked kernel directly."""
+    return forecast_values(window, mu_id_bps=mu_id_bps, r_sofar_bps=r_sofar_bps,
+                           weights=weights, g=g, factors=factors)
+
+
+def forecast_values(window, *, mu_id_bps, r_sofar_bps, weights, g, factors):
     """Formatting is separate from the hot arithmetic kernel."""
     keys = {key for key, _ in weights.entries}
     check(keys and set(factors) == keys and len(weights.entries) == len(keys), "FACTOR_SET")

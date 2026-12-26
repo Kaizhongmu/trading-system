@@ -133,6 +133,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(slot["prediction"]["status"], "RESEARCH_DRIFT")
         query = "/api/result?symbol=AAA&day=" + FIRST
         first_slot = query + "&slot=0"
+        self.assertEqual(data["local_history"][0]["slots"], [[0, slot["end"], True, False]])
+        self.request(first_slot + "&run=", status=400)
+        self.request(first_slot + "&run=%20", status=400)
+        self.request("/api/desk?run=", status=400)
         pending = self.request(first_slot)
         self.assertEqual(pending["status"], "pending")
         self.assertIsNone(pending["points"][0]["actual_bps"])
@@ -149,6 +153,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(next(self.b.rows("slot", self.now.isoformat(), labeled=True))[0], FIRST + "/0")
         settled = self.request(first_slot)
         self.assertEqual(settled["status"], "mature")
+        index = self.request("/api/desk")["local_history"][0]
+        self.assertEqual(index["symbol"], "AAA")
+        self.assertEqual(index["slots"][-1], [0, slot["end"], True, True])
+        self.assertNotIn("local_history", self.request("/api/desk?day=" + FIRST + "&slot=0"))
         self.assertEqual(pending["prediction_ref"], settled["prediction_ref"])
         self.assertEqual(settled["features_digest"], slot["features"]["digest"])
         self.assertEqual(len(settled["input_bars"]), 3)
@@ -165,6 +173,9 @@ class Integration(unittest.TestCase):
         self.engine.run(through=self.now.isoformat())
         result = report(self.b, FIRST, LAST, self.now.isoformat())
         self.assertEqual(result["counts"]["labeled"], 102)
+        previous = next(x for x in self.request("/api/desk")["local_history"] if x["day"] == FIRST)
+        self.assertTrue(previous["labeled"])
+        self.assertEqual(sum(int(x[3]) for x in previous["slots"]), 102)
         self.assertEqual(result["counts"]["settled"], 1)
         self.assertEqual(result["counts"]["observed_days"], 1)
         self.assertEqual(result["counts"]["paired_days"], 0)

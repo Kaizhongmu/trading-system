@@ -139,11 +139,17 @@ def serve(
     filings=False,
     minutes=False,
     producer=False,
+    approved_shadow=False,
     originals=False,
 ):
     from .connections import MinutePoll
 
-    minutes = minutes or producer
+    minutes = minutes or producer or approved_shadow
+    shadow = None
+    if approved_shadow:
+        from .approved_shadow import Session
+
+        shadow = Session(home)
     bridge = MinutePoll(home, producer=True) if producer else MinutePoll(home) if minutes else None
     stop, notify = threading.Event(), threading.Event()
     runtime = dict(
@@ -160,6 +166,7 @@ def serve(
         collect_originals=originals,
         minute_bridge=minutes,
         minute_producer=producer,
+        approved_shadow=approved_shadow,
         orders=False,
         production=False,
         workspace=digest(str(home.resolve()).encode()),
@@ -180,7 +187,9 @@ def serve(
             )
 
         day = now().date()
-        engine = Engine(book, day.isoformat(), (day + 7 * DAY).isoformat(), clock=now, intake=load)
+        engine = Engine(
+            book, day.isoformat(), (day + 7 * DAY).isoformat(), clock=now, intake=load, shadow=shadow
+        )
         book.verify()
         http = server(
             home,
@@ -226,11 +235,18 @@ def serve(
                     if day != current.date():
                         day = current.date()
                         engine = Engine(
-                            book, day.isoformat(), (day + 7 * DAY).isoformat(), clock=now, intake=load
+                            book,
+                            day.isoformat(),
+                            (day + 7 * DAY).isoformat(),
+                            clock=now,
+                            intake=load,
+                            shadow=shadow,
                         )
                         rebuild = True
                     if bridge:
                         bridge.tick(engine, current, settings)
+                    if shadow:
+                        shadow.prime(engine, now())
                     if startup or requested or last_selection != settings:
                         runtime.update(status="refresh", error=None)
                         if prices:

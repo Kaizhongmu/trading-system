@@ -1,0 +1,283 @@
+"""Read-only checked projection of reviewed M2 and M3 results. No replay or current-selection fallback."""
+from __future__ import annotations
+
+from datetime import date
+import re
+
+from ..core import check, instant, decode
+from . import approved_settlement as scoring, approved_source as src, guard, restrictions
+from .approved_shadow import DAY, SLOT
+from .book import Book, ticker
+from .clock import date_at, et
+from .inputs import Feed, utc
+from .outcomes import bind
+from .result import navigation, _label, _session
+
+
+def _read(b, topic, key, at):
+    hit = b.conn.execute(
+        "SELECT at,body,version FROM messages WHERE topic=? AND id=? AND at<=?", (topic, key, utc(at))
+    ).fetchone()
+    if hit:
+        stamp, raw, pin = hit
+        row = decode(raw)
+        check(pin == bind([topic, key, stamp, row]) and stamp == utc(row["at"]), "SHADOW_ROW_CHANGED")
+        return row
+
+
+def _day_view(row):
+    scoring.check_day(row)
+    d = {
+        k: row.get(k)
+        for k in (
+            "day",
+            "symbol",
+            "issued",
+            "slot_ready",
+            "at",
+            "gaps",
+            "valid_until",
+            "version",
+            "rule_version",
+            "model_version",
+            "model_digest",
+            "model_review",
+            "evaluation_id",
+            "training_end",
+            "samples",
+            "decision",
+            "disposition",
+            "weekly_receipt",
+            "reviewed_digest",
+            "archive_digest",
+            "prior",
+            "opening_pin",
+        )
+    }
+    if row["issued"]:
+        s = row["sources"]
+        d.update(
+            weekly=row["weekly"],
+            source={
+                k: s[k]
+                for k in (
+                    "company",
+                    "batch",
+                    "articles",
+                    "records",
+                    "premarket",
+                    "previous_close",
+                    "baseline",
+                    "review",
+                    "released_ref",
+                    "reviewed_at",
+                    "prior",
+                    "cohort",
+                    "panel_ref",
+                    "weekly_input_digest",
+                )
+            },
+            prior_ref=row["prior_envelope"]["snapshot_hash"],
+        )
+    return d
+
+
+def _slot_view(rec):
+    return {
+        k: rec.get(k)
+        for k in (
+            "day",
+            "slot",
+            "symbol",
+            "at",
+            "end",
+            "input_cutoff",
+            "forecast",
+            "anchors",
+            "expires_at",
+            "minute_prefix",
+            "features",
+            "envelope",
+            "proof",
+        )
+    }
+
+
+def project(book, at, *, symbol, day, slot=None):
+    ticker(symbol)
+    check(
+        book.mode in ("local", "fixture")
+        and date.fromisoformat(day).isoformat() == day <= date_at(at)
+        and (slot is None or type(slot) is int and 0 <= slot < 195),
+        "SHADOW_QUERY",
+    )
+    row = _read(book, DAY, day, at)
+    check(row and row["symbol"] == symbol and row["day"] == day, "SHADOW_SCOPE")
+    payload = dict(
+        schema=src.VERSION,
+        day=day,
+        symbol=symbol,
+        slot=slot,
+        as_of=at,
+        daily=_day_view(row),
+        mode=book.mode,
+        production=False,
+        orders=False,
+        day_credit=0,
+    )
+    feed = Feed(book)
+    if slot is not None:
+        key = day + "/" + str(slot)
+        rec = _read(book, SLOT, key, at)
+        check(rec and rec["slot"] == slot, "SHADOW_SLOT")
+        label = _label(book, SLOT, key, at)
+        ok = scoring.checked(row, rec)
+        check(ok or not label, "STOPPED_LABEL")
+        if label:
+            check(
+                scoring.minute_label(feed, row, rec, label["available_at"]) == label,
+                "SHADOW_LABEL_CHANGED",
+            )
+        payload.update(issue=_slot_view(rec))
+    else:
+        ok = row["issued"]
+        label = _label(book, DAY, day, at)
+        if label:
+            check(
+                scoring.daily_label(feed, row, _session(day), label["available_at"]) == label,
+                "SHADOW_LABEL_CHANGED",
+            )
+    usage = []
+    for key, r, _ in book.rows(SLOT, at, after=et(day, "00:00").isoformat()):
+        if r["day"] == day and scoring.checked(row, r):
+            usage.append(r["end"])
+    review = book.read("approved_review", day)
+    if review and instant(review["at"]) <= instant(at):
+        payload["review"] = review
+    nxt = None
+    for _, later, _ in book.rows(DAY, at, after=et(day, "00:00").isoformat()):
+        if later["day"] > day and later["settings"] == row["settings"] and later["slot_ready"]:
+            scoring.check_day(later)
+            first = next(
+                (
+                    v["end"]
+                    for _, v, _ in book.rows(SLOT, at, after=later["at"])
+                    if v["day"] == later["day"] and scoring.checked(later, v)
+                ),
+                None,
+            )
+            nxt = dict(
+                day=later["day"],
+                model_version=later["model_version"],
+                model_digest=later["model_digest"],
+                version=later["version"],
+                prior_card_id=later["prior"]["prior_card_id"],
+                disposition=later["disposition"],
+                reason=later["decision"],
+                samples=later["samples"],
+                first=first,
+            )
+            break
+    return dict(
+        payload,
+        status="mature" if label else "pending" if ok else "stopped",
+        label=label,
+        uses=len(usage),
+        first=usage[0] if usage else None,
+        last=usage[-1] if usage else None,
+        next=nxt,
+    )
+
+
+def historical(home, params, mode, clock):
+    check(
+        set(params) in ({"symbol", "day"}, {"symbol", "day", "slot"})
+        and all(len(v) == 1 and v[0].strip() for v in params.values())
+        and mode != "replay",
+        "SHADOW_QUERY",
+    )
+    index = params.get("slot", [None])[0]
+    if index is not None:
+        check(re.fullmatch("0|[1-9][0-9]{0,2}", index), "SHADOW_INDEX")
+        index = int(index)
+    b = Book(home / mode, mode, readonly=True)
+    try:
+        b.conn.execute("BEGIN")
+        b.verify()
+        return project(
+            b, clock().isoformat(), symbol=params["symbol"][0], day=params["day"][0], slot=index
+        )
+    finally:
+        b.close()
+
+
+def current(b, at, *, enabled):
+    """The live area may only expose a current delivery. History needs an explicit key."""
+    day = date_at(at)
+    index = navigation(b, at, approved=True)
+    result = dict(
+        schema=src.VERSION,
+        enabled=enabled,
+        day=day,
+        history=index,
+        gaps=[],
+        last_valid=None,
+        production=False,
+        orders=False,
+        day_credit=0,
+    )
+    last = next(((d, i) for d in index for i in d["slots"] if i[2]), None)
+    if last:
+        last_day, last_slot = last
+        result["last_valid"] = dict(day=last_day["day"], symbol=last_day["symbol"], end=last_slot[1])
+    if not enabled:
+        return dict(result, gaps=["SHADOW_NOT_ENABLED"])
+    row = _read(b, DAY, day, at)
+    if not row:
+        return dict(result, gaps=["NO_APPROVED_ACTIVATION"])
+    scoring.check_day(row)
+    result.update(symbol=row["symbol"], gaps=row["gaps"])
+    if not row["issued"]:
+        return result
+    if instant(at) >= instant(row["valid_until"]):
+        return dict(result, gaps=["SHADOW_EXPIRED"])
+    try:
+        delivery, verifier, pin, plan = src._profile(b.root.parent, day, b.mode)
+        check(pin == row["opening_pin"], "SHADOW_APPROVAL_CHANGED")
+        src.private_read(delivery / "daily.json", plan["daily_pin"])
+        feed = Feed(b)
+        check(not restrictions.blocked(feed, row["settings"], at), "INACTIVE_TARGET")
+        check(not guard.outstanding(b, at, row["symbol"], "PART1"), "HOLD_PART1")
+        result["daily"] = _day_view(row)
+        if not row["slot_ready"]:
+            return result
+        src.private_read(delivery / "model.json", plan["model_pin"])
+        check(not guard.outstanding(b, at, row["symbol"], "PART2"), "HOLD_PART2")
+        recent = next((d for d in index if d["day"] == day), None)
+        if not recent or not recent["slots"]:
+            return dict(result, gaps=["WAITING_FOR_SLOT"])
+        slot = recent["slots"][0][0]
+        rec = _read(b, SLOT, day + "/" + str(slot), at)
+        check(rec and rec["slot"] == slot, "SHADOW_SLOT")
+        if not scoring.checked(row, rec):
+            return dict(result, gaps=rec["forecast"]["reason_codes"])
+        check(instant(rec["at"]) <= instant(at) < instant(rec["expires_at"]), "SHADOW_SLOT_EXPIRED")
+        check(
+            not restrictions.interruption_since(feed, row["settings"], day, rec["input_cutoff"], at),
+            "ISSUE_INTERRUPTION",
+        )
+        check(
+            src._read(verifier / (str(slot) + ".json"), missing="NO_SLOT_REVIEW") == rec["proof"],
+            "SHADOW_SLOT_REVIEW",
+        )
+        src._read(
+            delivery / (str(slot) + ".json"), rec["proof"]["payload"], missing="NO_FEATURE_DELIVERY"
+        )
+        root, approval = src.connections.minute_source(b.root.parent, day)
+        check(plan["minute_pin"] == approval, "SHADOW_MINUTE_PIN")
+        with src._directory(root) as fd:
+            src.minute_intake._approved(fd, root, approval, instant(at))
+        result["live"] = _slot_view(rec)
+        return result
+    except src.ERRORS as exc:
+        return dict(result, gaps=[src.reason(exc)])
