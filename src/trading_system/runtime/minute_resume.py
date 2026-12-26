@@ -46,22 +46,23 @@ def window_veto(book, start, end, at):
     return next((reason for _, reason in known_vetoes(book, start, end, at)), None)
 
 
-def record_veto(book, end, at, reason, *, previous=False):
+def record_veto(book, end, at, reason, *, previous=False, others=()):
     """Register the original close at discovery time, including between scheduled jobs."""
     from ..slots import MINUTE
 
+    moments = (end, end - MINUTE) if previous else (end, *others)
+    unseen = {utc(t.isoformat()): t for t in moments if not book.read("minute_veto", utc(t.isoformat()))}
+
     def record():
-        for moment in (end, end - MINUTE) if previous else (end,):
-            key = utc(moment.isoformat())
-            if not book.read("minute_veto", key):
-                book.send(
-                    "minute_veto", key, dict(end=moment.astimezone(ET).isoformat(), at=at, reason=reason)
-                )
+        for key, moment in unseen.items():
+            book.send(
+                "minute_veto", key, dict(end=moment.astimezone(ET).isoformat(), at=at, reason=reason)
+            )
 
     if book.job:
         record()
-    elif not book.read("minute_veto", utc(end.isoformat())):
-        book.once("minute_veto/" + utc(end.isoformat()), at, record)
+    elif unseen:
+        book.once("minute_veto/" + next(iter(unseen)), at, record)
 
 
 def prefix_veto(book, session, end, at, *, handoff=False):
@@ -362,7 +363,13 @@ class RestoredMinutes:
                         if self.observed_at is not None and (self.feed.book.job or preview):
                             seen = self.observed_at(at)
                             check(instant(seen) >= instant(at), "MINUTE_CLOCK")
-                            record_veto(self.feed.book, instant(changed), seen, "MARKET_MINUTE_EVIDENCE")
+                            record_veto(
+                                self.feed.book,
+                                instant(changed[0]),
+                                seen,
+                                "MARKET_MINUTE_EVIDENCE",
+                                others=map(instant, changed[1:]),
+                            )
                         return "MARKET_MINUTE_EVIDENCE"
                 if current is not None and len(batches) > 1:
                     check(connect()[2:] == current[2:], "PRODUCER_OPENING")

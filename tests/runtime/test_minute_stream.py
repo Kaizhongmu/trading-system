@@ -309,6 +309,13 @@ class Stream(TestCase):
         self._replace_while_polling("new")
 
     def test_old_open_rewrite_blocks_dependent_learning_beyond_settlement_window(self):
+        self._altered_prefix(False)
+
+    def test_cross_feed_rewrites_keep_all_original_minutes_after_restart(self):
+        self._altered_prefix(True)
+
+    def _altered_prefix(self, multiple):
+        from trading_system.runtime import desk
         from trading_system.runtime.minute_resume import window_veto
 
         self._at_settlement(repeat=True)
@@ -320,18 +327,35 @@ class Stream(TestCase):
             self.assertIsNone(c.poll(end))
             c.observe(end)
             self.assertEqual(c.poll(end, 3)["rows"], 3)
-        path = self.files["AAA"]
-        original = path.read_bytes()
-        first = self.lines()[0]
-        changed = canonical(dict(decode(first), volume=101)) + b"\n"
-        self.assertEqual(len(first), len(changed))
-        path.write_bytes(original.replace(first, changed, 1))
+        originals = {k: path.read_bytes() for k, path in self.files.items()}
+        # The first file visited contains the latest rewrite.
+        changes = [(0, 0)] if not multiple else [(0, 8), (1, 0), (0, 3)]
+        for leg, i in changes:
+            path = self.files[base.KEYS[leg]]
+            first = self.lines(END + i * MINUTE)[leg]
+            row = decode(first)
+            if leg == 0:
+                row["volume"] += 1
+            else:
+                row["high"] = round(row["high"] + 0.001, 3)
+            changed = canonical(row) + b"\n"
+            self.assertEqual(len(first), len(changed))
+            path.write_bytes(path.read_bytes().replace(first, changed, 1))
+        if multiple:
+            self.reopen()
         at = (end + 8 * SECOND).isoformat()
         c.engine.run(through=at)
         self.assertIn("MARKET_MINUTE_EVIDENCE", c.book.read("slot", DAY + "/4")["prediction"]["gaps"])
-        path.write_bytes(original)
+        for k, path in self.files.items():
+            path.write_bytes(originals[k])
         self.reopen()
-        self.assertEqual(window_veto(c.book, END, END, at), "MARKET_MINUTE_EVIDENCE")
+        view = desk.project(c.book, at=at)
+        self.assertEqual(instant(view["minute_evidence_gap"]), END)
+        self.assertIsNone(view["minute_conflict"])
+        for _, i in changes:
+            moment = END + i * MINUTE
+            self.assertEqual(window_veto(c.book, moment, moment, at), "MARKET_MINUTE_EVIDENCE")
+        self.assertIsNone(window_veto(c.book, END + MINUTE, END + MINUTE, at))
         self.assertIsNone(window_veto(c.book, end, end, at))
         self.assertEqual(c.engine._samples(SETTINGS, at), [])
         self.assertEqual(list(c.engine._observed(SETTINGS, at)), [])

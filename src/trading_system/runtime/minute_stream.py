@@ -82,18 +82,27 @@ def confirm_ranges(src, plan, layout, opening_pin, batches):
         for _, name, cursor in streams(plan, layout, batch):
             check(cursor, "STREAM_CURSOR")
             by_name.setdefault(name, []).append((stop, cursor))
+    changed, error = set(), None
     for name, ranges in by_name.items():
-        with _stream_file(src, name, opening_pin) as (descriptor, info, identity):
-            for stop, cursor in ranges:
-                try:
-                    _segment(descriptor, info, identity, cursor)
-                except ValueError as exc:
-                    if str(exc) == "STREAM_PREFIX_CHANGED":
-                        # Attribute the altered bytes to the original receipt,
-                        # even when it is older than the settlement window.
-                        return stop
-                    raise
-    return None
+        try:
+            with _stream_file(src, name, opening_pin) as (descriptor, info, identity):
+                for stop, cursor in ranges:
+                    try:
+                        _segment(descriptor, info, identity, cursor)
+                    except ValueError as exc:
+                        if str(exc) == "STREAM_PREFIX_CHANGED":
+                            # A later rewrite on one leg must never hide an
+                            # earlier one on another, or a separate label window.
+                            changed.add(stop)
+                        else:
+                            error = exc
+        except intake._ERRORS as exc:
+            # Still inspect the other named streams. Never treat a missing
+            # file as evidence that a specific price was changed.
+            error = exc
+    if error and not changed:
+        raise error
+    return tuple(sorted(changed))
 
 
 def streams(plan, layout, prior):

@@ -495,6 +495,10 @@ test("a running service distinguishes minute source, review, expiry and collecti
   assert.match(text(),/此前分钟行情存在冲突.*09:34.*09:38/);
   data.minute_conflict=clock("09:40:00");
   assert.doesNotMatch(text(),/09:40/);
+  data.live.prediction.gaps=["MARKET_MINUTE_EVIDENCE"];
+  assert.match(text(),/旧收件凭据无法核实/);
+  data.minute_evidence_gap=clock("09:31:00");
+  assert.match(text(),/此前分钟原件无法核实.*09:31.*09:38/);
   data.day="2026-11-30";
   assert.match(text(),/尚无当日收件/);
   data.market.phase="closed";

@@ -744,13 +744,13 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
             visible["old_changes"] = records
     from .minute_resume import known_vetoes
 
-    conflicts = (
-        end
-        for end, reason in known_vetoes(book, et(day, "00:00"), instant(at), at)
-        if reason == "MARKET_MINUTE_CONFLICT"
-    )
+    problems = {}
+    for end, reason in known_vetoes(book, et(day, "00:00"), instant(at), at):
+        if end[:10] == day:
+            problems[reason] = min(end, problems.get(reason, end))
     return dict(
-        minute_conflict=next(conflicts, None),
+        minute_conflict=problems.get("MARKET_MINUTE_CONFLICT"),
+        minute_evidence_gap=problems.get("MARKET_MINUTE_EVIDENCE"),
         market=market,
         prepared=prepared,
         lock_changed=lock_changed,

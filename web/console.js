@@ -980,6 +980,9 @@ function minuteText(d){
     return line("此前分钟行情存在冲突","争议行情截止 "+hm(d.minute_conflict)+" ET，最近收件格末 "+hm(row.end)+" ET。后续计算依赖这段行情，暂停发布。请核对来源和独立回执。");
   if(restored.includes("MARKET_MINUTE_CONFLICT")||reasons.some(k=>["STREAM_CONFLICT","STREAM_TAIL_CHANGED","STREAM_EXPORT_CONFLICT"].includes(k)))
     return line("同格分钟行情冲突",stamp+"本格停报，涉及的窗口不计分。请核对原件和独立回执。");
+  const evidence=Date.parse(d.minute_evidence_gap);
+  if(restored.includes("MARKET_MINUTE_EVIDENCE")&&evidence<end&&new Date(evidence).toISOString().slice(0,10)===d.day)
+    return line("此前分钟原件无法核实","最早受影响的行情截止 "+hm(d.minute_evidence_gap)+" ET，最近收件格末 "+hm(row.end)+" ET。相关计算暂停，请核对三路原件和独立回执。");
   if(restored.includes("MARKET_MINUTE_EVIDENCE"))return line("旧收件凭据无法核实",stamp+"保留原账，暂停使用。请核对当日许可和三路原件。");
   if(restored.includes("MARKET_MINUTE_GUARD"))return line("全部标的暂停收件",stamp+"旧批次含未解除的全局或指数停报，不能用于新预测。");
   if(restored.includes("SYMBOL_MINUTE_GUARD"))return line("所选个股暂停收件",stamp+"该股原有故障尚未解除，不能用于新预测。");
