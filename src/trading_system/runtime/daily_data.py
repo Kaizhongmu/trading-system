@@ -6,6 +6,7 @@ from math import fsum, isclose, log, sqrt
 
 from ..baseline import _levels, _number
 from .integrity import missing_adjustment_version, scope_ok
+from .inputs import latest_pre
 from ..core import ET, canonical, check, decode, digest, instant
 from ..desk_inputs import settings as run_settings
 from ..observations import log_bps, range_position, volume_ratio
@@ -216,10 +217,10 @@ def safe_fields(row, cutoff):
     """Mask ancillary values, receipts and timestamps as a unit before computing any digest."""
     if "pre_versions" in row:
         versions = [v for v in row["pre_versions"] if instant(v["pre_at"]) <= cutoff]
+        row = {k: v for k, v in row.items() if not k.startswith("pre_")}
         if versions:
-            row = dict(row, **versions[-1], pre_versions=versions)
-        else:
-            row = {k: v for k, v in row.items() if not k.startswith("pre_")}
+            row.update(latest_pre(versions) or {})
+            row["pre_versions"] = versions
     hidden = tuple(
         name + "_"
         for name in ("pre", "post", "iv", "rv")
@@ -385,7 +386,7 @@ def pre_volume_window(history, symbol, pre, pre_day, calendar):
             and item.get("pre_source", item.get("source")) == pre["source"]
             and _pre_clock(day, item.get("pre_observed_at"), item.get("pre_at")) == clock
         )
-        latest = max(candidates, key=lambda v: instant(v["pre_at"]), default={})
+        latest = latest_pre(candidates) or {}
         quantity = latest.get("pre_volume")
         if not (type(quantity) in (int, float) and 0 <= quantity <= 2**63 - 1):
             quantity = None

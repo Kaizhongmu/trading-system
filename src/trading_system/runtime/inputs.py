@@ -207,6 +207,18 @@ def _minute_series(by_stop):
     return rows
 
 
+def latest_pre(versions):
+    """Return only a unique latest observation, independent of vendor hashes and row order."""
+    best, selected = None, None
+    for item in versions:
+        rank = instant(item["pre_at"]), instant(item["pre_observed_at"])
+        if best is None or rank > best:
+            best, selected = rank, item
+        elif rank == best and item != selected:
+            selected = None
+    return selected
+
+
 def _pre_join(row, pre):
     """Keep other observation clocks for S12. A correction only supersedes its own series."""
     previous = row.get("pre_versions", [])
@@ -227,9 +239,10 @@ def _pre_join(row, pre):
         pre_observed_at=pre["observed_at"],
         pre_source=pre["source"],
     )
-    if previous:
-        row["pre_versions"] = [*previous, version]
-    row.update(version)
+    if not previous:
+        row.update(version)
+        return
+    row["pre_versions"] = [*previous, version]
 
 
 class Feed:
@@ -515,6 +528,15 @@ class Feed:
         ):
             if symbol in result.get(day, {}):
                 _pre_join(result[day][symbol], decode(data))
+        for group in result.values():
+            for row in group.values():
+                if "pre_versions" in row:
+                    versions = row["pre_versions"]
+                    for key in versions[0]:
+                        row.pop(key, None)
+                    row.update(
+                        latest_pre(v for v in versions if instant(v["pre_at"]) <= instant(at)) or {}
+                    )
         return result
 
     @contextmanager

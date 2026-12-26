@@ -173,6 +173,58 @@ class Release(TestCase):
         self.assertFalse(approved_settlement.checked(self.day, rec))
         self.assertEqual(instant(rec["at"]), self.now)
 
+    def _notice_while_checking(self, delay):
+        self.s.deliver(0)
+        self.s.deliver(3)
+        end = self.now - timedelta(seconds=8)
+        self.s.e.feed.put(
+            dict(
+                fixture=True,
+                kind="minute",
+                symbol="AA",
+                day=DAY,
+                source="notice",
+                start=(end - timedelta(minutes=1)).isoformat(),
+                end=end.isoformat(),
+                available_at=(self.now + timedelta(microseconds=delay)).isoformat(),
+                halt_status="halted",
+            )
+        )
+        original = approved_shadow.restrictions.interruption_since
+        base = self.now
+
+        def veto(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if self.now > base:
+                self.now += timedelta(milliseconds=2)
+            return result
+
+        with self.shift(src, "confirm_slot", 1), patch.object(
+            approved_shadow.restrictions, "interruption_since", side_effect=veto
+        ):
+            return self.s.slot(0)
+
+    def test_halt_during_last_check_is_not_issued_or_scored(self):
+        r = self._notice_while_checking(2000)
+        self.assertFalse(approved_settlement.checked(self.day, r))
+        self.assertEqual(r["forecast"]["reason_codes"], ["ISSUE_INTERRUPTION"])
+        self.s.e.clock = None
+        at = self.s.slot(3)["at"]
+        read = approved_view.project(self.book, at, symbol="AA", day=DAY, slot=0)
+        self.assertEqual(read["status"], "stopped")
+        self.assertIsNone(read.get("label"))
+        self.s.e.execute(self.s.jobs["review", ""])
+        self.assertEqual(self.book.read("approved_review", DAY)["issued"], 0)
+        self.book.verify()
+
+    def test_later_notice_cannot_be_used_before_first_sight(self):
+        r = self._notice_while_checking(3001)
+        self.assertTrue(approved_settlement.checked(self.day, r))
+        self.assertEqual(instant(r["at"]), self.now)
+        self.assertIn("live", approved_view.current(self.book, r["at"], enabled=True))
+        after = (self.now + timedelta(microseconds=1)).isoformat()
+        self.assertNotIn("live", approved_view.current(self.book, after, enabled=True))
+
     def test_rollback_in_post_receipt_veto(self):
         rec = self._final_delay(-200)
         self.assertEqual(rec["forecast"]["reason_codes"], ["SHADOW_CLOCK"])

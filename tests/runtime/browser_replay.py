@@ -48,6 +48,8 @@ def exercise(client, port, width, peer, output, *, listed=False):
     note = page.locator("#replayProgress").inner_text()
     print(width, note, flush=True)
     assert selected in note and "已结算" in note
+    reads = []
+    page.on("request", lambda q: reads.append(q.url) if "/api/desk?" in q.url and job["run"] in q.url else None)
     page.get_by_role("button", name="查看当日日卡").click()
     page.get_by_role("button", name="查看事后结果与后续模型").wait_for()
     assert page.locator("#environment").input_value() == job["run"]
@@ -55,6 +57,7 @@ def exercise(client, port, width, peer, output, *, listed=False):
     with page.expect_response(lambda r: "/api/result?" in r.url) as reply:
         page.get_by_role("button", name="查看事后结果与后续模型").click()
     row = reply.value.json()
+    assert len(reads) == 1, reads
     assert row["symbol"] == selected and row["day"] == end and row["status"] == "mature"
     result = page.locator(".outcome").first
     result.wait_for()

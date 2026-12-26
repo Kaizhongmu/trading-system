@@ -938,7 +938,7 @@ $("cancel").onclick=()=>$("settings").close();
 $("change").onclick=()=>setup();
 $("openReplay").onclick=()=>replayDialog(state,(job,tab)=>{
   mode=job.run;day=tab==="report"?"":job.last;slot="";filter="";lane="";
-  location.hash=tab;switchView();
+  switchView(tab);
 });
 $("refresh").onclick=async()=>{
   try{
@@ -989,12 +989,20 @@ function studySelect(d){
     if(!item)return;
     const span=(Date.parse(item.last)-Date.parse(day))/86400000;
     mode=item.run;day=span>=0&&span<14?day:item.last;filter="";lane="";
-    if(page!=="report"&&page!=="day"&&page!=="live")location.hash="day";
-    switchView();
+    switchView(["report","day","live"].includes(page)?page:"day");
   };
 }
-function switchView(){
+function switchView(tab){
   openingStudy=null;
+  if(tab&&location.hash!=="#"+tab){
+    // One navigation owns this read. A hashchange plus an explicit reload
+    // would start two identical reads and discard the first valid response.
+    const dest=new URL(location.href);
+    dest.hash=tab;
+    dest.search="";
+    history.pushState({desk:true},"",dest.href);
+    deskSearch=dest.search;
+  }
   $("studySymbol").hidden=true;
   clearTimeout(expiryTimer);
   screen(empty("正在读取所选日期和版本…"));
@@ -1081,7 +1089,7 @@ async function reload(quietDay=false){
     if(slot!=="")params.set("slot",slot);
   }
   try{
-    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(10000)});
+    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(mode||opening?25000:10000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
     if(opening){
       if(d.study_key!==opening.key||!d.run||d.mode!=="replay"||
@@ -1113,7 +1121,8 @@ async function reload(quietDay=false){
     $("categories").replaceChildren();$("trial").replaceChildren();
     $("health").textContent="读取失败";
     screen(box("",empty(mode||openingStudy?"该回放暂时未能核验，请检查运行目录或选择另一份回放。":"暂时无法显示已核记录。请检查本机服务后重新读取。"),
-      button("回到本机研究",()=>{openingStudy=null;mode="";day="";slot="";location.hash="log";reload()})));
+      button(mode||openingStudy?"重读此回放":"重新读取",()=>reload()),
+      button("回到本机研究",()=>{openingStudy=null;mode="";day="";slot="";switchView("log")})));
     console.warn("desk",err.name);
     if(!openingStudy)retryDay(id,5000);
   }finally{if(id===reading)reading=0;}

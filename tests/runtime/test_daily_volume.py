@@ -252,6 +252,107 @@ class Volume(TestCase):
                 finally:
                     b.close()
 
+    def test_late_corrected_embedded_observation_wins_over_older_separate_pre(self):
+        with TemporaryDirectory() as directory:
+            b = Book(Path(directory) / "fixture", "fixture")
+            try:
+                b.select(et(FRI, "00:00").isoformat(), **SETTINGS)
+                e = Engine(b, "2026-11-07", MON)
+                put = e.feed.put
+
+                def revised(row, **kw):
+                    if row["kind"] == "daily" and row["day"] == FRI and row["symbol"] in ("AAA", "BBB"):
+                        row = dict(
+                            row,
+                            pre_at=et(FRI, "08:46").isoformat(),
+                            pre_observed_at=et(FRI, "08:29").isoformat(),
+                            pre_source="fixture",
+                            pre_bps=25,
+                            pre_volume=210,
+                        )
+                    return put(row, **kw)
+
+                with patch.object(e.feed, "put", side_effect=revised):
+                    premarket(e)
+                t = et(MON, "08:29").isoformat()
+                put(
+                    dict(
+                        kind="pre",
+                        fixture=True,
+                        symbol="AAA",
+                        source="alternate",
+                        day=MON,
+                        observed_at=t,
+                        available_at=t,
+                        pre_volume=300,
+                        pre_bps=85,
+                    )
+                )
+                stop = et(MON, "09:38:08").isoformat()
+                e.run(through=stop)
+                state = desk.project(b, at=et(MON, "09:32:08").isoformat())
+                c = state["card"]
+                self.assertEqual(c["checkpoint"], "v1")
+                self.assertEqual(c["pre"]["AAA"]["pre_bps"], 25)
+                self.assertEqual(c["risk"]["pre_volume_ratio"], 2.1)
+                slot = state["live"]["prediction"]
+                self.assertEqual(slot["card_version"], c["version"])
+                self.assertAlmostEqual(
+                    slot["sigma_bps"], c["sigma_day"] * (sum(c["shares"][1:4]) / sum(c["shares"])) ** 0.5
+                )
+                self.assertEqual(
+                    result.project(b, stop, symbol="AAA", day=MON, slot=0)["status"], "mature"
+                )
+                b.verify()
+            finally:
+                b.close()
+
+    def test_v1_and_initialization_do_not_select_a_vendor_by_its_hash(self):
+        values = []
+        for source in ("alternate29", "zz2"):
+            with self.subTest(source=source), TemporaryDirectory() as directory:
+                b = Book(Path(directory) / "fixture", "fixture")
+                try:
+                    b.select(et(FRI, "00:00").isoformat(), **SETTINGS)
+                    e = Engine(b, "2026-11-07", MON)
+                    premarket(e)
+                    for symbol in ("AAA", "BBB"):
+                        for day in (FRI, MON):
+                            t = et(day, "08:29").isoformat()
+                            e.feed.put(
+                                dict(
+                                    kind="pre",
+                                    fixture=True,
+                                    symbol=symbol,
+                                    day=day,
+                                    source=source,
+                                    pre_volume=300,
+                                    pre_bps=85,
+                                    observed_at=t,
+                                    available_at=t,
+                                )
+                            )
+                    end = et(MON, "09:38:08").isoformat()
+                    e.run(through=end)
+                    cards = [v for _, v, _ in b.rows("prior", end) if v.get("pre_day")]
+                    self.assertIn("v1", {v["checkpoint"] for v in cards})
+                    for c in cards:
+                        self.assertIsNone(c["pre"]["AAA"])
+                        self.assertIsNone(c["pre"]["BBB"])
+                        self.assertIsNotNone(c["pre"]["CCC"])
+                    view = desk.project(b, at=et(MON, "09:32:08").isoformat())
+                    self.assertEqual(view["card"]["checkpoint"], "v1")
+                    pred = view["live"]["prediction"]
+                    self.assertEqual(pred["card_version"], view["card"]["version"])
+                    self.assertEqual(
+                        result.project(b, end, symbol="AAA", day=MON, slot=0)["status"], "mature"
+                    )
+                    values.append((view["card"]["mu_on"], pred["mean_bps"], pred["sigma_bps"]))
+                    b.verify()
+                finally:
+                    b.close()
+        self.assertEqual(values[0], values[1])
+
     def test_current_observation_conflict_is_not_decided_by_sorting_vendors(self):
         with TemporaryDirectory() as directory:
             b = Book(Path(directory) / "fixture", "fixture")

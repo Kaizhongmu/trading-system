@@ -179,6 +179,27 @@ def inactive_peers(feed, settings, at):
     ]
 
 
+def next_veto_clock(feed, after, deadline):
+    """A preloaded clock can tick while the previous veto check runs.
+
+    Read only the next receipt time in the frozen transaction. No receipt
+    content is used until it has actually arrived, and none reaches the model.
+    """
+    from .inputs import utc
+
+    start, stop = utc(after), utc(deadline.isoformat())
+    row = feed.db.execute(
+        """
+        SELECT min(clock) FROM (
+          SELECT min(ready) AS clock FROM inputs WHERE kind IN ('minute','interruption','news','source_gap')
+          AND ready>? AND ready<=?
+          UNION ALL SELECT min(at) AS clock FROM messages WHERE topic='incident' AND at>? AND at<=?
+        )""",
+        (start, stop, start, stop),
+    ).fetchone()
+    return instant(row[0]) if row[0] else None
+
+
 def interruption_since(feed, settings, day, at, completed):
     """Only veto a frozen forecast. Never move its price or evidence cutoff."""
     start, finish = instant(at), instant(completed)

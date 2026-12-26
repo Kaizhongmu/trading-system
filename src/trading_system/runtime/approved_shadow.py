@@ -541,23 +541,34 @@ class Session:
                 check(actual <= end + timedelta(seconds=10), "LATE_COMPUTE")
                 check(actual < expires, "SHADOW_EXPIRED")
                 check(not restrictions.crosses(limits, t, actual), "ISSUE_INTERRUPTION")
-                if actual > t:
-                    # Recheck new notices through the chosen release instant.
-                    # The model still sees only the original input cutoff.
-                    check(
-                        not restrictions.interruption_since(e.feed, settings, day, sent, release),
-                        "ISSUE_INTERRUPTION",
-                    )
-                    for part in ("PART1", "PART2"):
-                        check(not guard.outstanding(e.b, release, symbol, part), "HOLD_" + part)
-                # The final checks above also consume the delivery budget. The
-                # journal transaction fixes intake throughout this decision.
-                stamped = now()
-                final = instant(stamped)
-                check(final >= actual, "SHADOW_CLOCK")
-                check(final <= end + timedelta(seconds=10), "LATE_COMPUTE")
-                check(final < expires, "SHADOW_EXPIRED")
-                check(not restrictions.crosses(limits, actual, final), "ISSUE_INTERRUPTION")
+                deadline = end + timedelta(seconds=10)
+                # Each additional pass crosses at least one new journal
+                # timestamp. Never spin on mere sub-millisecond clock movement.
+                while True:
+                    if actual > t:
+                        check(
+                            not restrictions.interruption_since(e.feed, settings, day, sent, release),
+                            "ISSUE_INTERRUPTION",
+                        )
+                        for part in ("PART1", "PART2"):
+                            check(not guard.outstanding(e.b, release, symbol, part), "HOLD_" + part)
+                        limits = tuple(
+                            span
+                            for leg in ("symbol", "market", "sector")
+                            for span in restrictions.intervals(
+                                e.feed, settings[leg], release, settings["peers"]
+                            )
+                        )
+                    next_at = restrictions.next_veto_clock(e.feed, release, deadline)
+                    stamped = now()
+                    final = instant(stamped)
+                    check(final >= actual, "SHADOW_CLOCK")
+                    check(final <= deadline, "LATE_COMPUTE")
+                    check(final < expires, "SHADOW_EXPIRED")
+                    check(not restrictions.crosses(limits, actual, final), "ISSUE_INTERRUPTION")
+                    if next_at is None or final < next_at:
+                        break
+                    sent, t, release, actual = release, actual, stamped, final
                 _release(row, rec, signal, stamped)
             except source.ERRORS as exc:
                 observed = max((now(), floor, rec["at"]), key=instant)

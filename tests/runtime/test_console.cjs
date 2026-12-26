@@ -326,3 +326,15 @@ test("never link to warm-up or to another stock outside a selected study",()=>{
   info.symbol="NEW";
   assert.equal(ctx.previousIssue(info,page,true),null);
 });
+
+test("opening a completed study changes tabs with one verified read",()=>{
+  const pushed=[],reads=[];
+  const ctx=vm.createContext({location:{hash:"#research",href:"http://127.0.0.1/?study=old#research"},URL,
+    history:{pushState:(v,_,href)=>pushed.push(href)},deskSearch:"?study=old",clearTimeout(){},expiryTimer:0,
+    $:()=>({replaceChildren(){}}),screen(){},empty(){},reload(){reads.push(true)}});
+  vm.runInContext(code.slice(code.indexOf("function switchView("),code.indexOf('$("environment").onchange')),ctx);
+  ctx.switchView("day");
+  assert.deepEqual(pushed,["http://127.0.0.1/#day"]);
+  assert.equal(ctx.location.hash,"#research"); // no native hashchange enqueued
+  assert.equal(reads.length,1);
+});
