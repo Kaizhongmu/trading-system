@@ -167,7 +167,7 @@ function companies(list,heading,archive){
 function pendingResearch(d){
   const rows=d.briefs?.rows||[],stat=d.briefs?.counts||{},cards=d.financials||[];
   const names={awaiting_source:"等原件",awaiting_review:"等复核",awaiting_blind_votes:"等盲评",
-    delivered:"已交付",rejected:"已驳回",blocked:"须检查",pending:"待处理"};
+    delivered:"已交付",superseded:"原件已改版",rejected:"已驳回",blocked:"须检查",pending:"待处理"};
   const entry=panel("研究交接",p("材料按实际收件时间入账。三份独立意见和复核齐全后，事件才进入研究。"));
   if(d.service?.collect_originals||d.material_receipts?.length)entry.append(
     details("公开原文收件 · 夜间自动读取"+(d.service?.collect_originals?"已开启":"已关闭"),view(d.material_receipts||[])));

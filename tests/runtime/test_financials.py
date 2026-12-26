@@ -126,6 +126,71 @@ class FinancialPackets(TestCase):
         check = briefs.advance(self.b, clock("13:13"))["rows"][0]
         self.assertEqual(check["reason"], "SEC_VALUES_DISAGREE")
 
+    def test_partial_filing_set_checks_every_claim_before_acceptance(self):
+        from trading_system.runtime.research_companies import _AMOUNTS
+
+        received = financials.receive(self.b, **self.options)
+        rows = received["quarters"][:3]
+        keys = [received["lead_refs"][q["source_ref"]] for q in rows]
+        original = []
+        for i, k in enumerate(keys):
+            body = write(self.home / ("filing" + str(i)), f"<body>filing {i}</body>".encode())
+            brief_material.acquire(
+                self.b, k, clock=lambda: clock("13:06"), path=body, published_at=clock("13:01")
+            )
+            q = rows[i]
+            base = {name: q[name] for name in ("quarter", "period_end", "unit")}
+            original.append(
+                dict(
+                    base,
+                    source=i,
+                    disclosed_at=clock("13:01"),
+                    **{k: None if q.get(k) is None else str(q[k]) for k in _AMOUNTS},
+                )
+            )
+
+        def submit(**change):
+            data = report("agent2")
+            data["readings"] = readings(3)
+            for row in data["readings"]:
+                row["topic"] = "SEC"
+            data["company"][0].update(
+                sources=[0, 1, 2], quarters=[dict(original[0], **change), *original[1:]]
+            )
+            path = write(
+                self.home / "new",
+                dict(
+                    mode="fixture",
+                    role="agent2",
+                    symbol="UNIT",
+                    lead_refs=keys,
+                    findings=["one", "two", "three"],
+                    research=data,
+                ),
+            )
+            return briefs.submit(self.b, "agent2", path, clock=lambda: clock("13:07"))["drafts"][0]
+
+        invalid = [
+            submit(revenue="990"),
+            submit(quarter="2024Q4"),
+            submit(unit="test money"),
+            submit(source=1),
+            submit(period_end="2024-12-30"),
+        ]
+        early = submit(disclosed_at=clock("12:57"))
+        good = submit()
+        results = {r["draft"]: r for r in briefs.advance(self.b, clock("13:08"))["rows"]}
+        for key in invalid:
+            self.assertEqual(results[key].get("reason"), "SEC_VALUES_DISAGREE", results[key])
+        self.assertEqual(results[early]["reason"], "SEC_FILING_CLOCK")
+        self.assertEqual(results[good]["status"], "awaiting_review", results[good])
+        item = decode(
+            (self.b.root / "research-packets" / (results[good]["packet"] + ".json")).read_bytes()
+        )
+        self.assertFalse(item["financials"]["complete"])
+        self.assertEqual(len(item["financials"]["missing_documents"]), 1)
+        self.assertEqual(len(item["job"]["quarters"]), 3)
+
     def test_no_inferred_cik_or_automatic_external_access(self):
         for kw, code in (
             (dict(cik="6"), "SEC_CIK_MISMATCH"),

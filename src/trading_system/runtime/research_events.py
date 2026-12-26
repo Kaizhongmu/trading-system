@@ -29,8 +29,16 @@ def _poll(job, articles):
     votes = job["ballots"]
     check(type(votes) is list and len(votes) == 3, "VOTE_COUNT")
     ready = max(instant(r.get("source_reviewed_at", r["reviewed_at"])) for r in articles)
-    for key in ("judge", "isolation"):
-        check(all(text(v[key]) for v in votes) and len({v[key].strip() for v in votes}) == 3, "BLIND")
+    from .source_rules import blind
+
+    blind(
+        votes,
+        [
+            job["by"],
+            job["source_reviewer"],
+            *(v for r in articles for v in (r["by"], r["source_reviewer"])),
+        ],
+    )
     check(all(ready <= instant(v["at"]) <= instant(job["available_at"]) for v in votes), "VOTE_CLOCK")
     medians, widths = [], []
     for key, low in (("direction", -1), ("intensity", 0)):
@@ -73,6 +81,8 @@ def _assessment(job, history, dates):
     if surprise != "no_baseline":
         check(
             consensus in history
+            and symbol in history[consensus].get("symbols", [])
+            and job.get("comparison")
             and instant(history[consensus]["reviewed_at"]) < instant(first)
             and consensus not in refs,
             "LATE_CONSENSUS",

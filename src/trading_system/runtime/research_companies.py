@@ -10,6 +10,7 @@ import re
 from ..core import ET, check, instant
 from ..research_scores import rule40
 from .book import WEIGHTS, ticker
+from .source_rules import publisher, subjects
 from .research_evidence import ERRORS, number, ref, text
 
 _BANDS = (
@@ -226,7 +227,8 @@ def _qualitative(job, evidence):
         if band >= 3:
             check(
                 any(
-                    evidence[k]["publisher"] != job["name"]
+                    publisher(evidence[k]["publisher"]) != publisher(job["name"])
+                    and (not job["symbol"] or job["symbol"] in evidence[k].get("symbols", []))
                     and evidence[k]["credibility"] in ("media", "official")
                     for k in refs
                 ),
@@ -329,6 +331,7 @@ def listing_states(settings, jobs, at, errors):
 
 
 def _company(job, evidence, at, selected, *, assess=True):
+    subjects(job, evidence)
     name, cat, status = job["name"], job["category"], job["status"]
     check(text(name) and text(cat), "COMPANY_STATUS")
     start = job.get("start", False)

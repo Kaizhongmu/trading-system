@@ -15,6 +15,7 @@ from ..events import _TIERS
 from ..intake import disposition, usable_claims
 from ..news_routes import APPLE, WEB, _MAGAZINES, merge_routes
 from .research_archive import archive_display, archive_item
+from .source_rules import subjects, count_origins, principal
 from .research_sources import WEB_TOPICS, _https, reference
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
@@ -73,7 +74,7 @@ def _verified(row, receipts, arrivals):
         and text(receipt["review_ref"])
         and text(row["by"])
         and text(receipt["reviewer"])
-        and receipt["reviewer"].strip() != row["by"].strip()
+        and principal(receipt["reviewer"]) != principal(row["by"])
         and not row.get("missing_original_clock")
         and instant(receipt["available_at"]) >= instant(row["available_at"]),
         "UNVERIFIED",
@@ -156,6 +157,7 @@ def _load(records, end):
     chains, reviews, receipts, jobs = defaultdict(dict), defaultdict(dict), {}, []
     failures, errors, hash_seen, duplicates = [], Counter(), set(), 0
     archived, arrivals = {}, {}
+    withdrawn = set()
     for row in records:
         try:
             # Ignore future versions *before* hashing, reading claims, or counting.
@@ -185,7 +187,17 @@ def _load(records, end):
                 continue
             hash_seen.add(key)
             kind = row.get("kind", "article")
-            if kind == "verification":
+            if kind == "edition_notice":
+                check(
+                    row["channel"] in (APPLE, WEB)
+                    and text(row["article_id"])
+                    and row["article_id"].startswith("original-")
+                    and type(row["retired"]) is list
+                    and all(re.fullmatch("[0-9a-f]{64}", k) for k in row["retired"]),
+                    "INVALID_EDITION_NOTICE",
+                )
+                withdrawn.update((row["channel"], row["article_id"], k) for k in row["retired"])
+            elif kind == "verification":
                 check(
                     re.fullmatch("[0-9a-f]{64}", row["source_sha256"])
                     and row["decision"] in ("approved", "rejected"),
@@ -239,13 +251,16 @@ def _load(records, end):
         duplicates,
         archive_display(list(archived.values())),
         arrivals,
+        withdrawn,
     )
 
 
 def register(records, *, at, start):
     """Reconstruct the as-of edition graph before addressing references."""
     end = instant(at)
-    chains, receipts, jobs, failures, errors, duplicates, archived, arrivals = _load(records, end)
+    chains, receipts, jobs, failures, errors, duplicates, archived, arrivals, withdrawn = _load(
+        records, end
+    )
     streams = {APPLE: [], WEB: []}
     for (channel, _), chain in sorted(chains.items()):
         try:
@@ -279,6 +294,8 @@ def register(records, *, at, start):
     for channel, route in batch["routes"].items():
         for entry in route["records"]:
             row, key = entry["item"], entry["ref"]
+            if (channel, row["article_id"], key) in withdrawn:
+                entry = dict(entry, latest=False)
             public = {k: row.get(k) for k in _PUBLIC}
             link = reference(row.get("source_url"), channel)
             if link:
@@ -302,7 +319,12 @@ def register(records, *, at, start):
                 try:
                     _claims(row)
                     original, stamp = _verified(row, receipts, arrivals)
-                    timeline[key] = dict(row, source_reviewed_at=original, reviewed_at=stamp)
+                    timeline[key] = dict(
+                        row,
+                        source_reviewed_at=original,
+                        reviewed_at=stamp,
+                        source_reviewer=receipts[key]["reviewer"],
+                    )
                     if entry["latest"]:
                         evidence[key] = timeline[key]
                     public.update(
@@ -334,18 +356,37 @@ def register(records, *, at, start):
                 ),
                 "SUBJECT_RECEIPTS",
             )
+            subjects(row, timeline)
             current = all(key in evidence for key in refs)
             check(current or row["kind"] == "event", "SUPERSEDED")
             effective = max([reviewed, *(timeline[key]["reviewed_at"] for key in refs)], key=instant)
             ready[row["kind"]].append(
                 dict(
-                    row, source_reviewed_at=original, reviewed_at=effective, current=current, ref=ref(row)
+                    row,
+                    source_reviewed_at=original,
+                    reviewed_at=effective,
+                    current=current,
+                    ref=ref(row),
+                    source_reviewer=receipts[ref(row)]["reviewer"],
                 )
             )
         except ERRORS:
             errors["NOT_REVIEWED_" + row["kind"].upper()] += 1
     for tasks in ready.values():
         tasks.sort(key=lambda r: (instant(r["reviewed_at"]), r["ref"]))
+    if ready.get("event"):
+        from .source_rules import check_event_comparison
+        from .research_market import indicators
+
+        priors = indicators(ready.get("indicator", []), evidence, Counter())
+        valid = []
+        for event in ready["event"]:
+            try:
+                check_event_comparison(event, timeline, priors)
+                valid.append(event)
+            except ERRORS:
+                errors["EVENT_BASELINE_NOT_VERIFIED"] += 1
+        ready["event"] = valid
     # Coverage counts in the nightly window and archive totals have different
     # denominators. No historical card or fallback fills a current source gap.
     daily = [r for r in news if instant(r["observed_at"]) >= start]
@@ -428,9 +469,7 @@ def trend_analysis(evidence, jobs, at, weeks, errors):
                 proposal[name] = job[name]
             for name in ("impact", "probability", "confidence"):
                 proposal[name] = number(job[name], 0, 1)
-            sources = {evidence[k]["publisher"] for k in refs}
-            origins = {evidence[k]["body_sha256"] for k in refs}
-            distinct = min(len(sources), len(origins))
+            distinct = count_origins(evidence[k] for k in refs)
             if distinct < 2:
                 errors["TREND_CROSSCHECK"] += 1
                 continue
@@ -440,7 +479,7 @@ def trend_analysis(evidence, jobs, at, weeks, errors):
                 duration=job["duration"],
                 topic=job["topic"],
                 available_at=job["reviewed_at"],
-                publisher_count=len(sources),
+                publisher_count=distinct,
                 ref=job["ref"],
                 assessed=True,
             )
@@ -457,7 +496,7 @@ def trend_analysis(evidence, jobs, at, weeks, errors):
         dict(
             category=category,
             article_refs=sorted(refs),
-            publisher_count=len({evidence[k]["publisher"] for k in refs}),
+            publisher_count=count_origins(evidence[k] for k in refs),
             status="needs_assessment",
         )
         for category, refs in sorted(by_category.items())
@@ -474,11 +513,16 @@ def metric_trends(metrics, evidence, at, weeks, policy, errors):
     begin = (instant(at).astimezone(ET) - timedelta(weeks=weeks)).date().isoformat()
     series = defaultdict(lambda: defaultdict(list))
     for row in metrics:
-        if row["observed_on"] < begin or row.get("metric_type") not in (
-            "demand",
-            "adoption",
-            "shortage",
-            "incidents",
+        if (
+            row.get("purpose", "measurement") != "measurement"
+            or row["observed_on"] < begin
+            or row.get("metric_type")
+            not in (
+                "demand",
+                "adoption",
+                "shortage",
+                "incidents",
+            )
         ):
             continue
         if not all(text(row.get(k)) for k in ("sector", "subsector", "period")):
@@ -505,13 +549,7 @@ def metric_trends(metrics, evidence, at, weeks, policy, errors):
             if len({r["value"] for r in rows}) != 1:
                 errors["INDICATOR_CONFLICT"] += 1
                 continue
-            if (
-                min(
-                    len({evidence[r]["publisher"] for r in refs}),
-                    len({evidence[r]["body_sha256"] for r in refs}),
-                )
-                < 2
-            ):
+            if count_origins(evidence[r] for r in refs) < 2:
                 continue
             values.append((day, rows[0]["value"]))
             sources.update(refs)

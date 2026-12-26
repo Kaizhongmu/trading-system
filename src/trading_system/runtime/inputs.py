@@ -339,7 +339,14 @@ class Feed:
 
     def records(self, kind, at):
         rows = []
+        retired = set()
+        if kind == "learning":
+            for _, notice in self.envelopes("news", at):
+                if notice.get("kind") == "edition_notice" and type(notice.get("retired_papers")) is list:
+                    retired.update(k for k in notice["retired_papers"] if type(k) is str)
         for ready, record in self.envelopes(kind, at):
+            if retired and digest(canonical(record)) in retired:
+                continue
             if kind == "news" and instant(ready) > instant(record["available_at"]):
                 # The envelope is a distinct clock. Never edit the reviewed inner object.
                 record = dict(kind="news", record=record, available_at=ready)
@@ -377,6 +384,8 @@ class Feed:
         return result
 
     def minutes(self, settings, at, day, end):
+        from .restrictions import apply_to_minutes, interrupted
+
         check(instant(end) <= instant(at), "UNCLOSED")
         result = {k: {} for k in names(settings)[:3]}
         for symbol, stop, data in self.db.execute(
@@ -385,15 +394,19 @@ class Feed:
             AND stop<=? ORDER BY stop,ready""",
             (day, utc(at), utc(end)),
         ):
-            if symbol in result:
+            # Prices are revised, but an observed discontinuity is permanent
+            # for that minute. Keep its first transport clock on retransmission.
+            if symbol in result and not interrupted(result[symbol].get(stop, {})):
                 result[symbol][stop] = decode(data)
+        minutes = {k: list(v.values()) for k, v in result.items()}
+        apply_to_minutes(self, settings, at, minutes)
         # Only supplement the actual final minute used in this decision.
         # Never rewrite the base candle, even if a later receipt conflicts.
         stock = settings["symbol"]
         latest = result[stock].get(utc(end))
-        if latest is not None:
+        if latest is not None and not interrupted(latest):
             self._supplement(latest, at)
-        return {k: list(v.values()) for k, v in result.items()}
+        return minutes
 
     def _supplement(self, bar, at):
         anchor = bar.get("bar_hash") or digest(canonical(bar))

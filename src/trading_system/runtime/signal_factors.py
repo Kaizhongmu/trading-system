@@ -144,10 +144,6 @@ def _minutes(rows, symbol, opening, end, at, width, equity):
             "MINUTE_SYMBOL",
         )
         check(type(row["source"]) is str and row["source"].strip(), "MINUTE_SOURCE")
-        identity = price_basis(row)
-        if i:
-            check((source, basis) == (row["source"], identity), "MINUTE_BASIS")
-        source, basis = row["source"], identity
         action = row.get("corporate_action_as_of")
         check(action is None or _clock(action) <= known, "LATE_ADJUSTMENT")
         check(scope_ok(row, symbol, day), "MINUTE_BASIS")
@@ -161,6 +157,12 @@ def _minutes(rows, symbol, opening, end, at, width, equity):
             status == "trading" or (not equity and status == "not_applicable" and is_index_bar(row)),
             "HALT_STATUS",
         )
+        # A clock-only halt notice can arrive via an independent channel.
+        # Compare price identity across all trading bars, including across a reset.
+        identity = price_basis(row)
+        if source is not None:
+            check((source, basis) == (row["source"], identity), "MINUTE_BASIS")
+        source, basis = row["source"], identity
         o, h, l, c, v = row["open"], row["high"], row["low"], row["close"], row["volume"]
         check(
             number(o) and number(h) and number(l) and number(c) and 0 < l <= o <= h and l <= c <= h,

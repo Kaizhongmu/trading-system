@@ -193,13 +193,58 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
     )
     if data.get("published_at"):
         check(instant(data["published_at"]) <= instant(data["body_seen_at"]), "SOURCE_PUBLICATION")
-    ident = ref([key, data["material_ref"], data.get("published_at")])
-    prior = book.read("research_material", ident)
-    if prior:
+
+    def last_observation():
+        return next(
+            (
+                r
+                for _, r, _ in book.rows("research_material", at, descending=True)
+                if r["mode"] == book.mode
+                and r["channel"] == original["channel"]
+                and r["source_url"] == data["source_url"]
+            ),
+            None,
+        )
+
+    prior = last_observation()
+    fingerprint = ref(
+        [
+            original["channel"],
+            data["source_url"],
+            data["version_ref"],
+            data["body_sha256"],
+            data.get("published_at"),
+        ]
+    )
+    previous_id = prior["id"] if prior else None
+    same = prior and prior.get("fingerprint") == fingerprint
+    if (
+        same
+        and prior["lead"] == key
+        and prior["material_ref"] == data["material_ref"]
+        and all(
+            prior.get(field) == data.get(field) for field in ("authorization_ref", "completeness_ref")
+        )
+    ):
         return prior
+    # Bind transitions, not the set of distinct bytes. Reversion to a former edition is new evidence.
+    ident = ref(
+        [
+            key,
+            previous_id,
+            data["material_ref"],
+            fingerprint,
+            data.get("authorization_ref"),
+            data.get("completeness_ref"),
+        ]
+    )
+    edition = prior["edition"] if same else ident
     material = dict(
         data,
         id=ident,
+        prior=previous_id,
+        edition=edition,
+        fingerprint=fingerprint,
         lead=key,
         channel=original["channel"],
         at=at,
@@ -207,8 +252,50 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
         production=False,
         approved=False,
     )
-    book.once("material/" + ident, at, lambda: book.send("research_material", ident, material))
+
+    def store():
+        check(last_observation() == prior, "MATERIAL_EDITION_CHANGED")
+        book.send("research_material", ident, material)
+        if prior and not same:
+            _retract(book, material, at)
+
+    book.once("material/" + ident, at, store)
     return material
+
+
+def _retract(book, material, at):
+    """Retire previous support at the receipt clock. Do not edit the old registration."""
+    feed = Feed(book)
+    identity = "original-" + ref([material["channel"], material["source_url"]])
+    affected = [
+        ref(r)
+        for _, r in feed.envelopes("news", at)
+        if r.get("kind") == "article"
+        and r.get("method") == "reviewed_original"
+        and r["article_id"] == identity
+        and r.get("source_edition", r.get("material_ref")) != material["edition"]
+    ]
+    retired_papers = [
+        ref(r)
+        for _, r in feed.envelopes("learning", at)
+        if r.get("source_url") == material["source_url"]
+        and r.get("packet_ref")
+        and r.get("source_edition") != material["edition"]
+    ]
+    if affected or retired_papers:
+        item = dict(
+            kind="edition_notice",
+            retired_papers=sorted(set(retired_papers)),
+            article_id=identity,
+            channel=material["channel"],
+            available_at=at,
+            retired=sorted(set(affected)),
+            edition=material["edition"],
+            material=material["id"],
+        )
+        feed.put(
+            dict(kind="news", record=item, available_at=at, fixture=book.mode == "fixture"), received=at
+        )
 
 
 class NightIntake:

@@ -251,6 +251,72 @@ class ClockPlan(TestCase):
                 self.assertEqual(p["shadow"] is not None, slot >= 9)
                 self.assertEqual(p["model_used"] == "WARMUP_DRIFT", slot < first_slot(control, 2))
 
+    def restarted(self, slot, width=2, reset=5):
+        length = (slot + 1) * width
+        rows = {k: list(v[:length]) for k, v in self.data.items()}
+        for i, status in ((reset - 2, "halted"), (reset - 1, "resumed")):
+            if i < length:
+                rows["TEST"][i] = dict(rows["TEST"][i], halt_status=status)
+        return signal.features(
+            **self.context(width),
+            at=(self.start + length * MINUTE + timedelta(seconds=8)).isoformat(),
+            minutes=rows,
+        )
+
+    def test_rt25_resume_the_same_fit_but_never_credit_the_interrupted_day(self):
+        model = self.model([MOM], shadow=[MOM])
+        for reset in (4, 5):
+            for slot in (2, 3, 4, 5, 191):
+                with self.subTest(slot=slot, reset=reset):
+                    f = self.restarted(slot, reset=reset)
+                    p = self.issue(model, slot, features=f)
+                    if slot < 4:
+                        self.assertEqual(p["status"], "NO_PREDICTION")
+                        cause = "SYMBOL_HALTED_OR_WARMUP" if 2 * slot < reset else "INTERRUPTION"
+                        self.assertEqual(p["gaps"], [cause])
+                        continue
+                    self.assertEqual(f["quality"]["restart_minute"], reset)
+                    self.assertEqual(p["model_used"], "VALIDATED")
+                    self.assertEqual(p["model_version"], model["version"])
+                    self.assertEqual(set(p["contributions"]), {MOM})
+                    self.assertEqual(p["first_factor_slot"], 2)
+                    self.assertIsNone(p["shadow"])
+                    self.assertIn("SHADOW_INTERRUPTION", p["limitations"])
+        f = self.restarted(4)
+        rows = list(self.tape(MOM))
+        plain = self.model([MOM])
+        rows[4] = dict(rows[4], features=f, prediction=self.issue(plain, 4, features=f))
+        group, errors = self.collect(rows)
+        self.assertFalse(group)
+        self.assertIn("INTERRUPTION", errors)
+        f["raw"][MOM] = None
+        self.assertEqual(self.issue(plain, 4, features=seal(f))["gaps"], ["FACTOR_NOT_READY"])
+
+    def test_rt25_fresh_candles_align_to_open_and_wait_through_confirmation(self):
+        for width in (1, 2, 3, 6):
+            first_whole = ((5 + width - 1) // width) * width
+            for name, minute in [
+                (MOM, 5 + 5),
+                (MEAN, first_whole + 10 * width),
+                ("c2_doji_body_ratio_x_momentum_15m", 5 + 15),
+                *[(key, 6 + (33 if size == 1 else 35)) for key, (size, _, _) in CONFIRM.items()],
+            ]:
+                with self.subTest(width=width, name=name):
+                    slot = (minute - 1) // width
+                    self.assertEqual(first_slot(name, width, 5), slot)
+                    model = self.model([name], width=width, active=False)
+                    early = self.issue(model, slot - 1, features=self.restarted(slot - 1, width))
+                    self.assertEqual(early["status"], "NO_PREDICTION")
+                    ready = self.issue(model, slot, features=self.restarted(slot, width))
+                    self.assertEqual(ready.get("model_used"), "STUDY", ready)
+                    self.assertEqual(ready["warmup_factors"], [])
+        # Complete-session levels cannot be reconstructed across a halt.
+        for name in ("vwap_distance", "c2_upper_long_x_high_distance"):
+            self.assertEqual(
+                self.issue(self.model([name]), 191, features=self.restarted(191))["gaps"],
+                ["FACTOR_NOT_READY"],
+            )
+
     def prepared_trial(self, name):
         from datetime import date
         from trading_system.trading_clock import calendar_rows
@@ -335,6 +401,11 @@ class ClockPlan(TestCase):
         self.assertEqual(result["observations"], 183)
         self.assertEqual(set(result["deltas"]), set(GAINS))
         self.assertIsNone(_shadow_day(group[1:], model["shadow"], self.close, instant(self.at)))
+        # Even an interruption in a slot outside the common comparison plan
+        # invalidates the day. Do not silently keep the 183 later pairs.
+        mixed = list(group)
+        mixed[4] = dict(group[4], row=dict(group[4]["row"], features=self.restarted(4)))
+        self.assertIsNone(_shadow_day(mixed, model["shadow"], self.close, instant(self.at)))
         bad = group[90]["row"]["prediction"]
         bad["shadow"] = None
         seal(bad)

@@ -11,27 +11,33 @@ POLICY = "open-clock/1"
 
 
 @lru_cache(maxsize=512)
-def first_slot(name, width):
-    """Zero-based first applicable slot, independent of data and outcomes."""
+def first_slot(name, width, restart=0):
+    """Zero-based first possible slot. Only the live path passes a restart."""
     check(type(width) is int and width in (1, 2, 3, 6), "SLOT_WIDTH")
+    check(type(restart) is int and restart >= 0, "INTERRUPTION")
     if "_x_" in name:
-        return max(first_slot(part, width) for part in name.split("_x_"))
-    minimum = width
+        return max(first_slot(part, width, restart) for part in name.split("_x_"))
+
+    def aligned(period):
+        # Whole candles remain on the exchange-open grid after a halt.
+        return ((restart + period - 1) // period) * period
+
+    minimum = restart + width
     for period in (2, 6, 12):
         if name.startswith(f"c{period}_"):
-            minimum = max(minimum, period)
+            minimum = max(minimum, aligned(period) + period)
     for horizon in (5, 15, 30):
         if name in (f"momentum_{horizon}m", f"momentum_{horizon}m_bps"):
-            minimum = max(minimum, horizon)
+            minimum = max(minimum, restart + horizon)
     if name == "ma10_distance":
-        minimum = 10 * width
+        minimum = aligned(width) + 10 * width
     if name in CONFIRM:
         size = CONFIRM[name][0]
         # ATR includes the first long candle in a three-bar pattern. For
         # shorter patterns the trend must end before formation. A confirming
         # close is usable only at the first strictly later decision.
         prior = 13 if size == 3 else 14
-        minimum = max(minimum, 2 * (prior + size + 1) + 1)
+        minimum = max(minimum, aligned(2) + 2 * (prior + size + 1) + 1)
     return (minimum - 1) // width
 
 
@@ -50,7 +56,10 @@ def complete_day(points):
     if "duration" not in f:  # Compact numerical panels, already split by day.
         return True
     count = (f["duration"] - 6) // f["scope"][3]
-    return len(points) == count and all(p["slot"] == slot for slot, p in enumerate(points))
+    return len(points) == count and all(
+        p["slot"] == slot and not p["row"]["features"]["quality"].get("restart_minute")
+        for slot, p in enumerate(points)
+    )
 
 
 def _names(fit):

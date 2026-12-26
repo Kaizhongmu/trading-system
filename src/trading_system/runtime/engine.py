@@ -200,7 +200,9 @@ class Engine:
                 rec["selection"] == selection
                 and f.get("digest")
                 and not f["gaps"]
-                and not set(rec["prediction"]["gaps"]).intersection({"LATE_COMPUTE", "INACTIVE_TARGET"})
+                and not set(rec["prediction"]["gaps"]).intersection(
+                    {"LATE_COMPUTE", "INACTIVE_TARGET", "ISSUE_INTERRUPTION"}
+                )
                 and 0 <= (instant(rec["at"]) - instant(rec["end"])).total_seconds() <= 10
             ):
                 yield f
@@ -583,7 +585,6 @@ class Engine:
         minutes = self.feed.minutes(settings, at, day, end.isoformat())
         before = (end - timedelta(microseconds=1)).isoformat()
         event = self._flag(settings, before)
-        restrictions.apply_to_minutes(self.feed, settings, at, minutes)
         inactive = self._inactive(event, at) or restrictions.blocked(self.feed, settings, at)
         if self.feed.marker(before) != self.feed.marker(at):
             inactive |= self._inactive(self._flag(settings, at), at)
@@ -613,18 +614,13 @@ class Engine:
         if (instant(completed) - end).total_seconds() > 10:
             guard.slot_holds(self.b, settings["symbol"], completed, ["LATE_COMPUTE"])
             prediction, frozen = stopped("LATE_COMPUTE"), None
-        elif (
-            not inactive
-            and instant(completed) > instant(at)
-            and restrictions.crosses(
-                restrictions.intervals(self.feed, settings["symbol"], completed, settings["peers"]),
-                instant(at),
-                instant(completed),
-            )
-        ):
+        elif interruptions := restrictions.interruption_since(self.feed, settings, day, at, completed):
             # No intervening halt or expired eligibility can be bridged by
             # either revision. End-of-slot features stay frozen at input time.
-            prediction = stopped(*prediction.get("gaps", []), "INACTIVE_TARGET")
+            holds = guard.slot_holds(self.b, settings["symbol"], completed, interruptions)
+            prediction = stopped(
+                *prediction.get("gaps", []), *interruptions, *holds, "ISSUE_INTERRUPTION"
+            )
             frozen = None
         else:
             features, prediction = finish_issue(features, prediction, completed)

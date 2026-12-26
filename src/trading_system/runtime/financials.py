@@ -125,48 +125,90 @@ def attach(book, job, documents, at):
     """
     if job["kind"] != "company" or not job.get("symbol"):
         return None
-    latest = next(
-        (
-            data
-            for _, data, _ in book.rows("financial_review", at, descending=True)
-            if data["symbol"] == job["symbol"]
-        ),
-        None,
-    )
-    if not latest or not latest["quarters"]:
-        return None
-    rows = []
-    origins = []
-    for q in latest["quarters"]:
-        pin = q["source_ref"]
-        origin = latest["origins"][pin]
-        links = [
-            k
-            for k, r in documents.items()
-            if r["source_url"] == origin["document"]
-            and r["credibility"] == "official"
-            and job["symbol"] in r["symbols"]
-            and instant(q["disclosed_at"]) <= instant(r["available_at"]) <= instant(at)
-        ]
-        if len(links) != 1:
-            return None
-        row = dict(q, source_ref=links[0], financial_origin=pin)
-        rows.append(row)
-        origins.append(origin)
-    if job.get("quarters"):
-        from .research_companies import _AMOUNTS, _amount
+    from .research_companies import _AMOUNTS, _amount
 
+    history = [data for _, data, _ in book.rows("financial_review", at, descending=True)]
+    latest = next((data for data in history if data["symbol"] == job["symbol"]), None)
+    observed = {}
+    for packet in history:
+        for row in packet["quarters"]:
+            filing = packet["origins"][row["source_ref"]]
+            if filing["document"]:
+                observed.setdefault(filing["document"], []).append((packet, row, filing))
+    attached = {}
+    for key, doc in documents.items():
+        matches = observed.get(doc.get("source_url"))
+        if not matches:
+            continue
+        same = [x for x in matches if x[0]["symbol"] == job["symbol"]]
+        if not same:
+            # An outside company's filing may document the industry, never the target's figures.
+            check(
+                key != job.get("status_ref")
+                and key != job.get("liquidity_ref")
+                and all(q["source_ref"] != key for q in job.get("quarters", [])),
+                "SEC_FILING_SUBJECT",
+            )
+            continue
+        packet, row, origin = same[0]
         check(
-            len(rows) == len(job["quarters"])
+            packet["id"] == latest["id"]
+            and doc["credibility"] == "official"
+            and job["symbol"] in doc["symbols"],
+            "SEC_FILING_SUBJECT",
+        )
+        check(
+            instant(origin["accepted_at"])
+            <= instant(doc["published_at"])
+            <= instant(doc["available_at"])
+            <= instant(at)
+            and instant(row["disclosed_at"]) <= instant(doc["available_at"]),
+            "SEC_FILING_CLOCK",
+        )
+        check(row["quarter"] not in attached, "SEC_DOCUMENT_CONFLICT")
+        attached[row["quarter"]] = (key, row, origin)
+    if not attached:
+        return None
+    # Validate the intersection before any completeness decision. Missing a fourth filing
+    # must never turn off the checks on the other three.
+    by_key = {key: q for key, q, _ in attached.values()}
+    declared = job.get("quarters", [])
+    for raw in declared:
+        expected = by_key.get(raw["source_ref"])
+        if expected is None:
+            check(raw["quarter"] not in attached, "SEC_VALUES_DISAGREE")
+            continue
+        check(
+            all(expected[k] == raw[k] for k in ("quarter", "unit", "period_end", "basis"))
             and all(
-                all(_amount(a.get(k)) == _amount(b.get(k)) for k in _AMOUNTS)
-                and all(a[k] == b[k] for k in ("unit", "quarter", "period_end", "source_ref"))
-                for a, b in zip(rows, job["quarters"])
+                raw.get(k) is None
+                or expected.get(k) is not None
+                and _amount(raw[k]) == _amount(expected[k])
+                for k in _AMOUNTS
             ),
             "SEC_VALUES_DISAGREE",
         )
-    job.update(quarters=rows, financial_receipt=latest["id"], financial_version=latest["version"])
-    return dict(version=latest["version"], id=latest["id"], origins=origins, gaps=latest["gaps"])
+        doc = documents[raw["source_ref"]]
+        check(
+            instant(doc["published_at"]) <= instant(raw["disclosed_at"]) <= instant(doc["available_at"]),
+            "SEC_FILING_CLOCK",
+        )
+        raw["financial_origin"] = expected["source_ref"]
+    complete = len(attached) == len(latest["quarters"])
+    if complete and not declared:
+        job["quarters"] = [
+            dict(row, source_ref=attached[row["quarter"]][0], financial_origin=row["source_ref"])
+            for row in latest["quarters"]
+        ]
+    job.update(financial_receipt=latest["id"], financial_version=latest["version"])
+    return dict(
+        version=latest["version"],
+        id=latest["id"],
+        complete=complete,
+        origins=[item[2] for _, item in sorted(attached.items())],
+        gaps=latest["gaps"],
+        missing_documents=[q["quarter"] for q in latest["quarters"] if q["quarter"] not in attached],
+    )
 
 
 def summary(packet):

@@ -30,7 +30,9 @@ def _relevant(rows, symbol):
         article_id(r) for _, r in rows if r.get("kind", "article") == "article" and ref(r) in sources
     }
     materials.extend(
-        (t, r) for t, r in rows if r.get("kind", "article") == "article" and article_id(r) in identities
+        (t, r)
+        for t, r in rows
+        if r.get("kind", "article") in ("article", "edition_notice") and article_id(r) in identities
     )
     targets = {ref(r) for _, r in materials}
     reviews = [(t, r) for t, r in rows if r.get("kind") == "verification"]
@@ -104,6 +106,35 @@ def intervals(feed, symbol, at, peers=()):
     return cache[key]
 
 
+def interrupted(bar):
+    return bar.get("halted") or bar.get("halt_status") in ("halted", "resumed")
+
+
+def _minute_spans(feed, symbol, day, at, *, after=None):
+    """One discontinuity per affected minute, regardless of retransmissions."""
+    from .inputs import utc
+
+    found = set()
+    rows = feed.db.execute(
+        """SELECT data FROM inputs WHERE kind='minute' AND day=? AND symbol=? AND ready>? AND ready<=?
+        AND (instr(data,?) OR instr(data,?) OR instr(data,?))""",
+        (
+            day,
+            symbol,
+            utc(after) if after else "",
+            utc(at),
+            b'"halted":true',
+            b'"halt_status":"halted"',
+            b'"halt_status":"resumed"',
+        ),
+    )
+    for (raw,) in rows:
+        bar = decode(raw)
+        if interrupted(bar):
+            found.add((instant(bar["start"]), instant(bar["end"])))
+    return found
+
+
 def trade_spans(feed, symbol, day, at, peers=()):
     """Keep explicit interruptions from either channel, at their received time.
 
@@ -111,18 +142,8 @@ def trade_spans(feed, symbol, day, at, peers=()):
     trade, halt or release in an unobserved interval. Scan the canonical
     minute versions, including corrections, only for this equity and day.
     """
-    from .inputs import utc
-
-    found = set(intervals(feed, symbol, at, peers))
-    rows = feed.db.execute(
-        """SELECT data FROM inputs WHERE kind='minute' AND day=? AND symbol=? AND ready<=?
-        AND (instr(data,?) OR instr(data,?) OR instr(data,?))""",
-        (day, symbol, utc(at), b'"halted":true', b'"halt_status":"halted"', b'"halt_status":"resumed"'),
-    )
-    for (raw,) in rows:
-        bar = decode(raw)
-        if bar.get("halted") or bar.get("halt_status") in ("halted", "resumed"):
-            found.add((instant(bar["start"]), instant(bar["end"])))
+    found = _minute_spans(feed, symbol, day, at)
+    found.update(intervals(feed, symbol, at, peers))
     return tuple(sorted(found, key=lambda s: s[0]))
 
 
@@ -135,14 +156,53 @@ def blocked(feed, settings, at):
     return crosses(intervals(feed, settings["symbol"], at, settings["peers"]), t, t)
 
 
+def interruption_since(feed, settings, day, at, completed):
+    """Only veto a frozen forecast. Never move its price or evidence cutoff."""
+    start, finish = instant(at), instant(completed)
+    gaps = []
+    for leg in ("symbol", "market", "sector"):
+        symbol = settings[leg]
+        spans = intervals(feed, symbol, completed, settings["peers"])
+        notice = crosses(spans, start, finish)
+        changed = False
+        if finish > start:
+            observed = _minute_spans(feed, symbol, day, completed, after=at)
+            if observed:
+                changed = bool(observed - _minute_spans(feed, symbol, day, at))
+        if notice or changed:
+            if leg == "symbol":
+                gaps.append("INACTIVE_TARGET" if notice else "SYMBOL_HALTED_OR_WARMUP")
+            else:
+                gaps.append(leg.upper() + "_HALT_STATUS")
+    return gaps
+
+
 def apply_to_minutes(feed, settings, at, minutes):
     """Annotate a private working projection. Never alter original bars."""
-    stock = settings["symbol"]
-    spans = intervals(feed, stock, at, settings["peers"])
-    if not spans:
-        return
-    for bar in minutes.get(stock, ()):
-        start, end = instant(bar["start"]), instant(bar["end"])
-        if any(a < end and (b is None or b > start) for a, b in spans):
-            bar["halt_status"] = "halted"
-            bar["listing_interruption"] = True
+    for symbol, rows in minutes.items():
+        spans = intervals(feed, symbol, at, settings["peers"])
+        for bar in rows:
+            if spans:
+                start, end = instant(bar["start"]), instant(bar["end"])
+                if any(a < end and (b is None or b > start) for a, b in spans):
+                    bar["halt_status"] = "halted"
+                    bar["listing_interruption"] = True
+            if interrupted(bar):
+                # A status envelope can itself contain an apparent trade.
+                for field in (
+                    "open",
+                    "high",
+                    "low",
+                    "close",
+                    "volume",
+                    "vwap",
+                    "signed_volume",
+                    "ofi",
+                    "flow_evidence",
+                    "cost_evidence",
+                    "spread_bps",
+                    "slippage_bps",
+                    "entry_slippage_bps",
+                    "exit_slippage_bps",
+                ):
+                    bar.pop(field, None)

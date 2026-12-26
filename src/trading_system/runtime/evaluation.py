@@ -226,7 +226,10 @@ def _minute(feed, book, row, label, values):
     # Price revisions known before issue may supersede the first print.
     if not last or last["close"] != z["close"]:
         current = feed.minutes(book.read("daily", row["day"])["settings"], cutoff, row["day"], row["end"])
-        check(current[row["symbol"]][-1]["close"] == z["close"], "AUDIT_BASE")
+        check(
+            current.get(row["symbol"]) and current[row["symbol"]][-1].get("close") == z["close"],
+            "AUDIT_BASE",
+        )
     y = _value(z["close"], bars[-1]["close"])
     _same(label["actual_bps"], y, "AUDIT_SLOT_VALUE")
     s = p["sigma_bps"]

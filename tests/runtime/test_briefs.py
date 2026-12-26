@@ -150,7 +150,7 @@ class Packets(TestCase):
             lead = _lead(
                 "unit" + str(n),
                 "sample" + str(n),
-                "https://example.org/fiction" + str(n),
+                ("https://example.org/fiction1" if n else "https://other.example.org/fiction0"),
                 "Issuer IR",
                 clock("13:01"),
                 clock("13:02"),
@@ -294,6 +294,14 @@ class Packets(TestCase):
         )
         self.assertEqual(len(cards), 1)
         self.assertEqual(len(self.f.records("news", clock("13:13"))), 2)
+        self.material(0, "13:14", "changed paper")
+        self.assertFalse(self.f.records("learning", clock("13:15")))
+        self.assertEqual(len(self.f.records("learning", clock("13:13"))), 1)
+        newer = self.row(key, "13:16")["replacement"]
+        self.review(self.row(newer, "13:16")["packet"], "13:17")
+        self.assertEqual(self.row(newer, "13:18")["status"], "delivered")
+        self.assertEqual(len(self.f.records("learning", clock("13:19"))), 1)
+        self.assertEqual(len(self.f.envelopes("learning", clock("13:19"))), 2)
 
     def test_independent_poll_freeze_and_second_review(self):
         key = self.send("agent3")
@@ -340,6 +348,149 @@ class Packets(TestCase):
         self.assertNotEqual(state["packet"], packet)
         self.assertEqual(state["status"], "awaiting_review")
         self.assertFalse(run(self.f.records("news", clock("13:10")))["trends"])
+
+    def test_reversion_is_an_edition_and_closes_earlier_pending_work(self):
+        key = self.send("agent1")
+        self.material()
+        first = self.material(1)
+        packet = self.row(key, "13:06")["packet"]
+        self.review(packet)
+        other = self.material(1, "13:09", "revised")
+        third = self.material(1, "13:10")
+        self.assertNotEqual(first["edition"], third["edition"])
+        self.assertEqual(first["body_sha256"], third["body_sha256"])
+        self.assertEqual(third["prior"], other["id"])
+        self.assertEqual(self.material(1, "13:11"), third)
+        updated = self.row(key, "13:11")
+        self.assertNotEqual(updated.get("packet"), packet)
+        self.assertEqual(updated["status"], "awaiting_review")
+        self.assertFalse(run(self.f.records("news", clock("13:11")))["trends"])
+
+    def test_same_url_under_another_lead_cannot_release_stale_packet(self):
+        key = self.send("agent1")
+        self.material()
+        self.material(1)
+        packet = self.row(key, "13:06")["packet"]
+        self.review(packet)
+        lead = _lead(
+            "unit1",
+            "corrected",
+            "https://example.org/fiction1",
+            "Issuer IR",
+            clock("13:01"),
+            clock("13:07"),
+        )
+        self.f.put(dict(kind="news", fixture=True, record=lead, available_at=clock("13:08")))
+        self.articles[1] = ref(lead)
+        self.material(1, "13:09", "correction")
+        self.assertEqual(self.row(key, "13:10")["reason"], "SOURCE_SUPERSEDED")
+        self.assertFalse(run(self.f.records("news", clock("13:10")))["trends"])
+
+    def test_delivered_research_reopens_on_new_edition_and_has_no_gap_leak(self):
+        key = self.send("agent1")
+        self.material()
+        self.material(1)
+        packet = self.row(key, "13:06")["packet"]
+        self.review(packet)
+        self.assertEqual(self.row(key, "13:09")["status"], "delivered")
+        self.material(1, "13:10", "replacement")
+        self.assertTrue(run(self.f.records("news", clock("13:09")))["trends"])
+        self.assertFalse(run(self.f.records("news", clock("13:10")))["trends"])
+        new = self.send("agent1", when="13:11")
+        self.assertNotEqual(key, new)
+        self.assertEqual(self.row(key, "13:12")["status"], "superseded")
+        state = self.row(new, "13:12")
+        self.assertEqual(state["status"], "awaiting_review", state)
+        self.assertNotEqual(packet, state["packet"])
+        self.review(state["packet"], "13:13")
+        result = self.row(new, "13:14")
+        self.assertEqual(result["status"], "delivered", result)
+        visible = run(self.f.records("news", clock("13:14")))
+        self.assertEqual(len(visible["trends"]), 1)
+        self.assertEqual(new, self.send("agent1", when="13:15"))
+        self.assertFalse(run(self.f.records("news", clock("13:11")))["trends"])
+
+    def test_publisher_equivalence_does_not_manufacture_independent_sources(self):
+        from trading_system.runtime.source_rules import count_origins
+
+        doc = article(publisher="Reuters", source_url="https://www.reuters.com/study")
+
+        def other(**changes):
+            return dict(
+                article(publisher="other", body_sha256=ref("other"), source_url="https://example.org/2"),
+                **changes,
+            )
+
+        for title in ("reuters", "REUTERS ", "ＲＥＵＴＥＲＳ", "R e u t e r s", "Reu\u200bters", "Reuters News"):
+            self.assertEqual(count_origins([doc, other(publisher=title)]), 1, title)
+        self.assertEqual(count_origins([doc, other(source_url="https://reuters.com/another")]), 1)
+        self.assertEqual(count_origins([doc, other(body_sha256=doc["body_sha256"])]), 1)
+        self.assertEqual(count_origins([doc, other()]), 2)
+        lead = _lead(
+            "ＵＮＩＴ０", "another", "https://example.org/second", "Issuer IR", clock("13:01"), clock("13:02")
+        )
+        self.f.put(dict(kind="news", fixture=True, record=lead, available_at=clock("13:03")))
+        self.articles[1] = ref(lead)
+        key = self.send("agent1")
+        self.material()
+        self.material(1)
+        self.assertEqual(self.row(key, "13:06")["reason"], "TREND_CROSSCHECK")
+
+    def test_measurements_can_establish_category_only_trends_with_two_originals(self):
+        self.material()
+        self.material(1)
+        for i, day in enumerate(("2026-12-11", "2026-12-17", "2026-12-23")):
+            jobs = dict(
+                readings=readings(2),
+                trend=[],
+                indicator=[
+                    dict(
+                        sources=[0, 1],
+                        purpose="measurement",
+                        scope="category",
+                        sector="test",
+                        subsector="equipment",
+                        period="week",
+                        metric_type="demand",
+                        category="test",
+                        symbol="*",
+                        metric="orders",
+                        unit="units",
+                        observed_on=day,
+                        value=i + 10,
+                    )
+                ],
+            )
+            for row in jobs["readings"]:
+                row["symbols"] = []
+            t = 6 + 4 * i
+            key = self.send("agent1", jobs, f"13:{t:02}")
+            waiting = self.row(key, f"13:{t+1:02}")
+            self.assertEqual(waiting["status"], "awaiting_review", waiting)
+            self.review(waiting["packet"], f"13:{t+2:02}")
+            receipt = self.row(key, f"13:{t+3:02}")
+            self.assertEqual(receipt["status"], "delivered", receipt)
+        trends = run(self.f.records("news", clock("13:20")))["trends"]
+        self.assertEqual(len(trends), 1)
+        self.assertEqual(trends[0]["scope"], "*")
+        self.assertEqual(trends[0]["observations"], 3)
+        self.assertAlmostEqual(trends[0]["probability"], 0.75)
+
+    def test_poll_is_frozen_to_a_single_original(self):
+        key = self.send("agent3")
+        self.material()
+        self.review(self.row(key, "13:06")["packet"])
+        first = self.row(key, "13:11")["poll"]
+        for i in (1, 2, 3):
+            self.vote(first, i)
+        self.material(0, "13:14", "replacement")
+        new = self.row(key, "13:15")["replacement"]
+        state = self.row(new, "13:15")
+        self.assertEqual(state["stage"], "editorial")
+        self.review(state["packet"], "13:16")
+        state = self.row(new, "13:17")
+        self.assertNotEqual(first, state["poll"])
+        self.assertEqual(state["status"], "awaiting_blind_votes")
 
     def test_schema_and_reference_isolation(self):
         data = report("agent3")
@@ -461,6 +612,11 @@ class Packets(TestCase):
         indicator = dict(
             sources=[0],
             purpose="consensus",
+            scope="security",
+            sector=None,
+            subsector=None,
+            period=None,
+            metric_type=None,
             category="test",
             symbol="UNIT",
             metric="test EPS",
@@ -471,6 +627,8 @@ class Packets(TestCase):
         key = self.send("agent1", dict(readings=readings(1), trend=[], indicator=[indicator]))
         self.review(self.row(key, "13:06")["packet"])
         self.assertEqual(self.row(key, "13:12")["status"], "delivered")
+
+        ids = []
 
         def make_report(seed, unit, minute):
             lead = _lead(
@@ -493,6 +651,7 @@ class Packets(TestCase):
                 expected_metric="test EPS", unit=unit, observed_on="2026-12-24", actual="0.61"
             )
             sid = self.send("agent3", doc, "13:17")
+            ids.append(sid)
             item = self.row(sid, "13:18")["packet"]
             return decode((self.b.root / "research-packets" / (item + ".json")).read_bytes())["job"]
 
@@ -502,6 +661,17 @@ class Packets(TestCase):
         self.assertEqual(compatible["surprise"], "above")
         self.assertEqual(compatible["comparison"]["expected"], 0.55)
         self.assertNotIn(compatible["consensus_ref"], compatible["article_refs"])
+        sid = ids[-1]
+        self.review(self.row(sid, "13:19")["packet"], "13:20")
+        poll = self.row(sid, "13:21")["poll"]
+        for i in (1, 2, 3):
+            self.vote(poll, i, at=clock("13:22"))
+        package = self.row(sid, "13:23")["packet"]
+        self.review(package, "13:24")
+        delivered = self.row(sid, "13:25")
+        self.assertEqual(delivered["status"], "delivered", delivered)
+        result = run(self.f.records("news", clock("13:26")))
+        self.assertEqual(result["event_ledger"][0]["surprise"], "above")
 
     def test_related_is_watch_only_and_cannot_revise_core_scores(self):
         self.material()

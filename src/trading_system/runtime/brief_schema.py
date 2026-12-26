@@ -61,6 +61,11 @@ METRIC = obj(
     observed_on=S,
     value=N,
     purpose=choice("measurement", "consensus"),
+    scope=choice("security", "category"),
+    sector=optional(S),
+    subsector=optional(S),
+    period=optional(S),
+    metric_type=optional(choice("demand", "adoption", "shortage", "incidents")),
 )
 QUALITATIVE = obj(
     dimension=choice("barrier", "maturity", "demand_fit"),
@@ -215,6 +220,7 @@ def instructions(role):
         "readings 仅列实际读到的完整原件，摘要写入 finding。标题译成中文，事实和归属观点分列，"
         "date 必须是原文精确发布时刻并含时区，不明留空。不得填写审核回执或独立意见。"
         "仅经注明的事前一致预期用 consensus，其余已披露观测用 measurement。"
+        "公司指标用 security。行业统计仅可用 measurement、category 和符号 *，写明行业、细分、统计期与指标类型。"
     )
     if role == "agent1":
         return common + "趋势要两份独立来源，名称与 domains 一致。影响、概率和信心只在 0 至 1 内作待复核估计。"

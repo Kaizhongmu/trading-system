@@ -96,7 +96,9 @@ def submit(book, role, path, *, clock):
     ident = ref(data)
     prior = book.read("research_submission", ident)
     if prior:
-        return prior
+        _renew(book, at)
+        copies = [_successor(book, k, at) for k in prior["drafts"]]
+        return dict(prior, drafts=copies)
     arrived = clock()
     check(instant(arrived) >= instant(at), "DRAFT_CLOCK")
 
@@ -109,6 +111,44 @@ def submit(book, role, path, *, clock):
 
     book.once("research/submit/" + ident, arrived, work)
     return book.read("research_submission", ident)
+
+
+def _successor(book, key, at):
+    while True:
+        record = book.read("research_replacement", key)
+        if not record or instant(record["at"]) > instant(at):
+            return key
+        key = record["replacement"]
+
+
+def _renew(book, at):
+    """Reopen a delivered packet or frozen poll when its source edition changes."""
+    bound = {r["draft"]: r["packet"] for _, r, _ in book.rows("research_poll", at)}
+    bound.update({key: r["packet"] for key, r, _ in book.rows("research_delivery", at)})
+    if not bound:
+        return
+    head = {(r["channel"], r["source_url"]): r for _, r, _ in book.rows("research_material", at)}
+    packets = {ref(p): p for _, p, _ in book.rows("research_packet", at)}
+    for key, ident in bound.items():
+        if book.read("research_replacement", key):
+            continue
+        old = packets[ident]
+        used = old["materials"]
+        newest = [head[k["channel"], k["source_url"]] for k in used]
+        if all(x.get("edition", x["id"]) == y.get("edition", y["id"]) for x, y in zip(used, newest)):
+            continue
+        draft = book.read("research_draft", key)
+        # Inherit only the proposal. Its earlier approvals and ballots are not reusable.
+        refs = [dict(r, lead=m["lead"]) for r, m in zip(draft["references"], newest)]
+        update = dict(draft, replaces=key, at=at, references=refs)
+        updated = ref(update)
+        record = dict(at=at, previous=key, replacement=updated)
+
+        def save_reissue():
+            book.send("research_draft", updated, update)
+            book.send("research_replacement", key, record)
+
+        book.once("research/reopen/" + key, at, save_reissue)
 
 
 def _packet(book, packet):
@@ -171,7 +211,12 @@ def _commit(book, packet, approved, at):
     _, active, _, jobs, _, _ = register(raw + pending, at=at, start=start)
     check(all(ref(row) in active for row in packet["articles"]), "INVALID_OR_SUPERSEDED_MATERIAL")
     if subject:
-        check(any(x["ref"] == ref(subject) for x in jobs[subject["kind"]]), "REJECTED_SUBJECT")
+        checked = next((x for x in jobs[subject["kind"]] if x["ref"] == ref(subject)), None)
+        check(checked, "REJECTED_SUBJECT")
+        if subject["kind"] == "event":
+            from .research_events import _poll
+
+            _poll(checked, [active[k] for k in subject["article_refs"]])
     for row in pending:
         deliver("news", row)
     if packet["kind"] == "article":
@@ -260,12 +305,15 @@ def queue(book, at, limit=100):
     states = {r["draft"]: r for _, r, _ in book.rows("research_status", at)}
     completed = {key: x for key, x, _ in book.rows("research_delivery", at)}
     rows = []
+    revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
     counts = Counter()
     for key, draft, _ in book.rows("research_draft", at, descending=True):
         state = states.get(key, {"at": draft["at"], "state": dict(status="pending")})
         info = state["state"]
         if key in completed:
             info = {k: completed[key][k] for k in ("status", "packet", "subject")}
+        if key in revisions:
+            info = dict(status="superseded", replacement=revisions[key]["replacement"])
         counts[info["status"]] += 1
         if len(rows) < limit:
             rows.append(
@@ -277,7 +325,7 @@ def queue(book, at, limit=100):
                     symbol=draft["symbol"],
                     lead_refs=[x["lead"] for x in draft["references"]],
                     created=draft["at"],
-                    at=completed.get(key, state)["at"],
+                    at=revisions.get(key, completed.get(key, state))["at"],
                 )
             )
     return dict(counts=dict(counts), rows=rows)
@@ -285,9 +333,10 @@ def queue(book, at, limit=100):
 
 def advance(book, at):
     check(book.mode in ("local", "fixture") and not book.job, "BRIEF_MODE")
+    _renew(book, at)
     seen = {r["draft"]: r for _, r, _ in book.rows("research_status", at)}
     for key, draft, _ in list(book.rows("research_draft", at)):
-        if book.read("research_delivery", key):
+        if book.read("research_delivery", key) or book.read("research_replacement", key):
             continue
         try:
             state = _step(book, draft, at)

@@ -221,9 +221,17 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         shadow = model.get("shadow")
         plan = frozen_plan(fit, shadow, width)
         check(model.get("warmup_plan", plan) == plan, "MODEL_WARMUP_PLAN")
+        restart = features["quality"]["restart_minute"]
+        check(type(restart) is int and 0 <= restart <= slot * width, "INTERRUPTION")
         if plan["factors"]:
             check(fit.get("regimes"), "MODEL_FACTOR_SET")
-            check(not features["quality"]["restart_minute"], "INTERRUPTION")
+            if restart:
+                # A real interruption never qualifies for the opening drift.
+                # Resume the same fit only after its full fresh lookback.
+                check(
+                    all(slot >= first_slot(k, width, restart) for k in plan["factors"]),
+                    "INTERRUPTION",
+                )
         fields = slot_fields(plan, slot)
         warming = not fields["factor_applicable"]
         duration = features["duration"]
@@ -233,7 +241,7 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         win = window(card, slot, end, duration, width)
         news = major_event(event, end)
         z = normalize(
-            profile, slot, raw, [k for k in model["factor_pool"] if slot >= first_slot(k, width)]
+            profile, slot, raw, [k for k in model["factor_pool"] if slot >= first_slot(k, width, restart)]
         )
         if warming:
             check_warmup(features, raw, z, plan, slot)
@@ -260,7 +268,7 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         if warming:
             extra.append("WARMUP_DRIFT")
         candidate = None
-        if shadow and features["quality"]["restart_minute"]:
+        if shadow and restart:
             extra.append("SHADOW_INTERRUPTION")
         elif shadow and not fields["pair_applicable"]:
             extra.append("SHADOW_WARMUP")

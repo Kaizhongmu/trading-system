@@ -13,6 +13,7 @@ from .book import ticker
 from .inputs import Feed
 from .research_evidence import _claims, ref, text, register
 from .research_market import indicators
+from .source_rules import count_origins, subjects, publisher, expectation
 
 
 def _article(lead, data, summary, material, at, author, editions, created):
@@ -42,8 +43,10 @@ def _article(lead, data, summary, material, at, author, editions, created):
     chain = editions.get(identity, [])
     if chain:
         latest = max(chain, key=lambda x: x["revision"])
-        check(lead["publisher"] == latest["publisher"], "PUBLISHER_CHANGED")
-        if material["body_sha256"] == latest["body_sha256"]:
+        check(publisher(lead["publisher"]) == publisher(latest["publisher"]), "PUBLISHER_CHANGED")
+        if material["body_sha256"] == latest["body_sha256"] and material.get(
+            "edition", material["id"]
+        ) == latest.get("source_edition", latest.get("material_ref")):
             check(instant(latest["published_at"]) == instant(pub), "BRIEF_PUBLICATION")
             return latest
         check(
@@ -66,7 +69,9 @@ def _article(lead, data, summary, material, at, author, editions, created):
         channel=lead["channel"],
         article_id=identity,
         revision=len(chain) + 1,
-        publisher=lead["publisher"],
+        publisher=latest["publisher"] if chain else lead["publisher"],
+        original_publisher=lead["publisher"],
+        source_edition=material.get("edition", material["id"]),
         title=lead["title"],
         translated_title=data["translated_title"] or None,
         locator=url,
@@ -140,6 +145,7 @@ def _subject(kind, proposal, mapping):
 def validate_subject(job, docs, settings, at):
     """Run the same arithmetic and format gates used by the nightly consumers."""
     kind = job["kind"]
+    subjects(job, docs)
     if kind == "company":
         if job.get("symbol") is not None:
             check(
@@ -155,8 +161,7 @@ def validate_subject(job, docs, settings, at):
             check(row["status"] == "active", "EXPIRED_LISTING")
     if kind == "trend":
         check(
-            len({r["publisher"] for r in docs.values()}) >= 2
-            and len({r["body_sha256"] for r in docs.values()}) >= 2,
+            count_origins(docs.values()) >= 2,
             "TREND_CROSSCHECK",
         )
         check(
@@ -229,44 +234,8 @@ def _paper(draft, material, lead):
         first_known_at=material["at"],
         evidence_key=ref([material["body_sha256"], proposal["chapter_or_page"]]),
         document_ref=material["version_ref"],
+        source_edition=material.get("edition", material["id"]),
         source_url=material["source_url"],
-    )
-
-
-def _expectation(job, evidence, indicators):
-    """A consensus has to be both documented and reviewed strictly before the first publication."""
-    item = job.pop("expectation", None)
-    if not item:
-        return
-    first = min(instant(r["published_at"]) for r in evidence.values())
-    matches = [
-        x
-        for x in indicators
-        if x.get("purpose") == "consensus"
-        and x["symbol"] == job["symbol"]
-        and x["metric"] == item["expected_metric"]
-        and x["observed_on"] == item["observed_on"]
-        and x["unit"] == item["unit"]
-        and instant(x["reviewed_at"]) < first
-        and not set(job["article_refs"]).intersection(x["article_refs"])
-    ]
-    if not matches:
-        job["expectation_gap"] = "NO_PRE_PUBLICATION_CONSENSUS"
-        return
-    latest = max(instant(x["reviewed_at"]) for x in matches)
-    rows = [x for x in matches if instant(x["reviewed_at"]) == latest]
-    if len({companies._amount(r["value"]) for r in rows}) != 1:
-        job["expectation_gap"] = "CONFLICTING_CONSENSUS"
-        return
-    prior = rows[0]
-    actual, expected = companies._amount(item["actual"]), companies._amount(prior["value"])
-    check(actual is not None and expected is not None, "EXPECTATION_VALUE")
-    job.update(
-        surprise="above" if actual > expected else "below" if actual < expected else "inline",
-        consensus_ref=prior["article_refs"][0],
-        comparison=dict(
-            item, expected=prior["value"], indicator_ref=prior["ref"], reviewed_at=prior["reviewed_at"]
-        ),
     )
 
 
@@ -275,10 +244,11 @@ def assemble(book, draft, at):
     settings = book.latest("selection", at)
     check(settings and settings["symbol"] == draft["symbol"], "SELECTION_CHANGED")
     kind = draft["kind"]
-    lookup = {}
+    lookup, head = {}, {}
     for _, material, _ in book.rows("research_material", at):
         if material["mode"] == book.mode:
             lookup[material["lead"]] = material
+            head[(material["channel"], material["source_url"])] = material
     editions = {}
     feed = Feed(book)
     for _, row in feed.envelopes("news", at):
@@ -304,6 +274,10 @@ def assemble(book, draft, at):
         original, _ = source(book, key, at)
         proof = lookup.get(key)
         check(proof, "SOURCE_MATERIAL_REQUIRED")
+        latest = head[(proof["channel"], proof["source_url"])]
+        check(
+            latest.get("edition", latest["id"]) == proof.get("edition", proof["id"]), "SOURCE_SUPERSEDED"
+        )
         check(
             not proof.get("valid_until") or instant(at) < instant(proof["valid_until"]),
             "APPLE_MATERIAL_EXPIRED",
@@ -333,7 +307,7 @@ def assemble(book, draft, at):
             if key in active:
                 evidence[key] = active[key]
         if kind == "event":
-            _expectation(job, evidence, indicators(jobs["indicator"], active, Counter()))
+            expectation(job, evidence, indicators(jobs["indicator"], active, Counter()))
         if job.get("start"):
             selected = {settings["symbol"], *settings["peers"]}
             check(

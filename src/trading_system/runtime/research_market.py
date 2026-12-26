@@ -10,6 +10,7 @@ from ..candles import _atr, _patterns, _shape
 from ..core import ET, check, instant
 from ..observations import historical_match, log_bps, ma_distance, range_position, volume_ratio
 from .daily_data import safe_fields
+from .source_rules import subjects
 from .outcomes import _adjusted, _residual_fit
 from .research_evidence import ERRORS, number, ref, text
 
@@ -293,6 +294,7 @@ def indicators(jobs, evidence, errors):
     out = []
     for job in jobs:
         try:
+            subjects(job, evidence)
             check(
                 all(text(job[k]) for k in ("metric", "unit", "symbol", "category"))
                 and date.fromisoformat(job["observed_on"]).isoformat() == job["observed_on"]

@@ -135,6 +135,8 @@ def event(src, **options):
     ballots = [
         dict(
             judge="synthetic" + str(i),
+            kind="human",
+            independent=True,
             isolation="isolated" + str(i),
             at=clock("13:17"),
             direction=0.2 + i * 0.1,
@@ -349,7 +351,7 @@ class ResearchTests(TestCase):
         self.assertIn("fiscal_evidence_invalid", unit["gaps"])
 
     def test_start_benchmark_and_halt(self):
-        a, b = article(), article(APPLE)
+        a, b = article(symbols=NAMES + ["EXTRA"]), article(APPLE, symbols=NAMES + ["EXTRA"])
         base = checked(a) + checked(b)
         halted = company([a, b], status="halted")
         extra = company(
@@ -970,6 +972,178 @@ class ReviewRegressions(TestCase):
         self.assertTrue(held["blocked"])
         self.assertFalse(held["major"])
         self.assertEqual(held["status"], "halted")
+
+    def test_receipt_bound_signals_reject_another_company_or_an_arbitrary_comparison(self):
+        from trading_system.runtime.research_evidence import register
+        from trading_system.core import instant
+
+        good = article(symbols=["UNIT"])
+        outside = article(
+            APPLE,
+            symbols=["OTHERA"],
+            published_at=clock("12:00"),
+            first_seen_at=clock("12:01"),
+            body_seen_at=clock("12:02"),
+            first_knowable_at=clock("12:03"),
+            available_at=clock("12:04"),
+        )
+        records = checked(good) + checked(outside)
+        refs = [ref(good), ref(outside)]
+        listing = dict(
+            kind="listing",
+            by="author",
+            symbol="UNIT",
+            article_refs=refs,
+            status_ref=refs[1],
+            status="halted",
+            available_at=clock("13:19"),
+        )
+        metric = dict(
+            kind="indicator",
+            symbol="UNIT",
+            article_refs=[refs[1]],
+            by="author",
+            category="test",
+            metric="orders",
+            unit="units",
+            value=10,
+            observed_on=DAY,
+            available_at=clock("12:05"),
+        )
+        comp = company([good, outside])
+        foreign = deepcopy(comp)
+        foreign["quarters"][2]["source_ref"] = refs[1]
+        for row in (
+            listing,
+            metric,
+            foreign,
+            dict(comp, status_ref=refs[1]),
+            dict(comp, instrument="ADR", liquidity_ref=refs[1]),
+            dict(comp, claims=[dict(field="guidance", source_ref=refs[1])]),
+            event([good], surprise="above", consensus_ref=refs[1]),
+        ):
+            records += checked(row)
+        jobs = register(records, at=clock("15:09"), start=instant(clock("04:00")))[3]
+        for key in ("listing", "company", "indicator", "event"):
+            self.assertFalse(jobs[key], key)
+        state = run(records + checked(comp))
+        self.assertEqual(self.selected(state)["status"], "active")
+        self.assertFalse(state["event_ledger"])
+
+    def test_malformed_votes_and_manipulated_consensus_fail_in_both_paths(self):
+        from trading_system.runtime.inputs import Feed
+
+        timing = dict(
+            published_at=clock("12:01"),
+            first_seen_at=clock("12:02"),
+            body_seen_at=clock("12:03"),
+            first_knowable_at=clock("12:04"),
+            available_at=clock("12:05"),
+        )
+        a = article(**timing)
+        b = article(
+            APPLE,
+            published_at=clock("11:40"),
+            first_seen_at=clock("11:41"),
+            body_seen_at=clock("11:42"),
+            first_knowable_at=clock("11:43"),
+            available_at=clock("11:44"),
+            by="originAuthor",
+        )
+        prior = dict(
+            kind="indicator",
+            symbol="UNIT",
+            article_refs=[ref(b)],
+            by="author",
+            category="test",
+            metric="earnings",
+            unit="USD",
+            value=3,
+            observed_on=DAY,
+            purpose="consensus",
+            available_at=clock("11:50"),
+        )
+        base = (
+            checked(a, reviewer="otherReview")
+            + checked(b)
+            + checked(company([a, b], available_at=clock("12:09"), quarters=[]))
+            + checked(prior)
+        )
+        comparison = dict(
+            expected_metric="earnings",
+            observed_on=DAY,
+            unit="USD",
+            actual="5",
+            expected=3,
+            indicator_ref=ref(prior),
+            reviewed_at=clock("11:50"),
+        )
+        major = event(
+            [a],
+            major=True,
+            available_at=clock("12:18"),
+            surprise="above",
+            consensus_ref=ref(b),
+            comparison=comparison,
+        )
+        for ballot in major["ballots"]:
+            ballot.update(intensity=0.91, at=clock("12:17"))
+
+        def result(row):
+            with tempfile.TemporaryDirectory() as folder:
+                journal = book.Book(Path(folder).resolve() / "fixture", "fixture")
+                try:
+                    feed = Feed(journal)
+                    for item in base + checked(row):
+                        feed.put(
+                            dict(
+                                kind="news", record=item, fixture=True, available_at=item["available_at"]
+                            )
+                        )
+                    raw = feed.records("news", clock("12:19"))
+                    flag = research.intraday_flag(
+                        settings=SETTINGS, at=clock("12:19"), calendar=CAL, records=raw
+                    )
+                    return flag["major"], bool(run(raw)["event_ledger"])
+                finally:
+                    journal.close()
+
+        self.assertEqual(result(major), (True, True))
+        for change in [
+            dict(kind="model"),
+            dict(independent=False),
+            dict(judge="author"),
+            dict(judge="separate"),
+            dict(judge="OTHERREVIEW"),
+            dict(judge="SYNTHETIC1"),
+            dict(isolation="ISOLATED1"),
+            dict(isolation="ＩＳＯＬＡＴＥＤ１"),
+            dict(judge="model"),
+            {},
+        ]:
+            bad = deepcopy(major)
+            if change:
+                bad["ballots"][0].update(change)
+            else:
+                bad["ballots"][0].pop("independent")
+            self.assertEqual(result(bad), (False, False), change)
+        for edit in [
+            dict(surprise="below"),
+            dict(consensus_ref=ref(a)),
+            dict(comparison=None),
+            *(
+                dict(comparison=dict(comparison, **change))
+                for change in (
+                    dict(expected=5),
+                    dict(indicator_ref=ref(a)),
+                    dict(observed_on="2026-12-23"),
+                    dict(reviewed_at=clock("11:45")),
+                    dict(unit="CAD"),
+                    dict(expected_metric="other"),
+                )
+            ),
+        ]:
+            self.assertEqual(result(dict(major, **edit)), (False, False), edit)
 
     def test_only_valid_major_assessment_bypasses_period_and_settings_apply(self):
         a, b = article(), article(APPLE)
