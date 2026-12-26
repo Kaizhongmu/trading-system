@@ -148,6 +148,31 @@ class Request(TestCase):
         self.assertEqual(self.b.verify(), before)
         self.assertEqual(self.b.latest("selection", self.now.isoformat()), app.SETTINGS)
 
+    def test_custom_window_never_shadows_a_fortnight_ending_on_the_same_day(self):
+        self.now = et("2026-11-27", "14:00")
+        last = "2026-11-27"
+        full, short = ("study-20261127-AAA-" + letter * 16 for letter in "ab")
+        for run, start in ((full, "2026-11-14"), (short, last)):
+            workspace.replay(
+                self.home,
+                run,
+                settings=dict(app.SETTINGS, minutes=6),
+                start=start,
+                end=last,
+                as_of=self.now.isoformat(),
+            )
+        page = self.request("/api/desk")
+        self.assertCountEqual(page["runs"], [full, short])
+        self.assertEqual(page["studies"], [dict(run=full, symbol="AAA", last=last)])
+        self.assertEqual(self.request("/api/replay")["studies"], page["studies"])
+        chosen = page["studies"][0]["run"]
+        self.assertEqual(self.request("/api/desk?run=" + chosen + "&day=2026-11-20")["day"], "2026-11-20")
+        single = self.request("/api/desk?study=" + desk.study_key(short))
+        self.assertEqual(single["days"], [last])
+        self.assertEqual(single["run"], short)
+        self.assertEqual(single["studies"], page["studies"])
+        self.request("/api/desk?run=" + short + "&day=2026-11-20", status=400)
+
     def test_reserved_names_are_checked_for_creation_restart_default_and_details(self):
         self.now = et("2026-11-27", "14:00")
         options = dict(

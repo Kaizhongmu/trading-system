@@ -384,3 +384,27 @@ test("a company can read only a matching sealed 14-day report and distinguish ea
     assert.throws(()=>savedCompanyDays(item,wrong));
   }
 });
+
+test("a completed resume leaves the newer saved study first in the date picker",async()=>{
+  const nodes=new Map();
+  const $=id=>{
+    if(!nodes.has(id))nodes.set(id,{showModal(){},close(){},replaceChildren(){},append(){}});
+    return nodes.get(id);
+  };
+  const old={status:"done",symbol:"AAA",first:"2026-11-14",last:"2026-11-27",run:"old",daily:true};
+  const recent={...old,run:"recent"};
+  const options={settings:{symbol:"AAA",peers:[],market:"BBB",sector:"CCC",minutes:3},
+      latest:old.last,task:old,studies:[recent,old]};
+  const ctx=vm.createContext({$,clearTimeout,AbortSignal,button:label=>label,
+    selectOptions:(el,choices,v)=>el.value=v,fetch:async()=>({ok:true,json:async()=>options})});
+  vm.runInContext(require("node:fs").readFileSync(require.resolve("../../web/replay-dialog.js"),"utf8"),ctx);
+  let selected=null;
+  for(const previous of [[old],[recent,old]]){
+    ctx.replayDialog({replay_available:true,service:{workspace:"test"},studies:previous},job=>selected=job);
+    await flush();
+    $("reuseReplay").onclick();
+    assert.equal(selected.run,"recent");
+    assert.equal(selected.selectedDay,old.last);
+    selected=null;
+  }
+});

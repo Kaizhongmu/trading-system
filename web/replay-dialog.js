@@ -34,7 +34,7 @@ function replayDialog(d,openResult){
     const disabled=busy||(!saved&&!extra.pin);
     run.disabled=symbol.disabled=end.disabled=disabled;
   }
-  let mostRecent=null;
+  let mostRecent=null,catalog=d.studies||[];
   function selectionText(){
     const other=extra.choices?.[symbol.value];
     if(other){
@@ -106,8 +106,8 @@ function replayDialog(d,openResult){
   }
   function updateSaved(){
     const savedButton=$("reuseReplay"),hint=$("reuseHint");
-    const latest=mostRecent?.status==="done"?[mostRecent]:[];
-    const item=matchingStudy([...latest,...(d.studies||[])],symbol.value,end.value);
+    // A resumed job is not a new save. The current inventory owns date ties.
+    const item=matchingStudy(catalog,symbol.value,end.value);
     savedButton.hidden=hint.hidden=!item;
     savedButton.onclick=null;
     if(!item)return;
@@ -148,6 +148,7 @@ function replayDialog(d,openResult){
         end.max=options.latest; end.value=restore?task.last:options.latest;
         selectionText();
       }
+      catalog=options.studies||d.studies||[];
       show(options.task);
     }catch{if(active&&id===request)failure();}
   }

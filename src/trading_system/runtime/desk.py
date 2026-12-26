@@ -605,27 +605,33 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None):
     )
 
 
-def _run_names(home, selected):
-    """Names for navigation only. The selected journal is checked on every open."""
+def _run_inventory(home):
+    """Keep custom intervals in the environment menu, not the fortnight picker."""
     folder = home / "replays"
     if not folder.is_dir() or folder.is_symlink():
-        return []
+        return [], []
     found = []
     for run in folder.iterdir():
         try:
             path = child(folder, run.name) / "report.json"
             if not path.is_symlink() and path.is_file():
-                # Navigation does not open every journal. Exclude conflicting
-                # names before the UI can offer them as a company or a date.
+                # Navigation uses only hints. The selected journal is checked on every open.
+                study = None
                 if STUDY_NAME.fullmatch(run.name):
                     file = run / "plan.json"
                     check(not file.is_symlink() and file.is_file(), "PLAN_MISSING")
                     plan = decode(file.read_bytes())
                     check_study(run.name, plan["settings"], plan["last"])
-                found.append((run.name == selected, path.stat().st_mtime_ns, run.name))
+                    first, last = date.fromisoformat(plan["first"]), date.fromisoformat(plan["last"])
+                    if last - first == timedelta(days=13):
+                        study = dict(
+                            run=run.name, symbol=plan["settings"]["symbol"], last=last.isoformat()
+                        )
+                found.append((path.stat().st_mtime_ns, run.name, study))
         except (ValueError, OSError, KeyError, TypeError, AttributeError):
             continue
-    return [key for _, _, key in sorted(found, reverse=True)]
+    found.sort(reverse=True)
+    return [name for _, name, _ in found], [hint for _, _, hint in found if hint]
 
 
 def study_key(name):
@@ -633,25 +639,9 @@ def study_key(name):
     return digest(name.encode("utf-8"))[:24]
 
 
-def study_index(names):
-    """Navigation hints only. Never use directory names as prices or evidence."""
-    items = []
-    for run in names:
-        match = STUDY_NAME.fullmatch(run)
-        if not match:
-            continue
-        try:
-            stamp = match[1]
-            end = date(int(stamp[:4]), int(stamp[4:6]), int(stamp[6:])).isoformat()
-        except ValueError:
-            continue
-        items.append(dict(run=run, symbol=match[2], last=end))
-    return items
-
-
 def display(home, params, archive, clock, mode, *, approved=False):
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
-    inventory = _run_names(home, None)
+    inventory, studies = _run_inventory(home)
     if "study" in params:
         key = params["study"][0]
         check(not run and re.fullmatch(r"[0-9a-f]{24}", key), "STUDY_KEY")
@@ -689,20 +679,13 @@ def display(home, params, archive, clock, mode, *, approved=False):
             value["price_study"] = (summary.get("initialization") or {}).get("price_study")
         selected = summary["run"] if summary else None
         value["runs"] = sorted(inventory, key=lambda name: name != selected)
-        value["studies"] = study_index(inventory)
+        value["studies"] = studies
         if run:
             value["run"] = run
             value["study_key"] = study_key(run)
             value["days"] = [r["day"] for r in reversed(summary["days"])]
             value["study_range"] = [summary["first"], summary["last"]]
-            hint = next((item for item in value["studies"] if item["run"] == run), None)
-            if hint:
-                check(
-                    value["selection"]
-                    and hint["symbol"] == value["selection"]["symbol"]
-                    and hint["last"] == summary["last"],
-                    "STUDY_IDENTITY",
-                )
+            check_study(run, value["selection"], summary["last"])
         value["report_error"] = report_error
         if mode != "replay" and not day and slot is None:
             from .result import navigation
@@ -775,7 +758,9 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         200, dict(service="trading-research", mode=mode, token=token, **runtime.copy())
                     )
                 if self.path == "/api/replay" and mode == "local" and studies:
-                    return self.reply(200, studies.options())
+                    options = studies.options()
+                    # A resumed older run can finish last without being the latest saved one.
+                    return self.reply(200, dict(options, studies=_run_inventory(home)[1]))
                 if url.path == "/api/history-point" and mode == "local":
                     from .history_point import project as history_point
 
