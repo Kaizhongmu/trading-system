@@ -181,6 +181,8 @@ def _check_sample(row, session, settings, now):
         card_digest=f["card_digest"],
         state_digest=pred.get("state_digest"),
         plan_digest=plan,
+        comparison_mode=f["ofi_mode"],
+        comparison_ref=(f["quality"]["flow_receipt"]["version"] if f["ofi_mode"] == "TRUE_OFI" else None),
         issued=issued,
         card=card,
         win=win,

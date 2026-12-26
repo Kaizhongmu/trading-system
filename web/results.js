@@ -94,6 +94,53 @@ function linkedResearch(r){
     同类:cohort,事件响应:basis.events,日内弱信号:basis.weak,风险:basis.risk,研究缺口:basis.gaps})));
   return details("当日公司评分与先验依据",chosen);
 }
+const candidateName=k=>({
+ seed:"基础形态组合",gate_lookup:"状态门控",ofi:"订单流失衡",c2_marubozu:"两分钟光头光脚线",
+ c2_spinning_top:"两分钟纺锤线",c2_doji_loose:"十字星宽松档",c2_doji_strict:"十字星严格档",
+ c2_doji_body_ratio_x_vwap_distance:"十字星 × 距成交量加权均价",momentum_5m_x_volume_ratio:"五分钟动量 × 量比",
+ c2_doji_body_ratio_x_momentum_15m:"十字星 × 十五分钟动量",c2_doji_body_ratio_x_ma10_distance:"十字星 × 距十格均线",
+ c2_lower_long_x_low_distance:"长下影线 × 距日内低点",c2_upper_long_x_high_distance:"长上影线 × 距日内高点",
+ c2_confirmed_hammer:"已确认锤子线",c2_confirmed_shooting_star:"已确认流星线",
+ c2_confirmed_bullish_engulfing:"已确认看涨吞噬",c2_confirmed_bearish_engulfing:"已确认看跌吞噬",
+ c2_confirmed_morning_star:"已确认启明星"
+})[k]||k||"未标记";
+function candidateComparison(x,actual){
+  const scheme=x.plan,point=x.point;
+  const out=box("block",node("h4","同期影子候选 · "+short(x.version)),
+    p(candidateName(x.candidate_id)+"　·　样本外共同检验 "+count(x.validation_days)+" 日　·　"+x.effective_from+" 开始跟踪。","note"),
+    p("主预测覆盖开盘首格，候选与订单流等基准从第 "+(scheme.first_slot+1)+" 格起共同对照。"+
+      "常规日 "+scheme.regular+" 格，提前收盘日 "+scheme.early_close+" 格。","note"));
+  if(x.status==="opening")out.append(p("本格不在共同窗口内，仅核对主预测。","note"));
+  else if(!point)out.append(p("未取得同格候选，不能用本格计入完整比较日。","warn"));
+  else{
+    out.append(stats([["候选预测",bp(point.mean_bps),"波动 "+bp(point.sigma_bps)],
+      ["实际",bp(actual),"同一六分钟窗口"],["实际减候选",bp(point.error_bps),actual==null?"待标签":hitText(point.hit)],
+      ["候选上涨概率",pct(point.p_up,2),"对数得分 "+num(point.log_score,5)]]),
+      p(x.control_available?"候选与原预测同时登记，未替换主预测。":"本格缺合格的真实订单流对照，不能计作有效比较日。","note"),
+      details("候选版本与因子贡献",view({影子版本:x.version,发出:x.issued_at,记录:x.forecast_digest,门控:x.gate,贡献:x.contributions})));
+  }
+  return out;
+}
+function trainingDisposition(t){
+  const block=box("block"), names={SHADOW:"进入影子观察",REJECTED:"未通过",PENDING:"待补样本",QUEUED:"等待上一候选结束",
+    VALIDATED_RESEARCH:"通过研究复核",SHADOW_LOSS:"未胜出",ROLLBACK_ALERT:"触发回退",UNVERIFIED_RETIREMENT:"缺移除依据"};
+  const reasons={NET_INCREMENT_DID_NOT_PASS:"扣成本增益未达门槛",S31_S34_WARMUP:"有效交易日不足",
+    INSUFFICIENT_COMMON_OOS_DAYS:"共同样本外日不足",FRESH_OOS_REQUIRED:"等待未用过的检验日"};
+  if(t.decisions?.length){
+    block.append(table(["候选","共同检验日","本轮处理","原因"],t.decisions.map(d=>[candidateName(d.candidate_id),
+      d.review?.common_sessions??"—",names[d.status]||tr(d.status),
+      (d.reasons||[]).map(y=>reasons[y]||tr(y)).join("、")||"见检验结果"])),details("候选取舍",view(t.decisions)));
+  }
+  const c=t.candidate;
+  if(c){
+    block.append(p(candidateName(c.candidate_id)+" · "+(c.active?"影子跟踪中 ":"影子复核结束 ")+short(c.version)+"　·　已配对 "+count(c.paired_days)+" 日　·　实钟连续有效 "+count(c.credited)+" / 10 日。"));
+    if(c.evaluated)block.append(p(c.day+"　"+(c.paired==null?"当日缺完整比较依据，未计入配对日。":
+      (c.primary!=null?"核对主预测 "+count(c.primary)+" 格，":"")+"共同比较 "+count(c.paired)+" 格。"+
+      (c.valid?"已有独立实钟回执。":"未计入实钟有效日。")),"note"));
+    if(c.sample)block.append(details("查看当日比较依据",view(c)));
+  }
+  return block;
+}
 function pricingResult(r){
   if(r.status==="missing"||r.status==="stopped")
     return box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
@@ -123,6 +170,7 @@ function pricingResult(r){
   if(paired.length)out.append(details("同一窗口的基准与冻结版",box("",...paired.map(z=>box("",node("h4",scoreLabels[z.target]),
     table(cols,[scoreLine("model",z.model,z.actual_bps),...z.controls.map(x=>scoreLine(x.method,x,z.actual_bps))]))))));
   out.append(p("输入截止 "+local(isSlot?r.input_cutoff:r.cutoff)+" ET　·　日卡 "+short(r.card_version)+"　·　盘中参数 "+short(r.model_version),"note"));
+  if(r.candidate)out.append(candidateComparison(r.candidate,item.actual_bps));
   if(r.basis)out.append(linkedResearch(r));
   const evidence=box("",table(["代码","交易日","终点","开盘","收盘","成交量","资料来源","可知时间 ET"],
     r.input_bars.filter(Boolean).map(b=>[b.symbol,b.day,hm(b.end),money(b.open),money(b.close),count(b.volume),b.source,local(b.available_at)])),
@@ -142,7 +190,7 @@ function pricingResult(r){
     out.append(p(local(t.at)+" ET　·　可用分钟样本 "+count(t.samples)+"，新候选 "+t.new_candidates+"。"+
       (t.label_known?"本次标签已在当时登记。":"本次标签在当时尚不可用。")));
     if(!t.active)out.append(p("未启用新的盘中因子模型。"+(t.gaps||[]).map(tr).join(" · "),"note"));
-    if(t.decisions?.length)out.append(details("候选取舍",view(t.decisions)));
+    if(t.decisions?.length||t.candidate)out.append(trainingDisposition(t));
   }else out.append(p("在本次可见范围内，尚无同一配置的后续训练记录。","note"));
   if(n?.issued){
     out.append(p(n.day+" 启用日卡 "+short(n.card_version)+"，采用 "+n.errors_used+" 条已成熟日内误差。"+

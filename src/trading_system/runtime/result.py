@@ -78,6 +78,46 @@ def _forecast(key, estimate, values):
     )
 
 
+def training_view(book, item, cp, *, day=None):
+    """Join one training issue to its exact next selection, model and comparison day."""
+    state = book.read("model", cp["model"])
+    check(
+        item["model_version"] == state["version"]
+        and digest(canonical(state)) == cp["model"]
+        and item["target"] == cp["target"]
+        and item["at"] == cp["at"],
+        "TRAINING_REFERENCE",
+    )
+    review = item.get("review") or {}
+    out = dict(
+        symbol=cp["settings"]["symbol"],
+        complete_sessions=review.get("complete_sessions"),
+        plans=review.get("comparison_plans", {}),
+        model_ref=cp["model"],
+    )
+    candidate = state.get("shadow") or state.get("completed_shadow")
+    if candidate:
+        if day is None:
+            day = review.get("through")
+        prior = candidate.get("ledger", {}).get(day)
+        paired = (prior or {}).get("paired")
+        out["candidate"] = dict(
+            candidate_id=candidate["candidate_id"],
+            version=candidate["version"],
+            active=bool(state.get("shadow")),
+            first=candidate["effective_from"],
+            paired_days=review.get("shadow_days"),
+            credited=review.get("live_day_credit"),
+            sample=(paired or {}).get("samples"),
+            primary=(paired or {}).get("primary"),
+            paired=(paired or {}).get("observations"),
+            day=day,
+            evaluated=prior is not None,
+            valid=(prior or {}).get("valid"),
+        )
+    return out
+
+
 def _post(book, row, label, at):
     """Next same-settings training attempt and the version actually loaded, if any."""
     day = row["day"]
@@ -117,7 +157,6 @@ def _post(book, row, label, at):
         cp = book.read("checkpoint", k)
         if not cp or cp["settings"] != row["settings"] or cp["target"] <= day:
             continue
-        check(item["model_version"] == book.read("model", cp["model"])["version"], "TRAINING_REFERENCE")
         training = {
             a: item.get(a)
             for a in (
@@ -132,6 +171,7 @@ def _post(book, row, label, at):
                 "shadow",
             )
         }
+        training.update(training_view(book, item, cp, day=day))
         training["label_known"] = bool(label and instant(label["available_at"]) <= instant(item["at"]))
         training["errors_used"] = cp["matured_errors"]
         learning = book.read("learning", k) or {}
@@ -515,6 +555,58 @@ def _daily(book, row, at, feed, base):
     )
 
 
+def _shadow_forecast(model, p, label):
+    """Only compare a contender actually recorded alongside this issue."""
+    trial = model.get("shadow")
+    plan = (trial or {}).get("comparison_plan")
+    if not plan:
+        return None
+    from .signal_kernel import incumbent, verified
+    from .signal_plan import frozen_plan, slot_fields
+
+    checked = frozen_plan(incumbent(model), trial, model["scope"][3])
+    expected = slot_fields(checked, p["slot"])
+    check(
+        all(canonical(p[k]) == canonical(v) for k, v in expected.items())
+        and trial["effective_from"] <= p["day"]
+        and instant(trial["started_at"]) < instant(p["issued_at"]),
+        "SHADOW_ISSUE_PLAN",
+    )
+    shadow = p.get("shadow")
+    status = "opening" if not p["pair_applicable"] else "missing"
+    data = dict(
+        candidate_id=trial["candidate_id"],
+        version=trial["version"],
+        plan=plan,
+        status=status,
+        effective_from=trial["effective_from"],
+        started_at=trial["started_at"],
+        validation_days=trial["validation"]["common_sessions"],
+        control_available=p["controls"]["ofi"] is not None and p["ofi_mode"] == "TRUE_OFI",
+    )
+    if not shadow:
+        return data
+    check(
+        p["pair_applicable"]
+        and verified(shadow)
+        and shadow["version"] == trial["version"]
+        and shadow["issued_at"] == p["issued_at"]
+        and shadow["sigma_bps"] == p["sigma_bps"]
+        and shadow["drift"] == p["drift"],
+        "SHADOW_ISSUE_MISMATCH",
+    )
+    actual = label["actual_bps"] if label else None
+    return dict(
+        data,
+        status="mature" if label else "pending",
+        issued_at=shadow["issued_at"],
+        point=_line("candidate", (shadow["mean_bps"], shadow["sigma_bps"]), actual),
+        contributions=shadow["contributions"],
+        gate=shadow["gate"],
+        forecast_digest=shadow["digest"],
+    )
+
+
 def _minute(book, row, at, feed, base, slot):
     key = row["day"] + "/" + str(slot)
     sample = book.read("slot", key)
@@ -524,6 +616,7 @@ def _minute(book, row, at, feed, base, slot):
     if p.get("mean_bps") is None:
         return dict(status="stopped", gaps=p["gaps"], start=sample["end"])
     features = sample["features"]
+    model = book.read("model", base["model_ref"])
     check(
         sample["slot"] == slot
         and sample["day"] == row["day"]
@@ -531,7 +624,7 @@ def _minute(book, row, at, feed, base, slot):
         and sample["selection"] == digest(canonical(row["settings"]))
         and p["card_version"] == base["card_version"]
         and p["model_version"] == base["model_version"]
-        and p["state_digest"] == book.read("model", base["model_ref"])["digest"]
+        and p["state_digest"] == model["digest"]
         and p["features_digest"] == features["digest"]
         and p["digest"] == digest(canonical({k: v for k, v in p.items() if k != "digest"}))
         and instant(p["horizon_end"]) == instant(sample["end"]) + timedelta(minutes=6),
@@ -577,6 +670,7 @@ def _minute(book, row, at, feed, base, slot):
         model_used=p["model_used"],
         cost_bps=p["cost_bps"],
         prediction_ref=p["digest"],
+        candidate=_shadow_forecast(model, p, label),
         contributions=p["contributions"],
         gate=p["gate"],
         drift=p["drift"],

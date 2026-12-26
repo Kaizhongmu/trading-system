@@ -28,7 +28,8 @@ class Retirement(TestCase):
         cls.settings = book.selection("TEST", "MKT", "SEC")
         cls.panel = {}
         for j, d in enumerate(cls.dates[:400]):
-            p = example(d, cls.days[d], j)
+            p = example(d, cls.days[d], j, index=1)
+            p.update(comparison_mode="TRUE_OFI", comparison_ref=d + "/1")
             x = p["z"]["x"]
             # The relation reverses after the calibration period. Refitting
             # without x leaves the drift intact in the last-factor case.
@@ -40,7 +41,7 @@ class Retirement(TestCase):
                 model_version="coeff-1",
                 contributions=dict(x=x),
                 day=d,
-                slot=0,
+                slot=p["slot"],
                 features_digest=p["row"]["features"]["digest"],
             )
             pred["digest"] = pin(pred)
@@ -214,8 +215,11 @@ class Retirement(TestCase):
             )
             pred = dict(
                 shadow=contender,
+                comparison_plan=trial["comparison_plan"],
+                pair_applicable=True,
+                standardized=dict(ofi=p["z"]["ofi"]),
                 day=d,
-                slot=0,
+                slot=p["slot"],
                 model_version="coeff-1",
                 issued_at=f["available_at"],
                 features_digest=f["digest"],

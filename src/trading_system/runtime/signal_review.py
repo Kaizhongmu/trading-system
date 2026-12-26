@@ -20,19 +20,57 @@ from .signal_checks import (
 )
 from .signal_factors import number, pin
 from .signal_kernel import incumbent, verified
-from .signal_plan import complete_day
-from .signal_training import EMBARGO, OOS, SHADOW, TRAIN, eligible, fit_model
+from .signal_plan import complete_day, comparison_plan
+from .signal_training import EMBARGO, OOS, SHADOW, TRAIN, complete_flow_batches, eligible, fit_model
 
 
 def _shadow_day(slot_rows, shadow, close, now):
     if not complete_day(slot_rows) or any(p["ready"] > now for p in slot_rows):
         return None
-    pairs, refs = [], []
+    pairs, refs, full_day = [], [], []
     expected = set(shadow["fit"].get("factors", [])) | set((shadow["incumbent"] or {}).get("factors", []))
+    plan = shadow.get("comparison_plan")
+    if plan is not None and pin(plan) != pin(
+        comparison_plan(expected, slot_rows[0]["row"]["features"]["scope"][3])
+    ):
+        return None
     for p in slot_rows:
+        pred = p["row"].get("prediction")
+        if plan:
+            if not verified(pred) or pred.get("comparison_plan") != plan:
+                return None
+            if (
+                pred["features_digest"] != p["row"]["features"]["digest"]
+                or pred["card_version"] != p["card"]["version"]
+                or pred["day"] != p["day"]
+                or pred["slot"] != p["slot"]
+                or instant(shadow["started_at"]) >= instant(pred["issued_at"])
+                or latency_status(instant(pred["issued_at"]) - p["end"]) != "READY"
+            ):
+                return None
+            full_day.append(
+                [
+                    p["slot"],
+                    pred["digest"],
+                    p["y"],
+                    p["ready"].isoformat(),
+                    p.get("comparison_ref"),
+                    pin(p["row"]["execution"]) if p["row"].get("execution") else None,
+                ]
+            )
+            if p["slot"] < plan["first_slot"]:
+                if pred.get("pair_applicable") is not False or pred.get("shadow") is not None:
+                    return None
+                continue
+            if p.get("comparison_mode") != "TRUE_OFI" or not p.get("comparison_ref"):
+                return None
+            if (
+                not number(pred.get("standardized", {}).get("ofi"))
+                or pred.get("pair_applicable") is not True
+            ):
+                return None
         if not planned(p, expected):
             continue
-        pred = p["row"].get("prediction")
         if (
             not verified(pred)
             or pred.get("model_used") == "WARMUP_DRIFT"
@@ -87,6 +125,14 @@ def _shadow_day(slot_rows, shadow, close, now):
     daily = daily_deltas(pairs)
     if not all(number(x) for x in daily.values()):
         return None
+    if plan:
+        return dict(
+            deltas=daily,
+            samples=pin([shadow["version"], plan, full_day]),
+            observations=len(refs),
+            primary=len(full_day),
+            first_slot=plan["first_slot"],
+        )
     return dict(deltas=daily, samples=pin(refs), observations=len(refs))
 
 
@@ -231,6 +277,8 @@ def _specs(state, names, proposals):
                 if not (card["group"] == "threshold_changes" and n == "c2_doji_body_ratio")
             ]
             specs[key] = _spec(names, [*after, key], base_gate=active_gate, gate=active_gate)
+    for spec in specs.values():
+        spec["comparison_plan"] = comparison_plan([*spec["before"], *spec["after"]], state["scope"][3])
     return specs
 
 
@@ -238,9 +286,11 @@ def _open(state, name, spec, panel, at, results):
     removal = name.startswith(retirement.PREFIX)
     if removal and not retirement.may_open(state, name, results):
         return False
-    dates = list(panel)[-TRAIN - EMBARGO : -EMBARGO]
+    dates = [d for d in panel if d <= state["training"]["through"]][-TRAIN - EMBARGO : -EMBARGO]
     common = list(dict.fromkeys([*spec["before"], *spec["after"]]))
-    batch = eligible(panel, dates, common, as_of=instant(at))
+    plan = spec["comparison_plan"]
+    groups = complete_flow_batches(panel, dates, plan["first_slot"], instant(at), names=common)
+    batch = [p for group in groups for p in group]
     if len({p["day"] for p in batch}) < OOS or not state["effective_from"]:
         return False
     fit = fit_model(
@@ -253,6 +303,7 @@ def _open(state, name, spec, panel, at, results):
     version = pin([name, state["scope"], spec, fit, at, results])
     state["shadow"] = dict(
         version=version,
+        comparison_plan=deepcopy(plan),
         candidate_id=name,
         fit=fit,
         started_at=at,
@@ -281,6 +332,7 @@ def advance(state, days, panel, proposals, names, at, receipts):
     specs = _specs(state, names, proposals)
     if not specs:
         return
+    info["comparison_plans"] = {name: spec["comparison_plan"] for name, spec in specs.items()}
     if not ready:
         for key in specs:
             decisions.append(dict(candidate_id=key, status="PENDING", reasons=["S31_S34_WARMUP"]))

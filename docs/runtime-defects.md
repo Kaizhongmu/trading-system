@@ -180,3 +180,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT50-A | 错写股票或日期的保留名称可进默认页和继续入口，点击明细才发现不匹配 | 新建、续跑、封存读取与原计划核对，菜单排除冲突项。保留无代码旧名 | test_replay_request |
 | QA40 | 用环境菜单打开默认日期再直接换股，显示日和新股票日期不一致 | 用实际打开的交易日作为下次查找日期，超出范围回到所选股票的截止日 | test_console.cjs |
 | QA41 | 从本机方向页打开回放后浏览器后退，仅地址返回 | 查询串变化时撤下原页面并重读对应环境，包括无浏览器状态的本机入口 | browser_studies |
+| RT51 | 研究候选要求开盘首格有前置盘口，适用格凭证也未交给对照，合格日全被拒 | 夜训、次期签发、配对采用同一预定起点，回执绑定完整主账。首格主预测仍必需，缺适用引用、代理和错版计划均拒绝 | test_signal_pairs、test_retirement、full_signal_cycle |
+| RT52 | 候选与主预测同窗发出但复盘没有候选数值，换设置还能读到旧训练 | 将当前配置与训练检查点对齐，网页核对候选、次期实用和误差 | test_signal_pairs、browser_candidate |

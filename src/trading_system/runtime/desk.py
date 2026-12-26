@@ -279,7 +279,15 @@ def project(book, *, at, day=None, slot=None, archive=None):
         )
         if "/" not in topic
     }
-    training = book.latest("training", at)
+    from .result import training_view
+
+    training = learning = None
+    for key, item, _ in book.rows("training", at, descending=True):
+        checkpoint = book.read("checkpoint", key)
+        if checkpoint and checkpoint["settings"] == settings:
+            training = dict(item, **training_view(book, item, checkpoint))
+            learning = book.read("learning", key)
+            break
     if training and (len(canonical(training)) > 150000):
         overview = training.get("review") or {}
         training = dict(
@@ -449,7 +457,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
         revision=cp and cp["revision"],
         tasks=book.history("task", at, 15),
         training=training,
-        learning=book.latest("learning", at),
+        learning=learning,
         intake=book.latest("intake", at),
         daily_refresh=book.latest("daily_refresh", at),
         fault=book.latest("fault", at),

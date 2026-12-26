@@ -96,7 +96,17 @@
 
 - 至少 60 个共同样本外交易日。三基准逐一要求单侧 t 大于 2。新增因子须先通过 t 大于 2，再满足 t 至少 3 或 BY 校正 q 小于 0.10。启用门控另须胜过固定 1。
 - 扣成本净增益须通过 t 大于 2，净额显著为负时否决。缺可成交证据时不计收益。可选的独立 `execution` 样本字段含 `verified_ref`、`symbol`、`instrument_id`、`day`、`slot`、`adjustment="adjusted"`、`interruptions`、`complete_through`、`available_at`、`points`、`costs`、`samples`。各点与两份历史滑点成本按 [fills](../src/trading_system/fills.py) 表示，时段键是零起格号的十进制字符串。发出后第一可成交点入，满六分钟后首个可成交点出。收盘前已无完整执行窗口的格预先排除在净额比较之外。
-- 过样本外门槛才入影子。受审候选不影响原版本。独立实钟回执还须匹配 `day`、`candidate`、`samples`、`review_ref`、`available_at` 和已核验的 `mode="local"`、`verified=true`。其中 `samples` 为全部计划格依次取预测摘要、实际对数基点和 UTC 成熟时间戳组成三元数组后，按项目 canonical 与 digest 计算的摘要。接收端只核字段绑定，真实性及独立审核由外部见证负责。回放、夹具、缺测和迟到不增加实钟有效日。缺日重置连续日数。连续至少十日仍胜现行与三基准，且费用后表现合格，才可切换已验证研究版本。生产发布和自动下单始终关闭。
+- 过样本外门槛才入影子。受审候选不影响原版本。独立实钟回执还须匹配 `day`、`candidate`、`samples`、`review_ref`、`available_at` 和已核验的 `mode="local"`、`verified=true`。旧记录的 `samples` 为全部计划格依次取预测摘要、实际对数基点和 UTC 成熟时间戳组成三元数组后，按项目 canonical 与 digest 计算的摘要。接收端只核字段绑定，真实性及独立审核由外部见证负责。回放、夹具、缺测和迟到不增加实钟有效日。缺日重置连续日数。连续至少十日仍胜现行与三基准，且费用后表现合格，才可切换已验证研究版本。生产发布和自动下单始终关闭。
+
+### 候选从检验到次日交接
+
+开盘首格没有符合 `flow.choose_flow` 规则的前置盘口。`research-ofi/1` 在读取结果前确定双方因子和订单流共同可用的首格，取三者最迟的起点。两分钟格长最早从第二格开始比较，常规日最多 191 格，提前收盘日最多 101 格。原预测仍要求完整的 192 或 102 格。缺主预测、日内交易中断或任一适用格缺真盘口，整日均不能以剩余行补足。纯因子移除预警仍按原观察窗口计算。
+
+候选自身、对照和订单流系数在同一批完整日上前向检验。训练只接受当格行情核对过的 `flow_receipt.version`，签量代理没有该资格。新候选 `samples` 摘要的对象按顺序为 `[候选版本, comparison_plan, 整日所有时格]`。每格为 `[零起序号, 主预测摘要, 实际对数基点, UTC 成熟时刻, 盘口比较引用或 null, 执行原件摘要或 null]`。主预测摘要包含当格候选及特征引用。最早几格未参与比较时，其主预测和标签同样绑定。旧回执不能用于新候选。
+
+在运行记录查当前设置的训练、候选处理原因和配对日。「盘中预测 → 本机研究时格复盘」分别显示同期候选与主预测，误差按实际减预测计算。候选只展示当时保存的值，不影响主方向或正式版本。
+
+在空的临时目录运行 `PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/full_signal_cycle.py --out "$TEMP/cycle"`，再运行 `PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/browser_candidate.py --home "$TEMP/cycle" --driver "$BROWSER_PYTHON"`。其中 `TEMP` 可用 `mktemp -d` 生成，`BROWSER_PYTHON` 指向已有 Playwright 的 Python。生成的既往特征和执行样件仅在夹具中作为历史输入。周五起沿用实际调度、训练、数据库与查询。测试使用另一允许格长六分钟，默认仍为两分钟。
 
 在仓库根目录使用运行环境复验。测试只使用隔离夹具。
 

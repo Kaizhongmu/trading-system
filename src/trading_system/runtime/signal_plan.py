@@ -73,11 +73,25 @@ def _names(fit):
     return names
 
 
-def schedule(names, comparison, width):
+def comparison_plan(names, width, *, policy="research-ofi/1"):
+    """Freeze the common horizon before looking at returns or missing quotes."""
+    anchor = first_slot("ofi", width)
+    start = max([anchor, *(first_slot(k, width) for k in names)])
+    return dict(
+        policy=policy,
+        first_slot=start,
+        anchor=anchor,
+        regular=(390 - 6) // width - start,
+        early_close=(210 - 6) // width - start,
+        reason="FLOW_NO_ANCHOR",
+    )
+
+
+def schedule(names, comparison, width, *, paired=None):
     factors = {k: first_slot(k, width) for k in names}
     shadow = {k: first_slot(k, width) for k in comparison}
     first = max(factors.values(), default=0)
-    return dict(
+    plan = dict(
         policy=POLICY,
         width=width,
         factors=factors,
@@ -85,10 +99,20 @@ def schedule(names, comparison, width):
         first_factor_slot=first,
         first_pair_slot=max(first, max(shadow.values(), default=0)),
     )
+    if paired is not None:
+        expected = comparison_plan([*factors, *shadow], width)
+        check(pin(paired) == pin(expected), "INVALID_COMPARISON_PLAN")
+        plan.update(first_pair_slot=expected["first_slot"], comparison_plan=expected)
+    return plan
 
 
 def frozen_plan(fit, shadow, width):
-    return schedule(_names(fit), _names(shadow["fit"]) if shadow else (), width)
+    return schedule(
+        _names(fit),
+        _names(shadow["fit"]) if shadow else (),
+        width,
+        paired=shadow.get("comparison_plan") if shadow else None,
+    )
 
 
 def slot_fields(plan, slot):
@@ -102,7 +126,8 @@ def slot_fields(plan, slot):
         first_factor_slot=plan["first_factor_slot"],
         first_pair_slot=plan["first_pair_slot"],
         factor_applicable=not waiting,
-        pair_applicable=not waiting and not contender,
+        pair_applicable=slot >= plan["first_pair_slot"],
+        **({"comparison_plan": plan["comparison_plan"]} if "comparison_plan" in plan else {}),
         plan_digest=pin(plan),
     )
 
@@ -153,7 +178,9 @@ def verify_issue(pred, features, width, baseline):
         )
         return None
     slot = pred["slot"]
-    plan = schedule(pred["forecast_factors"], pred["shadow_factors"], width)
+    plan = schedule(
+        pred["forecast_factors"], pred["shadow_factors"], width, paired=pred.get("comparison_plan")
+    )
     expected = slot_fields(plan, slot)
     check(
         all(type(pred[k]) is type(v) and pred[k] == v for k, v in expected.items()), "INVALID_WARMUP_PLAN"

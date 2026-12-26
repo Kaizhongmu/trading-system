@@ -11,7 +11,7 @@ from .outcomes import bind
 from .signal_checks import validate_trials
 from .signal_factors import scope
 from .signal_kernel import branch, drift
-from .signal_plan import complete_day, first_slot
+from .signal_plan import complete_day, comparison_plan
 from .signal_review import factor_watch
 
 TOPIC = "approved_training"
@@ -167,15 +167,7 @@ def _learn(rows, days, names, settings, at, weekly):
     specs["gate_lookup"] = dict(before=names, after=names, gate=True, base_gate=False)
     # The anchor precedes a two-minute quote interval. The first slot is still
     # required in each primary ledger, but never has a same-session anchor.
-    start = max(first_slot(k, 2) for k in ["ofi", *names])
-    common_plan = dict(
-        policy="reviewed-ofi/1",
-        first_slot=start,
-        anchor=first_slot("ofi", 2),
-        regular=192 - start,
-        early_close=102 - start,
-        reason="FLOW_NO_ANCHOR",
-    )
+    common_plan = comparison_plan(names, 2, policy="reviewed-ofi/1")
     for spec in specs.values():
         spec["comparison_plan"] = common_plan
     reports = {}
