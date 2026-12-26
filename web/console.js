@@ -80,7 +80,7 @@ const words={
   SUBJECT_MISMATCH:"草稿涉及的公司或行业未获全部引用原件支持",
   RAW_CORPORATE_ACTION:"日线估计窗口包含公司行动，需要同版复权行情或新的完整可比窗口",
   NO_DIRECT_LINK:"部分索引未提供符合规则的公开直链",NO_HITS:"本题无命中",SEARCH_BLOCKED:"本题访问受阻",
-  SEARCH_SITE_MISMATCH:"结果网址与检索站点不符，已隔离",SEARCH_FAILED:"本题搜索失败",SEARCH_ID_CONFLICT:"相同标识的原件不一致",SEARCH_UNREADABLE:"无法解析本题索引",
+  SEARCH_SITE_MISMATCH:"站点不符或网址不安全，已隔离",SEARCH_FAILED:"本题搜索失败",SEARCH_ID_CONFLICT:"原稿身份或版本有冲突，需核对原件",SEARCH_UNREADABLE:"无法解析本题索引",
   web_search:"Web Search 索引",SEARCH_NOT_CONNECTED:"本次读取未连接逐题搜索",subscription_web:"低频订阅检索",SOURCE_MATERIAL_REQUIRED:"待核原件",NO_CONTROL_REVIEW:"缺少独立复核件",
   SHADOW_CONTROL_REVIEW:"复核件已失效或与原件不符",FLOW_NO_ANCHOR:"本格没有开格前盘口",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
 };
@@ -171,13 +171,13 @@ function pendingLeads(r,notes,queue){
   }
   return pending;
 }
-function sources(r,d){
+function sources(r,d,actions={}){
   const pending=mode?new Map():pendingLeads(r,d.notes,d.briefs);
   const feed=box("feed"),find=node("input"),route=node("select");
-  find.placeholder="搜索标题、媒体、领域或待核摘要";find.value=filter;find.type="search";find.setAttribute("aria-label","检索新闻");
+  find.placeholder="搜索编号、标题、媒体、领域或待核摘要";find.value=filter;find.type="search";find.setAttribute("aria-label","检索新闻");
   route.setAttribute("aria-label","新闻来源");selectOptions(route,[["","全部来源"],["Apple News","Apple News"],["Web Search","Web Search"]],lane);
   function load(){
-    const rows=(r.news||[]).filter(x=>(!lane||x.channel===lane)&&[x.title,x.publisher,...(x.domains||[]),pending.get(x.ref)?.finding||""].join(" ").toLowerCase().includes(filter.toLowerCase()));
+    const rows=(r.news||[]).filter(x=>(!lane||x.channel===lane)&&[x.ref,x.title,x.publisher,...(x.domains||[]),pending.get(x.ref)?.finding||""].join(" ").toLowerCase().includes(filter.toLowerCase()));
     feed.replaceChildren(p("共 "+rows.length+" 条档案 · 仅经复核的正文可以支持研究判断"));
     for(const a of rows){
       const depth=a.evidence_level==="body"?tr(a.coverage)+"正文":tr(a.evidence_level);
@@ -197,10 +197,18 @@ function sources(r,d){
       }
       const link=referenceLink(a.reference);
       if(link)node0.append(link);
+      node0.dataset.ref=a.ref;
       feed.append(node0);
     }
   }
-  find.oninput=()=>{filter=find.value;load()};route.onchange=()=>{lane=route.value;load()};load();
+  actions.lookup=ref=>{
+    lane=route.value="";filter=find.value=ref;load();
+    const item=Array.from(feed.children).find(n=>n.dataset.ref===ref);
+    if(!item)return;
+    item.open=true;item.querySelector("summary").focus({preventScroll:true});
+    item.scrollIntoView({block:"center"});
+  };
+  find.oninput=()=>{filter=find.value.trim();load()};route.onchange=()=>{lane=route.value;load()};load();
   const archive=r.quality?.origin_archive;
   const out=panel("新闻档案",box("row block",find,route),feed);
   if(pending.size)feed.before(p("最近订阅检索有 "+pending.size+" 条待核摘要。展开标题可查出处与限制。","note"));
@@ -338,13 +346,13 @@ function pendingResearch(d){
   }
   return entry;
 }
-function webIndex(data){
+function webIndex(data,lookup){
   if(!data)return box("");
   const group=box("web-index panel",node("h4","Web Search · 最近一批逐题检索"),
     p("工作台实收 "+local(data.at)+" ET　·　"+short(data.batch),"note"),
     p("实查 "+data.attempted+" / "+data.topics.length+" 题，返回 "+data.hits+" 项，去重后 "+data.unique+
       " 条直链线索，新增 "+data.added+" 条。"),
-    p("仅取得索引标题，站点标明检索出处。首发和正文尚待核对，不参与评分或预测。","note"));
+    p("本轮窗口内 "+(data.current??"待核")+" 条。检索只取得标题，站点标明出处。已过窗的线索仅供查档，标题不参与评分或预测。","note"));
   if(data.visible<data.unique)group.append(p("当前研究已读到其中 "+data.visible+" 条。新收件等待研究更新，失效版本不再展开。","warn"));
   const names={SEC:"SEC", "Issuer IR":"公司公告",Exchange:"交易所",Breaking:"突发消息",Premarket:"盘前消息"};
   const states={index:"索引",empty:"没有命中",blocked:"访问受阻",failed:"搜索失败",unreadable:"结果不可解析",not_requested:"本批未查"};
@@ -355,12 +363,16 @@ function webIndex(data){
     for(const row of t.results){
       const link=referenceLink(row.reference);
       if(!link)continue;
-      content.append(box("lead-note",node("b",row.title),p((row.added?"新增":"复用首次记录")+
-        " · "+short(row.lead),"note"),p("首见 "+local(row.first_seen)+" ET　·　实收 "+local(row.received)+" ET","note"),link));
+      const card=box("lead-note",node("b",row.title),p((row.added?"新增":"复用首次记录")+
+        " · "+short(row.lead)+" · "+(row.in_window===true?"本轮窗口内":row.in_window===false?"已过窗 · 仅查档":"窗口待核"),"note"),
+        p("首见 "+local(row.first_seen)+" ET　·　实收 "+local(row.received)+" ET","note"),link);
+      if(lookup)card.append(box("row block",button("核对这条档案",()=>lookup(row.lead))));
+      content.append(card);
     }
     if(t.gaps.length)content.append(p(t.gaps.map(tr).join("　·　"),"warn"));
     if(t.unlinked?.length)content.append(details("仅存索引标题 · "+t.unlinked.length,box("",...t.unlinked.map(x=>p(x)))));
-    const info=t.status==="index"?"返回 "+t.hits+" 项 · 当前可查直链 "+t.results.length:states[t.status];
+    const info=t.status==="index"?"返回 "+t.hits+" 项 · 本轮 "+
+      t.results.filter(row=>row.in_window===true).length+" 条 · 档案直链 "+t.results.length+" 条":states[t.status];
     group.append(details(title,content,info));
   }
   return group;
@@ -675,6 +687,7 @@ function research(d){
     const group=(r.news||[]).filter(x=>x.channel===channel);
     return [channel,group.length,group.filter(x=>x.evidence_level==="body").length,group.filter(x=>x.in_window).length,group.filter(x=>x.usable).length];
   });
+  const actions={},archiveList=sources(r,d,actions);
   const left=panel("本轮新闻核对",p(q.session_start?local(q.session_start)+" 至 "+local(q.session_end):"尚未开始核对"),
     rows.length?table(["来源","观察","读到正文","可用","缺口数"],rows):empty("暂无两路收件"),
     node("h4","本机历史档案 · 分路版本数"),
@@ -687,7 +700,7 @@ function research(d){
     marketBlock(d),
     stats([["关注股票",d.selection.symbol,"基准与同业可编辑"],["本机新闻",r.news?.length??0,"全部可见版本"],["已核依据",q.registered??0,"可用于研判"],["在列公司",(r.companies||[]).filter(x=>x.rank).length,"评分完整且可排名"]]),
     r.at?p((r.updates_pending?"有更新待处理，以下是上一份研究快照。":"")+"研究资料截至 "+local(r.at)+" ET",r.updates_pending?"warn":""):box(""),
-    box("split",box("",left,!mode?webIndex(d.web_index):box(""),trends),sources(r,d)),trendHistory(r),coveragePanel(r),companies((r.companies||[]).filter(c=>c.symbol),"公司研究与排名"),
+    box("split",box("",left,!mode?webIndex(d.web_index,actions.lookup):box(""),trends),archiveList),trendHistory(r),coveragePanel(r),companies((r.companies||[]).filter(c=>c.symbol),"公司研究与排名"),
     (r.companies||[]).some(c=>!c.symbol)?companies(r.companies.filter(c=>!c.symbol),"未上市标杆 · 不计排名"):box(""),!mode?pendingResearch(d):p("回放仅读取截至当时已经复核交付的依据。"),
     archive?.companies?.length?companies(archive.companies,"既有公司深研 · 试阅",true):gaps(archive?.gaps),
     panel("复核与补件",details("查看处理清单（"+(r.review?.tasks?.length||0)+"）",view(r.review?.tasks||[])))));

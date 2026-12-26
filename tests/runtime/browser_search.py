@@ -47,14 +47,23 @@ def inspect(page, port, width, output):
             expect(body.locator(".lead-note")).to_have_count(len(item["results"]))
             for j, hit in enumerate(item["results"]):
                 article = news[hit["lead"]]
-                assert article["status"] == "lead" and article["method"] == "web_search"
-                assert (
-                    not article["usable"] and not article["body_seen_at"] and not article["published_at"]
-                )
+                assert article["status"] == "lead" and article["method"] == hit["method"]
+                assert article["in_window"] is hit["in_window"]
+                assert not article["usable"] and not article["body_seen_at"]
                 card = body.locator(".lead-note").nth(j)
                 expect(card).to_contain_text(article["title"])
                 expect(card.locator("a.reference")).to_have_attribute("href", article["reference"]["url"])
                 expect(card).to_contain_text(hit["lead"][:12])
+                expect(card).to_contain_text("本轮窗口内" if hit["in_window"] else "已过窗")
+                if not seen:
+                    card.get_by_role("button", name="核对这条档案").click()
+                    exact = page.locator(".feed>details[open]")
+                    expect(exact).to_have_count(1)
+                    expect(exact).to_have_attribute("data-ref", hit["lead"])
+                    expect(exact.locator("a.reference")).to_have_attribute(
+                        "href", hit["reference"]["url"]
+                    )
+                    page.get_by_role("searchbox", name="检索新闻").fill("")
                 seen[hit["lead"]] = hit
             if item["unlinked"]:
                 body.locator("details summary").click()
@@ -70,8 +79,10 @@ def inspect(page, port, width, output):
         if seen:
             sample = next(iter(seen.values()))
             find = page.get_by_role("searchbox", name="检索新闻")
-            find.fill(sample["title"])
-            result = find.locator("../..").locator(".feed>details").filter(has_text=sample["title"]).first
+            for query in (sample["lead"][:12], sample["lead"], sample["title"]):
+                find.fill(query)
+                result = find.locator("../..").locator(".feed>details").filter(has_text=sample["lead"])
+                expect(result).to_have_count(1)
             expect(result).to_be_visible()
             result.locator("summary").first.click()
             expect(result).to_contain_text("仅供核对线索")

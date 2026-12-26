@@ -155,3 +155,127 @@ class Index(TestCase):
             self.assertEqual(workspace.inbox(self.feed, self.home), [])
         self.assertEqual(self.visible()[1]["batch"], receipt[0]["batch"])
         self.book.verify()
+
+    def test_earlier_lead_preserves_issuer_and_edition_during_renewed_review(self):
+        from test_briefs import Packets, report, run
+
+        p = Packets()
+        p.setUp()
+        self.addCleanup(p.doCleanups)
+        first = p.send("agent1")
+        p.material()
+        p.material(1)
+        p.review(p.row(first, "13:06")["packet"])
+        self.assertEqual(p.row(first, "13:12")["status"], "delivered")
+        hits = [
+            {"title": "sample" + str(i), "url": url}
+            for i, url in enumerate(
+                ("https://other.example.org/fiction0", "https://example.org/fiction1")
+            )
+        ]
+        file = write(
+            p.root / ("repeat" + search_index.SUFFIX),
+            dict(schema="web-search/1", engine="Web Search", replies=[reply(details=hits)], fixture=True),
+        )
+        result = search_index.receive(p.f, file, clock=lambda: clock("13:14"))
+        self.assertEqual(result["rows"], 0)
+        news = run(p.f.records("news", clock("13:14")))
+        self.assertEqual(len(news["trends"]), 1)
+        current = search_index.display(p.b, clock("13:14"), news["news"])
+        rows = current["topics"][0]["results"]
+        self.assertEqual([r["lead"] for r in rows], p.articles)
+        self.assertEqual([r["publisher"] for r in rows], ["unit0", "unit1"])
+        p.articles = [r["lead"] for r in rows]
+        for i in range(2):
+            p.material(i, "13:15", body="update " + str(i))
+        self.assertFalse(run(p.f.records("news", clock("13:15")))["trends"])
+        corrected = report("agent1")
+        corrected["readings"][0]["facts"] = ["New release"]
+        key = p.send("agent1", corrected, "13:16")
+        self.assertEqual(p.row(key, "13:17")["status"], "awaiting_review")
+        p.b.verify()
+
+    def test_distinct_publishers_cannot_select_each_others_proofs(self):
+        from trading_system.runtime.subscription import web_lead
+
+        hit = reply()["hits"][0]
+        for i, source in enumerate(["Institute", "Unrelated"]):
+            row = web_lead(
+                dict(hit, publisher=source), "agent1", clock("13:01"), clock("13:0" + str(i + 2))
+            )
+            self.feed.put(dict(kind="news", fixture=True, record=row, available_at=clock("13:05")))
+            self.assertEqual(self.send(reply(when="13:1" + str(i)), name=str(i))["rows"], 0)
+            packet = self.visible()[1]
+            if i == 0:
+                self.assertEqual(packet["topics"][0]["results"][0]["lead"], ref(row))
+                self.assertEqual(packet["topics"][0]["results"][0]["method"], "subscription_web")
+            else:
+                self.assertEqual(packet["unique"], 0)
+                self.assertIn("SEARCH_ID_CONFLICT", packet["topics"][0]["gaps"])
+
+    def test_headlines_hidden_for_sensitive_paths_and_counted_separately_out_of_window(self):
+        hits = [
+            dict(title="Disallowed", url="https://example.org/" + url)
+            for url in ("login/private", "%6Cogin/secret", "page?access_token=not-real")
+        ]
+        hits.append(dict(title="Allowed", url="https://example.org/item"))
+        self.send(reply(details=hits))
+        articles, data = self.visible()
+        self.assertEqual(data["current"], 1)
+        self.assertNotIn("Disallowed", str(data))
+        old = search_index.display(
+            self.book, clock("13:20"), [dict(x, in_window=False) for x in articles]
+        )
+        self.assertEqual((old["current"], old["visible"]), (0, 1))
+        self.assertFalse(old["topics"][0]["results"][0]["in_window"])
+
+    def test_open_session_intake_visible_after_close_without_manual_refresh(self):
+        from datetime import timedelta
+        from unittest.mock import Mock
+        from trading_system.runtime import service, desk
+        from trading_system.runtime.clock import et
+
+        day = "2026-12-28"
+        now = et(day, "15:51")
+        home = workspace.private(self.home / "isolated")
+        b = Book(home / "local", "local")
+        self.addCleanup(b.close)
+        b.select((now - timedelta(seconds=5)).isoformat(), **SETTINGS)
+        stages = ["15:54", "15:56", "16:00", "16:02", "16:55"]
+        capture = {}
+
+        def server(*args, stopped, notify, **kw):
+            def advance(_):
+                nonlocal now
+                d = desk.project(b, at=now.isoformat())
+                capture[now.strftime("%H:%M")] = (d.get("web_index") or {}).get("visible"), d[
+                    "research"
+                ].get("updates_pending")
+                if not stages or kw["runtime"].get("error"):
+                    stopped.set()
+                    return
+                now = et(day, stages.pop(0))
+                if len(stages) == 4:
+                    result = dict(
+                        reply(),
+                        started_at=et(day, "15:52").isoformat(),
+                        observed_at=et(day, "15:53").isoformat(),
+                    )
+                    write(
+                        home / "inbox" / ("news" + search_index.SUFFIX),
+                        dict(schema="web-search/1", engine="Web Search", replies=[result]),
+                    )
+
+            notify.wait = advance
+            return Mock()
+
+        with patch.object(service, "now", side_effect=lambda: now), patch.object(
+            workspace, "now", side_effect=lambda: now
+        ), patch.object(service.signal, "signal"), patch.object(service, "server", side_effect=server):
+            service.serve(home, 0, home / "unused", fetch=False, reader=False)
+        self.assertEqual(capture["15:54"], (0, True))
+        self.assertEqual(capture["16:00"], (1, False))
+        self.assertEqual(capture["16:55"], (1, False))
+        self.assertIsNone(b.latest("fault", now.isoformat()))
+        self.assertEqual(len(list(b.rows(search_index.TOPIC, now.isoformat()))), 1)
+        b.verify()

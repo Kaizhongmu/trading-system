@@ -245,10 +245,12 @@ def serve(
     with lock(home, "application"):
         book = Book(private(home / "local"), "local")
 
-        archive_changed = False
+        # Inbox receipts and scheduled imports may arrive during a live slot.
+        # Keep the refresh owed until a successful preview, even on a mid-session start.
+        preview_pending = False
 
         def load(feed, settings, at):
-            nonlocal archive_changed
+            nonlocal preview_pending
             # Scheduled and requested prices share the same worker, validation,
             # journal entry, settlement and post-receipt preview. Never wait
             # for a quote request on the scheduler thread.
@@ -266,8 +268,10 @@ def serve(
                 local_daily=fetch,
             )
             if delivery:
-                archive_changed = archive_changed or any(
-                    row["rows"] for row in delivery["daily"] + delivery["inbox"]
+                preview_pending = preview_pending or any(
+                    row.get("rows", 0)
+                    for lane in ("daily", "inbox", "news")
+                    for row in delivery.get(lane, [])
                 )
             return delivery
 
@@ -338,6 +342,8 @@ def serve(
                         bridge.tick(engine, current, settings)
                         runtime["minute_notice"] = bridge.notice
                     added = inbox(engine.feed, home) if shadow else None
+                    if added:
+                        preview_pending = True
                     if shadow:
                         from .approved_execution import poll
 
@@ -364,6 +370,7 @@ def serve(
                         )
                         engine.settle_received(stamp())
                         preview(engine, settings, stamp())
+                        preview_pending = False
                         runtime.update(refreshed_at=at)
                         startup, rebuild = False, True
                         last_selection = settings
@@ -373,13 +380,15 @@ def serve(
                             engine.settle_received(stamp())
                             if not fresh["interrupted"]:
                                 preview(engine, settings, stamp())
-                                archive_changed = False
+                                preview_pending = False
                         close_check = request_close(
                             prices, book, settings, engine.dates[day.isoformat()], stamp(), close_check
                         )
                         runtime.update(refreshing_daily=prices.active is not None)
                     if added is None:
                         added = inbox(engine.feed, home)
+                        if added:
+                            preview_pending = True
                     # Independent review and Mu confirmation live outside inbox.
                     engine.receive_clearances(stamp(), settings)
                     if added:
@@ -393,10 +402,10 @@ def serve(
                     if collector and not session_open and 20 <= current.hour < 23 and not stop.is_set():
                         collector.tick(book, settings, clock=stamp)
                     published = courier.tick(book, stamp(), session_open=session_open)
-                    if (added or published or archive_changed) and not session_open:
-                        # Refresh archive-only prices even when neither news lane changed.
+                    preview_pending = preview_pending or published
+                    if preview_pending and not session_open:
                         preview(engine, settings, stamp())
-                        archive_changed = False
+                        preview_pending = False
                     if rebuild:
                         selected = book.conn.execute(
                             "SELECT min(at) FROM messages WHERE topic='selection'"

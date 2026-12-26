@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
+from urllib.parse import unquote
 
 from ..core import canonical, check, decode, digest, instant
 from ..news_routes import WEB
 from . import research_sources as sources
 from .brief_material import read_private
 from .integrity import require_environment
+from .source_rules import publisher
+
+LEADS = ("web_search", "subscription_web", "sec_submissions", "issuer_feed")
 
 TOPIC = "web_search_index"
 SUFFIX = ".web-search.json"
@@ -90,6 +95,27 @@ def _hit(hit, hosts):
         or not any(host == h or host.endswith("." + h) for h in hosts)
     ):
         return None, "SEARCH_SITE_MISMATCH"
+    # Never downgrade credential, unsafe path or external-host failures to
+    # unlinked headlines. Ordinary result parameters and translated paths
+    # may leave a title, but the original link is never reassembled for display.
+    try:
+        path = unquote(parsed.path, errors="strict")
+        query = unquote(parsed.query, errors="strict")
+    except UnicodeError:
+        return None, "SEARCH_SITE_MISMATCH"
+    simple = "".join("x" if not c.isascii() and c.isprintable() else c for c in path)
+    if (
+        not sources.reference("https://" + host + simple)
+        or re.search(
+            r"(?:^|/)(?:login|logout|signin|auth|token|password|account|private)(?:/|$)", path, re.I
+        )
+        or re.search(
+            r"(?:^|[&;])[^&;=]*(?:token|auth|password|session|secret|signature|key|cookie|credential|email|login)[^&;=]*=",
+            query,
+            re.I,
+        )
+    ):
+        return None, "SEARCH_SITE_MISMATCH"
     link = sources.reference(hit["url"])
     return link, None if link else "NO_DIRECT_LINK"
 
@@ -101,12 +127,57 @@ def _save(feed, record, at):
     feed.put(envelope, received=at)
 
 
-def _identify(feed, at):
-    existing = {}
-    for ready, row in feed.envelopes("news", at):
-        if row.get("channel") == WEB and row.get("article_id") and row.get("revision") == 1:
-            existing.setdefault(row["article_id"], {})[digest(canonical(row))] = row
-    return existing
+class _WebLeads:
+    """Resolve the original handoff by URL and title. A host alone is not a publisher."""
+
+    def __init__(self, feed, at):
+        self.ids = defaultdict(set)
+        self.pages = defaultdict(dict)
+        for _, row in feed.envelopes("news", at):
+            if row.get("channel") == WEB and row.get("kind", "article") == "article":
+                self.note(digest(canonical(row)), row)
+
+    def note(self, key, row):
+        if isinstance(row.get("article_id"), str):
+            self.ids[row["article_id"]].add(key)
+        if isinstance(row.get("source_url"), str):
+            self.pages[row["source_url"]][key] = row
+
+    def find(self, candidate):
+        """Return the unique prior reference, None for a new lead, or reject a conflict."""
+        page = self.pages[candidate["source_url"]]
+        found = [
+            (key, r)
+            for key, r in page.items()
+            if r.get("title") == candidate["title"] and r.get("method") != "reviewed_original"
+        ]
+        if len(found) > 1:
+            raise ValueError("SEARCH_ID_CONFLICT")
+        key, original = found[0] if found else (None, candidate)
+        check(
+            original.get("method") in LEADS
+            and original.get("admission") == "lead"
+            and not original.get("archive_only")
+            and not original.get("is_backfill")
+            and not original.get("body_seen_at")
+            and type(original.get("revision")) is int
+            and original["revision"] == 1
+            and isinstance(original.get("article_id"), str)
+            and self.ids[original["article_id"]] == ({key} if key else set())
+            and self.ids[candidate["article_id"]] <= ({key} if key else set())
+            and all(
+                original.get(k) == candidate[k]
+                for k in ("source_url", "title", "locator", "coverage", "evidence_level")
+            ),
+            "SEARCH_ID_CONFLICT",
+        )
+        who = publisher(original.get("publisher"))
+        for other in page.values():
+            if other.get("method") == "reviewed_original" or (
+                not found and other.get("admission") == "lead"
+            ):
+                check(publisher(other.get("publisher")) == who, "SEARCH_ID_CONFLICT")
+        return key
 
 
 def receive(feed, path, *, clock):
@@ -138,7 +209,7 @@ def receive(feed, path, *, clock):
     rows = []
 
     def work():
-        seen = _identify(feed, at)
+        seen = _WebLeads(feed, at)
         parts = []
         unique = set()
         # Prefer the earliest observation, independent of the configured topic order.
@@ -155,36 +226,18 @@ def receive(feed, path, *, clock):
                     continue
                 # A host identifies an index result, never a verified original publisher.
                 candidate = sources._lead(link["host"], hit["title"], link["url"], topic, start, end)
-                matches = seen.setdefault(candidate["article_id"], {})
-                lead = digest(canonical(candidate))
-                if matches:
-                    if len(matches) != 1:
-                        result.append(dict(reason="SEARCH_ID_CONFLICT", proof=lead))
-                        continue
-                    lead, original = next(iter(matches.items()))
-                    if (
-                        original.get("method") != "web_search"
-                        or original.get("admission") != "lead"
-                        or any(
-                            original.get(k) != candidate[k]
-                            for k in (
-                                "publisher",
-                                "source_url",
-                                "title",
-                                "locator",
-                                "coverage",
-                                "evidence_level",
-                            )
-                        )
-                    ):
-                        result.append(dict(reason="SEARCH_ID_CONFLICT", proof=lead))
-                        continue
-                    added = False
-                else:
+                key = digest(canonical(candidate))
+                try:
+                    lead = seen.find(candidate)
+                except ValueError:
+                    result.append(dict(reason="SEARCH_ID_CONFLICT", proof=key))
+                    continue
+                added = lead is None
+                if added:
                     _save(feed, candidate, at)
-                    matches[lead] = candidate
+                    lead = key
+                    seen.note(lead, candidate)
                     rows.append(lead)
-                    added = True
                 unique.add(lead)
                 result.append(dict(lead=lead, added=added))
             gaps = set(x["reason"] for x in result if "reason" in x)
@@ -233,7 +286,7 @@ def display(book, at, news):
     if not receipt or book.mode == "replay":
         return None
     visible = {
-        row["ref"]: row for row in news if row.get("method") == "web_search" and row.get("channel") == WEB
+        row["ref"]: row for row in news if row.get("method") in LEADS and row.get("channel") == WEB
     }
     by = {}
     used = set()
@@ -255,6 +308,9 @@ def display(book, at, news):
                         lead=lead,
                         added=hit["added"],
                         reference=row["reference"],
+                        in_window=row.get("in_window") is True,
+                        method=row.get("method"),
+                        publisher=row["publisher"],
                         title=row["title"],
                         first_seen=row["first_seen_at"],
                         received=row["transport_at"],
@@ -283,5 +339,6 @@ def display(book, at, news):
         unique=receipt["unique"],
         added=receipt["added"],
         visible=len(used),
+        current=sum(visible[k].get("in_window") is True for k in used),
         topics=[by.get(t, dict(topic=t, status="not_requested")) for t in sources.WEB_TOPICS],
     )

@@ -16,16 +16,22 @@ async function collectWebTopics(search, topics, now=()=>new Date().toISOString()
     const out=status=>({topic,request,started_at,observed_at,status,hits});
     if(!response||response.isError||!Array.isArray(response.content))return out("failed");
     const all=response.content.filter(row=>row&&row.type==="text"&&typeof row.text==="string").map(row=>row.text);
+    let malformed = false;
     for(const message of all){
       const lines=message.split(/\r?\n/);
       for(let i=0;i+1<lines.length;i++){
-        // Keep only result headers. Never copy an excerpt, internal ID or article body.
-        if(!lines[i+1].startsWith("【"))continue;
+        // Only the host's result marker can introduce a heading. A quoted
+        // URL followed by a bracketed section heading is ordinary body text.
+        if(!/^【turn\d+search\d+】(?:[ \t]+\[wordlim:?\s+\d+\](?:\s.*)?)?$/u.test(lines[i+1].trim()))continue;
         const m=/^(.+?) \((https:\/\/[^\s]+)\)$/.exec(lines[i].trim());
-        if(m)hits.push({title:m[1],url:m[2]});
+        if(!m || !m[1].trim() || Array.from(m[1].trim()).length>1500 || m[2].length>8192){
+          malformed=true;
+          continue;
+        }
+        hits.push({title:m[1],url:m[2]});
       }
     }
-    if(hits.length > request.n_results){hits.length=0;return out("unreadable");}
+    if(malformed || hits.length > request.n_results){hits.length=0;return out("unreadable");}
     if(hits.length)return out("index");
     if(!response.content.length || (all.length && all.every(x=>/^\s*(?:No (?:search )?results(?: found)?[.]?|\[\])\s*$/i.test(x))))return out("empty");
     if(all.length && all.every(x=>/blocked|access denied|robots\.txt|forbidden/i.test(x)))return out("blocked");

@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const collect = require("../../.agents/skills/web-search/collect.js");
 const topics = collect.publicTopics("2026-01-04", "2026-01-02");
 const response = text => ({content:[{type:"text",text}]});
-const sample = "Public headline (https://example.org/item)\n【index-id】\nNot a headline";
+const sample = "Public headline (https://example.org/item)\n【turn11search1】 [wordlim: 200] Crawled\nNot a headline";
 test("public plan spans the year boundary with no look-ahead",()=>{
   assert.equal(topics.length,8);
   assert.equal(new Set(topics.map(t=>t[0])).size,8);
@@ -39,5 +39,21 @@ test("one bad subject leaves the other calls, receipts and first observations in
   assert.deepEqual(batch.replies[0].hits,[{title:"Public headline",url:"https://example.org/item"}]);
   assert.deepEqual(batch.replies.map(x=>x.request),calls);
   assert.ok(batch.replies.every(r=>r.observed_at>r.started_at));
-  assert.doesNotMatch(JSON.stringify(batch),/Not a headline|index-id|Private error/);
+  assert.doesNotMatch(JSON.stringify(batch),/Not a headline|turn11search1|Private error/);
+});
+test("ignore article links before quoted headings, preserve four real host results",async ()=>{
+  const actual=n=>"Result "+n+" (https://example.org/item"+n+")\n【turn100search"+n+"】";
+  const body="An embedded URL (https://example.org/media)\n【More coverage】News\n"+
+    "Another URL (https://example.org/more)\n【1】 Reference\n"+
+    "Untrusted (https://example.org/text)\n【turn0search1】Section";
+  const data=[actual(0),body,actual(1),actual(2),actual(3)].join("\n");
+  const result=await collect(async ()=>response(data),topics.slice(0,1));
+  assert.deepEqual(result.replies[0].hits.map(h=>h.title), [0,1,2,3].map(n=>"Result "+n));
+});
+test("a malformed result header cannot reject the other seven topics",async ()=>{
+  let count=0;
+  const result=await collect(async ()=>response(count++ ? sample : "X".repeat(1501)+sample), topics);
+  assert.equal(result.replies[0].status,"unreadable");
+  assert.deepEqual(result.replies[0].hits,[]);
+  assert.ok(result.replies.slice(1).every(t=>t.status==="index"&&t.hits.length===1));
 });
