@@ -143,17 +143,38 @@ function screen(s){body.replaceChildren(s);}
 function selectOptions(select,options,value){
   select.replaceChildren(...options.map(([v,t])=>new Option(t,v,false,v===value)));
 }
-function referenceLink(ref){
+function publicReference(ref){
   if(!ref||typeof ref.url!=="string")return null;
   try{
     const u=new URL(ref.url);
     if(u.protocol!=="https:"||u.search||u.hash||u.username||u.password||u.host!==ref.host||
       /(?:^|\/)(?:login|logout|signin|auth|token|password|account|private)(?:\/|$)/i.test(u.pathname)||
       /[%@;=]|\/\//.test(u.pathname))return null;
+    return u;
+  }catch{return null;}
+}
+function referenceLink(ref){
+    const u=publicReference(ref);
+    if(!u)return null;
     const a=node("a","查看来源 · "+u.host+" ↗","reference");
     a.href=u.href;a.target="_blank";a.rel="noopener noreferrer nofollow";a.referrerPolicy="no-referrer";
     return a;
-  }catch{return null;}
+}
+function safeNotes(notes){
+  return (notes||[]).map(note=>{
+    const hidden=new Set();
+    for(const [i,item] of (note.items||[]).entries()){
+      try{if(publicReference({url:item.url,host:new URL(item.url).host}))continue;}catch{}
+      hidden.add(i);
+    }
+    if(!hidden.size)return note;
+    const mask=rows=>(rows||[]).map((v,i)=>hidden.has(i)?{status:"restricted"}:v);
+    return {at:note.at,role:note.role,usable:note.usable,status:note.status,drafts:note.drafts,
+      restricted_count:hidden.size,items:mask(note.items),checks:mask(note.checks)};
+  });
+}
+function restrictedLead(a){
+  return a.channel==="Web Search"&&a.status==="lead"&&["web_search","subscription_web","sec_submissions","issuer_feed"].includes(a.method)&&!publicReference(a.reference);
 }
 function pendingLeads(r,notes,queue){
   const pending=new Map(),records=new Map((r.news||[]).map(x=>[x.ref,x]));
@@ -174,15 +195,14 @@ function pendingLeads(r,notes,queue){
   return pending;
 }
 function sources(r,d,actions={}){
-  const pending=mode?new Map():pendingLeads(r,d.notes,d.briefs);
+  const pending=mode?new Map():pendingLeads(r,safeNotes(d.notes),d.briefs);
   const feed=box("feed"),find=node("input"),route=node("select");
   find.placeholder="搜索编号、标题、媒体、领域或待核摘要";find.value=filter;find.type="search";find.setAttribute("aria-label","检索新闻");
   route.setAttribute("aria-label","新闻来源");selectOptions(route,[["","全部来源"],["Apple News","Apple News"],["Web Search","Web Search"]],lane);
   function load(){
-    const rows=(r.news||[]).filter(x=>(!lane||x.channel===lane)&&[x.ref,x.title,x.publisher,...(x.domains||[]),pending.get(x.ref)?.finding||""].join(" ").toLowerCase().includes(filter.toLowerCase()));
+    const rows=(r.news||[]).filter(x=>!restrictedLead(x)&&(!lane||x.channel===lane)&&[x.ref,x.title,x.publisher,...(x.domains||[]),pending.get(x.ref)?.finding||""].join(" ").toLowerCase().includes(filter.toLowerCase()));
     feed.replaceChildren(p("共 "+rows.length+" 条档案 · 仅经复核的正文可以支持研究判断"));
     for(const a of rows){
-      if(a.method==="web_search"&&a.status==="lead"&&a.reference&&!referenceLink(a.reference))continue;
       const depth=a.evidence_level==="body"?tr(a.coverage)+"正文":tr(a.evidence_level);
       let node0=details(a.title,view({channel:a.channel,published_at:a.published_at,observed_at:a.observed_at,
         首次可知:a.first_knowable_at,本机收件:a.transport_at,核验后可用:a.available_at,读取方式:a.method,
@@ -363,7 +383,8 @@ function webIndex(data,lookup){
     const title=names[t.topic]||t.topic;
     if(t.status==="not_requested"){group.append(p(title+" · "+states[t.status],"note"));continue;}
     const content=box("web-result",p("检索 "+local(t.started_at)+" 至 "+local(t.observed_at)+" ET","note"));
-    for(const row of t.results){
+    const shown=t.results.filter(row=>publicReference(row.reference));
+    for(const row of shown){
       const link=referenceLink(row.reference);
       if(!link)continue;
       const card=box("lead-note",node("b",row.title),p((row.added?"新增":"复用首次记录")+
@@ -375,7 +396,7 @@ function webIndex(data,lookup){
     if(t.gaps.length)content.append(p(t.gaps.map(tr).join("　·　"),"warn"));
     if(data.path_rules===2&&t.unlinked?.length)content.append(details("仅存索引标题 · "+t.unlinked.length,box("",...t.unlinked.map(x=>p(x)))));
     const info=t.status==="index"?"返回 "+t.hits+" 项 · 本轮 "+
-      t.results.filter(row=>row.in_window===true).length+" 条 · 档案直链 "+t.results.length+" 条":states[t.status];
+      shown.filter(row=>row.in_window===true).length+" 条 · 档案直链 "+shown.length+" 条":states[t.status];
     group.append(details(title,content,info));
   }
   return group;
@@ -769,7 +790,7 @@ function daily(d){
   if(r.event_tracking?.events.length)out.append(panel("事件跟踪 · 按交易日",
     p("使用本页截止时已登记的标签。市场 "+r.event_tracking.market+" · 板块 "+r.event_tracking.sector+"。","note"),
     eventWindows(r.event_tracking.events,r.event_tracking.windows)));
-  out.append(panel("事件库变更",r.event_delta?.length?view(r.event_delta):empty("本轮没有可核验的增量。"),details("复核工作单",view(r.review?.tasks||[]))));
+  out.append(eventLedger(r));
   screen(out);
 }
 
@@ -1097,7 +1118,7 @@ function logPage(d){
       d.usage.length?table(["完成时间","岗位","状态","输入","输出","合计","估算"],d.usage.map(x=>
         [local(x.finished_at),x.role,x.status,x.tokens?.input_tokens??"缺测",x.tokens?.output_tokens??"缺测",
          x.tokens?.total??"缺测",x.estimate])):p("此环境暂无订阅会话调用。"),
-      details("逐次用量及原因",view({用量:d.usage,补充记录:d.usage_notes})),details("待核的订阅研究线索",view(d.notes)),d.briefs?.papers?.length?paperHandoff(d.briefs.papers):box("")),
+      details("逐次用量及原因",view({用量:d.usage,补充记录:d.usage_notes})),details("待核的订阅研究线索",view(safeNotes(d.notes))),d.briefs?.papers?.length?paperHandoff(d.briefs.papers):box("")),
     panel("最近任务",table(["时间","任务","目标","阶段","结果"],d.tasks.map(x=>[local(x.at),tr(x.task),x.target,x.part||"—",tr(x.status||x.session||"已记录")])))));
 }
 const expertFields=[

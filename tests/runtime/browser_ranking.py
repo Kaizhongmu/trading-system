@@ -60,6 +60,24 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                 and daily["basis"]["coefficient_inputs"]["multiplier"] == 1.2
             )
             card = daily["card_version"]
+            ledger = page.locator(".event-ledger")
+            expect(ledger).to_be_visible()
+            (entry,) = updated.value.json()["research"]["event_status"]["rows"]
+            assert entry["status"] == "eligible" and entry["receipt"]["card"] == card
+            assert entry["receipt"]["input"] == daily["basis"]["tracked_events"][0]["version"]
+            heading = ledger.locator("summary").filter(has_text=entry["event_id"][:12]).first
+            heading.click()
+            expect(ledger.locator(".event-entry")).to_be_visible()
+            expect(ledger).to_contain_text("已启用日卡 " + card[:12])
+            expect(ledger).to_contain_text("事件输入 " + entry["receipt"]["input"][:12])
+            if not settle and not neutral:
+                expect(ledger).to_contain_text("收益增量留空")
+                expect(ledger).to_contain_text("Earnings release UNIT")
+                assert len(initial["trends"]) == 1
+                assert len(initial["companies"]) == 6
+            if output:
+                ledger.screenshot(path=output / f"event-decision-{width}.png")
+            heading.click()
             if settle:
                 if on_receipt:
                     assert daily["downstream"]["stopped"] == 187, daily["downstream"]
@@ -180,10 +198,16 @@ def exercise(port, width, output, settle, neutral, on_receipt):
 def serve(driver, output, settle, neutral, on_receipt):
     from test_company_handoff import prepared, scheduled, day, lab, et, desk, close_and_settle
 
+    from test_company_handoff import from_reviewed_index
+
     for width in (1360, 390):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
-            e = prepared(root, amplitude=settle, neutral=neutral)
+            e = (
+                prepared(root, amplitude=settle, neutral=neutral)
+                if settle or neutral
+                else from_reviewed_index(root)
+            )
             arrived = Event()
             now = et(lab.DAY, "17:00")
             status = dict(status="ready", refreshed_at=lab.clock("14:01"))

@@ -308,16 +308,30 @@ def _legacy_titles(book, receipt):
 def visible_news(news):
     """Suppress protected paths when serving snapshots written before path checks."""
     for row in news:
-        if (
-            row.get("method") == "web_search"
-            and row.get("channel") == WEB
-            and row.get("status") == "lead"
-        ):
+        if row.get("method") in LEADS and row.get("channel") == WEB and row.get("status") == "lead":
             existing = row.get("reference")
             if not existing or sources.reference(existing.get("url")) != existing:
                 row = dict(row, title="受限网址，未展示索引标题")
-                row.pop("reference", None)
+                for field in ("reference", "source_url", "locator"):
+                    row.pop(field, None)
         yield row
+
+
+def visible_notes(notes):
+    """Keep the original item numbers without copying notes on restricted URLs."""
+    for note in notes:
+        items = note.get("items", [])
+        hidden = {i for i, item in enumerate(items) if not sources.reference(item.get("url"))}
+        if not hidden:
+            yield note
+            continue
+        visible = {k: note[k] for k in ("at", "role", "usable", "status", "drafts") if k in note}
+        for name in ("items", "checks"):
+            visible[name] = [
+                dict(status="restricted") if i in hidden else x for i, x in enumerate(note.get(name, []))
+            ]
+        visible["restricted_count"] = len(hidden)
+        yield visible
 
 
 def display(book, at, news):

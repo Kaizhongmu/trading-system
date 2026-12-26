@@ -334,3 +334,43 @@ class Index(TestCase):
         self.assertFalse(view()["topics"][0]["unlinked"])
         self.assertEqual(self.book.latest(search_index.TOPIC, clock("13:20")), old)
         self.book.verify()
+
+    def test_legacy_subscription_preserves_safe_positions_across_news_and_notes(self):
+        from trading_system.runtime.subscription import web_lead
+
+        titles = ["Release", "Account details", "Different release"]
+        starts = ("notice/public", "account/notice", "accounts/public")
+        urls = ["https://example.org/" + path for path in starts]
+        items = [dict(title=t, url=u, publisher="Outlet", finding=t) for t, u in zip(titles, urls)]
+        leads = [web_lead(item, "agent1", clock("13:00"), clock("13:01")) for item in items]
+        checks = [dict(title=r["title"], article_ref=ref(r)) for r in leads]
+        note = dict(
+            role="agent1",
+            status="awaiting_source_check",
+            usable=False,
+            at=clock("13:01"),
+            items=items,
+            checks=checks,
+            overview="Account details",
+            research=dict(excerpt=urls[1]),
+        )
+        news = [
+            dict(r, status="lead", reference=dict(url=r["source_url"], host="example.org"), ref=ref(r))
+            for r in leads
+        ]
+        shown = list(search_index.visible_news(news))
+        (cleaned,) = search_index.visible_notes([note])
+        self.assertEqual(cleaned["restricted_count"], 1)
+        self.assertNotIn("Account details", str((shown, cleaned)))
+        self.assertNotIn(urls[1], str((shown, cleaned)))
+        self.assertEqual(cleaned["items"][1], {"status": "restricted"})
+        for i in (0, 2):
+            self.assertEqual(cleaned["checks"][i]["article_ref"], shown[i]["ref"])
+            self.assertEqual(cleaned["items"][i], items[i])
+            self.assertEqual(shown[i], news[i])
+        self.assertEqual(note["items"][1]["url"], urls[1])
+        for method in search_index.LEADS:
+            old = dict(news[1], method=method)
+            self.assertNotIn("reference", next(search_index.visible_news([old])))
+            record = dict(old, method="reviewed_original", status="reviewed")
+            self.assertEqual(next(search_index.visible_news([record]))["title"], titles[1])

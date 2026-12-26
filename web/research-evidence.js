@@ -155,6 +155,60 @@ function companyEvidence(c){
   if(c.gaps.length)out.append(gaps(c.gaps));
   return out;
 }
+function eventLedger(r){
+  const ledger=r.event_status;
+  const section=panel("事件库与本轮变更");
+  section.classList.add("event-ledger");
+  if(!ledger||ledger.gap||ledger.version!==r.version){
+    if(ledger?.gap) section.append(p("事件状态暂时无法核对。请核对研究版本和事件来源。","warn"));
+    else if(!r.at)section.append(p("当前没有可用的研究快照。"));
+    else section.append(p("当前快照只提供变更，无法确定全部事件的状态。","note"));
+  }else{
+    const list=ledger.rows,changed=list.filter(e=>e.changed).length;
+    const types={earnings:"财报",guidance:"指引",rating:"评级",product:"产品",macro:"宏观",personnel:"人事",other:"其他"};
+    const why={
+      intensity:"强度极差超过 0.3，需复核三份独立评估",direction:"方向极差超过 0.6，需复核三份独立评估",
+      same_tier_conflict:"同级来源存在冲突，等待独立复核",direct_transmission_conflict:"直接影响与间接传导有争议，等待核定",
+      origin_clock_conflict:"首发时钟有争议，等待核对原件",inactive_or_start:"标的资格或建档状态不符合要求",
+      superseded:"原有支持已失效，需核对新版本",backfill:"事后补录，仅保留历史",expired_or_unavailable:"已过影响期或尚未到首个影响日",
+      late_initial_event:"首次入库时已超出准入窗口"
+    };
+    const sources=new Map((r.news||[]).map(a=>[a.ref,a]));
+    if(list.length)section.append(p(local(ledger.at)+" ET · 共 "+list.length+" 项，本轮新增或修订 "+changed+
+      " 项，可供研究使用 "+list.filter(e=>e.status==="eligible").length+" 项。","note"));
+    else section.append(p(r.quality?.registered?"本次研究没有已登记的适用事件。":"缺少已核来源，无法确认是否有新事件。","note"));
+    for(const e of list){
+      const x=e.receipt,m=x?.effect;
+      const state=e.status==="review_blocked"?"研究停报":e.status!=="eligible"?"未采用":
+        !x?"研究可用":m?.mode==="NO_COLD_AMPLITUDE"?"已关联日卡 · 缺获准幅度":
+        m?.mode==="DECAY_EXPIRED"?"已关联日卡 · 衰减期已结束":m?"日卡已计算增量":"已关联日卡 · 无单列增量";
+      const row=box("event-entry block",p(e.reason),p(tr(e.relation)+" · 首个影响日 "+e.first_day+" · 第 "+e.revision+" 版","note"),
+        p("首发 "+local(e.first_published_at)+" ET · 首次可知 "+local(e.first_known_at)+" ET · 核定版本 "+local(e.available_at)+" ET","note"));
+      if(e.status==="review_blocked")row.append(p("研究复核未通过。请在本页查看复核工作单。","warn"));
+      for(const reason of e.exclusions)row.append(p(why[reason]||tr(reason),"warn"));
+      row.append(table(["三份独立评估","中位数","极差"],[
+        ["方向分",num(e.direction,3),num(e.direction_spread,3)],["强度",num(e.intensity,3),num(e.intensity_spread,3)]]));
+      if(x){
+        row.append(p(x.day+" 已启用日卡 "+short(x.card)+" · 事件输入 "+short(x.input),"note"));
+        if(!m)row.append(p(x.direction_group==="neutral"?"方向中性，保留跟踪，不计方向增量。":"该事件没有单列收益项。"));
+        else if(m.mode==="NO_COLD_AMPLITUDE")row.append(p("缺少可用响应曲线和获准的初始幅度，收益增量留空。"));
+        else row.append(p("D+"+m.k+" 隔夜增量 "+bp(m.on)+" · 日内增量 "+bp(m.id)));
+      }
+      for(const key of e.article_refs){
+        const a=sources.get(key);
+        if(a)row.append(reportItem(a));
+        else row.append(p("本快照缺少对应原件 "+short(key),"warn"));
+      }
+      row.append(details("事件编号与版本",view({事件:e.event_id,版本:e.version,研究:ledger.version,关联日卡:x?.card,
+        日卡输入:x?.input,影响:x?.effect,引用:e.article_refs})));
+      section.append(details(e.symbols.join("、")+" · "+(types[e.type]||e.type)+" · "+short(e.event_id),row,
+        (e.changed?"本轮变更 · ":"")+state));
+    }
+  }
+  if(r.event_delta?.length)section.append(details("本轮变更原记录",view(r.event_delta)));
+  section.append(details("复核工作单",view(r.review?.tasks||[])));
+  return section;
+}
 function dailyEvidence(r,selection){
   const d=r.daily_news;
   const out=box("");
@@ -169,8 +223,9 @@ function dailyEvidence(r,selection){
       if(d.pending.length)current.append(details("待核线索 · "+d.pending.length+" 条",box("",...d.pending.map(reportItem))));
       if(d.late.length)current.append(details("迟到登记 · "+d.late.length+" 条",box("",...d.late.map(reportItem))));
     }
-    if(d.events.length)current.append(details("本股获准事件与修订",view(d.events)));
-    else current.append(p("本期没有新增获准事件。","note"));
+    if(d.events.length)current.append(p("本股事件变更 "+d.events.length+" 项。是否采用及原因见下方事件库。"));
+    else if(!d.gaps.includes("DAILY_EVIDENCE_GAP")&&!d.gaps.includes("RESEARCH_NOT_AVAILABLE"))
+      current.append(p("本轮未登记本股事件变更。","note"));
     if(d.gaps.length)current.append(details("本股输入缺项",gaps(d.gaps)));
     out.append(current);
   }

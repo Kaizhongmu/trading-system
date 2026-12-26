@@ -73,6 +73,89 @@ def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_unt
             engine.feed.put(
                 dict(fixture=True, kind="news", available_at=item["available_at"], record=item)
             )
+    add_history(engine)
+    engine.b.select(lab.clock("14:00"), **old)
+    service.preview(engine, old, lab.clock("14:01"))
+
+
+def from_reviewed_index(root, *, conflict=False):
+    """Supply public headlines, then independent offline originals and fixture reviews."""
+    from test_briefs import Packets, report, write
+    from test_search_index import reply
+    from trading_system.runtime import search_index
+
+    p = Packets()
+    p.root = root
+    p.b = Book(root / "fixture", "fixture")
+    p.b.select(lab.clock("13:00"), **old)
+    engine = Engine(p.b, first, day)
+    p.f = engine.feed
+    try:
+        pairs = {}
+        for s in lab.NAMES:
+            hits = [
+                dict(title="Earnings release " + s, url="https://" + host + "/" + s)
+                for host in ("example.org", "independent.net")
+            ]
+            part = reply(when="13:02", details=hits)
+            part["started_at"] = lab.clock("13:01")
+            part["request"]["system2_search_query"][0]["domains"] = ["example.org", "independent.net"]
+            file = write(
+                root / (s + search_index.SUFFIX),
+                dict(schema="web-search/1", engine="Web Search", replies=[part], fixture=True),
+            )
+            got = search_index.receive(p.f, file, clock=lambda: lab.clock("13:03"))
+            assert got["rows"] == 2
+            batch = p.b.read(search_index.TOPIC, got["batch"])
+            p.articles = [x["lead"] for x in batch["topics"][0]["links"]]
+            pairs[s] = p.articles
+            for i in range(2):
+                p.material(i, "13:05", body=s + " " + str(i))
+        p.articles = pairs["UNIT"]
+        trend = p.send("agent1", when="13:06")
+        p.review(p.row(trend, "13:07")["packet"], "13:08")
+        assert p.row(trend, "13:09")["status"] == "delivered"
+        pending = []
+        for i, s in enumerate(lab.NAMES, 1):
+            p.articles = pairs[s]
+            body = report("agent2")
+            for read in body["readings"]:
+                read["symbols"] = [s]
+            row = body["company"][0]
+            row["name"] = "Synthetic firm " + s
+            row["symbol"] = s
+            if s == "UNIT":
+                row["basis"][0].update(
+                    stage="multiple_customers_and_advantage",
+                    customers=["test A", "test B"],
+                    advantage="advantage",
+                )
+            for item in row["quarters"]:
+                item.update(revenue=str(100 + 10 * i), operating_income=str(2 * i))
+            pending.append(p.send("agent2", body, when="13:10"))
+        p.articles = pairs["UNIT"]
+        event = p.send("agent3", when="13:10")
+        for key in pending + [event]:
+            p.review(p.row(key, "13:11")["packet"], "13:12")
+        for key in pending:
+            assert p.row(key, "13:13")["status"] == "delivered"
+        poll = p.row(event, "13:13")["poll"]
+        for i in (1, 2, 3):
+            p.vote(poll, i, intensity=i / 5 if conflict else 0.3 + 0.08 * i)
+        second = p.row(event, "13:15")
+        assert second["stage"] == "poll"
+        p.review(second["packet"], "13:16")
+        assert p.row(event, "13:17")["status"] == "delivered"
+        add_history(engine)
+        service.preview(engine, old, lab.clock("14:01"))
+        return engine
+    except BaseException:
+        p.b.close()
+        raise
+
+
+def add_history(engine):
+    with engine.b.transaction():
         for d, market in list(lab.market().items())[-85:]:
             for name, quote in market.items():
                 engine.feed.put(dict(kind="daily", fixture=True, day=d, symbol=name, **quote))
@@ -101,8 +184,6 @@ def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_unt
                         slippage_bps=0.5,
                     )
                 )
-    engine.b.select(lab.clock("14:00"), **old)
-    service.preview(engine, old, lab.clock("14:01"))
 
 
 def prepared(root, *, missing=False, amplitude=False, neutral=False, valid_until=None):
@@ -155,6 +236,71 @@ def close_and_settle(e, settings, *, delayed):
 
 
 class Rank(TestCase):
+    def test_reviewed_event_survives_refresh_then_flows_to_card_slot_and_label(self):
+        for conflict in (True, False):
+            with self.subTest(conflict=conflict), TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                e = from_reviewed_index(root, conflict=conflict)
+                b = e.b
+                try:
+                    start = desk.project(b, at=lab.clock("14:02"))["research"]
+                    self.assertEqual((len(start["trends"]), start["rank"], start["score"]), (1, 6, 3.15))
+                    (entry,) = start["event_status"]["rows"]
+                    self.assertTrue(entry["changed"])
+                    self.assertIsNone(entry["receipt"])
+                    service.preview(e, old, lab.clock("14:03"))
+                    second = desk.project(b, at=lab.clock("14:04"))["research"]
+                    self.assertEqual(second["event_delta"], [])
+                    self.assertEqual(second["event_status"]["rows"], [dict(entry, changed=False)])
+                    b.select(lab.clock("17:00"), **new)
+                    scheduled(e, new)
+                    at = et(day, "09:38:08").isoformat()
+                    d = desk.project(b, at=at)
+                    self.assertEqual(d["research"]["rank"], 1)
+                    (item,) = d["research"]["event_status"]["rows"]
+                    self.assertEqual(item["version"], entry["version"])
+                    out = result.project(b, at, symbol="UNIT", day=day, slot=0)
+                    self.assertEqual(out["basis"]["coefficient_inputs"]["multiplier"], 1.2)
+                    point = out["points"][0]
+                    actual = 10000 * log((110 + 0.03 * 7) / (110 + 0.03))
+                    self.assertAlmostEqual(
+                        point["model"]["error_bps"], actual - point["model"]["mean_bps"]
+                    )
+                    self.assertEqual(item["status"], "withheld" if conflict else "eligible")
+                    if conflict:
+                        self.assertIsNone(item["receipt"])
+                        self.assertEqual(item["exclusions"], ["intensity"])
+                        self.assertEqual(out["basis"]["events"], [])
+                        self.assertFalse(list(b.rows("event", at)))
+                    else:
+                        receipt = item["receipt"]
+                        self.assertEqual(receipt["card"], out["card_version"])
+                        self.assertEqual(receipt["input"], out["basis"]["events"][0]["version"])
+                        self.assertEqual(b.read("event", receipt["input"])["version"], entry["version"])
+                        self.assertEqual(receipt["effect"]["mode"], "NO_COLD_AMPLITUDE")
+                        self.assertIsNone(receipt["effect"]["id"])
+                        self.assertEqual(len(list(b.rows("event", at))), 1)
+                    add_closes(e)
+                    close = et(day, "16:01:10").isoformat()
+                    e.run(through=close)
+                    date = result.project(b, close, symbol="UNIT", day=day)
+                    self.assertEqual(date["status"], "mature")
+                    self.assertEqual(len(date["event_results"]), int(not conflict))
+                    if not conflict:
+                        self.assertEqual(date["event_results"][0]["status"], "mature")
+                    totals = b.verify()
+                finally:
+                    b.close()
+                restored = Book(root / "fixture", "fixture", readonly=True)
+                try:
+                    self.assertEqual(restored.verify(), totals)
+                    self.assertEqual(
+                        desk.project(restored, at=at)["research"]["event_status"]["rows"], [item]
+                    )
+                    self.assertEqual(result.project(restored, close, symbol="UNIT", day=day), date)
+                finally:
+                    restored.close()
+
     def test_saved_weight_changes_rank_and_precision_then_the_same_prior_reaches_minutes(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

@@ -403,3 +403,112 @@ def daily(research, *, symbol):
             inferences=[],
             gaps=["DAILY_EVIDENCE_GAP"],
         )
+
+
+def event_status(research, card=None):
+    """Current assessment per event at the research cutoff. Never infer use from past admission."""
+    from .research_evidence import ref
+    from ..events import direction_group
+
+    if "event_ledger" not in research:
+        return None
+    try:
+        at = instant(research["at"])
+        accepted = {(e["event_id"], e["version"]): e for e in research["events"]}
+        changed = {(e["event_id"], e["version"]) for e in research["event_delta"]}
+        loaded = bool(
+            card
+            and card.get("research_version") == research["version"]
+            and card.get("symbol") == research["symbol"]
+            and card.get("target") == research["target"]
+            and card.get("version") == ref({k: v for k, v in card.items() if k != "version"})
+        )
+        impacts = {(x["event_id"], x["version"]): x for x in card["events"]["impacts"]} if loaded else {}
+        ready = research["review"].get("allow_prior") is True
+        current = []
+        for row in research["event_ledger"]:
+            key = (row["event_id"], row["version"])
+            original = {k: v for k, v in row.items() if k not in ("admitted", "exclusions")}
+            check(
+                instant(row["available_at"]) <= at
+                and instant(row["first_known_at"]) <= at
+                and row["version"] == ref({k: v for k, v in original.items() if k != "version"}),
+                "EVENT_VERSION",
+            )
+            status = "withheld"
+            entry = accepted.get(key)
+            reasons = list(row["exclusions"])
+            if entry is not None:
+                check(
+                    original == entry
+                    and not reasons
+                    and row.get("admitted") is True
+                    and not row.get("review_reasons")
+                    and not row.get("is_backfill"),
+                    "EVENT_LINK",
+                )
+                status = "eligible" if ready else "review_blocked"
+            else:
+                check(bool(reasons), "EVENT_EXCLUSION")
+            receipt = None
+            if status == "eligible" and loaded and card["symbol"] in row["symbols"]:
+                pin = ref(entry)
+                effect = impacts.get((row["event_id"], pin))
+                receipt = dict(
+                    day=card["target"],
+                    card=card["version"],
+                    input=pin,
+                    effect=deepcopy(effect),
+                    direction_group=direction_group(entry["direction"]),
+                )
+            current.append(
+                dict(
+                    **{
+                        k: row[k]
+                        for k in (
+                            "event_id",
+                            "version",
+                            "revision",
+                            "type",
+                            "symbols",
+                            "first_day",
+                            "first_published_at",
+                            "first_known_at",
+                            "available_at",
+                            "relation",
+                            "reason",
+                            "article_refs",
+                            "direction",
+                            "intensity",
+                            "direction_spread",
+                            "intensity_spread",
+                            "source_tier",
+                            "surprise",
+                        )
+                    },
+                    changed=key in changed,
+                    status=status,
+                    exclusions=reasons,
+                    receipt=receipt,
+                )
+            )
+        check(
+            len(accepted) == len(research["events"]) == sum(x["status"] != "withheld" for x in current)
+            and len({r["event_id"] for r in current}) == len(current),
+            "EVENT_COUNT",
+        )
+        return dict(
+            at=research["at"],
+            version=research["version"],
+            rows=sorted(
+                current,
+                key=lambda x: (
+                    not x["changed"],
+                    research["symbol"] not in x["symbols"],
+                    -instant(x["available_at"]).timestamp(),
+                    x["event_id"],
+                ),
+            ),
+        )
+    except ERRORS:
+        return dict(rows=[], gap="EVENT_STATUS_UNAVAILABLE")

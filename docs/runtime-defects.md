@@ -264,3 +264,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT76-C | 正文链接误作标题，异常长度的标题还可能阻断其他七题 | collect.js 只认完整的宿主标识，异常长度单题留缺口。test_collect 核四个合法题头与夹杂正文 |
 | RT76-D | 同题无法按编号定位，不安全网址仍露标题，过窗的旧批次与本轮混淆 | 直接跳至同号档案。隔离危险路径，按原研究窗口区分直链和历史。test_search_index、browser_search 核对 |
 | RT76-E | 升级后旧批仍有受限路径和标题 | 直链在来源、工作台和网页重新判定。未留网址的旧标题只凭同摘要原文件核对。test_search_index 覆盖不改旧账、重复件和无原件，离线浏览器复验两个屏宽 |
+| RT76-F | 旧订阅和研究笔记仍有受限网址 | 在已入账的索引、新闻、笔记及其检查项用同一条规则逐项筛选。test_search_index 核对混合条目顺序与旧载荷 |
+| RT77 | 三人分歧的事件被标为获准，下一次无变更时无法查到其去向 | 按当前研究的逐件核定结果和日卡关联显示变更、拒绝与增量。test_company_handoff 和 browser_ranking 从题目索引核到单件版本、重启、首格预测及独立收盘标签 |

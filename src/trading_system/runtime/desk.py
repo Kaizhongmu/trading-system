@@ -437,9 +437,9 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
 
     study = daily_shadow.summary(book, locked_settings, at) if locked_settings else None
     from .briefs import queue
-    from .search_index import display as search_display
+    from .search_index import display as search_display, visible_notes
 
-    notes = book.history("research_notes", at, 4)
+    notes = list(visible_notes(book.history("research_notes", at, 4)))
     lead_refs = {
         x["article_ref"] for note in notes for x in note.get("checks", []) if x.get("article_ref")
     }
@@ -600,9 +600,11 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
             visible = {"archive": visible["archive"]} if "archive" in visible else {}
             visible["updates_pending"] = True
     if visible.get("at") and visible.get("symbol"):
-        from .research_visible import daily as daily_news
+        from .research_visible import daily as daily_news, event_status
 
         visible["daily_news"] = daily_news(visible, symbol=visible["symbol"])
+        if slot is None:
+            visible["event_status"] = event_status(analysis, card)
         if slot is None and visible.get("observations"):
             from .research_market import observation_inputs
 
