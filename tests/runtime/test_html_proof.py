@@ -9,6 +9,80 @@ def body(text, head=""):
 
 
 class StaticEvidence(TestCase):
+    def test_exact_publication_is_bound_to_the_article_not_its_widgets(self):
+        url = "https://example.org/issuer"
+        t = "2026-12-24T13:01:02-05:00"
+        utc = "2026-12-24T18:01:02Z"
+        later = "2026-12-24T18:01:03Z"
+        primary = f'<link rel="canonical" href="{url}">'
+        shell = '<article itemscope itemtype="https://schema.org/Article">'
+        original = f'<meta itemprop="mainEntityOfPage" itemid="{url}" itemscope>'
+        stamp = f'<meta itemprop="datePublished" content="{t}">'
+        updated = f'<meta itemprop="dateModified" content="{later}">'
+        card = f"<aside itemscope>{stamp.replace(t,later)}</aside>"
+        other = f'<time datetime="{later}">Other story</time>'
+
+        def read(text, head=primary, manual=None):
+            raw = f"<html><head>{head}</head><body>story{text}</body></html>".encode()
+            return _public(raw, url, manual)[2]
+
+        text = shell + original + stamp + updated + card + other + "</article>"
+        self.assertEqual(read(text), t)
+        self.assertEqual(read(text, manual=utc), t)
+        for v in (
+            text.replace(stamp, ""),
+            text.replace(url, url + "2"),
+            text.replace(t, t[:10]),
+            text.replace(stamp, "<aside hidden>" + stamp + "</aside>"),
+            stamp,
+        ):
+            self.assertIsNone(read(v))
+        self.assertIsNone(read(text, head=""))
+        self.assertIsNone(read(text.replace(shell, "<article>")))
+        self.assertIsNone(read(text.replace("datePublished", "dateModified")))
+        with self.assertRaises(ValueError):
+            read(text.replace(t, t[:-6]))
+        with self.assertRaisesRegex(ValueError, "PUBLICATION_CONFLICT"):
+            read(text, manual=later)
+        with self.assertRaisesRegex(ValueError, "PUBLICATION_CONFLICT"):
+            read(text + text.replace(t, later))
+
+    def test_json_ld_requires_the_same_canonical_article_and_checks_other_clocks(self):
+        from trading_system.core import canonical
+
+        url = "https://example.org/issuer"
+        t = "2026-12-24T13:01:02-05:00"
+        modified = "2026-12-24T13:01:03-05:00"
+        primary = f'<link rel="canonical" href="{url}">'
+        og = '<meta property="article:published_time" content="2026-12-24T18:01:02Z">'
+        story = {
+            "@context": "https://schema.org",
+            "@type": "NewsArticle",
+            "url": url,
+            "datePublished": t,
+            "mainEntityOfPage": {"@id": url},
+            "dateModified": modified,
+        }
+
+        def run(data, head=primary):
+            script = '<script type="application/ld+json">' + canonical(data).decode() + "</script>"
+            raw = ("<html><head>" + head + script + "</head><body>story</body></html>").encode()
+            return _public(raw, url, None)
+
+        self.assertEqual(run(story)[2], t)
+        self.assertEqual(run(story, primary + og)[2], t)
+        self.assertIsNone(run(story, "")[2])
+        for v in (
+            dict(story, url=url + "2"),
+            dict(story, mainEntityOfPage=url + "2"),
+            dict(story, datePublished=t[:10]),
+            {"@graph": [story]},
+            dict(story, **{"@type": "VideoObject"}),
+        ):
+            self.assertIsNone(run(v)[2])
+        with self.assertRaisesRegex(ValueError, "PUBLICATION_CONFLICT"):
+            run(dict(story, datePublished=modified), primary + og)
+
     def test_inline_digits_do_not_acquire_spaces(self):
         for plain, styled in (
             ("Revenue $10m", "Revenue $<b>10</b>m"),

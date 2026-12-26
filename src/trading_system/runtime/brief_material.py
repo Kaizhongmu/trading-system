@@ -6,7 +6,7 @@ from pathlib import Path
 import os
 import re
 
-from ..core import canonical, check, digest, instant
+from ..core import canonical, check, decode, digest, instant
 from ..news_routes import APPLE, WEB
 from .inputs import Feed
 from .research_evidence import ref
@@ -78,6 +78,10 @@ class TextProof(HTMLParser):
         self.style_depth = 0
         self.locations = set()
         self.dates = set()
+        self.items = {}
+        self.articles = []
+        self.linked_data = False
+        self.linked_dates = []
         self.complex = False
         self.layout = []
 
@@ -131,8 +135,92 @@ class TextProof(HTMLParser):
                 )
                 self.content.append(("start", tag, attrs))
 
+    def _publication(self, tag, attrs, params, invisible):
+        # datePublished is a property of the enclosing item. A related story,
+        # image, author, modification time or generic <time> is not the article clock.
+        if not self.hidden and not invisible and tag == "meta" and self.items:
+            item = self.items[max(self.items)]
+            if item is not None:
+                prop = params.get("itemprop")
+                if prop in ("datePublished", "mainEntityOfPage"):
+                    check(len(params) == len(attrs), "PUBLICATION_CONFLICT")
+                if prop == "datePublished" and "itemscope" not in params:
+                    item["dates"].add(params.get("content"))
+                if prop == "mainEntityOfPage":
+                    item["pages"].add(params.get("itemid") or params.get("content"))
+        if tag in self.VOID or ("itemscope" not in params and tag != "article"):
+            return
+        item = None
+        if (
+            tag == "article"
+            and "itemscope" in params
+            and not self.hidden
+            and not invisible
+            and len(params) == len(attrs)
+            and not params.get("itemprop")
+            and not any(t == "article" for t, _ in self.stack)
+            and params.get("itemtype")
+            in (
+                "https://schema.org/Article",
+                "https://schema.org/NewsArticle",
+                "https://schema.org/BlogPosting",
+            )
+        ):
+            item = dict(dates=set(), pages=set())
+            if params.get("itemid"):
+                item["pages"].add(params["itemid"])
+            self.articles.append(item)
+        self.items[len(self.stack)] = item
+
+    def _json_publication(self, text):
+        """Read a standalone article declaration only, never run script or traverse related items."""
+        try:
+            row = decode(text.encode())
+        except ValueError:
+            return
+        if (
+            row.get("@context") not in ("https://schema.org", "https://schema.org/")
+            or row.get("@type") not in ("Article", "NewsArticle", "BlogPosting")
+            or not row.get("datePublished")
+        ):
+            return
+        link = row.get("mainEntityOfPage")
+        if type(link) is dict:
+            link = link.get("@id")
+        url = row.get("url") or link
+        if (
+            type(url) is str
+            and url
+            and ("mainEntityOfPage" not in row or link == url)
+            and row.get("@id", url) in (url, url + "#article")
+        ):
+            self.linked_dates.append((url, row["datePublished"]))
+
+    def publication_dates(self, url):
+        # Require the document address AND the article's main-page link.
+        values = self.dates.copy()
+        if self.locations == {url}:
+            candidates = [t for link, t in self.linked_dates if link == url]
+            for item in self.articles:
+                if item["pages"] == {url}:
+                    candidates.extend(item["dates"])
+            for stamp in candidates:
+                if type(stamp) is str and re.fullmatch(r"\d{4}-\d\d-\d\d", stamp):
+                    continue  # A date alone is not an exact publication time.
+                check(type(stamp) is str, "PUBLICATION_CONFLICT")
+                values.add(stamp)
+        return values
+
     def handle_starttag(self, tag, attrs):
         params = dict(attrs)
+        if tag == "script":
+            self.linked_data = (
+                not self.hidden
+                and not self.ended
+                and len(params) == len(attrs)
+                and "src" not in params
+                and (params.get("type") or "").lower() == "application/ld+json"
+            )
         if tag == "style":
             self.style_depth += 1
         if tag == "link":
@@ -149,6 +237,7 @@ class TextProof(HTMLParser):
         if not self.in_body:
             return
         invisible = self._concealed(tag, params)
+        self._publication(tag, attrs, params, invisible)
         check(len(self.stack) < 512, "HTML_NESTING")
         if tag not in self.HIDDEN:
             self.layout.append(("open", tag, attrs))
@@ -201,6 +290,8 @@ class TextProof(HTMLParser):
             self.complex = True
 
     def handle_endtag(self, tag):
+        if tag == "script":
+            self.linked_data = False
         if tag == "style":
             self.style_depth = max(self.style_depth - 1, 0)
         if not self.in_body or tag in self.VOID:
@@ -217,10 +308,14 @@ class TextProof(HTMLParser):
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
                 self.hidden -= sum(hidden for _, hidden in self.stack[i:])
+                while self.items and next(reversed(self.items)) >= i:
+                    self.items.popitem()
                 del self.stack[i:]
                 break
 
     def handle_data(self, data):
+        if self.linked_data:
+            self._json_publication(data)
         if self.style_depth:
             self.styles.append(data)
         if self.in_body:
@@ -274,9 +369,10 @@ def _public(raw, url, published):
     parser.close()
     body_hash = parser.fingerprint()
     check(not parser.locations or parser.locations == {url}, "CANONICAL_URL")
-    check(len({instant(v) for v in parser.dates}) <= 1, "PUBLICATION_CONFLICT")
-    if parser.dates:
-        value = min(parser.dates)
+    dates = parser.publication_dates(url)
+    check(len({instant(v) for v in dates}) <= 1, "PUBLICATION_CONFLICT")
+    if dates:
+        value = min(dates)
         check(value and (not published or instant(value) == instant(published)), "PUBLICATION_CONFLICT")
         published = value
     return "html", body_hash, published

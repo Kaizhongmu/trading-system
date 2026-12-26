@@ -378,7 +378,9 @@ class Packets(TestCase):
         )
         self.assertNotEqual(first["version_ref"], head["version_ref"])
         self.assertEqual(first["edition"], head["edition"])
-        self.assertEqual(self.row(key, "13:07")["packet"], packet)
+        shown = self.row(key, "13:07")
+        self.assertEqual(shown["packet"], packet)
+        self.assertEqual(shown["support"][1]["edition"], first["version_ref"])
         self.review(packet)
         self.assertEqual(self.row(key, "13:09")["status"], "delivered")
         bare = "<html>\n<body>synthetic 1</body>\n</html>"
@@ -527,6 +529,69 @@ class Packets(TestCase):
         self.material()
         self.material(1)
         self.assertEqual(self.row(key, "13:06")["reason"], "TREND_CROSSCHECK")
+
+    def test_industry_proposal_keeps_initial_rejection_and_corrected_source_times(self):
+        jobs = dict(
+            readings=readings(2),
+            trend=[],
+            indicator=[
+                dict(
+                    sources=[0, 1],
+                    purpose="measurement",
+                    scope="category",
+                    sector="test",
+                    subsector="parts",
+                    period="week",
+                    metric_type="demand",
+                    category="test",
+                    symbol="*",
+                    metric="orders",
+                    unit="units",
+                    observed_on="2026-12-21",
+                    value=120,
+                )
+            ],
+        )
+        for i, v in enumerate(jobs["readings"]):
+            v["domains"] = ["example.org"]
+            v["symbols"] = []
+        original = self.send("agent1", jobs)
+        a = self.material()
+        b = self.material(1)
+        rejected = self.row(original, "13:06")
+        self.assertEqual(rejected["reason"], "SUBJECT_MISMATCH")
+        self.assertNotIn("packet", rejected)
+        self.assertTrue(all(x["host_in_topics"] for x in rejected["support"]))
+        jobs["readings"][0]["domains"] = ["test"]
+        partial = self.send("agent1", jobs, "13:07")
+        self.assertEqual(self.row(partial, "13:08")["status"], "blocked")
+        jobs["readings"][1]["domains"] = ["other"]
+        wrong = self.send("agent1", jobs, "13:09")
+        self.assertEqual(self.row(wrong, "13:10")["reason"], "SUBJECT_MISMATCH")
+        jobs["readings"][1]["domains"] = ["test"]
+        key = self.send("agent1", jobs, "13:11")
+        item = self.row(key, "13:12")
+        self.assertEqual(item["status"], "awaiting_review")
+        self.assertNotEqual(original, key)
+        self.assertEqual(self.send("agent1", jobs, "13:13"), key)
+        self.assertEqual(self.row(original, "13:14"), rejected)
+        for detail, file in zip(item["support"], [a, b]):
+            self.assertEqual(detail["received"], file["at"])
+            self.assertEqual(detail["published"], file["published_at"])
+            self.assertEqual(detail["edition"], file["version_ref"])
+            self.assertFalse(detail["host_in_topics"])
+        self.assertEqual(item["measurement"]["value"], 120)
+        self.assertFalse(self.b.read("research_delivery", key))
+        before = briefs.queue(self.b, clock("13:04"))
+        self.assertEqual(len(before["rows"]), 1)
+        self.assertNotIn("edition", before["rows"][0]["support"][0])
+        self.material(0, "13:15", body="corrected")
+        stale = next(x for x in briefs.queue(self.b, clock("13:16"))["rows"] if x["draft"] == key)
+        self.assertEqual(stale["reason"], "DRAFT_SOURCE_CHANGED")
+        self.assertNotIn("packet", stale)
+        self.assertNotIn("measurement", stale)
+        self.assertNotEqual(self.row(key, "13:17")["packet"], item["packet"])
+        self.b.verify()
 
     def test_measurements_can_establish_category_only_trends_with_two_originals(self):
         self.material()

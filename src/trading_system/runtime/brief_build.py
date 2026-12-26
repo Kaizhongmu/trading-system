@@ -29,6 +29,9 @@ def _article(lead, data, summary, material, at, author, editions, created):
     check(
         not lead.get("published_at") or instant(lead["published_at"]) == instant(pub), "BRIEF_PUBLICATION"
     )
+    from .brief_schema import misplaced_host
+
+    check(not misplaced_host(data["domains"]), "SUBJECT_MISMATCH")
     facts, opinions = data["facts"], data["opinions"]
     symbols = [ticker(k) for k in data["symbols"]]
     if lead["channel"] == APPLE:
@@ -188,6 +191,8 @@ def validate_subject(job, docs, settings, at):
         )
     if kind == "indicator":
         check(indicators([job], docs, Counter()), "INDICATOR_INVALID")
+    if kind == "indicator":
+        check(all(job["category"] in r["domains"] for r in docs.values()), "SUBJECT_MISMATCH")
     if kind in ("event", "upcoming"):
         symbol = ticker(job["symbol"])
         check(
@@ -239,11 +244,8 @@ def _paper(draft, material, lead):
     )
 
 
-def assemble(book, draft, at):
-    """Build a content-addressed proposal only from documents visible at this cutoff."""
-    settings = book.latest("selection", at)
-    check(settings and settings["symbol"] == draft["symbol"], "SELECTION_CHANGED")
-    kind = draft["kind"]
+def material_sources(book, at):
+    """Use the same edition and original receipt for the review packet and its display."""
     lookup, head = {}, {}
     for _, material, _ in book.rows("research_material", at):
         if material["mode"] == book.mode:
@@ -257,6 +259,15 @@ def assemble(book, draft, at):
             ):
                 lookup[material["lead"]] = material
             head[(material["channel"], material["source_url"])] = material
+    return lookup, head
+
+
+def assemble(book, draft, at):
+    """Build a content-addressed proposal only from documents visible at this cutoff."""
+    settings = book.latest("selection", at)
+    check(settings and settings["symbol"] == draft["symbol"], "SELECTION_CHANGED")
+    kind = draft["kind"]
+    lookup, head = material_sources(book, at)
     editions = {}
     feed = Feed(book)
     for _, row in feed.envelopes("news", at):

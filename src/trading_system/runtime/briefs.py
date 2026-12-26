@@ -11,9 +11,9 @@ import re
 
 from ..core import check, decode, instant
 from . import brief_review as review
-from .brief_build import assemble
+from .brief_build import assemble, material_sources
 from .brief_material import read_private, source
-from .brief_schema import STREAMS, validate
+from .brief_schema import STREAMS, misplaced_host, validate
 from .inputs import Feed
 from .research_evidence import ERRORS, ref, register, text
 
@@ -327,12 +327,62 @@ def _status(book, key, at, data, previous):
     book.once("research/status/" + identity, at, lambda: book.send("research_status", identity, row))
 
 
+def _pending_detail(draft, latest, originals, at):
+    """Show the proposed statistical subject and source clocks, never private article text."""
+    from ..news_routes import WEB
+
+    detail = {}
+    if draft["kind"] == "indicator":
+        proposal = draft["proposal"]
+        detail["measurement"] = {
+            k: proposal.get(k)
+            for k in (
+                "category",
+                "metric",
+                "symbol",
+                "period",
+                "observed_on",
+                "value",
+                "unit",
+                "purpose",
+                "scope",
+            )
+        }
+    items = []
+    for item in draft["references"]:
+        key = item["lead"]
+        reading = item.get("reading") or {}
+        topics = reading.get("domains") or []
+        source = dict(lead=key, topics=topics, host_in_topics=misplaced_host(topics))
+        m = originals.get(key)
+        if m and m["channel"] == WEB and m["at"] and instant(m["at"]) <= instant(at):
+            current = latest[(m["channel"], m["source_url"])]
+            source["superseded"] = current.get("edition", current["id"]) != m.get("edition", m["id"])
+            if not source["superseded"]:
+                source.update(received=m["at"], published=m.get("published_at"), edition=m["version_ref"])
+        items.append(source)
+    detail["support"] = items
+    return detail
+
+
 def queue(book, at, limit=100, *, lead_refs=()):
     states = {r["draft"]: r for _, r, _ in book.rows("research_status", at)}
     completed = {key: x for key, x, _ in book.rows("research_delivery", at)}
     rows = []
     linked = []
     focus = set(lead_refs)
+    originals, latest = material_sources(book, at)
+    pending = {
+        k: s["state"].get("packet")
+        for k, s in states.items()
+        if s["state"]["status"] == "awaiting_review"
+    }
+    active = {}
+    if pending:
+        for _, packet, _ in book.rows("research_packet", at):
+            key = packet["draft"]
+            if key in pending and ref(packet) == pending[key]:
+                active[key] = [m["id"] for m in packet["materials"]]
     revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
     counts = Counter()
     for key, draft, _ in book.rows("research_draft", at, descending=True):
@@ -342,15 +392,35 @@ def queue(book, at, limit=100, *, lead_refs=()):
             info = {k: completed[key][k] for k in ("status", "packet", "subject")}
         if key in revisions:
             info = dict(status="superseded", replacement=revisions[key]["replacement"])
-        counts[info["status"]] += 1
         refs = [x["lead"] for x in draft["references"]]
+        if info["status"] == "awaiting_review":
+            proofs = [originals.get(lead, {}) for lead in refs]
+            if active.get(key) != [m.get("id") for m in proofs] or any(
+                not m
+                or latest[m["channel"], m["source_url"]].get(
+                    "edition", latest[m["channel"], m["source_url"]]["id"]
+                )
+                != m.get("edition", m["id"])
+                or (m.get("valid_until") and instant(m["valid_until"]) <= instant(at))
+                for m in proofs
+            ):
+                info = dict(status="blocked", reason="DRAFT_SOURCE_CHANGED")
+        counts[info["status"]] += 1
         # The page is bounded, but terminal decisions about visible articles
         # must remain in force after unrelated drafts push them off it.
         if len(rows) < limit or not focus.isdisjoint(refs):
             section = rows if len(rows) < limit else linked
+            detail = (
+                _pending_detail(draft, latest, originals, at)
+                if section is rows
+                and info.get("reason") != "DRAFT_SOURCE_CHANGED"
+                and info["status"] in ("pending", "awaiting_review", "blocked", "awaiting_source")
+                else {}
+            )
             section.append(
                 dict(
                     info,
+                    **detail,
                     draft=key,
                     role=draft["role"],
                     kind=draft["kind"],

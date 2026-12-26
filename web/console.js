@@ -70,6 +70,9 @@ const words={
   direct_transmission_conflict:"直接与传导来源待分辨",origin_clock_conflict:"首发时钟冲突",STALE_EVENT_ASSESSMENT:"旧投票或重复事件",
   DISPUTED_EVENT_LINK:"事件归因待复核",DISPUTED_OVERLAP:"同一收益段含争议事件",INVALID_EVENT_REPLACEMENT:"事件前版无法核实",relation:"影响方式",attributions:"分项来源",direct:"直接影响",transmitted:"间接传导",transmission:"传导说明",
   VERIFY_COMPANY_MEMBERSHIP:"待核公司业务方向与资格",delisted:"已退市",invalid:"资料冲突",
+  DRAFT_SOURCE_CHANGED:"送审原件已变化，等待更新待审版本",
+  BRIEF_PUBLICATION:"缺可核的首发时刻，或与原件、首次观察时间不符",
+  SUBJECT_MISMATCH:"草稿涉及的公司或行业未获全部引用原件支持",
   RAW_CORPORATE_ACTION:"日线估计窗口包含公司行动，需要同版复权行情或新的完整可比窗口",
   SEARCH_NOT_CONNECTED:"逐题搜索未连接",subscription_web:"低频订阅检索",SOURCE_MATERIAL_REQUIRED:"待核原件",NO_CONTROL_REVIEW:"缺少独立复核件",
   SHADOW_CONTROL_REVIEW:"复核件已失效或与原件不符",FLOW_NO_ANCHOR:"本格没有开格前盘口",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
@@ -221,16 +224,42 @@ function companies(list,heading,archive){
   }
   return container;
 }
+function briefSupport(x,news,state){
+  const items=x.support||[],m=x.measurement;
+  const note=state+" · "+x.role+" · 当次关注 "+x.symbol+" · "+local(x.at)+" ET";
+  if(!items.length)return details(tr(x.kind)+" · "+short(x.draft),view(x),note);
+  const focus=m?(m.scope==="category"?m.category:m.symbol+" · "+m.category):null;
+  const original=news.get(items[0].lead);
+  const label=m?focus+" · "+m.metric:(original?.publisher||tr(x.kind))+" · "+short(x.draft);
+  const summary=box("brief-detail",p(state+" · 仅为研究草稿。未经独立复核，不参与趋势、评分和预测。","note"));
+  if(x.reason)summary.append(p(tr(x.reason),"warn"));
+  if(m)summary.append(p((m.purpose==="consensus"?"事前预期":"观测指标")+" · "+m.observed_on+
+    (m.period?" · "+m.period:"")+(x.status==="awaiting_review"?" · 待核值 "+m.value+" "+m.unit:"")));
+  for(const src of items){
+    const a=news.get(src.lead);
+    summary.append(p(a?a.title+" · "+a.publisher:"线索 "+short(src.lead)));
+    if(src.host_in_topics)summary.append(p("行业栏含网址。请核对原文后以业务主题另交更正稿。","warn"));
+    else if(src.topics?.length)summary.append(p("研究领域　"+src.topics.join("、")));
+    if(src.superseded)summary.append(p("证据已改版，需要重新核对。","warn"));
+    else if(src.received)summary.append(p("原件 "+short(src.edition)+" · 实收 "+local(src.received)+" ET"+
+      (src.published?" · 首发 "+local(src.published)+" ET":" · 缺精确首发时间"),"note"));
+    const link=referenceLink(a?.reference);
+    if(link)summary.append(link);
+  }
+  if(x.packet)summary.append(p("送审版本 "+short(x.packet),"note"));
+  return details(label,summary,note);
+}
 function pendingResearch(d){
   const rows=d.briefs?.rows||[],stat=d.briefs?.counts||{},cards=d.financials||[];
   const names={awaiting_source:"等原件",awaiting_review:"等复核",awaiting_blind_votes:"等盲评",
     delivered:"已交付",superseded:"原件已改版",rejected:"已驳回",blocked:"须检查",pending:"待处理"};
+  const news=new Map((d.research?.news||[]).map(x=>[x.ref,x]));
   const entry=panel("研究交接",p("材料按实际收件时间入账。三份独立意见和复核齐全后，事件才进入研究。"));
   if(d.service?.collect_originals||d.material_receipts?.length)entry.append(
     details("公开原文收件 · 夜间自动读取"+(d.service?.collect_originals?"已开启":"已关闭"),view(d.material_receipts||[])));
   if(rows.length){
     entry.append(p(Object.entries(stat).map(([k,n])=>(names[k]||k)+" "+n).join("　·　")),
-      table(["岗位","当次关注股","内容","状态","最近变化"],rows.map(x=>[x.role,x.symbol,tr(x.kind),names[x.status]||x.status,local(x.at)])),
+      box("feed brief-list",...rows.map(x=>briefSupport(x,news,names[x.status]||x.status))),
       details("逐项摘要与缺口",view(rows)));
   }else entry.append(p("暂无结构化草稿。新闻档案可查来源摘要。"));
   for(const x of cards){

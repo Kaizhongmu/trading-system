@@ -29,7 +29,7 @@ STRINGS, INDEXES = arr(S), arr(I)
 ABSTRACT = obj(
     item=I,
     translated_title=S,
-    domains=STRINGS,
+    domains=dict(STRINGS, description="原文明示的行业或业务主题名称。与所引指标和趋势的 category 逐字对应，不填网站域名、链接或媒体名。"),
     symbols=STRINGS,
     topic=choice(*WEB_TOPICS),
     credibility=choice(*_TIERS),
@@ -211,6 +211,16 @@ def validate(role, research, n):
     return research
 
 
+def misplaced_host(domains):
+    """A website is a source locator, never the business topic of the document."""
+    import re
+
+    return any(
+        re.fullmatch(r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,24}(?:[/:?#].*)?", name.strip(), re.I)
+        for name in domains
+    )
+
+
 def instructions(role):
     lead = "用 items 的从零开始的编号作 source、sources 和 item。无原件或字段不确定，留空数组或 null，禁止推测。"
     if role == "learning":
@@ -219,6 +229,7 @@ def instructions(role):
         return lead + "论文必须核到页码或章节，明确频率、机制、证伪条件和局限。只可从这些公式键选择 factor：" + "、".join(sorted(TEMPLATES))
     common = lead + (
         "readings 仅列实际读到的完整原件，摘要写入 finding。标题译成中文，事实和归属观点分列，"
+        "domains 逐项写原文支持的行业或业务主题，不填网站域名。每个所引指标和趋势的 category 要逐字列在对应原件的 domains 中。"
         "date 必须是原文精确发布时刻并含时区，不明留空。不得填写审核回执或独立意见。"
         "仅经注明的事前一致预期用 consensus，其余已披露观测用 measurement。"
         "公司指标用 security。行业统计仅可用 measurement、category 和符号 *，写明行业、细分、统计期与指标类型。"
