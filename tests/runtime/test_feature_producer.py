@@ -26,6 +26,31 @@ class Producer(TestCase):
         self.s = Sample(self.b, alter=dict(producer=PRODUCER))
         self.assertTrue(self.s.activate()["slot_ready"])
 
+    def test_close_waits_for_the_last_leg_before_reopening_history(self):
+        from unittest.mock import patch
+
+        s = self.s
+        replay = s.e.restored_minutes
+        with patch.object(replay, "gap", wraps=replay.gap) as check:
+            s.e.shadow.prime(s.e, et(DAY, "09:32:01"))
+            check.assert_not_called()
+            self.assertFalse((s.delivery / "0.json").exists())
+            propose(s, 0)
+            self.assertIsNotNone(s.e.shadow.prepared)
+            self.assertTrue(
+                any(
+                    x.kwargs.get("preview") and not x.kwargs.get("arithmetic")
+                    for x in check.call_args_list
+                )
+            )
+            count = check.call_count
+            s.e.shadow.prime(s.e, et(DAY, "09:32:07"))
+            self.assertEqual(count, check.call_count)
+            issued = s.slot(0)
+            self.assertEqual(issued["forecast"]["kind"], "PREDICTION")
+            self.assertGreater(check.call_count, count)
+            self.assertFalse(check.call_args.kwargs.get("preview"))
+
     def test_proposed_only_then_verified_reload_and_maturity(self):
         s = self.s
         s.e.shadow.prime(s.e, et(DAY, "09:32:01"))

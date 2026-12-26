@@ -130,6 +130,10 @@ class PriceList(TestCase):
         status = requests.options()["task"]
         self.assertEqual(status["status"], "done", status)
         self.assertTrue(status["daily_only"])
+        self.assertIn(
+            dict(run=run, symbol=SETTINGS["symbol"], last=status["last"], daily_only=True),
+            desk._run_inventory(self.home)[1],
+        )
         folder = self.home / "replays" / run
         plan = decode((folder / "plan.json").read_bytes())
         self.assertEqual(plan["settings"], SETTINGS)

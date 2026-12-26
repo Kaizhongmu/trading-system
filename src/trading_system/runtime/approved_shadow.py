@@ -259,6 +259,18 @@ class Session:
         ctx.current(self.home, settings, at, e.b.mode)
         return ctx
 
+    def prepare_recovery(self, e, task, now):
+        """Reopen the day's already frozen prior and model between dispatches."""
+        if self.loaded and self.loaded[0] == task.target:
+            return
+        row = e.b.read(DAY, task.target)
+        if row and row["slot_ready"]:
+            try:
+                self._restore(e, row, now.isoformat())
+            except source.ERRORS:
+                # The scheduled path retries with its own clock and records any hold.
+                self.loaded = None
+
     def prime(self, e, current):
         """Process the independently witnessed closed bars as soon as they arrive.
 
@@ -287,7 +299,20 @@ class Session:
         row = e.b.read(DAY, day)
         if not row or not row["slot_ready"]:
             return
-        if e.restored_minutes.gap(row["settings"], now.isoformat(), day, end, preview=True):
+        if self.produce and not e.restored_minutes.complete_close(
+            row["settings"], day, end, now.isoformat()
+        ):
+            return
+        if self.attempted == key and not row.get("controls"):
+            return
+        if e.restored_minutes.gap(
+            row["settings"],
+            now.isoformat(),
+            day,
+            end,
+            preview=True,
+            arithmetic=self.produce,
+        ):
             return
         try:
             if not self.loaded or self.loaded[0] != day:
@@ -310,13 +335,18 @@ class Session:
                         try:
                             # The two callers re-read every byte and all permissions.
                             # Reuse only exact schema successes for this single slot.
-                            phase = _slot_validation(key)
+                            phase = e.restored_minutes.validation_phase(key)
                             with phase(key):
                                 result = produce(e, ctx, row["settings"], index, end, now.isoformat())
                             self._schemas = (key, end, phase)
                         except source.ERRORS as exc:
                             fault = source.reason(exc)
-                            if fault == "SHADOW_MINUTE_GAP":
+                            if fault in (
+                                "SHADOW_MINUTE_GAP",
+                                "MARKET_MINUTE_EVIDENCE",
+                                "SYMBOL_MINUTE_GUARD",
+                                "MARKET_MINUTE_GUARD",
+                            ):
                                 return
                             result = dict(status="WITHHELD", reason=fault, slot=index, day=day)
                         self.delivery = (key, result)

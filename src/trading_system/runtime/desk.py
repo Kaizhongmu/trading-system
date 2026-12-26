@@ -815,6 +815,11 @@ def _run_inventory(home):
                         study = dict(
                             run=run.name, symbol=plan["settings"]["symbol"], last=last.isoformat()
                         )
+                        # An option label only. The opened result still uses
+                        # the checked report, never the menu's scope flag.
+                        scope = (plan.get("initialization") or {}).get("price_study")
+                        if isinstance(scope, dict) and scope.get("daily_only") is True:
+                            study["daily_only"] = True
                 found.append((path.stat().st_mtime_ns, run.name, study))
         except (ValueError, OSError, KeyError, TypeError, AttributeError):
             continue

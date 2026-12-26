@@ -26,6 +26,10 @@ def inspect_saved(page, port, output, width):
         ids = [x for x in data["studies"] if x["symbol"] == symbol]
         recent = max(ids, key=lambda v: v["last"])
         assert data["run"] == recent["run"]
+        daily = bool(data.get("price_study"))
+        assert bool(recent.get("daily_only")) == daily
+        for menu in (pick, page.locator("#environment")):
+            assert ("仅日线" in menu.locator("option:checked").inner_text()) == daily
         expect(page.locator("#day")).to_have_value(recent["last"])
         check = page.get_by_role("button", name="查看事后结果与后续模型")
         with page.expect_response(lambda r: "/api/result?" in r.url) as response:
@@ -59,6 +63,14 @@ def inspect_saved(page, port, output, width):
         )
         if output and symbol == choices[-1]:
             page.screenshot(path=str(output / f"study-day{width}.png"))
+        if daily:
+            page.locator('nav a[href="#live"]').click()
+            page.get_by_text(symbol + " · 本次未运行盘中预测", exact=True).wait_for()
+            expect(page.get_by_label("查看时格", exact=True)).to_have_count(0)
+            page.get_by_role("button", name="查看每日跟踪").click()
+            check.wait_for()
+            expect(pick).to_have_value(symbol)
+            assert parse_qs(urlsplit(page.url).query) == q
         if symbol == choices[0]:
             selected = page.locator("#day")
             with page.expect_response(lambda r: "/api/desk?run=" in r.url):

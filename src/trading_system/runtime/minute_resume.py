@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from datetime import timedelta
 import sqlite3
 
 from .. import minute_intake as intake
-from ..core import ET, canonical, check, decode, digest, instant
+from ..core import ET, canonical, check, decode, digest, instant, _slot_validation
 from ..market_feed import _directory, _read
 from ..shadow_exchange import private_dir
 from . import minute_bridge as bridge
@@ -114,11 +115,79 @@ class RestoredMinutes:
     def __init__(self, feed):
         self.feed = feed
         self.checked = set()
+        self._conversions = {}
+        self._idle_checked = False
+        self._phase = None
+        self._next = None
+        self._staged = set()
 
-    def gap(self, settings, at, day, end, *, preview=False):
+    def prepare_recovery(self, task, now):
+        """Do the one-off conversion pass between closes, only before an intraday job.
+
+        This is never an approval. Even after success, the first issue still
+        reopens the profile, decisions, witnesses and all bound input bytes.
+        """
+        if self._idle_checked or self.checked or self.feed.book.mode not in ("local", "fixture"):
+            return
+        local = now.astimezone(ET)
+        # Allow the last close to complete and leave at least 20 s to the next one.
+        if (
+            task.name != "slot"
+            or task.target != local.date().isoformat()
+            or not 10 <= local.second < 40
+            or (task.when - now).total_seconds() < 20
+        ):
+            return
+        daily = self.feed.book.read("daily", task.target)
+        if not daily:
+            return
+        self._idle_checked = True
+        self._staged = set()
+        key = task.target + "/" + task.part
+        phase = _slot_validation(key)
+        with phase(key):
+            gap = self.gap(
+                daily["settings"],
+                now.isoformat(),
+                task.target,
+                instant(now.isoformat()).replace(second=0, microsecond=0),
+                preview=True,
+                record=self._staged,
+            )
+        if not gap:
+            self._phase = (key, phase)
+            self._next = (instant(now.isoformat()), instant(task.when.isoformat()) - timedelta(seconds=8))
+            return True
+        self._staged.clear()
+        return False
+
+    def validation_phase(self, key):
+        # Only exact successful JSON shapes from the same slot and thread.
+        previous, self._phase = self._phase, None
+        return previous[1] if previous and previous[0] == key else _slot_validation(key)
+
+    def complete_close(self, settings, day, end, at):
+        """Only a readiness hint. Each leg and permission is still checked on use."""
+        (count,) = self.feed.db.execute(
+            """SELECT count(DISTINCT symbol) FROM inputs WHERE kind='minute'
+               AND day=? AND stop=? AND ready<=? AND symbol IN (?,?,?)""",
+            (day, utc(end.isoformat()), utc(at), *names(settings)[:3]),
+        ).fetchone()
+        return count == 3
+
+    def gap(self, settings, at, day, end, *, preview=False, arithmetic=False, record=None):
         if self.feed.book.mode not in ("local", "fixture"):
             return None
         ids = names(settings)[:3]
+        # Only an unpublished arithmetic preview may reuse the idle scan of
+        # this prefix. Neither the feature file nor a forecast can use it.
+        warmed = (
+            preview
+            and arithmetic
+            and self._next
+            and self._next[1] == end
+            and self._next[0] <= instant(at)
+        )
         try:
             # A future minute can be physically present in a fixture. A restored
             # price does not become readable until both of its clocks have passed.
@@ -128,7 +197,7 @@ class RestoredMinutes:
                    AND stop<=? AND symbol IN (?,?,?)""",
                 (day, utc(at), utc(end.isoformat()), *ids),
             ):
-                if (ids, seq) in self.checked:
+                if (ids, seq) in self.checked or warmed and (ids, seq) in self._staged:
                     continue
                 item = decode(raw)
                 if "decision" in item or "approval" in item:
@@ -139,13 +208,46 @@ class RestoredMinutes:
                 return None
             root, pin = minute_source(self.feed.book.root.parent, day)
             root = private_dir(root)
-            with _directory(root) as fd:
+            with ExitStack() as opened:
+                fd = opened.enter_context(_directory(root))
                 plan, sessions = intake._approved(fd, root, pin, instant(at))
                 check(bridge._selection(plan, settings) == ids, "MINUTE_SELECTION")
-                for t in sorted({t for _, t in todo}):
-                    self._restore(root, fd, t, pin, plan, sessions, ids, at, day)
+
+                # Each of these receipts must refer to the same approved channels.
+                # Hold the descriptors for one scan only, never between callbacks.
+                from .minute_producer_source import channels
+
+                def connect():
+                    return channels(
+                        self.feed.book.root.parent,
+                        day,
+                        pin,
+                        self.feed.book.mode == "fixture",
+                        instant(sessions[ids[0]]["open_at"]),
+                        opened,
+                        root,
+                    )
+
+                current = None
+
+                def source():
+                    nonlocal current
+                    if current is None:
+                        current = connect()
+                    return current
+
+                moments = sorted({t for _, t in todo})
+                for t in moments:
+                    self._restore(fd, t, pin, plan, sessions, ids, at, day, source)
+                if current is not None and len(moments) > 1:
+                    check(connect()[2:] == current[2:], "PRODUCER_OPENING")
+                    check(
+                        minute_source(self.feed.book.root.parent, day) == (root, pin), "MINUTE_SELECTION"
+                    )
             # Remember only complete successes, scoped to this engine and exact
             # immutable input row. A restart must re-open the original documents.
+            if record is not None:
+                record.update((ids, seq) for seq, _ in todo)
             if not preview:
                 self.checked.update((ids, seq) for seq, _ in todo)
         except intake._ERRORS + (sqlite3.Error,) as exc:
@@ -154,32 +256,43 @@ class RestoredMinutes:
             if str(exc) == "EQUITY_GUARD":
                 return "SYMBOL_MINUTE_GUARD"
             return "MARKET_MINUTE_EVIDENCE"
+        finally:
+            if not preview:
+                self._conversions.clear()
+                self._phase = None
+                self._next = None
+                self._staged.clear()
         return None
 
-    def _restore(self, root, fd, end, pin, plan, sessions, ids, at, day):
+    def _restore(self, fd, end, pin, plan, sessions, ids, at, day, source):
         old = bridge._existing(self.feed, ids, pin, day, end, as_of=at)
         first = instant(old[ids[0]]["available_at"])
         check(first <= instant(at), "MINUTE_CLOCK")
         proof = bridge._proof(fd, end, pin, self.feed.book.mode == "fixture", first)
         stamp, stored, packets = proof
         decision = digest(canonical(stamp))
+        job = self.feed.book.read("minute_pull", end.astimezone(ET).isoformat())
+        produced = job and job.get("producer")
         for symbol in ids:
             item = old[symbol]
             envelope, bar = packets[symbol]
-            name = digest(canonical([pin, symbol, end.isoformat()]))
             check(
                 instant(item["available_at"]) == first
                 and item["decision"] == decision
                 and item["receipt"] == stamp["receipt"]
                 and item["bar_hash"] == digest(bar.encode())
                 and item["envelope"] == digest(envelope.encode())
-                and item["envelope"] in stamp["verified"]
-                and _read(fd, name + ".bar") == bar.encode()
-                and _read(fd, name + ".envelope") == envelope.encode(),
+                and item["envelope"] in stamp["verified"],
                 "MINUTE_CHANGED",
             )
+            if not produced:
+                name = digest(canonical([pin, symbol, end.isoformat()]))
+                check(
+                    _read(fd, name + ".bar") == bar.encode()
+                    and _read(fd, name + ".envelope") == envelope.encode(),
+                    "MINUTE_CHANGED",
+                )
         bridge._guard_scope(plan, ids, stamp["guard"])
-        job = self.feed.book.read("minute_pull", end.astimezone(ET).isoformat())
         if job is not None:
             check(
                 job["status"] in ("MINUTE_ONLY", "PARTIAL_MINUTE", "HALTED")
@@ -187,8 +300,8 @@ class RestoredMinutes:
                 and instant(job["end"]) == end,
                 "MINUTE_RECEIPT",
             )
-        if job and job.get("producer"):
-            self._producer(root, fd, end, pin, plan, sessions, ids, job, stamp, stored)
+        if produced:
+            self._producer(fd, end, pin, plan, sessions, ids, job, stamp, stored, source(), packets)
         else:
             # A crash after the import but before minute_pull must not turn a
             # local capture into a stand-alone, independently delivered batch.
@@ -206,42 +319,43 @@ class RestoredMinutes:
                 "MINUTE_CHANGED",
             )
 
-    def _producer(self, root, fd, end, pin, plan, sessions, ids, job, stamp, stored):
-        from .minute_producer_source import channels, verified
+    def _producer(self, fd, end, pin, plan, sessions, ids, job, stamp, stored, handles, packets):
+        from .minute_producer_source import verified
 
         # Stand-alone M3 packets have no local producer. For local production,
         # bind the original source, opening, transport and independent check.
-        home = self.feed.book.root.parent
-        day = plan["session_date"]
         issued = job["producer"]
         frozen = _read(fd, bridge._name(end) + ".capture")
         check(digest(frozen) == issued["capture"], "CAPTURE_CHANGED")
-        with ExitStack() as context:
-            src, proof, opening_pin, start, layout = channels(
-                home,
-                day,
-                pin,
-                self.feed.book.mode == "fixture",
-                instant(sessions[ids[0]]["open_at"]),
-                context,
-                root,
-            )
-            check(instant(plan["approved_at"]) <= instant(start["verified_at"]), "PRODUCER_OPENING")
-            bridge._guard_scope(plan, ids, start["guard"])
-            result = verified(
-                fd, src, proof, frozen, pin, opening_pin, start, plan, sessions, end, stored
-            )
-            check(result, "MINUTE_VERIFICATION_LOST")
-            pins, checked, original = result
-            check(
-                sorted(pins) == stamp["verified"]
-                and checked == issued["verified_at"]
-                and stamp["checked_at"] == issued["checked_at"]
-                and issued.get("verification", original) == original,
-                "VERIFICATION_CHANGED",
-            )
-            if job.get("stream"):
-                from .minute_stream import _tail, streams
+        src, proof, opening_pin, start, layout = handles
+        check(instant(plan["approved_at"]) <= instant(start["verified_at"]), "PRODUCER_OPENING")
+        bridge._guard_scope(plan, ids, start["guard"])
+        result = verified(
+            fd,
+            src,
+            proof,
+            frozen,
+            pin,
+            opening_pin,
+            start,
+            plan,
+            sessions,
+            end,
+            stored,
+            conversions=self._conversions,
+            bound={k: packets[k] for k in ids},
+        )
+        check(result, "MINUTE_VERIFICATION_LOST")
+        pins, checked, original = result
+        check(
+            sorted(pins) == stamp["verified"]
+            and checked == issued["verified_at"]
+            and stamp["checked_at"] == issued["checked_at"]
+            and issued.get("verification", original) == original,
+            "VERIFICATION_CHANGED",
+        )
+        if job.get("stream"):
+            from .minute_stream import _tail, streams
 
-                for _, name, cursor in streams(plan, layout, job["stream"]):
-                    _tail(src, name, opening_pin, cursor, sealed_only=True)
+            for _, name, cursor in streams(plan, layout, job["stream"]):
+                _tail(src, name, opening_pin, cursor, sealed_only=True)

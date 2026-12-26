@@ -1460,7 +1460,7 @@ function studySelect(d){
   const choice=$("studySymbol"),list=latestStudies(d.studies);
   choice.hidden=!list.length;
   if(!list.length)return;
-  selectOptions(choice,[["","按股票查回放"],...list.map(x=>[x.symbol,"最新 · "+x.symbol])],
+  selectOptions(choice,[["","按股票查回放"],...list.map(x=>[x.symbol,"最新 · "+x.symbol+(x.daily_only?" · 仅日线":"")])],
     list.find(x=>x.run===mode)?.symbol||"");
   choice.onchange=()=>{
     const item=list.find(x=>x.symbol===choice.value);
@@ -1522,7 +1522,7 @@ function render(poll=false){
   $("mode").textContent=page==="report"?"隔离回放":tr(d.mode);
   $("time").textContent=local(page==="report"&&d.report?d.report.as_of:d.as_of)+" ET";
   studySelect(d);
-  const titles=new Map((d.studies||[]).map(x=>[x.run,x.symbol+" · "+x.last+" · "+x.run.slice(-6)]));
+  const titles=new Map((d.studies||[]).map(x=>[x.run,x.symbol+(x.daily_only?" · 仅日线":"")+" · "+x.last+" · "+x.run.slice(-6)]));
   const runs=(d.runs||[]).map(run=>[run,titles.get(run)||"回放 · "+run]);
   const noDefault=page==="report"&&!d.report&&runs.length>0;
   const opts=page!=="report"?[["","本机研究"],...runs]:noDefault?[["","选择已保存的回放"],...runs]:runs;

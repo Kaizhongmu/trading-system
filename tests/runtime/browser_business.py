@@ -236,7 +236,12 @@ def exercise(page, width, destination, port):
     assert again["day_review"] == source["day_review"]
     day_review(again)
     print(width, "restored selected record, gap and full outage from a new source read", flush=True)
-    page.locator("#environment").select_option(index=1)
+    # A more recent saved result may cover daily prices only. Reopen the
+    # exact intraday journal identified on the report tab above.
+    with page.expect_response(lambda r: "/api/desk?run=" + report["run"] in r.url) as replay:
+        page.locator("#environment").select_option(value=report["run"])
+    result = replay.value.json()
+    assert result["run"] == report["run"] and result["navigation"] and not result.get("price_study")
     page.get_by_label("查看时格", exact=True).wait_for()
     assert not field("股票").count()
     assert not page.locator("canvas.ohlc").count()

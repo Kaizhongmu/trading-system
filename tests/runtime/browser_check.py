@@ -48,11 +48,13 @@ with sync_playwright() as p:
                 assert "100%" in page.locator("#trial").inner_text()
                 page.locator("#cancel").click()
             if key == "report" and args.replay:
+                scheduled = page.evaluate("state.report.run")
+                assert page.evaluate("state.report.counts.planned>0")
                 page.locator('[aria-label="评估目标"]').select_option("six_minutes")
                 page.locator('[aria-label="评估目标"]').select_option("intraday")
                 assert page.locator("table").count() >= 3
         if args.replay:
-            page.locator("#environment").select_option(index=1)
+            page.locator("#environment").select_option(value=scheduled)
             page.wait_for_function("()=>document.querySelector('#mode').textContent==='隔离回放'")
             page.locator('nav a[href="#day"]').click()
             page.locator("#day").wait_for(state="visible")

@@ -131,6 +131,62 @@ class Recovery(TestCase):
                     self.assertEqual(out["status"], "stopped")
                     self.assertIn("MARKET_MINUTE_EVIDENCE", rec["prediction"]["gaps"])
 
+    def test_preload_only_transforms_closed_exports_between_minutes(self):
+        from trading_system.runtime.clock import Task
+        from trading_system.runtime import minute_producer_source as source
+
+        c = self.legacy(None)
+        restored = c.engine.restored_minutes
+        due = END + MINUTE + 8 * SECOND
+        task = Task(due, "slot", DAY, "0")
+        with patch.object(source, "_packet", wraps=source._packet) as build:
+            for delta in (1, 9, 40, 52):
+                restored.prepare_recovery(task, END + delta * SECOND)
+            self.assertEqual(build.call_count, 0)
+            restored.prepare_recovery(task, END + 20 * SECOND)
+            self.assertEqual(build.call_count, 3)
+            self.assertFalse(restored.checked)
+            self.assertIsNone(c.book.read("slot", DAY + "/0"))
+            restored.prepare_recovery(task, END + 25 * SECOND)
+            rec, out, _ = self.dispatch(c)
+            self.assertEqual(build.call_count, 6)
+        self.assertEqual(out["status"], "pending")
+        self.assertIsNotNone(rec["prediction"]["mean_bps"])
+        self.assertFalse(restored._conversions)
+
+    def test_preload_never_substitutes_for_source_or_reviewer_at_issue(self):
+        from trading_system.runtime.clock import Task
+
+        for what in ("witness", "original", "receipt", "stream", "profile", "bar", "envelope"):
+            with self.subTest(what=what):
+                c = self.legacy(None)
+                r = c.engine.restored_minutes
+                task = Task(END + MINUTE + 8 * SECOND, "slot", DAY, "0")
+                r.prepare_recovery(task, END + 20 * SECOND)
+                self.assertEqual(len(r._conversions), 3)
+                if what == "profile":
+                    p = c.home / "minute-producer.json"
+                    p.rename(p.with_suffix(".held"))
+                else:
+                    root, pattern = dict(
+                        witness=(c.verifier, "*.verified"),
+                        original=(c.exports, "*.json"),
+                        receipt=(c.root, "*.receipt"),
+                        stream=(c.exports, "*.jsonl"),
+                        bar=(c.root, "*.bar"),
+                        envelope=(c.root, "*.envelope"),
+                    )[what]
+                    p = sorted(root.glob(pattern))[0]
+                    raw = p.read_bytes()
+                    if what == "stream":
+                        p.write_bytes(b" " + raw[1:])
+                    else:
+                        p.write_bytes(raw + b" ")
+                rec, out, _ = self.dispatch(c)
+                self.assertEqual(out["status"], "stopped")
+                self.assertIn("MARKET_MINUTE_EVIDENCE", rec["prediction"]["gaps"])
+                self.assertFalse(r._conversions)
+
     def test_capture_without_producer_receipt_cannot_be_treated_as_direct_delivery(self):
         c = self.legacy(None)
         read = c.book.read

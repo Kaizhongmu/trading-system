@@ -178,6 +178,26 @@ class Flow(TestCase):
         self.addCleanup(lambda: self.b.close())
         self.s = Sample(self.b, alter=dict(controls=ROUTES))
 
+    def test_flow_capture_rechecks_originals_even_after_a_preview(self):
+        from unittest.mock import patch
+
+        s = self.s
+        row = s.activate()
+        s.deliver(1)
+        _, sig, ev = original(1, s.event)
+        received = flow_packet(s, 1, sig, ev)
+        end = instant(sig.slot_end)
+        ctx = s.e.shadow.loaded[1]
+        topic, key = flow._topic(row, 1), flow._key(row, 1)
+        with patch.object(s.e.restored_minutes, "gap", return_value="MARKET_MINUTE_EVIDENCE") as reread:
+            self.assertEqual(
+                flow.capture(s.e, ctx, row, 1, end, received.isoformat()), "MARKET_MINUTE_EVIDENCE"
+            )
+            reread.assert_called_once_with(row["settings"], received.isoformat(), DAY, end, preview=True)
+            self.assertIsNone(self.b.read(topic, key))
+        self.assertIsNone(flow.capture(s.e, ctx, row, 1, end, received.isoformat()))
+        self.assertEqual(self.b.read(topic, key)["raw"], 5)
+
     def test_true_order_flow_review_and_signed_proxy(self):
         s = self.s
         self.assertTrue(s.activate()["slot_ready"])

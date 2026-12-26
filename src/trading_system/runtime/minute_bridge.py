@@ -18,7 +18,8 @@ from .inputs import utc
 
 
 def _name(end):
-    return end.strftime("%Y%m%dT%H%MZ")
+    # Locale-independent UTC transport filenames. Called for every reopened packet.
+    return f"{end.year:04d}{end.month:02d}{end.day:02d}T{end.hour:02d}{end.minute:02d}Z"
 
 
 def _observed(at, fixture):

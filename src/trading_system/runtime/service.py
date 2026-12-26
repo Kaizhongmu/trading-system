@@ -484,6 +484,10 @@ def serve(
                         job=queue[0].name if queue else None,
                         error=None,
                     )
+                    if bridge and queue and queue[0].name == "slot" and not stop.is_set():
+                        idle = now()
+                        if engine.restored_minutes.prepare_recovery(queue[0], idle) and shadow:
+                            shadow.prepare_recovery(engine, queue[0], now())
                     # Wake at the scheduled instant if a normal poll would sleep
                     # through it. The engine still uses its actual arrival clock.
                     notify.wait(_wait_for_job(queue, now()))

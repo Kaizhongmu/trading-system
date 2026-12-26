@@ -130,6 +130,10 @@ def capture(e, ctx, row, i, end, at):
     try:
         if not (ctx.verifier / ("flow-" + str(i) + ".json")).exists():
             return
+        # A staged prefix may only accelerate arithmetic. A receipt is a
+        # write and needs the entire original chain available at capture time.
+        if reason := e.restored_minutes.gap(row["settings"], at, row["day"], end, preview=True):
+            return reason
         ctx.current(e.b.root.parent, row["settings"], at, e.b.mode)
         obs = _raw(e, row, i, end, at, ctx.verifier)
         e.b.once(topic + key, obs["at"], lambda: e.b.send(topic, key, obs))

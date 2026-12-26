@@ -206,6 +206,9 @@ def phase(home, state, stack, config, conflict):
         if i == 0:
             yield None
             s.reopen(state.b)
+            yield end + 20 * SEC
+            assert len(state.current.restored_minutes._conversions) == 6
+            assert not state.current.restored_minutes.checked
 
 
 def exercise(home, *, conflict=False):
@@ -242,7 +245,8 @@ def exercise(home, *, conflict=False):
     def build(book, first, last, *, clock, intake, shadow):
         assert book.mode == "fixture"
         # The real clock is forbidden for fixtures. Retain every scheduled job.
-        return Engine(book, first, last, shadow=shadow)
+        state.current = Engine(book, first, last, shadow=shadow)
+        return state.current
 
     with ExitStack() as stack:
         times = phase(home, state, stack, config, conflict)

@@ -240,7 +240,22 @@ def capture(fd, src, pin, opening_pin, plan, sessions, end, fixture, at):
     return frozen
 
 
-def verified(fd, src, proof, frozen, pin, opening_pin, start, plan, sessions, end, at):
+def verified(
+    fd,
+    src,
+    proof,
+    frozen,
+    pin,
+    opening_pin,
+    start,
+    plan,
+    sessions,
+    end,
+    at,
+    *,
+    conversions=None,
+    bound=None,
+):
     """Only pins supplied on the independent verification channel can reach the receiver."""
     rec = decode(frozen)
     fixture = start["fixture"]
@@ -277,9 +292,25 @@ def verified(fd, src, proof, frozen, pin, opening_pin, start, plan, sessions, en
     for key in keys:
         raw = _read(src, _name(end) + "." + ticker(key) + ".json")
         check(digest(raw) == rec["sources"][key], "EXPORT_CHANGED")
-        name, payload, envelope = _packet(
-            raw, key, plan, pin, sessions[key], end, fixture, instant(rec["received"][key]), generated
-        )
+        # A restored session can have an entire day of opened exports.
+        # Reuse only the deterministic transformation, keyed by its exact
+        # immutable inputs. The decision, source, witness, output files and
+        # sealed stream are always reopened, including after a successful preview.
+        cache_key = None
+        if conversions is not None and len(raw) <= 8192 and len(frozen) <= 8192:
+            cache_key = (pin, opening_pin, key, end, fixture, canonical(sessions[key]), frozen, raw)
+        converted = conversions.get(cache_key) if cache_key is not None else None
+        if converted is None:
+            converted = _packet(
+                raw, key, plan, pin, sessions[key], end, fixture, instant(rec["received"][key]), generated
+            )
+            if cache_key is not None and len(conversions) < 3 * 390:
+                conversions[cache_key] = converted
+        name, payload, envelope = converted
+        # For a restored batch this single read binds both the M3 receipt
+        # and the independently reconstructed packet to the on-disk files.
+        if bound is not None and key in bound:
+            check(bound[key] == [envelope.decode(), payload.decode()], "MINUTE_CHANGED")
         check(
             _read(fd, name + ".source") == raw
             and _read(fd, name + ".bar") == payload
