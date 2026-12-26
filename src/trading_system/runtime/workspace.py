@@ -300,6 +300,7 @@ def replay(
     stop=None,
     on_day=None,
     publish=True,
+    price_study=None,
 ):
     if not resume:
         as_of = as_of or stamp()
@@ -317,6 +318,18 @@ def replay(
             "NOT_CLOSED",
         )
         check(settings, "SETTINGS_REQUIRED")
+        if price_study is not None:
+            check(
+                not publish
+                and not reader
+                and not files
+                and price_study["daily_only"] is True
+                and price_study["trading_approved"] is False
+                and instant(price_study["available_at"])
+                <= instant(as_of)
+                < instant(price_study["valid_until"]),
+                "PRICE_STUDY_SCOPE",
+            )
     directory = child(private(home / "replays"), run)
     if not resume:
         directory.mkdir(mode=0o700)
@@ -357,12 +370,16 @@ def replay(
                 if (home / "local" / "journal.sqlite3").is_file():
                     local = Book(home / "local", "local", readonly=True)
                     try:
-                        inputs["observations"] = feed.copy_observed(local, settings, as_of)
+                        inputs["observations"] = feed.copy_observed(
+                            local, settings, as_of, daily_only=price_study is not None
+                        )
                     finally:
                         local.close()
                 for f in files:
                     feed.load(f, received=as_of)
                 warm = initialization(feed, settings, start, end)
+                if price_study is not None:
+                    warm["price_study"] = price_study
                 if warm["first"]:
                     book.select(et(warm["first"], "00:00").isoformat(), **settings)
                 manifest = dict(
@@ -414,7 +431,7 @@ def replay(
                 check(path.read_bytes() == raw, "RESULT_CHANGED")
             else:
                 save(path, raw)
-            if publish:
+            if publish and not warm.get("price_study"):
                 save(home / "latest.json", canonical(dict(run=run, sha=digest(raw))), replace=True)
             return result
         finally:

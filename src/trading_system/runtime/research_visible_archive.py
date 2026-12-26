@@ -276,9 +276,15 @@ def original_updates(root, watch, at):
     the immutable message archive and its original local projection are inputs
     here. No attempt to reopen the journal or create a receipt.
     """
-    from ..projection_audit import verify_projection
-    from ..shadow_exchange import inspect_packet
+    release = pinned_release(root, watch, at)
+    if not release:
+        return None
+    cfg, folder, manifest, delivery, receipt = release
+    return _observations(root, watch, cfg, folder, manifest, delivery, receipt)
 
+
+def pinned_release(root, watch, at):
+    """Resolve the same local display release and its immutable collection receipt."""
     cfg = decode(private_read(watch(root / "网页版" / "配置.json")))
     folder = Path(cfg["release"])
     check(root in folder.parents and re.fullmatch("run-[a-f0-9]{32}", folder.name), "RELEASE_DIRECTORY")
@@ -307,6 +313,13 @@ def original_updates(root, watch, at):
         and receipt["projection"] == manifest["review"]["sha256"],
         "RELEASE_CLOCK",
     )
+    return cfg, folder, manifest, delivery, receipt
+
+
+def _observations(root, watch, cfg, folder, manifest, delivery, receipt):
+    from ..projection_audit import verify_projection
+    from ..shadow_exchange import inspect_packet
+
     raw = _pinned(watch(folder / "review.json"), receipt["projection"])
     _pinned(watch(delivery / "review.json"), receipt["projection"])
     review = decode(raw)

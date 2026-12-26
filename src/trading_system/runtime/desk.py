@@ -508,6 +508,8 @@ def display(home, params, archive, clock, mode, *, approved=False):
         book.conn.execute("BEGIN")
         value = project(book, at=at, day=day, slot=slot, archive=archive)
         value["report"] = None if day or slot is not None else summary
+        if run:
+            value["price_study"] = (summary.get("initialization") or {}).get("price_study")
         value["runs"] = _run_names(home, summary["run"] if summary else None)
         value["report_error"] = report_error
         if mode != "replay" and not day and slot is None:
@@ -672,6 +674,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                     except ValueError as exc:
                         if str(exc) in (
                             "SELECTION_CHANGED",
+                            "PRICE_LIST_CHANGED",
                             "REPLAY_BUSY",
                             "NOT_CLOSED",
                             "PLAN_MISSING",

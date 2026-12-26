@@ -19,6 +19,8 @@ class Engine:
         self.feed = Feed(book)
         self.first, self.last = first, last
         self.initialization = initialization or {}
+        self.price_study = self.initialization.get("price_study")
+        check(not self.price_study or book.mode != "local", "PRICE_STUDY_SCOPE")
         self.begin = self.initialization.get("first") or first
         self.calendar = calendar(self.begin, last)
         self.dates = {s["session_date"]: s for s in self.calendar}
@@ -31,6 +33,8 @@ class Engine:
 
     def minute_scheduled(self, day):
         """A news or daily-only warm-up prefix has no minute observation plan."""
+        if self.price_study:
+            return False
         return (
             self.b.mode == "local"
             or day >= self.first
@@ -269,9 +273,19 @@ class Engine:
                 return self.b.read("preview", snapshot["at"])
         return prior
 
+    def _list_gap(self, at):
+        if self.price_study:
+            if instant(at) < instant(self.price_study["available_at"]):
+                return "LIST_NOT_AVAILABLE_YET"
+            if instant(at) >= instant(self.price_study["valid_until"]):
+                return "LIST_EXPIRED"
+        return None
+
     def prepare(self, task, settings, at):
         from . import daily, research, signal
 
+        if gap := self._list_gap(at):
+            return dict(status="NO_PRIOR", fit=False, gaps=[gap])
         b, target = self.b, task.target
         revision = task.part == "v2"
         base = self._base(target, at) if revision else None
@@ -285,7 +299,9 @@ class Engine:
         panel = self.feed.panel(settings, at, target)
         old = self.previous_research(settings, at)
         common = dict(settings=settings, calendar=self.calendar, at=at, target=target, panel=panel)
-        records = self.feed.records("news", at)
+        # Historic list access only covers daily prices. Raw news can still veto
+        # an issue through restrictions.blocked, but cannot supply a positive input.
+        records = [] if self.price_study else self.feed.records("news", at)
         findings = research.analyze(
             **common,
             records=records,
@@ -537,7 +553,8 @@ class Engine:
         withdrawn = self._inactive(self._flag(settings, at), at) or restrictions.blocked(
             self.feed, settings, at
         )
-        issued = bool(choice and choice["eligible"] and not withdrawn)
+        list_gap = self._list_gap(at)
+        issued = bool(choice and choice["eligible"] and not withdrawn and not list_gap)
         card = self.b.read("prior", choice["card"]) if choice else None
         frozen = self.b.read("prior", choice["frozen_card"]) if choice and choice["frozen_card"] else None
         row = dict(
@@ -562,6 +579,8 @@ class Engine:
             observed = panel.get(card["window_end"], {}).get(settings["symbol"])
             if observed:
                 row["price_scope"] = price_scope(observed)
+        if list_gap:
+            row["gaps"] = [list_gap]
         if withdrawn:
             row["gaps"].append("INACTIVE_TARGET")
         self.b.send("daily", day, row)

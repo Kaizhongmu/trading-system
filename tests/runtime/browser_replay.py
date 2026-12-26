@@ -5,7 +5,7 @@ from math import log, isclose
 from playwright.sync_api import sync_playwright
 
 
-def exercise(client, port, width, peer, output):
+def exercise(client, port, width, peer, output, *, listed=False):
     page = client.new_page(
         viewport={"width": width, "height": 844 if width == 390 else 920}, locale="zh-CN"
     )
@@ -17,7 +17,14 @@ def exercise(client, port, width, peer, output):
     page.locator("#runReplay:enabled").wait_for()
     first = page.locator("#replaySymbol").input_value()
     pick = page.locator("#replaySymbol")
-    if peer:
+    if listed:
+        choices = pick.locator("option").evaluate_all(
+            """rows=>rows.filter(o=>o.textContent.includes('名单日线')).map(o=>o.value)"""
+        )
+        assert choices
+        pick.select_option(value=choices[-1 if peer else 0])
+        assert "不使用试阅评分" in page.locator("#replayScope").inner_text()
+    elif peer:
         pick.select_option(index=1)
         assert first in page.locator("#replayScope").inner_text()
     selected = pick.input_value()
@@ -53,6 +60,9 @@ def exercise(client, port, width, peer, output):
     result.wait_for()
     view = result.inner_text()
     assert row["card_version"][:12] in view
+    if listed:
+        assert not row["minute_scheduled"] and "本次未安排盘中预测" in view
+        assert "停报 0 格" not in view
     p = next(x for x in row["points"] if x["target"] == "intraday")
     bar = row["prices"]["session"]
     error = 10000 * log(bar["close"] / bar["open"]) - p["model"]["mean_bps"]
@@ -66,7 +76,16 @@ def exercise(client, port, width, peer, output):
     page.locator('nav a[href="#report"]').click()
     page.locator('[aria-label="评估目标"]').wait_for()
     assert job["run"] == page.locator("#environment").input_value()
+    if listed:
+        assert "仅日线研究" in page.locator("#body").inner_text()
+        assert not page.locator('[aria-label="评估目标"] option[value="six_minutes"]').count()
+        page.locator('nav a[href="#live"]').click()
+        page.get_by_text("本次未运行盘中预测", exact=False).first.wait_for()
     page.locator('nav a[href="#day"]').click()
+    if listed:
+        page.locator("#day").select_option(job["first"])
+        page.get_by_text("制卡时研究名单尚未核验", exact=False).first.wait_for()
+        assert not page.get_by_role("button", name="查看事后结果与后续模型").count()
     page.locator("#environment").select_option("")
     page.wait_for_function("s=>state?.mode==='local'&&state?.selection.symbol===s", arg=first)
     assert not errors, errors
@@ -77,10 +96,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--listed",
+        action="store_true",
+        help="select a separate dated daily list whose first study day predates verification",
+    )
     parser.add_argument("--width", type=int, choices=[1360, 390])
     args = parser.parse_args()
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
         for width in [args.width] if args.width else [1360, 390]:
-            exercise(browser, args.port, width, width == 1360, args.output)
+            exercise(browser, args.port, width, width == 1360, args.output, listed=args.listed)
         browser.close()

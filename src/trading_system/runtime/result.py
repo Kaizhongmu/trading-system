@@ -611,6 +611,7 @@ def project(book, at, *, symbol, day, slot=None):
         scope,
         **base,
         **detail,
+        minute_scheduled=row.get("minute_scheduled", True),
         event_results=observations,
         event_windows=[x for x in tracks if x["k"] in EVENT_DAYS],
     )

@@ -41,6 +41,7 @@ const words={
   zero:"零收益",market:"市场 β",yesterday:"昨日波动率",ofi:"仅真实 OFI",frozen:"冻结初始模型",unit_gate:"固定 g = 1",
   regular:"常规交易",early_close:"提前收盘",closed:"休市",UP:"向上",DOWN:"向下",NONE:"无方向建议",
   RESEARCH_DRIFT:"仅漂移诊断",RESEARCH_FIT:"研究拟合",VALIDATED_RESEARCH:"研究验证版",NO_PREDICTION:"停报",
+  LIST_NOT_AVAILABLE_YET:"制卡时研究名单尚未核验，等待原名单生效后的下一次准备",LIST_EXPIRED:"研究名单已过期，需重新核验",
   NO_CHECKPOINT:"缺少当日版本",NO_USABLE_PRIOR:"无可用先验卡",LAGGED_DAILY:"最新日线晚到",RAW_PRICES:"原价口径",
   SHORT_SIGMA_HISTORY:"波动分位样本不足",RANGE_PROXY:"高低价区间代理",RV_5MIN:"五分钟已实现方差",IV_OFF:"未用隐含波动率",
   AGENT3_INCOMPLETE:"事件或结构数据不全",SINGLE_PEER:"单一同业",SCORE_UNAVAILABLE:"评分缺失",NO_TREND_EVIDENCE:"暂无已核趋势",
@@ -444,7 +445,17 @@ function progressRefresh(d){
   }
 }
 
+function priceStudyLine(study){
+  return "仅日线研究 · 名单 "+study.version+" · 生效日 "+study.effective_session+
+    "，核验时间 "+local(study.available_at)+" ET。核验前不发日卡，不使用试阅评分或事件增量，未核准交易。";
+}
+
 function research(d){
+  if(d.price_study){
+    screen(panel("名单日线研究",p(priceStudyLine(d.price_study)),p("这一组只评估日线价格。新闻、公司试阅与调权请返回本机研究查看。"),
+      button("查看每日跟踪",()=>{location.hash="day";})));
+    return;
+  }
   const r=d.research,q=r.quality||{},archive=r.archive;
   const rows=Object.entries(q.routes||{}).map(([name,x])=>[name,x.observations,x.bodies,x.usable,x.failures]);
   const archiveCounts=["Apple News","Web Search"].map(channel=>{
@@ -473,6 +484,7 @@ function daily(d){
   const target=c?.target||study(d)?.card.target||r.target||d.day;
   let out=box("",title("02　每日跟踪",(c?s.symbol:d.selection.symbol)+" · "+target,
     "先验卡使用盘前锁定的参数。前一交易日的结果仅在实际可知后进入下一轮。"));
+  if(d.price_study)out.append(p(priceStudyLine(d.price_study),"callout"));
   const proposals=priorDrafts(d);
   if(proposals)out.append(proposals);
   const approved=shadowArea(d,false);
@@ -559,6 +571,12 @@ function draw(canvas,series){
   }
 }
 function live(d){
+  if(d.price_study){
+    screen(panel(d.selection.symbol+" · 本次未运行盘中预测",p(priceStudyLine(d.price_study)),
+      p("查看六分钟结果需选择含分钟研究的回放或本机研究，并取得已核准的个股、市场和板块分钟数据。"),
+      button("查看每日跟踪",()=>{location.hash="day";})));
+    return;
+  }
   const a=d.live, model=currentCost(a,d.mode==="local"&&!mode,Date.now());
   const valid=Boolean(mode||d.mode==="fixture"||currentLocal(a,Date.now()));
   let show=valid&&model?.mean_bps!=null;
@@ -611,7 +629,11 @@ function assessment(d){
   const r=d.report;
   if(!r){screen(panel("隔离回放",empty(d.report_error?"回放文件校验失败。请用 ./trade verify --run 回放名称 核对原件。":"尚无完成的回放。请先保存选股，再点「按日回放」。")));return;}
   let c=r.counts,x=r[metric],m=x.model, sel=node("select");
-  selectOptions(sel,[["intraday","开盘至收盘"],["overnight","前收到开盘"],["close","前收到收盘"],["six_minutes","盘中六分钟"]],metric);
+  const scope=r.initialization?.price_study;
+  if(scope&&metric==="six_minutes"){metric="intraday";x=r[metric];m=x.model;}
+  const targets=[["intraday","开盘至收盘"],["overnight","前收到开盘"],["close","前收到收盘"]];
+  if(!scope)targets.push(["six_minutes","盘中六分钟"]);
+  selectOptions(sel,targets,metric);
   sel.onchange=()=>{metric=sel.value;assessment(d)};sel.setAttribute("aria-label","评估目标");
   const fmt=y=>[y.n,y.votes?y.hits+"/"+y.votes+" · "+pct(y.direction):"—",num(y.log_score,4),bp(y.mae_bps),bp(y.rmse_bps),num(y.brier,4),pct(y.gaussian90)];
   const pairs=Object.entries(x.paired).map(([k,z])=>[tr(k),...fmt(z.control),num(z.delta_log_score,4)]);
@@ -621,15 +643,15 @@ function assessment(d){
     const link=button(y.day,()=>{mode=r.run;day=y.day;slot="";location.hash=y.session==="closed"?"log":"day";reload();});
     const values=key?[ret(y["actual_"+key]),ret(y["mu_"+key])]:[y.checked,y.missing_sources];
     const issue=y.gaps?.length||Object.keys(y.reasons||{}).length;
-    return [link,tr(y.session),y.daily?y.revision:"—",...values,y.session==="closed"?"—":y.issued+" / "+y.planned,
-      y.session==="closed"?"—":y.labeled,y.session==="closed"?"—":issue?details("查看",box("",gaps(y.gaps),view(y.reasons))):"已核"];
+    return [link,tr(y.session),y.daily?y.revision:"—",...values,scope||y.session==="closed"?"—":y.issued+" / "+y.planned,
+      scope||y.session==="closed"?"—":y.labeled,y.session==="closed"?"—":issue?details("查看",box("",gaps(y.gaps),view(y.reasons))):"已核"];
   });
   screen(box("",box("row",title("04　历史模拟",r.first+" — "+r.last,symbol+"　·　"+c.sessions+" 个交易日 · 截至 "+local(r.as_of)+" 的可用标签"),sel),
-    stats([["日频发出",c.daily+" / "+c.sessions,"已核 "+c.settled+" 日"],["六分钟发出",c.issued+" / "+c.planned,"已核 "+c.labeled+" 格"],["方向准确率",pct(m.direction),m.hits+" 票命中，共 "+m.votes+" 票"],["平均 log score",num(m.log_score,4),m.n+" 个有效样本"]]),
-    p("两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。"+(r.net_return==null?
+    stats([["日频发出",c.daily+" / "+c.sessions,"已核 "+c.settled+" 日"],scope?["本次范围","仅日线","未安排盘中时格"]:["六分钟发出",c.issued+" / "+c.planned,"已核 "+c.labeled+" 格"],["方向准确率",pct(m.direction),m.hits+" 票命中，共 "+m.votes+" 票"],["平均 log score",num(m.log_score,4),m.n+" 个有效样本"]]),
+    p((scope?priceStudyLine(scope):"")+"两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。"+(r.net_return==null?
         "缺少可核验的成交与成本，不报告净收益。":"单仓不重叠，扣费后模拟收益 "+pct(r.net_return)+"，压力成本下 "+pct(r.execution.stress_return)+"。"),"callout"),
     details("输入覆盖与初始化",box("",
-      p("已检查 "+c.checked+" / "+c.planned+" 格。停报 "+c.no_prediction+" 格，错过 "+c.missed+" 格。"),
+      scope?p("名单来源 "+short(scope.intake)+" · 核验收件 "+short(scope.receipt)):p("已检查 "+c.checked+" / "+c.planned+" 格。停报 "+c.no_prediction+" 格，错过 "+c.missed+" 格。"),
       warm?p("部署前可追溯 "+warm.eligible_sessions+" 个交易日，最长初始化需求 "+warm.required_sessions+" 日。实际可用程度按来源分开核对。"):p("无初始化记录。"),
       warm?table(["部署前来源","收到的版本"],[["日线","daily"],["盘前","pre"],["分钟","minute"],["新闻","news"]].map(([label,k])=>[label,warm.receipts?.[k]||0])):p(""),
       warm?.prefix_upper_bounds?box("",
@@ -638,7 +660,7 @@ function assessment(d){
         details("窗口需求、分折及缺口",view({需求:warm.breakdown,分折:warm.folds,至少缺少:warm.shortfall_at_least}))):p(""),
       p("三路完整特征 "+(c.observed_days??"—")+" 日，六分钟三对照完整配对 "+(c.paired_days??"—")+" 日。"),
       p("研究影子计天 "+r.live_shadow_days+" / 10。回放状态与本机研究账本隔离。"))),
-    details("六分钟成交与成本核验",view(r.execution)),
+    scope?box(""):details("六分钟成交与成本核验",view(r.execution)),
     panel("同样本比较",p("每行仅用双方均有预测和结果的记录。Δ 为更新版减去该对照的平均 log score，正值表示更新版较高。"),
       p(first?"冻结对照从首个可用版本 "+local(first.initial_at)+" ET 开始，此前缺失不补算。":"本期未得到可冻结的模型。","note"),
       table(["预测","样本","方向","log score","MAE","RMSE","Brier","正态 90% 覆盖","Δ 分数"],[["持续更新",...fmt(m),"—"],...pairs]),

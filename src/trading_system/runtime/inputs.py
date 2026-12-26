@@ -433,7 +433,7 @@ class Feed:
                 if type(item) is dict:
                     bar[kind] = dict(item, transport_at=seen, minute_ref=anchor)
 
-    def copy_observed(self, local, settings, at):
+    def copy_observed(self, local, settings, at, *, daily_only=False):
         """Only verified raw observations cross the boundary. No model, status or picks."""
         check(self.book.mode == "replay" and local.mode == "local", "IMPORT_MODE")
         if not local.conn.in_transaction:
@@ -444,6 +444,10 @@ class Feed:
             for kind, symbol, data in local.conn.execute(
                 "SELECT kind,symbol,data FROM inputs WHERE ready<=? ORDER BY rowid", (utc(at),)
             ):
+                # Keep the primary news records for halt / eligibility vetoes, even
+                # when the research list grants only a price study.
+                if daily_only and kind not in ("daily", "news", "source_gap"):
+                    continue
                 if symbol and symbol not in names(settings) or kind == "review_receipt":
                     continue
                 item = decode(data)

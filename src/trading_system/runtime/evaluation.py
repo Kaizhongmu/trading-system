@@ -341,8 +341,12 @@ def _metrics(name, m):
 
 
 def _shortfalls(row):
-    if not row["planned"]:
+    if row["session"] == "closed":
         return "休市"
+    if "LIST_NOT_AVAILABLE_YET" in row["gaps"]:
+        return "日卡截止时名单尚未核验"
+    if "LIST_EXPIRED" in row["gaps"]:
+        return "研究名单已过期"
     results = []
     if not row["daily"]:
         results.append("无可用日卡")
@@ -362,6 +366,8 @@ def _shortfalls(row):
         results.append("错过时格")
     if row["checked"] and row["issued"] < row["checked"] and not row["missing_sources"]:
         results.append("存在停报")
+    if not row["minute_scheduled"]:
+        results.append("只评日线")
     return "、".join(results) or "见原账质量项"
 
 
@@ -369,16 +375,27 @@ def render(r, context, plan):
     settings = plan["settings"]
     c, w = r["counts"], r["initialization"]
     progress = context["messages"]
+    study = w.get("price_study")
     parts = [
         f"# {settings['symbol']} · 隔离历史评估",
         f"{r['first']} 至 {r['last']}，美国东部时间。收件与标签核验截至 {timestamp(r['as_of'])}。"
         f"市场输入 {settings['market']}，板块输入 {settings['sector']}，固定同业 {', '.join(settings['peers']) or '未指定'}。"
-        "这组设置固定用于诊断，不表示在部署日前已完成择股或交易资格复核。",
+        "这组设置固定用于诊断，不表示在部署日前已完成择股或交易资格复核。"
+        + (
+            f"本次只研究日线。名单 {study['version']} 核验于 {timestamp(study['available_at'])}，"
+            "不使用试阅评分或事件增量，未安排六分钟预测。"
+            if study
+            else ""
+        ),
         f"**{c['sessions']} 个交易日中有 {c['daily']} 张可用研究卡，{c['settled']} 张有结果。** "
-        f"已检查 {c['checked']} / {c['planned']} 个完整六分钟窗口，停报 {c['no_prediction']} 格，"
-        f"错过 {c['missed']} 格，发出 {c['issued']} 格，成熟 {c['labeled']} 格。"
-        f"开盘因子预热的纯漂移 {c.get('clock_warmup',0)} 格，单列且不计因子成绩。"
-        "历史回放的实钟连续有效影子日为 0。属初步诊断，无交易指令。",
+        + (
+            f"已检查 {c['checked']} / {c['planned']} 个完整六分钟窗口，停报 {c['no_prediction']} 格，"
+            f"错过 {c['missed']} 格，发出 {c['issued']} 格，成熟 {c['labeled']} 格。"
+            f"开盘因子预热的纯漂移 {c.get('clock_warmup',0)} 格，单列且不计因子成绩。"
+            if not study
+            else ""
+        )
+        + "历史回放的实钟连续有效影子日为 0。属初步诊断，无交易指令。",
         "## 可用历史与运行记录",
         f"初始化起点 {w['first'] or '无可用前缀'}。可追溯 {w['eligible_sessions']} 个交易日，"
         f"配置所需窗口 {w['required_sessions']} 日。日期跨度不说明每路有数据，初始化不计分。",

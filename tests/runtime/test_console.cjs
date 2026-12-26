@@ -168,7 +168,7 @@ test("the receipt survives closing before acknowledgement without superseding a 
   const state={replay_available:true,token:"test",service:{workspace:"test"},runs:[]};
   const ctx=vm.createContext({$,clearTimeout,setTimeout:()=>{},AbortSignal,button:label=>label,selectOptions:(el,choices,value)=>el.value=value,
     sessionStorage:{setItem:(k,v)=>book.set(k,v),getItem:k=>book.get(k),removeItem:k=>book.delete(k)},
-    fetch:async(url,opts)=>opts.method==="POST"?new Promise(resolve=>pending.push(run=>resolve({status:202,json:async()=>({status:"running",run})}))):{ok:true,json:async()=>options}});
+    fetch:async(url,opts)=>opts.method==="POST"?new Promise(resolve=>pending.push((run,status=202)=>resolve({status,json:async()=>status===202?{status:"running",run}:{error:"REPLAY_BUSY"}}))):{ok:true,json:async()=>options}});
   vm.runInContext(script,ctx);
   const flush=()=>new Promise(done=>setImmediate(done));
   async function send(){
@@ -182,4 +182,15 @@ test("the receipt survives closing before acknowledgement without superseding a 
   await send();await send();
   pending[2]("new");await flush();pending[1]("older");await flush();
   assert.deepEqual([...book.values()],["new"]);
+  for(const reversed of [false,true]){
+    book.clear();pending.length=0;
+    await send();await send();
+    const responses=[()=>pending[0]("accepted"),()=>pending[1](null,409)];
+    if(reversed)responses.reverse();
+    for(const response of responses){response();await flush();}
+    assert.deepEqual([...book.values()],["accepted"]);
+    ctx.replayDialog(state,()=>{});await flush();
+    assert.deepEqual($("replayActions").children,["继续上次回放"]);
+    $("closeReplay").onclick();
+  }
 });

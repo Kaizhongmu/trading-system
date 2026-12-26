@@ -133,7 +133,8 @@ function pricingResult(r){
   if(isSlot)evidence.append(p("签发 "+local(r.issued_at)+" ET　·　"+tr(r.model_used)+"　·　"+(r.cost_bps==null?"成本不可核，不给方向建议":"核过的往返成本 "+bp(r.cost_bps))),
     view({漂移:r.drift,门控:r.gate,贡献:r.contributions}));
   out.append(details(isSlot?"核对同格输入与特征":"核对当时日线、三阶段估计和版本",evidence));
-  if(trip)out.append(p("同版日卡实际用于 "+trip.count+" 个盘中预测，停报 "+trip.stopped+" 格。"+
+  if(r.minute_scheduled===false)out.append(p("本次未安排盘中预测，仅核对日线结果。"));
+  else if(trip)out.append(p("同版日卡实际用于 "+trip.count+" 个盘中预测，停报 "+trip.stopped+" 格。"+
     (trip.count?"首末格为 "+hm(trip.first)+" 至 "+hm(trip.last)+" ET。":"没有已发时格证明盘中使用。")));
   out.append(node("h4","下一周期如何处理"));
   if(t){
@@ -144,8 +145,9 @@ function pricingResult(r){
   }else out.append(p("在本次可见范围内，尚无同一配置的后续训练记录。","note"));
   if(n?.issued){
     out.append(p(n.day+" 启用日卡 "+short(n.card_version)+"，采用 "+n.errors_used+" 条已成熟日内误差。"+
-      (n.model_version===r.model_version?"盘中参数保持 "+short(n.model_version):"盘中参数变更为 "+short(n.model_version))+"。"+
-      (n.first_consumed?"首次实际预测在 "+hm(n.first_consumed)+" ET。":"未发现该日已发的盘中预测。")));
+      (r.minute_scheduled===false?"":
+        (n.model_version===r.model_version?"盘中参数保持 "+short(n.model_version):"盘中参数变更为 "+short(n.model_version))+"。"+
+        (n.first_consumed?"首次实际预测在 "+hm(n.first_consumed)+" ET。":"未发现该日已发的盘中预测。"))));
   }else out.append(p(n?n.day+" 未启用日卡。":"当前范围尚无下一次同配置启用记录。","note"));
   return out;
 }
