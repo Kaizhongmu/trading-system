@@ -426,6 +426,14 @@ test("a running service distinguishes minute source, review, expiry and collecti
   assert.match(text(),/已过截止/);
   const row=data.minute_pull={end,status:"BLOCKED",reason_codes:["MINUTE_DEADLINE"],waiting_for:notice.reason_codes};
   assert.match(text(),/独立核验超时/);
+  Object.assign(row,{reason_codes:["LATE_MINUTE"],as_of:clock("09:31:10.350"),waiting_for:[]});
+  data.as_of=clock("09:31:11");
+  row.last_wait={...notice,as_of:clock("09:31:09.900")};
+  assert.match(text(),/截止前最后等待独立核验.*9.900 秒/);
+  for(const changed of [{day:"2026-11-26"},{end:clock("09:30:00")},{as_of:clock("09:31:10")}]){
+    row.last_wait={...notice,as_of:clock("09:31:09.900"),...changed};
+    assert.match(text(),/行情收件超时/);
+  }
   row.status="NO_APPROVED_MINUTE_SOURCE";
   assert.match(text(),/未找到可核准/);
   Object.assign(row,{status:"MINUTE_ONLY",rows:3,as_of:clock("09:31:03"),reason_codes:[],waiting_for:[]});

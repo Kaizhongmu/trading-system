@@ -222,10 +222,14 @@ class MinutePoll:
             )
         if result["status"] == "WAITING" and current - end < timedelta(seconds=10):
             self.notice = dict(
-                status="WAITING", day=day, as_of=at, end=key, reason_codes=result["reason_codes"]
+                status="WAITING",
+                day=day,
+                as_of=result["as_of"],
+                end=key,
+                reason_codes=result["reason_codes"],
             )
             return
-        self.notice = None
+        last_wait, self.notice = self.notice, None
         self.completed = end
         if result["status"] == "WAITING":
             result = dict(
@@ -234,6 +238,16 @@ class MinutePoll:
                 waiting_for=result["reason_codes"],
                 reason_codes=["MINUTE_DEADLINE"],
             )
+        if (
+            {"LATE_MINUTE", "MINUTE_DEADLINE"}.intersection(result["reason_codes"])
+            and last_wait
+            and last_wait.get("end") == key
+            and last_wait["day"] == day
+            and end <= instant(last_wait["as_of"]) < end + timedelta(seconds=10)
+            and instant(last_wait["as_of"]) <= instant(result["as_of"])
+        ):
+            # Evidence of the last observed wait, not a claim about later arrivals.
+            result = dict(result, last_wait=last_wait)
         if not engine.b.has("minute_pull/" + key):
             engine.b.once(
                 "minute_pull/" + key, stamp(), lambda: engine.b.send("minute_pull", key, result)

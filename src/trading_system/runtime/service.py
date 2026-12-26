@@ -222,17 +222,31 @@ def serve(
     with lock(home, "application"):
         book = Book(private(home / "local"), "local")
 
+        archive_changed = False
+
         def load(feed, settings, at):
-            return intake(
+            nonlocal archive_changed
+            # Scheduled and requested prices share the same worker, validation,
+            # journal entry, settlement and post-receipt preview. Never wait
+            # for a quote request on the scheduler thread.
+            if prices and settings:
+                prices.request(settings, at)
+                runtime.update(refreshing_daily=prices.active is not None)
+            delivery = intake(
                 feed,
                 settings,
                 at,
                 home=home,
                 archive=archive,
-                fetch=fetch,
                 reader=reader,
                 filings=filings,
+                local_daily=fetch,
             )
+            if delivery:
+                archive_changed = archive_changed or any(
+                    row["rows"] for row in delivery["daily"] + delivery["inbox"]
+                )
+            return delivery
 
         day = now().date()
         engine = Engine(
@@ -336,6 +350,7 @@ def serve(
                             engine.settle_received(stamp())
                             if not fresh["interrupted"]:
                                 preview(engine, settings, stamp())
+                                archive_changed = False
                         close_check = request_close(
                             prices, book, settings, engine.dates[day.isoformat()], stamp(), close_check
                         )
@@ -355,8 +370,10 @@ def serve(
                     if collector and not session_open and 20 <= current.hour < 23 and not stop.is_set():
                         collector.tick(book, settings, clock=stamp)
                     published = courier.tick(book, stamp(), session_open=session_open)
-                    if (added or published) and not session_open:
+                    if (added or published or archive_changed) and not session_open:
+                        # Refresh archive-only prices even when neither news lane changed.
                         preview(engine, settings, stamp())
+                        archive_changed = False
                     if rebuild:
                         selected = book.conn.execute(
                             "SELECT min(at) FROM messages WHERE topic='selection'"

@@ -126,6 +126,24 @@ class Stream(TestCase):
         self.assertEqual({c.args[2] for c in pread.call_args_list}, {previous["start"], previous["stop"]})
         self.assertGreater(previous["start"], 0)
 
+    def test_poll_crossing_deadline_keeps_only_the_last_observation_from_this_minute(self):
+        self.append(*self.lines()[:2])
+        self.assertIsNone(self.c.poll(delay=1))
+        self.assertEqual(self.c.poller.notice["reason_codes"], ["STREAM_INCOMPLETE_MINUTE"])
+        self.append(self.lines()[2])
+        self.assertIsNone(self.c.poll(delay=9.90))
+        final = self.c.poll(delay=10.35)
+        self.assertEqual(final["reason_codes"], ["LATE_MINUTE"])
+        previous = final["last_wait"]
+        self.assertEqual(previous["reason_codes"], ["MINUTE_VERIFICATION_PENDING"])
+        self.assertEqual(instant(previous["as_of"]), END + 9.9 * SECOND)
+        self.assertEqual(instant(previous["end"]), END)
+        self.reopen()
+        self.assertEqual(self.c.book.latest("minute_pull", (END + 11 * SECOND).isoformat()), final)
+        self.assertIsNone(self.c.poll(delay=11))
+        self.assertNotIn("last_wait", self.c.poll(END + MINUTE, delay=10.35))
+        self.assertEqual(self.c.book.verify()["imports"], 0)
+
     def test_partial_write_is_never_consumed_at_deadline(self):
         a, b, c = self.lines()
         self.append(a, b, c[:-1])

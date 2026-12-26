@@ -352,6 +352,9 @@ function marketBlock(d,expanded=false){
   if(!expanded)group.append(box("row block",button("查看每日估计",()=>{location.hash="day"}),button("查看盘中与历史对照",()=>{location.hash="live"})));
   return group;
 }
+function studyVersions(c){
+  return p("日卡 "+short(c.version)+"　·　研究 "+short(c.research_version)+"　·　基线 "+short(c.baseline_version)+"　·　价格 "+short(c.panel_version),"note");
+}
 function studyPanel(d){
   const trial=study(d);
   if(!trial){
@@ -360,14 +363,14 @@ function studyPanel(d){
   }
   const c=trial.card;
   return panel(trial.label+" · "+c.symbol+" · "+c.target,
-    p("截至 "+local(c.at)+" ET 可用，日线止于 "+c.window_end+"。仅作研究，未作为开盘先验签发。","note"),
+    p("截至 "+local(c.at)+" ET 可用，日线止于 "+c.window_end+"。仅作研究，未作为开盘先验签发。","note"),studyVersions(c),
     stats([["隔夜预期",ret(c.mu_on),bp(c.mu_on)],["日内预期",ret(c.mu_id),bp(c.mu_id)],
       ["收盘至收盘",ret(c.mu_close),bp(c.mu_close)],["日内波动",bp(c.sigma_day),tr(c.rv_basis)]]),
     table(["市场 β","板块 β","趋势","震荡","事件","参考前收","隐含收盘价"],[[num(c.beta_market),num(c.beta_sector),
       pct(c.regime?.trend),pct(c.regime?.range),pct(c.regime?.event),money(c.previous_close),money(c.implied_close)]]),
     volumeEffect(c.risk),details("估计使用的价格与缺项",gaps(c.gaps)),
     c!==d.provisional&&d.provisional?.target===c.target&&d.provisional?.symbol===c.symbol&&d.provisional.sigma_day>0?
-      details("比较最新非定时试算",box("",p("最近读取于 "+local(d.provisional.at)+" ET，未覆盖已登记的准备版本。"),
+      details("比较最新非定时试算",box("",p("最近读取于 "+local(d.provisional.at)+" ET，未覆盖已登记的准备版本。"),studyVersions(d.provisional),
         table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]),volumeEffect(d.provisional.risk))):box(""),
     p("缺少合格的新闻或盘前数据时，只使用已核实的输入。试算不计入回放或影子日。","note"));
 }
@@ -686,7 +689,16 @@ function minuteText(d){
       stamp+(row.duplicate?"已收过，本次未重复入账。":"已核 "+row.rows+" 路"+(lag>=0?"，格末后 "+num(lag,3)+" 秒收到。":""))+
       (stale?"检查来源和计算进程。":"收件与签发分开。"));
   }
-  if(reasons.some(k=>["MINUTE_DEADLINE","LATE_MINUTE"].includes(k)))return line(witness?"独立核验超时":"行情收件超时",stamp+"本格不能补签，需核对原件和独立凭据的到达时间。");
+  if(reasons.some(k=>["MINUTE_DEADLINE","LATE_MINUTE"].includes(k))){
+    const last=row.last_wait,at=Date.parse(last?.as_of);
+    const known=last?.status==="WAITING"&&last.day===d.day&&Date.parse(last.end)===end&&end<=at&&at<end+10000&&at<=Date.parse(row.as_of);
+    const checks=known?last.reason_codes||[]:[];
+    const label=checks.some(k=>["MINUTE_VERIFICATION_PENDING","MINUTE_EVIDENCE_PENDING"].includes(k))?"独立核验":
+      checks.some(k=>["STREAM_MISSING","MINUTE_EXPORT_MISSING","STREAM_INCOMPLETE_LINE","STREAM_INCOMPLETE_MINUTE"].includes(k))?"完整三路原件":"";
+    const text=label?"收件超时 · 截止前最后等待"+label:witness?"独立核验超时":"行情收件超时";
+    const detail=label?"格末后 "+num((at-end)/1000,3)+" 秒记录。":"";
+    return line(text,stamp+detail+"本格不能补签，需核对原件和独立凭据的到达时间。");
+  }
   if(["PARTIAL_MINUTE","HALTED"].includes(row.status))return line("交易中断或部分收件",stamp+"逐股核对停牌和预热状态。");
   if(reasons.some(k=>["MINUTE_GAP","STREAM_GAP"].includes(k)))return line("分钟行情不连续",stamp+"检查自开盘以来的三路输入，不能用旧行情填补。");
   return line("本次收件未通过",stamp+"在运行记录核对来源、独立凭据和拒收原因。");
