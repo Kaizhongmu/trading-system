@@ -102,13 +102,14 @@ def validate(review, verified, session, clock):
     profile = review["residual_profile"]
     check(
         type(profile) is dict
-        and set(profile) == {"basis", "history"}
+        and set(profile) - {"joins"} == {"basis", "history"}
         and verified
         and pin(profile["basis"]) == verified
         and profile["basis"]["method"] == METHOD
         and type(profile["history"]) is dict,
         "R02_RESIDUAL_BASELINE",
     )
+    _connections(review)
     feeds = review["feeds"]
     by_day = {s["session_date"]: s for s in clock["sessions"] if s["open_at"]}
     scope = pin([METHOD, feeds])
@@ -165,6 +166,70 @@ def validate(review, verified, session, clock):
             and issued.setdefault(("prior", vintage["prior_hash"]), day) == day,
             "R02_RESIDUAL_HISTORY",
         )
+
+
+def _adjacent_keys(review):
+    approved = review["history"][NAME]
+    return {k for k in approved if str((int(k) + 2) % 30) in approved}
+
+
+def _connections(review):
+    links = review["residual_profile"].get("joins", {})
+    check(type(links) is dict and set(links) == _adjacent_keys(review), "R02_RESIDUAL_CONTINUITY")
+    for v in links.values():
+        check(
+            type(v) is dict
+            and set(v) == {"observations", "reopened"}
+            and _hash(v["observations"])
+            and type(v["reopened"]) is list
+            and all(type(t) is str and instant(t).isoformat() == t for t in v["reopened"])
+            and sorted(set(v["reopened"])) == v["reopened"],
+            "R02_RESIDUAL_CONTINUITY",
+        )
+
+
+def continuity(points, review, offset, sessions):
+    """Use the same pre-reviewed closes at both ends, without looking for a future delivery."""
+    links = review["residual_profile"].get("joins", {})
+    before = links.get(str((offset - 2) % 30))
+    after = links.get(str(offset))
+    if not before and not after:
+        return
+    trading = {s["session_date"]: s for s in sessions if s["open_at"]}
+    incoming, outgoing, breaks = [], [], []
+    reopened = set(after["reopened"]) if after else set()
+    for p in points:
+        day = p["session_date"]
+        session = trading[day]
+        end = instant(p["slot_end"])
+        origin = end - 2 * MINUTE
+        legs = p["residual"]["legs"]
+        if before and origin > instant(session["open_at"]):
+            if legs["equity"]["start_kind"] == "open":
+                breaks.append(origin.isoformat())
+            else:
+                incoming.append(
+                    [
+                        day,
+                        origin.isoformat(),
+                        [[name, legs[name]["start_hash"], float(legs[name]["start"])] for name in ROLES],
+                    ]
+                )
+        if after and end + 2 * MINUTE <= instant(session["close_at"]) and end.isoformat() not in reopened:
+            outgoing.append(
+                [
+                    day,
+                    end.isoformat(),
+                    [[name, p["sources"][name]["sha256"], float(legs[name]["close"])] for name in ROLES],
+                ]
+            )
+    if before:
+        check(
+            sorted(breaks) == before["reopened"] and pin(sorted(incoming)) == before["observations"],
+            "R02_RESIDUAL_CONTINUITY",
+        )
+    if after:
+        check(pin(sorted(outgoing)) == after["observations"], "R02_RESIDUAL_CONTINUITY")
 
 
 def _value(legs, market, sector):

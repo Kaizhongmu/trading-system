@@ -827,6 +827,7 @@ const shadowReasons={
   R02_RESIDUAL_REFERENCE:"三路残差缺本格独立回执，待核下一格。",
   R02_RESIDUAL_BASELINE:"所用周度系数与日卡基线不符或未获核准，待新版完整签件。",
   R02_RESIDUAL_MAPPING:"市场、板块指数与原估计口径未核。待独立核准映射。",
+  R02_RESIDUAL_CONTINUITY:"相邻历史时格的前收、原件或复牌分界不一致。待核准连续历史后重算。",
   R02_RESIDUAL_HISTORY:"历史残差与当时可用的原件不符。待新核准历史。",
   R02_RESIDUAL_CLOCK:"残差窗口不完整，待连续已闭合的两分钟行情。",
   R02_RESIDUAL_PRICES:"残差起止价格或三路依据不匹配，待核下一格。",

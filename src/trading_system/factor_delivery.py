@@ -352,6 +352,8 @@ def _history(points, review, key, ref, offset, traces, sessions):
                   and traces.setdefault(sha, stamp) == stamp
                   and traces.setdefault(("bar", stamp), sha) == sha, "R02_TRACE_MIX")
             seen.add(sha)
+    if key == slot_residual.NAME:
+        slot_residual.continuity(points, review, offset, sessions)
 
 
 class HistoryPanel(NamedTuple):

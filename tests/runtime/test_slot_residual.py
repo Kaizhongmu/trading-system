@@ -104,12 +104,18 @@ def fixture(indices=(0, 1, 3, 4), *, corrupt=False):
             )
             legs = {}
             for k, role in enumerate(ROLES):
-                opening = end - start == timedelta(minutes=2)
+                count = (end - start) // timedelta(minutes=2)
+                opening = count == 1
+                origin = (end - timedelta(minutes=1 if opening else 2)).isoformat()
+
+                def price(n):
+                    return 100 + k + ((j % 252 + 3 * k + 7 * n) % 13) * 0.125
+
                 legs[role] = dict(
                     start_kind="open" if opening else "close",
-                    start_hash=bind([role, row["slot_end"], "initial"]),
-                    start=100 + k,
-                    close=100 + k + ((j + 3 * k) % 10) * 0.125,
+                    start_hash=bind([feeds[role], origin]),
+                    start=100 + k if opening else price(count - 1),
+                    close=price(count),
                 )
             row["residual"] = dict(reset=0, legs=legs, exposure=bind(stamp))
             a, u, v = [10000 * (log(l["close"]) - log(l["start"])) for l in legs.values()]
@@ -117,7 +123,31 @@ def fixture(indices=(0, 1, 3, 4), *, corrupt=False):
         if corrupt:
             history[NAME][1]["value"] += 1
         r["history"][NAME][str(offset)] = bind(history[NAME])
-    r["residual_profile"] = dict(basis=basis, history=old)
+    joins = {}
+    for i, h in panels.items():
+        if (i + 2) % 30 not in panels:
+            continue
+        values = []
+        for p in h[NAME]:
+            day = p["session_date"]
+            stop = instant(p["slot_end"])
+            if stop + timedelta(minutes=2) <= instant(calendar[day]["close_at"]):
+                values.append(
+                    [
+                        day,
+                        stop.isoformat(),
+                        [
+                            [
+                                role,
+                                p["sources"][role]["sha256"],
+                                float(p["residual"]["legs"][role]["close"]),
+                            ]
+                            for role in ROLES
+                        ],
+                    ]
+                )
+        joins[str(i)] = dict(observations=bind(sorted(values)), reopened=[])
+    r["residual_profile"] = dict(basis=basis, history=old, joins=joins)
     signed(m, r, d)
     return m, mapping, panels
 
@@ -361,6 +391,85 @@ class Residual(TestCase):
         self.assertEqual(result[1]["reason"], "R02_RESIDUAL_HISTORY")
         self.assertFalse((s.delivery / "0.json").exists())
         self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["R02_RESIDUAL_HISTORY"])
+
+    def test_same_minute_close_is_not_two_prices_across_adjacent_offsets(self):
+        from trading_system.factor_delivery import _history
+
+        m, mapping, panels = fixture(indices=(0, 1, 14))
+        review = m["factor_review"]
+        daily = sf.daily("current")[1]
+        profile = review["residual_profile"]
+        self.assertEqual(set(profile["joins"]), {"0", "28"})
+        for offset, batch in panels.items():
+            h = batch[NAME]
+            _history(h, review, NAME, h[0]["series_ref"], offset, {}, daily["clock"]["sessions"])
+        x, y = (panels[o][NAME][251] for o in (0, 2))
+        previous = x["sources"]["equity"]["sha256"]
+        leg = y["residual"]["legs"]["equity"]
+        self.assertEqual(leg["start_hash"], previous)
+        self.assertEqual(leg["start"], x["residual"]["legs"]["equity"]["close"])
+        history = panels[2][NAME]
+        leg["start_hash"] = bind(["other", previous])
+        review["history"][NAME]["2"] = bind(history)
+        with self.assertRaisesRegex(ValueError, "R02_RESIDUAL_CONTINUITY"):
+            _history(history, review, NAME, y["series_ref"], 2, {}, daily["clock"]["sessions"])
+        leg["start_hash"] = previous
+        leg["start"] += 0.125
+        beta = profile["history"][y["session_date"]]
+        a, u, v = [10000 * (log(l["close"]) - log(l["start"])) for l in y["residual"]["legs"].values()]
+        y["value"] = a - beta["beta_market"] * u - beta["beta_sector"] * v
+        review["history"][NAME]["2"] = bind(history)
+        signed(m, review, daily)
+        s = open_sample(self.b, m, mapping)
+        self.assertTrue(s.activate()["slot_ready"])
+        first, _ = packet(m, panels, 0)
+        sf.propose(s, 0, precomputed=first)
+        actual = s.slot(0)
+        self.assertEqual(actual["forecast"]["kind"], "PREDICTION")
+        second, _ = packet(m, panels, 1)
+        denied = sf.propose(s, 1, precomputed=second, verify=False)
+        self.assertEqual(denied[1]["reason"], "R02_RESIDUAL_CONTINUITY")
+        self.assertEqual(s.slot(1)["forecast"]["reason_codes"], ["R02_RESIDUAL_CONTINUITY"])
+        self.assertEqual(self.b.read("approved_forecast", DAY + "/0"), actual)
+
+    def test_reopened_series_excludes_only_an_independently_declared_restart(self):
+        from trading_system.slot_residual import continuity
+
+        m, _, panels = fixture(indices=(0, 1))
+        r = m["factor_review"]
+        sessions = sf.daily("current")[1]["clock"]["sessions"]
+        x, y = panels[0][NAME], panels[2][NAME]
+        link = r["residual_profile"]["joins"]["0"]
+        y[1]["residual"]["reset"] = 2
+        for leg in y[1]["residual"]["legs"].values():
+            leg["start_kind"] = "open"
+        with self.assertRaisesRegex(ValueError, "R02_RESIDUAL_CONTINUITY"):
+            continuity(y, r, 2, sessions)
+        link["reopened"] = [instant(x[1]["slot_end"]).isoformat()]
+        with self.assertRaisesRegex(ValueError, "R02_RESIDUAL_CONTINUITY"):
+            continuity(x, r, 0, sessions)
+        keep = [p for p in x if p is not x[1]]
+        link["observations"] = bind(
+            sorted(
+                [
+                    [
+                        p["session_date"],
+                        instant(p["slot_end"]).isoformat(),
+                        [
+                            [
+                                role,
+                                p["sources"][role]["sha256"],
+                                float(p["residual"]["legs"][role]["close"]),
+                            ]
+                            for role in ROLES
+                        ],
+                    ]
+                    for p in keep
+                ]
+            )
+        )
+        continuity(x, r, 0, sessions)
+        continuity(y, r, 2, sessions)
 
     def test_true_reset_uses_the_same_origin_on_all_three_legs(self):
         from trading_system.factor_delivery import inspect_minutes, snapshot
