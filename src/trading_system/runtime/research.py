@@ -37,14 +37,18 @@ def _calendar(calendar, target, cutoff):
 def _tasks(quality, companies, observations, ledger, errors, trends, selected):
     tasks = []
 
-    def issue(owner, code, scope, action):
+    def issue(owner, code, scope, action, *, alert=None):
+        key = [owner, code, scope, quality["session_end"]]
+        if alert is not None:
+            key.append(ref(alert["rule"]))
         tasks.append(
             dict(
                 owner=owner,
                 reason=code,
                 scope=scope,
                 action=action,
-                id=ref([owner, code, scope, quality["session_end"]]),
+                id=ref(key),
+                **(dict(check=alert) if alert is not None else {}),
             )
         )
 
@@ -63,10 +67,14 @@ def _tasks(quality, companies, observations, ledger, errors, trends, selected):
         if row["gaps"]:
             issue("Data", "MARKET_GAPS", row["symbol"], "核对交易日、复权、盘后报价和历史可比样本")
         for alert in row["invalidation"]:
+            scope = row["symbol"] + "/" + alert["rule"]["metric"]
             if alert["state"] == "triggered":
-                issue("Agent2", "REASSESS", row["symbol"] + "/" + alert["rule"]["metric"], "复核原论点，保留原分")
+                issue("Agent2", "REASSESS", scope, "复核原论点，保留原分", alert=alert)
             if alert["state"] == "unknown":
-                issue("Agent3", "METRIC_MISSING", row["symbol"] + "/" + alert["rule"]["metric"], "补核失效指标")
+                if alert.get("conflict"):
+                    issue("Agent3", "METRIC_CONFLICT", scope, "同日观测冲突，核对原值与单位", alert=alert)
+                else:
+                    issue("Agent3", "METRIC_MISSING", scope, "补核失效指标", alert=alert)
     for entry in ledger:
         if entry["review_reasons"]:
             issue("Review", "EVENT_CONFLICT", entry["event_id"], "核分歧及同级冲突，不得回写旧版本")
@@ -284,7 +292,15 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
     symbol = settings["symbol"]
     selected = next(c for c in companies if c["symbol"] == symbol)
     event_data = events(jobs["event"], timeline, companies, dates, target, previous, errors)
-    upcoming = schedules(jobs["upcoming"], companies, target, errors)
+    calendar_changes = []
+    upcoming = schedules(
+        [*jobs["upcoming"], *jobs.get("retired_plans", ())],
+        companies,
+        target,
+        errors,
+        evidence=evidence,
+        decisions=calendar_changes,
+    )
     priors = event_priors(jobs["event_prior"], cutoff, errors)
     roster = coverage(settings, at, evidence, trends, companies, states)
     # Only the monitoring screen receives extra, previously imported prices.
@@ -383,6 +399,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         rank=selected["rank"],
         start=selected["start"],
         upcoming=upcoming,
+        **(dict(schedule_decisions=calendar_changes) if calendar_changes else {}),
         event_priors=priors,
         policy=dict(status="pending_confirmation", **asdict(policy)),
         **event_data,

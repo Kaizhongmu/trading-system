@@ -370,9 +370,10 @@ def events(jobs, timeline, companies, dates, target, previous, errors):
     )
 
 
-def schedules(jobs, companies, target, errors):
+def schedules(jobs, companies, target, errors, *, evidence=None, decisions=None):
+    """Apply announcements by source edition and draft time, never approval order."""
     valid = {c["symbol"] for c in companies if c["status"] == "active" and not c["start"]}
-    out = {}
+    groups = defaultdict(list)
     for job in jobs:
         try:
             symbol, day, kind = ticker(job["symbol"]), job["scheduled_day"], job["type"]
@@ -385,22 +386,60 @@ def schedules(jobs, companies, target, errors):
                 and type(job.get("major", False)) is bool,
                 "SCHEDULE",
             )
-            if symbol in valid:
-                key = symbol, job["schedule_ref"]
-                out.pop(key, None)
-                if day >= target and not job.get("cancelled"):
-                    out[key] = dict(
-                        symbol=symbol,
-                        scheduled_day=day,
-                        type=kind,
-                        expiration=kind == "expiry",
-                        major=job.get("major", False),
-                        article_refs=job["article_refs"],
-                        available_at=job["reviewed_at"],
-                    )
+            if symbol not in valid:
+                continue
+            declared = instant(job.get("statement_at") or job["available_at"])
+            edition = declared
+            if job.get("current") is False:
+                edition = instant(job["retired_origin"])
+            elif evidence is not None:
+                edition = max(
+                    instant(evidence[k].get("updated_at") or evidence[k]["published_at"])
+                    for k in job["article_refs"]
+                )
+            groups[symbol, job["schedule_ref"]].append(((edition, declared), job))
         except ERRORS:
             errors["SCHEDULE_INVALID"] += 1
-    return sorted(out.values(), key=lambda r: (r["scheduled_day"], r["symbol"]))
+
+    out = []
+    for (symbol, key), rows in sorted(groups.items()):
+        times = max(t for t, _ in rows)
+        active = [v for t, v in rows if t == times]
+        if max(v["scheduled_day"] for v in active) < target:
+            continue
+        versions = {
+            (v["scheduled_day"], v["type"], v.get("major", False), v.get("cancelled", False))
+            for v in active
+        }
+        refs = sorted({k for v in active for k in v["article_refs"]})
+        when = max((v["reviewed_at"] for v in active), key=instant)
+        detail = dict(
+            symbol=symbol,
+            schedule_ref=key,
+            article_refs=refs,
+            available_at=when,
+            source_at=times[0].isoformat(),
+            statement_at=times[1].isoformat(),
+        )
+        if any(v.get("current") is False for v in active):
+            # An earlier plan cannot be reinstated by loss of the newer
+            # document. Wait for a fresh notice on the same subject.
+            errors["SCHEDULE_WITHDRAWN"] += 1
+            if decisions is not None:
+                decisions.append(dict(detail, state="withdrawn"))
+            continue
+        if len(versions) > 1:
+            errors["SCHEDULE_CONFLICT"] += 1
+            if decisions is not None:
+                decisions.append(dict(detail, state="conflict"))
+            continue
+        day, kind, major, cancelled = next(iter(versions))
+        plan = dict(detail, scheduled_day=day, type=kind, expiration=kind == "expiry", major=major)
+        if not cancelled:
+            out.append(plan)
+        if decisions is not None:
+            decisions.append(dict(plan, state="cancelled" if cancelled else "scheduled"))
+    return sorted(out, key=lambda r: (r["scheduled_day"], r["symbol"], r["schedule_ref"]))
 
 
 def event_priors(jobs, cutoff, errors):

@@ -280,3 +280,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT80 | 默认桌面入口可能复用没开日线和读报的实例 | 三个入口一致核对所需来源，缺项保留原实例，返回状态 2。test_desktop_minute 覆盖初启、单缺、双缺及兼容已开启的分钟权限 |
 | RT81 | 盘中每次轮询都从页面移除已展开的评分与原件。手动更新等候响应时，旧轮询可能提前重读历史材料 | 不变的内容保留位置，仍重新读取本机和影子历史。遇到核验失败、时效边界、选择变化或标签成熟则更新。browser_live_poll、browser_shadow、browser_ranking 和 test_console.cjs 覆盖时钟、失败撤件、恢复、跨页查询以及手动更新 |
 | RT82 | 一条评级缺目标价导致整份财务被拒收，已核估值和同类对照只能在原字段查 | 评级和目标价逐项留缺，单条不作共识，已核统计与四季结果保留。同类别、同日同口径正倍数及相同财季单列比较，不反写评分。test_research_runtime、test_company_handoff、browser_ranking、browser_research |
+| RT82-A | 口径均填未知时算出了估值中位数，没有增长年数也把 PEG 纳入比较 | 识别明确期间，增长率年数与方向单独绑定 PEG。未识别值照常展示。test_research_runtime 的 valuation_requires_period |
+| RT83 | 旧日实测晚核，撤销新日重评。已取消的预定事项被晚审旧稿或依据换版重新激活 | 按观测期、声明时钟和可用时钟分别处理。同日冲突、撤件和取消不派生数值或日卡标记。每日页对照重评、补核、日程及采用卡号。test_research_runtime、test_company_handoff 和 browser_ranking |

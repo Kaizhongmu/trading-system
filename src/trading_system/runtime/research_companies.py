@@ -50,6 +50,22 @@ _AMOUNTS = (
 _VALUATION = ("ps", "pe", "peg")
 
 
+def multiple_bases(item):
+    """Compare only explicit periods. Growth horizons describe PEG alone."""
+    basis = item.get("valuation_basis")
+    if not item.get("as_of") or not basis:
+        return {}
+    match = re.fullmatch(
+        r"(TTM|LTM|NTM|FY[1-9][0-9]{3})(?: / EPS growth (?:forward |trailing )?[1-9][0-9]?Y)?", basis
+    )
+    if not match:
+        return {}
+    periods = {"ps": match[1], "pe": match[1]}
+    if basis != match[1]:
+        periods["peg"] = basis
+    return periods
+
+
 def _amount(value):
     if value is None:
         return None
@@ -214,6 +230,7 @@ def _profile(job, evidence):
             row.update(
                 {k: None if claim.get(k) is None else number(claim[k], -1e12, 1e12) for k in _VALUATION}
             )
+            row["comparable_basis"] = multiple_bases(row)
         if field == "guidance":
             expected = _amount(claim.get("expected"))
             actual = _amount(claim.get("actual"))

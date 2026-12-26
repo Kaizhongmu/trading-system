@@ -445,7 +445,11 @@ def _structure(days, policy):
 
 
 def _checks(company, observations, indicators):
+    """Use the latest observation, not the last review of any period."""
     results = []
+    first_day = (
+        instant(company["as_of"]).astimezone(ET).date().isoformat() if company.get("as_of") else None
+    )
     for rule in company["detail"].get("invalidations", []):
         candidates = []
         if observations and observations[-1].get(rule["metric"]) is not None:
@@ -460,25 +464,47 @@ def _checks(company, observations, indicators):
                 "close_position": "ratio",
             }.get(rule["metric"])
             observed = _known(row, rule["metric"]) if unit else None
-            if unit and unit == rule["unit"] and instant(observed) >= instant(company["as_of"]):
-                candidates.append((instant(observed), row[rule["metric"]], [row["snapshot_ref"]]))
+            if (
+                unit
+                and unit == rule["unit"]
+                and row["day"] >= first_day
+                and instant(observed) >= instant(company["as_of"])
+            ):
+                candidates.append(
+                    (row["day"], instant(observed), row[rule["metric"]], [row["snapshot_ref"]])
+                )
         for item in indicators:
             if (
                 item["symbol"] == company["symbol"]
                 and item["unit"] == rule["unit"]
                 and item["metric"] == rule["metric"]
                 and instant(item["reviewed_at"]) >= instant(company["as_of"])
-                and item["observed_on"] >= instant(company["as_of"]).astimezone(ET).date().isoformat()
+                and item["observed_on"] >= first_day
+                and item["category"] == company["category"]
+                and item.get("scope", "security") == "security"
             ):
-                candidates.append((instant(item["reviewed_at"]), item["value"], item["article_refs"]))
+                candidates.append(
+                    (
+                        item["observed_on"],
+                        instant(item["reviewed_at"]),
+                        item["value"],
+                        item["article_refs"],
+                    )
+                )
         state, value, refs = "unknown", None, []
+        meta = {}
         if candidates:
-            latest = max(c[0] for c in candidates)
-            found = [v for stamp, v, _ in candidates if stamp == latest]
-            if len(set(found)) == 1:
-                value = found[0]
-                refs = sorted({key for stamp, _, keys in candidates if stamp == latest for key in keys})
+            observed_on = max(c[0] for c in candidates)
+            current = [c for c in candidates if c[0] == observed_on]
+            latest = max(c[1] for c in current)
+            meta.update(observed_on=observed_on, available_at=latest.isoformat())
+            found = {c[2] for c in current}
+            refs = sorted({key for c in current for key in c[3]})
+            if len(found) == 1:
+                value = next(iter(found))
                 state = "triggered" if _COMPARE[rule["op"]](value, rule["threshold"]) else "clear"
+            else:
+                meta["conflict"] = True
         results.append(
             dict(
                 rule=rule,
@@ -486,7 +512,7 @@ def _checks(company, observations, indicators):
                 value=value,
                 evidence_refs=refs,
                 request_reassessment=state == "triggered",
-                **({"available_at": latest.isoformat()} if candidates else {}),
+                **meta,
             )
         )
     return results

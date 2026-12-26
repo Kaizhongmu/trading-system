@@ -147,6 +147,8 @@ function claimDetails(card,field,v,news){
     card.append(table(["P/S","P/E","PEG"],[[v.ps,v.pe,v.peg]]));
     card.append(p(v.valuation_basis?"估值口径 "+v.valuation_basis:"估值口径未明确","note"));
     if(!v.as_of||!v.valuation_basis)card.append(p("缺观察日或口径，不作估值横比。","note"));
+    else if(v.comparable_basis&&!v.comparable_basis.pe)card.append(p("期间或口径不明确，仅列原值。","note"));
+    else if(v.comparable_basis&&v.peg!=null&&!v.comparable_basis.peg)card.append(p("缺每股收益增长率期间，PEG 仅列原值。","note"));
   }
   for(const [key,source] of [[v.source_ref,"核对引用原件"],[v.estimate_ref,"核对事前预期"]]){
     if(!key)continue;
@@ -206,7 +208,8 @@ function reviewedCompany(c,assessedAt,news=[],comparisons=[]){
       }
       if(lines.length)main.append(details(label+" · "+lines.length+" 项",box("",...lines)));
     }
-    if(a.invalidations?.length)main.append(details("后续验证与失效条件",view(a.invalidations)));
+    if(a.invalidations?.length)main.append(details("后续验证与失效条件",table(["条件","阈值","验证期","原件"],
+      a.invalidations.map(rule=>[rule.condition,ruleName(rule),rule.horizon+" 个季度",short(rule.source_ref)]))));
   }
   main.append(gaps(c.gaps),details("完整分项与来源",view({本期资料:c.source_version,评分依据:c.score_source,评分版本:c.score_version,detail:c.detail,reasons:c.reasons,加权贡献:c.contributions})));
   return main;
@@ -407,7 +410,60 @@ function marketInferences(row){
   return inference;
 }
 
-function marketObservation(row,r){
+function ruleName(r){
+  return r.metric+" "+({lt:"<",le:"≤",gt:">",ge:"≥",eq:"="}[r.op]||r.op)+" "+r.threshold+" "+r.unit;
+}
+function checkPanel(row,r,card){
+  const checks=row.invalidation||[], plans=(r.schedule_decisions||row.upcoming||[]).filter(x=>x.symbol===row.symbol);
+  const out=box("checking"), sources=new Map((r.news||[]).map(x=>[x.ref,x]));
+  function originals(keys){
+    const record=box("");
+    for(const ref of new Set(keys)){
+      const a=sources.get(ref);
+      if(a)record.append(reportItem(a));
+      else record.append(p("依据编号 "+short(ref)+(row.days?.some(x=>x.snapshot_ref===ref)?" · 见交易观测的行情快照":" · 正文未随本快照提供"),"note"));
+    }
+    return details("查看依据",record);
+  }
+  if(checks.length){
+    const section=box("company-checks",node("h4","论点失效检查"));
+    for(const x of checks){
+      const rule=x.rule;
+      const item=(r.review?.tasks||[]).find(t=>t.scope===row.symbol+"/"+rule.metric&&t.check&&
+        t.check.state===x.state&&Object.entries(rule).every(([k,v])=>t.check.rule[k]===v));
+      const label=x.state==="clear"?"未触发":x.state==="triggered"?"已触发":x.conflict?"同日观测冲突 · 待核":"缺少合格观测 · 待核";
+      const entry=box("rule-check block",p(ruleName(rule)+"　·　"+label,x.state==="clear"?"":"warn"),
+        p(rule.condition+" · 验证期 "+rule.horizon+" 个季度","note"));
+      if(x.observed_on)entry.append(p("观测日 "+x.observed_on+(x.value!=null?"　·　实测 "+x.value+" "+rule.unit:"")));
+      else if(x.value!=null)entry.append(p("实测 "+x.value+" "+rule.unit));
+      if(x.available_at)entry.append(p("可知 "+local(x.available_at)+" ET","note"));
+      if(item)entry.append(p((item.owner==="Agent2"?"公司重评":"指标补核")+"任务 "+short(item.id)+" · "+item.action));
+      else if(x.request_reassessment)entry.append(p("已申请重评，原评分保留。"));
+      entry.append(originals([rule.source_ref,...x.evidence_refs]));
+      section.append(entry);
+    }
+    out.append(section);
+  }
+  if(plans.length){
+    const labels={earnings:"财报",guidance:"指引",rating:"评级",product:"产品",macro:"宏观",personnel:"人事",expiry:"期权到期",other:"其他"};
+    const section=box("company-plans",node("h4","预定事项与变更"));
+    const same=card&&card.research_version===r.version&&card.symbol===row.symbol&&card.target===r.target;
+    for(const v of plans){
+      const state=v.state==="withdrawn"?"依据失效 · 待新公告":v.state==="conflict"?"声明冲突 · 不采用":v.state==="cancelled"?"已取消 · 不采用":"已登记";
+      const line=box("plan-entry block",p([v.scheduled_day,labels[v.type],v.major?"重大":"",state].filter(Boolean).join(" · ")),
+        p((v.schedule_ref?"事项 "+v.schedule_ref+" · ":"")+"核定 "+local(v.available_at)+" ET","note"));
+      if(v.statement_at)line.append(p("原件 "+local(v.source_at)+" ET · 声明 "+local(v.statement_at)+" ET","note"));
+      if(same&&(!v.state||v.state==="scheduled")&&v.scheduled_day===card.target&&card.event_flags?.includes(v.type))
+        line.append(p("日卡 "+short(card.version)+" 含"+labels[v.type]+"标记。"));
+      if(v.state!=="withdrawn")line.append(originals(v.article_refs||[]));
+      else line.append(p("请以重新核定的公告为准，较早的安排不会自动恢复。","note"));
+      section.append(line);
+    }
+    out.append(section);
+  }
+  return out;
+}
+function marketObservation(row,r,card=null){
   const linked=r.observation_inputs?.[row.symbol]||{};
   const {basis,source}=marketFacts(row,linked);
   const h=row.history;
@@ -419,6 +475,7 @@ function marketObservation(row,r){
     box("cols",inference,box("",node("h4","历史契合 · "+h.sample_count+" 例"),
       p(h.summary||why[h.reason]||"暂无可评价的历史样本。"),
       h.confidence!=null?p("置信度 "+pct(h.confidence),"note"):p("样本不足时不估置信度。","note"))),
+    checkPanel(row,r,card),
     details("匹配规则、推断与行情原件",view({市场推断:row.inferences,历史契合:h,观测输入:linked,数据缺项:row.gaps})),
     details("事件、预定事项与论点失效条件",view({新闻:row.news,将发生:row.upcoming,失效条件:row.invalidation})));
   result.classList.add("observation");

@@ -99,6 +99,27 @@ def exercise(port, width, output, settle, neutral, on_receipt):
             expect(ledger).to_contain_text("已启用日卡 " + card[:12])
             expect(ledger).to_contain_text("事件输入 " + entry["receipt"]["input"][:12])
             if not settle and not neutral:
+                observation = page.locator('.observation[data-symbol="UNIT"]')
+                notes = observation.locator(".company-checks")
+                for line in (
+                    "demand < 8 unit",
+                    "实测 6 unit",
+                    "公司重评任务",
+                    "实测 15 unit",
+                    "未触发",
+                    "缺少合格观测 · 待核",
+                    "指标补核任务",
+                ):
+                    expect(notes).to_contain_text(line)
+                assert notes.locator(".rule-check").count() == 3
+                notes.locator("summary").first.click()
+                expect(notes).to_contain_text("Earnings release UNIT")
+                plans = observation.locator(".company-plans")
+                expect(plans).to_contain_text("宏观 · 重大 · 已取消 · 不采用")
+                expect(plans).to_contain_text("日卡 " + card[:12] + " 含期权到期标记")
+                if output:
+                    notes.screenshot(path=output / f"rule-checks-{width}.png")
+                    plans.screenshot(path=output / f"plan-checks-{width}.png")
                 expect(ledger).to_contain_text("收益增量留空")
                 expect(ledger).to_contain_text("Earnings release UNIT")
                 assert len(initial["trends"]) == 1
@@ -253,7 +274,7 @@ def serve(driver, output, settle, neutral, on_receipt):
             e = (
                 prepared(root, amplitude=settle, neutral=neutral)
                 if settle or neutral
-                else from_reviewed_index(root, comparisons=True)
+                else from_reviewed_index(root, comparisons=True, alerts=True)
             )
             arrived = Event()
             now = et(lab.DAY, "17:00")

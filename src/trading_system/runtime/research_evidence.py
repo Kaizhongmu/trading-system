@@ -260,8 +260,8 @@ def _load(records, end):
     )
 
 
-def _previous_stop(row, records, start, end, arrivals, reviews, chains):
-    """Recover only an earlier accepted interruption. Never re-admit a broken source."""
+def _previous_notice(row, records, start, end, arrivals, reviews, chains):
+    """Recover a previous restriction or supersession, never fresh support."""
     refs = row["article_refs"]
     check(type(refs) is list and refs and all(type(k) is str for k in refs), "STOP_REFS")
     keys = {ref(row), *refs}
@@ -283,6 +283,11 @@ def _previous_stop(row, records, start, end, arrivals, reviews, chains):
         )
         match = next((x for x in verified[row["kind"]] if x["ref"] == ref(row)), None)
         if match:
+            if row["kind"] == "upcoming":
+                published = max(
+                    (origin[k].get("updated_at") or origin[k]["published_at"] for k in refs), key=instant
+                )
+                return dict(match, current=False, retired_origin=published)
             source = origin[match["status_ref"]]
             return dict(
                 match, current=False, retired_origin=source.get("updated_at") or source["published_at"]
@@ -407,7 +412,7 @@ def register(records, *, at, start, _recover_stops=True):
             )
             subjects(row, timeline)
             statement = row["available_at"]
-            if row["kind"] in ("company", "listing") and row.get("packet_ref"):
+            if row["kind"] in ("company", "listing", "upcoming") and row.get("packet_ref"):
                 receipt = receipts[ref(row)]
                 check(
                     row["packet_ref"] == receipt.get("packet_ref")
@@ -442,7 +447,11 @@ def register(records, *, at, start, _recover_stops=True):
             destination.append(
                 dict(
                     row,
-                    **(dict(statement_at=statement) if row["kind"] in ("company", "listing") else {}),
+                    **(
+                        dict(statement_at=statement)
+                        if row["kind"] in ("company", "listing", "upcoming")
+                        else {}
+                    ),
                     source_reviewed_at=original,
                     reviewed_at=effective,
                     current=current,
@@ -452,18 +461,20 @@ def register(records, *, at, start, _recover_stops=True):
             )
         except ERRORS:
             errors["NOT_REVIEWED_" + row["kind"].upper()] += 1
-            if (
-                _recover_stops
-                and row.get("kind") in ("company", "listing")
-                and row.get("symbol")
-                and row.get("status") in ("halted", "delisted", "unlisted", "expired")
-            ):
+            plan = row.get("kind") == "upcoming"
+            stop = row.get("kind") in ("company", "listing") and row.get("status") in (
+                "halted",
+                "delisted",
+                "unlisted",
+                "expired",
+            )
+            if _recover_stops and row.get("symbol") and (plan or stop):
                 try:
-                    accepted = _previous_stop(row, records, start, end, arrivals, reviews, chains)
+                    accepted = _previous_notice(row, records, start, end, arrivals, reviews, chains)
                 except ERRORS:
                     accepted = None
                 if accepted:
-                    ready["retired_stops"].append(accepted)
+                    ready["retired_plans" if plan else "retired_stops"].append(accepted)
     for tasks in ready.values():
         tasks.sort(key=lambda r: (instant(r["reviewed_at"]), r["ref"]))
     if ready.get("event"):

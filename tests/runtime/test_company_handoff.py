@@ -78,7 +78,49 @@ def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_unt
     service.preview(engine, old, lab.clock("14:01"))
 
 
-def from_reviewed_index(root, *, conflict=False, late_profile=False, halted=False, comparisons=False):
+def alerted_packet(p, report):
+    """Five separately reviewed messages, including the obsolete plan reviewed last."""
+
+    def send(kind, when, **fields):
+        batch = report("agent3")
+        batch["event"] = []
+        batch[kind] = [dict(sources=[0], symbol="UNIT", **fields)]
+        return p.send("agent3", batch, when=when)
+
+    measure = dict(
+        category="test",
+        unit="unit",
+        observed_on=lab.DAY,
+        purpose="measurement",
+        scope="security",
+        sector=None,
+        subsector=None,
+        period=None,
+        metric_type=None,
+    )
+    readings = [
+        send("indicator", "13:20", **measure, metric=metric, value=value)
+        for metric, value in [("demand", 6), ("capacity", 15)]
+    ]
+    macro = dict(type="macro", scheduled_day=day, major=True, transmission=None, schedule_ref="A")
+    stale = send("upcoming", "13:20", **macro, cancelled=False)
+    remove = send("upcoming", "13:21", **macro, cancelled=True)
+    keep = send(
+        "upcoming", "13:21", **dict(macro, type="expiry", major=False, schedule_ref="B"), cancelled=False
+    )
+    todo = readings + [keep, remove]
+    packets = {k: p.row(k, "13:22")["packet"] for k in todo + [stale]}
+    for k in todo:
+        p.review(packets[k], "13:23")
+    for k in todo:
+        assert p.row(k, "13:24")["status"] == "delivered"
+    p.review(packets[stale], "13:25")
+    assert p.row(stale, "13:26")["status"] == "delivered"
+
+
+def from_reviewed_index(
+    root, *, conflict=False, late_profile=False, halted=False, comparisons=False, alerts=False
+):
     """Supply public headlines, then independent offline originals and fixture reviews."""
     from test_briefs import Packets, report, write
     from test_search_index import reply
@@ -183,6 +225,19 @@ def from_reviewed_index(root, *, conflict=False, late_profile=False, halted=Fals
                     ),
                     dict(empty, field="holdings_13f", quarter_end="2026-09-30", kind="fact"),
                 ]
+            if alerts and s == "UNIT":
+                row["invalidations"] = [
+                    dict(
+                        metric=m,
+                        unit="unit",
+                        condition="quarterly risk",
+                        op="lt",
+                        threshold=8,
+                        horizon=2,
+                        source=0,
+                    )
+                    for m in ("demand", "capacity", "supply")
+                ]
             pending.append(p.send("agent2", body, when="13:10"))
         p.articles = pairs["UNIT"]
         event = p.send("agent3", when="13:10")
@@ -201,6 +256,8 @@ def from_reviewed_index(root, *, conflict=False, late_profile=False, halted=Fals
             assert original["packet"] == p.row(incomplete, "13:17")["packet"]
             p.review(original["packet"], "13:18")
             assert p.row(incomplete, "13:19")["status"] == "delivered"
+        if alerts:
+            alerted_packet(p, report)
         add_history(engine)
         service.preview(engine, old, lab.clock("14:01"))
         return engine
@@ -405,6 +462,53 @@ def listing_cycle(root, *, target="UNIT", resume=False, broken=False):
 
 
 class Rank(TestCase):
+    def test_trigger_and_cancel_reach_review_and_prior_with_legacy_restart(self):
+        from trading_system.runtime import briefs
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            e = from_reviewed_index(root, alerts=True)
+            end = et(day, "09:38:08").isoformat()
+            try:
+                rows = e.feed.records("news", lab.clock("14:01"))
+                legacy = [
+                    {k: v for k, v in t.items() if k not in ("statement_at", "packet_at")} for t in rows
+                ]
+                patched = briefs.legacy_statement_receipts(e.b, legacy, lab.clock("14:01"))
+                self.assertEqual(len(patched), 9)
+                self.assertEqual([patched.get(lab.ref(t), t) for t in legacy], rows)
+                e.run(through=end)
+                d = desk.project(e.b, at=end)
+                c = d["card"]
+                r = d["research"]
+                self.assertEqual(
+                    [x["state"] for x in r["schedule_decisions"]], ["cancelled", "scheduled"]
+                )
+                self.assertEqual(c["event_flags"], ["earnings", "expiry", "news"])
+                self.assertEqual(c["research_version"], r["version"])
+                review = e.b.latest("agent3_review", end)
+                (t,) = (x for x in review["review"]["tasks"] if x["reason"] == "REASSESS")
+                self.assertEqual(
+                    (t["owner"], t["scope"], t["check"]["value"]), ("Agent2", "UNIT/demand", 6)
+                )
+                records = next(
+                    row["invalidation"] for row in r["observations"] if row["symbol"] == "UNIT"
+                )
+                self.assertEqual([x["state"] for x in records], ["triggered", "clear", "unknown"])
+                self.assertEqual(records[0], t["check"])
+                point = result.project(e.b, end, symbol="UNIT", day=day, slot=0)
+                self.assertEqual((point["status"], point["card_version"]), ("mature", c["version"]))
+                self.assertEqual(point["basis"]["company"]["score"], 3.15)
+                e.b.verify()
+            finally:
+                e.b.close()
+            b = Book(root / "fixture", "fixture", readonly=True)
+            try:
+                self.assertEqual(desk.project(b, at=end)["research"], r)
+                self.assertEqual(result.project(b, end, symbol="UNIT", day=day, slot=0), point)
+            finally:
+                b.close()
+
     def test_partial_analyst_keeps_score_and_equivalent_dated_peers_reach_mature_slot(self):
         with TemporaryDirectory() as folder:
             e = from_reviewed_index(Path(folder), comparisons=True)

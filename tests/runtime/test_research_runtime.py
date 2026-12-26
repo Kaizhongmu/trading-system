@@ -381,6 +381,39 @@ class ResearchTests(TestCase):
         ):
             self.assertEqual(read(**claim)["quality"]["errors"]["COMPANY_INVALID"], 1)
 
+    def test_valuation_requires_period_and_peg_growth_horizon(self):
+        from trading_system.runtime.research_visible import comparisons
+
+        a, b = article(), article(APPLE)
+        for basis, keys in (
+            ("未知", set()),
+            ("TTM / EPS growth unknown", set()),
+            ("TTM / EPS growth 0Y", set()),
+            ("TTM", {"pe", "ps"}),
+            ("FY2026", {"pe", "ps"}),
+            ("NTM / EPS growth forward 2Y", {"pe", "ps", "peg"}),
+        ):
+            with self.subTest(basis=basis):
+                rows = checked(a) + checked(b)
+                claim = dict(
+                    field="valuation",
+                    kind="fact",
+                    source_ref=ref(a),
+                    text="snapshot",
+                    ps=4,
+                    pe=12,
+                    peg=2,
+                    as_of=DAY,
+                    valuation_basis=basis,
+                )
+                for i, sym in enumerate(NAMES, 1):
+                    rows += checked(company([a, b], symbol=sym, index=i, claims=[claim]))
+                r = run(rows)
+                self.assertEqual((r["score"], r["rank"]), (2.9, 6))
+                self.assertEqual(r["companies"][-1]["detail"]["claims"]["valuation"][0]["peg"], 2)
+                by_key = {x["metric"] for x in comparisons(r["companies"])["UNIT"]}
+                self.assertEqual(by_key, keys | {"rule40"})
+
     def test_multiples_compare_unique_same_day_peers_and_never_revise_scores(self):
         from trading_system.runtime.research_visible import comparisons
 
@@ -501,6 +534,150 @@ class ResearchTests(TestCase):
         r = run(checked(early) + checked(b) + checked(company([early, b])) + checked(event([early])))
         self.assertEqual(r["events"][0]["first_day"], DAY)
         self.assertEqual(r["events"][0]["session_type"], "intraday")
+
+    def test_no_late_clear_and_no_cross_scope_match_for_thesis_checks(self):
+        old = "2026-12-23"
+
+        def prev(row):
+            return {
+                key: value.replace(DAY, old)
+                if isinstance(value, str) and value.startswith(DAY)
+                else value
+                for key, value in row.items()
+            }
+
+        a, b = prev(article()), prev(article(APPLE))
+        rule = dict(
+            metric="demand",
+            op="lt",
+            threshold=8,
+            condition="test",
+            horizon=2,
+            unit="unit",
+            source_ref=ref(a),
+        )
+        c = prev(company([a, b], quarters=[], invalidations=[rule]))
+        z = article(article_id="latest", domains=["test", "other"])
+        rows = checked(a) + checked(b) + checked(c) + checked(z)
+
+        def indicator(src, d, value, t, category="test"):
+            return checked(
+                dict(
+                    kind="indicator",
+                    by="author",
+                    article_refs=[ref(src)],
+                    symbol="UNIT",
+                    metric="demand",
+                    category=category,
+                    observed_on=d,
+                    unit="unit",
+                    value=value,
+                    available_at=clock(t),
+                )
+            )
+
+        rows += indicator(z, DAY, 6, "15:00")
+        rows += indicator(a, old, 12, "16:00")
+        rows += indicator(z, DAY, 11, "16:20", "other")
+        result = run(rows)
+        (item,) = (t for t in result["review"]["tasks"] if t["reason"] == "REASSESS")
+        self.assertEqual((item["owner"], item["scope"]), ("Agent2", "UNIT/demand"))
+        check = item["check"]
+        self.assertEqual((check["state"], check["value"], check["observed_on"]), ("triggered", 6, DAY))
+        self.assertEqual(check["evidence_refs"], [ref(z)])
+        third = article(article_id="other")
+        rows += checked(third) + indicator(third, DAY, 12, "17:00")
+        self.assertIn("REASSESS", run(rows, at=clock("16:59"))["gaps"])
+        hold = run(rows)
+        self.assertNotIn("REASSESS", hold["gaps"])
+        (task,) = (t for t in hold["review"]["tasks"] if t["reason"] == "METRIC_CONFLICT")
+        self.assertEqual(task["check"]["state"], "unknown")
+        self.assertEqual(task["check"]["evidence_refs"], sorted([ref(z), ref(third)]))
+        self.assertIsNone(task["check"]["value"])
+
+    def test_upcoming_announcement_clock_precedes_receipt_and_ties_withhold(self):
+        a, b = article(), article(APPLE)
+        base = checked(a) + checked(b) + checked(company([a, b]))
+
+        def plan(src, cancel, t, review):
+            return checked(
+                dict(
+                    kind="upcoming",
+                    by="author",
+                    article_refs=[ref(src)],
+                    symbol="UNIT",
+                    type="macro",
+                    scheduled_day=TARGET,
+                    major=True,
+                    schedule_ref="A",
+                    cancelled=cancel,
+                    available_at=clock(t),
+                ),
+                when=clock(review),
+            )
+
+        stale = plan(a, False, "13:10", "16:00")
+        stop = plan(b, True, "13:30", "15:59")
+        for data in [stop + stale, stale + stop]:
+            out = run(base + data)
+            self.assertFalse(out["upcoming"])
+            self.assertEqual(out["schedule_decisions"][0]["state"], "cancelled")
+        on = plan(a, False, "13:30", "16:00")
+        conflict = run(base + stop + on)
+        self.assertEqual(conflict["schedule_decisions"][0]["state"], "conflict")
+        self.assertIn("SCHEDULE_CONFLICT", conflict["gaps"])
+        self.assertFalse(conflict["upcoming"])
+        restore = run(base + stop + stale + plan(a, False, "16:05", "17:01"))
+        self.assertEqual(restore["upcoming"][0]["type"], "macro")
+        self.assertEqual(restore["schedule_decisions"][0]["state"], "scheduled")
+
+    def test_withdrawn_plan_never_reinstates_prior_notice_before_new_support(self):
+        a, b = article(), article(APPLE)
+        d = article(article_id="independent", body_sha256=ref("independent"))
+        base = checked(a) + checked(b) + checked(d) + checked(company([a, d]))
+
+        def eventday(src, cancel, t, review):
+            return checked(
+                dict(
+                    kind="upcoming",
+                    by="author",
+                    article_refs=[ref(src)],
+                    symbol="UNIT",
+                    type="macro",
+                    scheduled_day=TARGET,
+                    major=True,
+                    schedule_ref="A",
+                    cancelled=cancel,
+                    available_at=clock(t),
+                ),
+                when=clock(review),
+            )
+
+        initial = base + eventday(a, False, "13:10", "16:00") + eventday(b, True, "13:30", "15:59")
+        revised = dict(
+            b,
+            revision=2,
+            body_sha256=ref("correction"),
+            body_seen_at=clock("16:15"),
+            updated_at=clock("16:10"),
+            available_at=clock("16:20"),
+            first_knowable_at=clock("16:18"),
+        )
+        for change in (revised, dict(revised, revision=3)):
+            data = initial + checked(change)
+            self.assertEqual(run(data, at=clock("16:19"))["schedule_decisions"][0]["state"], "cancelled")
+            r = run(data)
+            self.assertFalse(r["upcoming"])
+            self.assertEqual(r["schedule_decisions"][0]["state"], "withdrawn")
+        renewed = run(initial + checked(revised) + eventday(revised, False, "16:26", "16:33"))
+        self.assertEqual(renewed["upcoming"][0]["article_refs"], [ref(revised)])
+        unverified = run(
+            base
+            + eventday(a, False, "13:10", "16:00")
+            + eventday(b, True, "13:30", "16:30")
+            + checked(revised)
+        )
+        self.assertEqual(unverified["schedule_decisions"][0]["state"], "scheduled")
 
     def test_alerts_and_future_schedule(self):
         a, b = article(), article(APPLE)

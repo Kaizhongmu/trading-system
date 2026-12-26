@@ -216,6 +216,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         from .search_index import visible_news
 
         visible["news"] = list(visible_news(analysis.get("news", [])))
+        if "schedule_decisions" in analysis:
+            visible["schedule_decisions"] = analysis["schedule_decisions"]
         if book.mode == "local":
             visible["updates_pending"] = bool(
                 book.conn.execute(

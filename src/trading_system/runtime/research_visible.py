@@ -14,7 +14,7 @@ from ..core import ET, check, decode, instant
 from ..desk_inputs import inside
 from ..shadow_exchange import private_dir, private_read
 from .book import WEIGHTS
-from .research_companies import reweight, fiscal_rates
+from .research_companies import reweight, fiscal_rates, multiple_bases
 from .research_evidence import ERRORS
 from .research_sources import candidate_records
 
@@ -164,10 +164,8 @@ def comparisons(companies, *, trial=False):
                 [x["source_ref"] for x in quarters],
             )
         for item in detail.get("claims", {}).get("valuation", []):
-            if not (item.get("as_of") and item.get("valuation_basis")):
-                continue
-            for key in ("ps", "pe", "peg"):
-                record(key, item["as_of"], item["valuation_basis"], item.get(key), [item["source_ref"]])
+            for key, basis in multiple_bases(item).items():
+                record(key, item["as_of"], basis, item.get(key), [item["source_ref"]])
 
     results = defaultdict(list)
     for (_, metric, period, basis), group in sorted(values.items()):

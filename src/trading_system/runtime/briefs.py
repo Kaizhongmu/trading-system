@@ -195,7 +195,7 @@ def _receipt(row, approved, at):
 def _statement_receipt(book, packet, approved, subject, at):
     """Bind the draft and issued packet clocks without changing the subject digest."""
     receipt = _receipt(subject, approved, at)
-    if subject["kind"] in ("company", "listing"):
+    if subject["kind"] in ("company", "listing", "upcoming"):
         draft = book.read("research_draft", packet["draft"])
         check(
             draft
@@ -214,7 +214,9 @@ def _statement_receipt(book, packet, approved, subject, at):
 def legacy_statement_receipts(book, records, at):
     """Recover clocks only from an exact packet, decision and original delivery."""
     subjects = {
-        ref(r): r for r in records if r.get("kind") in ("company", "listing") and r.get("packet_ref")
+        ref(r): r
+        for r in records
+        if r.get("kind") in ("company", "listing", "upcoming") and r.get("packet_ref")
     }
     if not subjects:
         return {}
@@ -229,7 +231,9 @@ def legacy_statement_receipts(book, records, at):
     if not candidates:
         return {}
     packets = {
-        ref(p): p for _, p, _ in book.rows("research_packet", at) if p["kind"] in ("company", "listing")
+        ref(p): p
+        for _, p, _ in book.rows("research_packet", at)
+        if p["kind"] in ("company", "listing", "upcoming")
     }
     upgraded = {}
     for key, receipt in candidates.items():

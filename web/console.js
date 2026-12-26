@@ -25,6 +25,7 @@ const words={
   SELECTION_FROZEN:"当天设置已锁定，变更留至下轮",REVISION_NEEDS_BASELINE:"缺少可沿用的原版基线",
   PRIOR_INPUTS_UNAVAILABLE:"日卡依据未能核实，请核对制卡时的原始收件和基线",
   CANDIDATE_EXPIRED_OR_FUTURE:"公司试阅已过期或尚未生效，需有效原件",
+  REASSESS:"已申请公司重评",METRIC_MISSING:"待补失效指标",METRIC_CONFLICT:"同日指标冲突",SCHEDULE_CONFLICT:"日程声明有冲突",SCHEDULE_WITHDRAWN:"原日程依据失效，等待新公告",
   MARKET_HALT_STATUS:"市场指数出现交易中断",SECTOR_HALT_STATUS:"板块指数出现交易中断",SYMBOL_HALTED_OR_WARMUP:"个股停牌或复牌后预热",
   ready:"已就绪",working:"运行中",refresh:"正在读取",starting:"启动中",fault:"待排查",select:"待选股",
   degraded:"部分资料缺失",blocked:"已拦截",fixture:"隔离测试",local:"本机研究",replay:"隔离回放",
@@ -794,7 +795,7 @@ function daily(d){
   if(d.study_card)out.append(panel("已验证的独立研究对照",p("仅本机对照，继续单独保留原先验和盘中输入。"),
     details("对照版本",view(d.study_card))));
   out.append(dailyEvidence(r,d.selection));
-  for(const row of r.observations||[])out.append(marketObservation(row,r));
+  for(const row of r.observations||[])out.append(marketObservation(row,r,d.activated?c:null));
   if(r.event_tracking?.events.length)out.append(panel("事件跟踪 · 按交易日",
     p("使用本页截止时已登记的标签。市场 "+r.event_tracking.market+" · 板块 "+r.event_tracking.sector+"。","note"),
     eventWindows(r.event_tracking.events,r.event_tracking.windows)));
