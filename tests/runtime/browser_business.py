@@ -12,10 +12,22 @@ def exercise(page, width, destination, port):
     page.on(
         "console", lambda msg: failures.append(msg.type) if msg.type in ("error", "warning") else None
     )
+    with page.expect_response(lambda r: "/api/desk?view=current" in r.url) as opened:
+        page.goto(f"http://127.0.0.1:{port}/")
+    current = opened.value.json()
+    assert current["view"] == "current" and current["report"] is None
+    assert current["mode"] == "local" and current["selection"] and current["research"]
+    page.get_by_label("历史研究方向", exact=True).wait_for()
+    with page.expect_response(lambda r: "/api/desk?" in r.url) as checked:
+        page.locator('nav a[href="#report"]').click()
+    report = checked.value.json()["report"]
+    assert report and report["run"] in current["runs"]
+    page.get_by_label("评估目标", exact=True).wait_for()
+    print(width, "first page and sealed replay independent", flush=True)
     with page.expect_response(lambda r: "/api/result?" in r.url) as pending:
-        page.goto("http://127.0.0.1:" + str(port) + "/#day")
+        page.locator('nav a[href="#day"]').click()
     row = pending.value.json()
-    assert pending.value.ok and row["run"] and row["status"] == "mature"
+    assert pending.value.ok and row["run"] == report["run"] and row["status"] == "mature"
     group = page.locator(".outcome").first
     group.wait_for()
     point = next(p for p in row["points"] if p["target"] == "intraday")

@@ -41,18 +41,26 @@ def contact(port, stop=False, *, workspace=None, ready=False):
             conn.close()
             conn = HTTPConnection("127.0.0.1", port, timeout=10)
             try:
-                conn.request("GET", "/api/desk?")
+                current = data.get("current_view") is True
+                conn.request("GET", "/api/desk?view=current" if current else "/api/desk?")
                 desk = conn.getresponse()
                 check(desk.status == 200, "DESK_UNAVAILABLE")
                 page = decode(desk.read(32 * 1024 * 1024))
                 check(
-                    page.get("token") == token
+                    type(page) is dict
+                    and page.get("token") == token
+                    and isinstance(page.get("service"), dict)
+                    and (not current or (page.get("view") == "current" and page.get("report") is None))
                     and page.get("mode") == data["mode"]
                     and page["service"]["workspace"] == data["workspace"]
                     and isinstance(page["research"], dict)
                     and instant(page["as_of"]),
                     "DESK_UNAVAILABLE",
                 )
+                # The worker may have finished starting during this read.
+                for key in ("status", "refreshed_at", "next", "job", "refreshing_daily", "error"):
+                    if key in page["service"]:
+                        data[key] = page["service"][key]
                 data["desk_read_at"] = page["as_of"]
             except (OSError, HTTPException, TypeError, KeyError, ValueError) as exc:
                 raise ValueError("DESK_UNAVAILABLE") from exc
@@ -199,6 +207,7 @@ def serve(
     stop, notify = threading.Event(), threading.Event()
     runtime = dict(
         status="starting",
+        current_view=True,
         started=stamp(),
         next=None,
         error=None,

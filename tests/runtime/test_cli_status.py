@@ -76,6 +76,48 @@ class Control(TestCase):
         reply.read.side_effect = [status, b'{"stopping":true}']
         self.assertEqual(contact(1234, True, workspace="w")["workspace"], "w")
 
+    @patch("trading_system.runtime.service.HTTPConnection")
+    def test_launch_uses_real_current_view_and_updates_the_phase_without_a_report(self, client):
+        conn = client.return_value
+        reply = conn.getresponse.return_value
+        reply.status = 200
+        live = dict(
+            service="trading-research",
+            workspace="w",
+            token="4" * 64,
+            mode="local",
+            current_view=True,
+            status="starting",
+            job=None,
+        )
+        page = dict(
+            as_of="2026-11-27T09:32:08-05:00",
+            token=live["token"],
+            mode="local",
+            view="current",
+            service=dict(workspace="w", status="ready", job="intake"),
+            research={},
+            report=None,
+        )
+        for bad in (
+            dict(page, view="history"),
+            dict(page, report={"run": "old"}),
+            dict(page, service=None),
+            None,
+            dict(page, research=None),
+            dict(page, token="0" * 64),
+            dict(page, service={"workspace": "other"}),
+        ):
+            reply.read.side_effect = [json.dumps(x).encode() for x in (live, bad)]
+            with self.assertRaisesRegex(ValueError, "DESK_UNAVAILABLE"):
+                contact(1234, workspace="w", ready=True)
+        reply.read.side_effect = [json.dumps(x).encode() for x in (live, page)]
+        actual = contact(1234, workspace="w", ready=True)
+        self.assertEqual(conn.request.call_args.args, ("GET", "/api/desk?view=current"))
+        self.assertEqual((actual["status"], actual["job"]), ("ready", "intake"))
+        self.assertNotIn("token", actual)
+        self.assertEqual(actual["desk_read_at"], page["as_of"])
+
     def test_file_paths_and_private_values_never_appear_in_guidance(self):
         for exc in (
             PermissionError("/private/example"),

@@ -1315,9 +1315,12 @@ async function reload(quietDay=false){
     if(day)params.set("day",day);
     if(slot!=="")params.set("slot",slot);
   }
+  const current=!opening&&!mode&&!params.size&&!["#day","#report"].includes(location.hash);
+  if(current)params.set("view","current");
   try{
-    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(mode||opening?25000:10000)});
+    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(current?10000:25000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
+    if(current&&(d.view!=="current"||d.report||d.run||!["local","fixture"].includes(d.mode)))throw Error("current");
     if(opening){
       if(d.study_key!==opening.key||!d.run||d.mode!=="replay"||
         day&&(!d.study_range||d.study_range[0]>day||d.study_range[1]<day))throw Error("study");

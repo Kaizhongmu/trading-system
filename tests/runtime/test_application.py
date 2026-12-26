@@ -141,6 +141,36 @@ class Integration(unittest.TestCase):
         )
         self.assertEqual(self.request("/api/desk")["selection"], SETTINGS)
 
+    def test_current_entry_returns_the_same_point_without_loading_unrequested_replay(self):
+        from unittest.mock import patch
+
+        self.select()
+        fill(self.engine)
+        self.now = et(FIRST, "09:32:08")
+        self.engine.run(through=self.now.isoformat())
+        with patch.object(desk, "read_report", side_effect=ValueError("REPORT_UNVERIFIED")) as report:
+            home = self.request("/api/desk?view=current")
+            self.assertFalse(report.called)
+            self.assertIsNone(home["report"])
+            self.assertEqual(home["view"], "current")
+            self.assertEqual(home["live"]["prediction"], self.b.read("slot", FIRST + "/0")["prediction"])
+            self.assertEqual(home["live"]["prediction"]["card_version"], home["card"]["version"])
+            for view in (
+                "",
+                "unknown",
+                "current&view=current",
+                "current&slot=0",
+                "current&day=" + FIRST,
+                "current&study=wrong",
+                "current&run=old",
+            ):
+                self.request("/api/desk?view=" + view, status=400)
+            self.assertFalse(report.called)
+            normal = self.request("/api/desk?")
+            self.assertTrue(report.called)
+            self.assertEqual(normal["report_error"], "REPORT_UNVERIFIED")
+            self.assertEqual(normal["live"], home["live"])
+
     def test_closed_bar_to_page_label_training_and_restart(self):
         self.select()
         fill(self.engine)

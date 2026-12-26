@@ -238,3 +238,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT70-A | 独立开盘件将市场或板块指数记在单项停报时，首柱仍放行并生成成熟误差 | M3 按批准清单核全部指数，将指数故障升级为全局。生产端和分钟桥复核开盘件、旧决策及重启。test_minute_bridge、test_desktop_minute、browser_minute_start 与 test_console 覆盖两个指数、其他板块、无关单股及页面 |
 | RT71 | 历史样本能查一格及跨股汇总，无法查所选股票整日误差、原零收益及市场对照 | 逐格核所选股票输入、版本和结果。所有可评分格与三方共同格分列。test_history_point、test_console 和 browser_business 覆盖缺标签、缺对照、非选中格错值、过期、切换和刷新 |
 | RT70-B | 旧版收到含指数挂起的两批行情，重启跳过完成的收件作业后仍可新发 | 计算端在接续前核当日批次与三路决定。主版、冻结版、影子准备和签发均拒绝受影响原件。test_minute_resume 及 browser_minute_start 覆盖正常保留、断档、预热后改件和重启停报 |
+| RT72 | 首页会连带核对上次隔离报告，重启首读超时会阻止启动脚本打开浏览器，返回的阶段也可能已滞后 | 当前首页、盘中和记录明确只取本机页。仍核实同一实例、账本、模式、研究和返回时间。历史结果独立核对，合并查询拒绝。test_cli_status、test_application 与 browser_business 覆盖 |

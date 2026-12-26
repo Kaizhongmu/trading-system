@@ -641,6 +641,11 @@ def study_key(name):
 
 def display(home, params, archive, clock, mode, *, approved=False):
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
+    # Research, intraday and log pages need the current journal and the menu,
+    # not a second verification of the last historical simulation at startup.
+    current = "view" in params
+    if current:
+        check(mode in ("local", "fixture") and params == {"view": ["current"]}, "DESK_QUERY")
     inventory, studies = _run_inventory(home)
     if "study" in params:
         key = params["study"][0]
@@ -650,7 +655,7 @@ def display(home, params, archive, clock, mode, *, approved=False):
         run = matches[0]
     report_error = None
     try:
-        summary = read_report(home, run)
+        summary = None if current else read_report(home, run)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
         if run:
             raise
@@ -686,6 +691,8 @@ def display(home, params, archive, clock, mode, *, approved=False):
             value["days"] = [r["day"] for r in reversed(summary["days"])]
             value["study_range"] = [summary["first"], summary["last"]]
             check_study(run, value["selection"], summary["last"])
+        if current:
+            value["view"] = "current"
         value["report_error"] = report_error
         if mode != "replay" and not day and slot is None:
             from .result import navigation
@@ -808,7 +815,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         url.query, max_num_fields=4, keep_blank_values=True, strict_parsing=True
                     )
                     check(
-                        set(params) <= {"run", "study", "day", "slot"}
+                        set(params) <= {"run", "study", "day", "slot", "view"}
                         and all(len(v) == 1 and v[0].strip() for v in params.values()),
                         "DESK_QUERY",
                     )
