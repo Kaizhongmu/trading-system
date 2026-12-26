@@ -264,7 +264,7 @@ function verifiedDay(d){
     stats([["隔夜预期",ret(c.mu_on_bps),bp(c.mu_on_bps)],["日内预期",ret(c.mu_id_bps),bp(c.mu_id_bps)],
       ["日内波动",bp(c.sigma_day_bps),c.rv_basis],["有效样本",count(b.effective_sessions),"截至 "+b.window_end]]),
     table(["趋势","震荡","事件","市场 β","板块 β","前收"],[[pct(regime.trend),pct(regime.range_bound),pct(regime.event),
-        num(b.beta_market,4),num(b.beta_sector,4),money(c.previous_close)]]),
+        num(b.beta_market?.estimate??b.beta_market,4),num(b.beta_sector?.estimate??b.beta_sector,4),money(c.previous_close)]]),
     p("输入截止 "+local(c.cutoff_at)+" ET　·　启用 "+local(d.at)+" ET　·　"+(d.slot_ready?"盘中预载 "+short(d.model_digest):"盘中未就绪")),
     details("同类估计、周基线和事件响应",view(d.weekly)),
     details("核对获准事件、原件和版本",view({时点与来源:d.source,日卡:c,周度回执:d.weekly_receipt,
@@ -293,9 +293,9 @@ function verifiedIssue(r,d){
 }
 function shadowReview(x){
   const review=x.review,out=box("block",node("h4","收盘复盘与训练"));
-  if(!review){out.append(p("尚无当日收盘复盘，保留已签发的逐格记录。","note"));return out;}
-  out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
-  if(review.pairs){
+  if(!review)out.append(p("尚无当日收盘复盘，保留已签发的逐格记录。","note"));
+  else out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
+  if(review?.pairs){
     out.append(p("计划 "+review.planned+" 格，发出 "+review.issued+" 格。"+
         (review.panel?"全日样本已交给夜间训练。":"全日样本不完整，本日不参与训练。"),"note"),
        table(["同窗基准","配对数","平均对数得分差"],Object.entries(review.pairs).map(([key,v])=>
@@ -336,8 +336,8 @@ function approvedResult({symbol,day,slot}){
       const z=x.label;
       out.replaceChildren(p((x.mode==="fixture"?"隔离测试":"本机影子")+" · 历史记录　"+day+"　"+symbol,"note"),
         slot==null?verifiedDay(x.daily):verifiedIssue(x.issue,x.daily));
-      if(x.status==="stopped"){out.append(p("已停报，本格不计分。"));return;}
-      if(!z&&x.settlement_gaps?.length)out.append(p("窗口已于 "+local(x.due_at)+" ET 结束，尚无有效标签。","warn"),shadowGaps(x.settlement_gaps));
+      if(x.status==="stopped")out.append(p("已停报，本格不计分。"));
+      else if(!z&&x.settlement_gaps?.length)out.append(p("窗口已于 "+local(x.due_at)+" ET 结束，尚无有效标签。","warn"),shadowGaps(x.settlement_gaps));
       else if(!z)out.append(p("目标窗口尚未结束，等待同标的、同口径的独立标签。","note"));
       else if(slot==null)out.append(table(["目标","预测","实际","实际减预测"],["overnight","intraday","close"].map(
           k=>[scoreLabels[k],bp(z.realized[k]-z.errors[k]),bp(z.realized[k]),bp(z.errors[k])])),p("结果登记 "+local(z.available_at)+" ET。"));

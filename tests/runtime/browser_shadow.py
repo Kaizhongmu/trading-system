@@ -61,6 +61,14 @@ def exercise(port, scenario):
             expect(out).to_contain_text("成本未知")
             expect(out).to_contain_text("同版先验实际进入 4 个预测")
             expect(out).to_contain_text("签发时市场 β 基准")
+            if scenario == "no-review":
+                assert "review" not in read and read["training"][0]["decision"] == "RETAIN"
+                expect(out).to_contain_text("尚无当日收盘复盘")
+                expect(out).to_contain_text("保留原模型 " + read["daily"]["model_digest"][:12])
+                expect(out).to_contain_text(read["training"][0]["version"][:12])
+                print(w, "nightly decision despite missed review", flush=True)
+                page.close()
+                continue
             if scenario == "review":
                 (note,) = read["training"]
                 assert note["decision"] == "RETAIN" and note["complete"] == 0
@@ -95,6 +103,11 @@ def exercise(port, scenario):
             expect(out).to_contain_text(f["prior_card_id"][:12])
             expect(out).to_contain_text("同版先验实际进入 4 个预测")
             out.locator("summary").filter(has_text="核对获准事件").click()
+            baseline = read["daily"]["weekly"]["baseline"]
+            for k in ("beta_market", "beta_sector"):
+                expect(out.locator("table").filter(has_text="板块 β")).to_contain_text(
+                    f"{baseline[k]['estimate']:.4f}"
+                )
             event = read["daily"]["source"]["records"][0]
             expect(out).to_contain_text(event["event_id"])
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
@@ -146,7 +159,7 @@ def serve(driver, auto):
                     app.reopen(b)
             if auto:
                 app.e.execute(app.jobs["review", ""])
-                app.e.execute(app.jobs["prepare", "v1"])
+            app.e.execute(app.jobs["prepare", "v1"])
             before = b.verify()
             now = instant(et(DAY, "09:38:09").isoformat())
             service = server(
@@ -169,7 +182,7 @@ def serve(driver, auto):
                         ("review", "23:59:05"),
                     )
                     if auto
-                    else (("manual", "09:38:09"),)
+                    else (("manual", "09:38:09"), ("no-review", "23:59:05"))
                 )
                 for case, stamp in scenarios:
                     now = et(DAY, stamp)

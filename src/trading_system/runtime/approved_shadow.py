@@ -305,6 +305,7 @@ class Session:
             orders=False,
             day_credit=0,
         )
+        fallback = rec.copy()
         signal = Signal(symbol, day, settings["minutes"], end.isoformat(), rec["run"])
         circuit = Guard({})
         state = []
@@ -355,10 +356,11 @@ class Session:
                 "ISSUE_INTERRUPTION",
             )
             cost_proof = source.slot_cost(e.feed, settings, day, index, end, at, inputs)
+            market = source.market_from_feed(e.feed, row, rec) if not prepared.stop else None
             issue = dispatch_slot(signal, clock=now, prepared=prepared, cost_proof=cost_proof)
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
-                comparison = source.market_from_feed(e.feed, row, dict(rec, forecast=issue))
+                comparison = source.bind_market(market, issue)
                 if issue["cost"]["outcome"] != "UNKNOWN":
                     rec["cost_proof"] = cost_proof
                 rec.update(
@@ -377,12 +379,26 @@ class Session:
             guard.trip(e.b, now(), "PART2", "ALL", state["global"])
         for who, causes in state.get("instruments", {}).items():
             guard.trip(e.b, now(), "PART2", who, causes)
-        if "LATE_COMPUTE" in issue.get("reason_codes", []):
-            guard.slot_holds(e.b, symbol, now(), ["LATE_COMPUTE"])
         rec.update(at=issue.get("issued_at") or now(), forecast=issue)
         if issue["kind"] == "NO_PREDICTION":
             issue["observed_at"] = rec["at"]
         rec["envelope"] = _message(row, rec, code=self.code)
+        if issue["kind"] == "PREDICTION":
+            # Serialize and validate the envelope before the final deadline check.
+            # A late projection must leave only a stop, never the unissued values.
+            sent = now()
+            t = instant(sent)
+            late = t > end + timedelta(seconds=10)
+            if late or t >= expires or t < instant(rec["at"]):
+                reason = (
+                    "LATE_COMPUTE" if late else ("SHADOW_EXPIRED" if t >= expires else "SHADOW_CLOCK")
+                )
+                observed = max((sent, at, e.b.at), key=instant)
+                issue = stopped(signal, observed, reason)
+                rec = dict(fallback, at=observed, forecast=issue)
+                rec["envelope"] = _message(row, rec, code=self.code)
+        if "LATE_COMPUTE" in issue.get("reason_codes", []):
+            guard.slot_holds(e.b, symbol, rec["at"], ["LATE_COMPUTE"])
         e.b.advance(rec["at"])
         e.b.send(SLOT, key, rec)
         return dict(

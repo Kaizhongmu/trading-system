@@ -36,6 +36,48 @@ class ShadowTests(TestCase):
             params["slot"] = [str(slot)]
         return view.historical(self.home, params, "fixture", lambda: et(DAY, when))
 
+    def test_final_market_read_counts_against_ten_seconds(self):
+        from trading_system.runtime import approved_source
+
+        self.deadline(approved_source, "market_from_feed")
+
+    def test_final_envelope_counts_against_ten_seconds(self):
+        from trading_system.runtime import approved_shadow
+
+        self.deadline(approved_shadow, "_message")
+
+    def deadline(self, obj, method):
+        from unittest.mock import patch
+        from trading_system.core import instant
+
+        s = self.start()
+        for i in (0, 1):
+            s.deliver(i)
+            original = getattr(obj, method)
+            now = s.jobs["slot", str(i)].when + timedelta(milliseconds=1999 if i else 0)
+            s.e.clock = lambda: now
+
+            def delayed(*args, **kwargs):
+                nonlocal now
+                result = original(*args, **kwargs)
+                now += timedelta(milliseconds=2)
+                return result
+
+            with patch.object(obj, method, side_effect=delayed):
+                r = s.slot(i)
+            if i:
+                self.assertEqual(r["forecast"]["reason_codes"], ["LATE_COMPUTE"])
+                self.assertNotIn("proof", r)
+                self.assertNotIn("market_control", r)
+                self.assertNotIn("features", r)
+                self.assertFalse(scoring.checked(self.b.read("approved_day", DAY), r))
+            else:
+                self.assertEqual(r["forecast"]["kind"], "PREDICTION")
+                expected = 8002 if method == "market_from_feed" else 8000
+                self.assertAlmostEqual(r["forecast"]["latency_ms"], expected)
+                self.assertLessEqual(instant(r["forecast"]["issued_at"]), now)
+        self.b.verify()
+
     def test_part2_hold_preserves_independently_available_day(self):
         from trading_system.runtime import guard
 

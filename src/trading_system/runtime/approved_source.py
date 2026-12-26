@@ -373,12 +373,12 @@ def verify_cost(feed, row, rec, at):
     )
 
 
-def market_control(row, index, start, stop, forecast, at):
+def market_control(row, index, start, stop, slot_end, at):
     """D244/Q33 market comparison. The two market observations precede the forecast horizon."""
     from ..observations import log_bps
 
     opening = index == 0
-    end = instant(forecast["slot_end"])
+    end = instant(slot_end)
     beta = row["weekly"]["baseline"]["beta_market"]["estimate"]
     instrument = row["settings"]["market"]
     check(
@@ -409,9 +409,8 @@ def market_control(row, index, start, stop, forecast, at):
         source=start["source"],
         day=row["day"],
         slot=index,
-        at=forecast["issued_at"],
         begin=(end - 2 * MINUTE).isoformat(),
-        end=forecast["slot_end"],
+        end=slot_end,
         basis=start["price_basis"],
         currency=start["currency"],
         venue=start["venue_scope"],
@@ -426,6 +425,14 @@ def market_control(row, index, start, stop, forecast, at):
         baseline_id=row["prior"]["baseline_id"],
         model=row["model_digest"],
         mean_bps=beta * value,
+    )
+
+
+def bind_market(values, forecast):
+    check(forecast["slot_end"] == values["end"], "SHADOW_MARKET_CHANGED")
+    return dict(
+        values,
+        at=forecast["issued_at"],
         sigma_bps=forecast["sigma_6min_bps"],
         forecast_id=forecast["forecast_id"],
     )
@@ -441,7 +448,8 @@ def market_from_feed(feed, row, rec):
     at = rec["input_cutoff"]
     a = _bar(feed, row, symbol, end - (1 if i == 0 else 2) * MINUTE, at)
     b = _bar(feed, row, symbol, end, at)
-    return market_control(row, i, a, b, rec["forecast"], at)
+    values = market_control(row, i, a, b, rec["end"], at)
+    return bind_market(values, rec["forecast"]) if "forecast" in rec else values
 
 
 def anchor(row):

@@ -94,12 +94,31 @@ class ApprovedClose(unittest.TestCase):
                 self.assertEqual(recap["missing"], {"INCOMPLETE_DAY": 190})
                 self.assertIsNone(recap["panel"])
                 self.assertNotIn("review", approved_view.project(book, at, slot=0, **scope))
+                old = sample.e.dates[DAY]["previous_session"]
+                from trading_system.runtime.metrics import scores
+
+                old_at = et(old, "16:01").isoformat()
+                old_review = dict(
+                    day=old,
+                    symbol=SETTINGS["symbol"],
+                    at=old_at,
+                    metrics=scores([]),
+                    model=daily["model_digest"],
+                    day_credit=0,
+                    gaps=[],
+                    orders=False,
+                    production=False,
+                )
+                book.once(
+                    "previous_review", old_at, lambda: book.send("approved_review", old, old_review)
+                )
                 overnight = sample.jobs["prepare", "v1"]
                 sample.e.execute(overnight)
                 midnight = overnight.when.isoformat()
                 late = approved_view.project(book, midnight, slot=0, **scope)
                 (note,) = late["training"]
                 self.assertEqual(note["decision"], "RETAIN", note)
+                self.assertEqual(book.read("approved_review", old), old_review)
                 self.assertEqual(note["model"], late["daily"]["model_digest"])
                 self.assertIn("NO_COMPLETE_SESSION", note["reasons"])
                 self.assertEqual((note["points"], note["train_days"], note["complete"]), (0, 0, 0))

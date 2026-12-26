@@ -145,3 +145,7 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT37 | 晚审旧事件盖住仍在有效期内的新事件 | 每个获准版本独立检查首知、批准时钟和下一格，保留全部有效引用。`test_feature_overlap` 直接通过 Feed 传给盘中判别 |
 | RT38、QA28 | 盘前草案原地改件或配置撤回仍可见 | 盘前轮询和页面按版本检查原件与状态，旧卡不再展示。`test_prior_poll` |
 | QA29 | 从休眠恢复后过期的候选卡仍在每日页 | 按交易日历的下一截止、回拨和页面恢复主动刷新。`test_console.cjs`、`test_refresh` |
+| RT39 | 旧版复盘没有 settings，导致升级后每日训练失败 | 沿用旧日查询，按版本跳过无训练原件的记录。`test_approved_close` |
+| QA29 补充 | 首次打开每日页正遇锁定，拒绝旧响应后无人重读 | 重试绑定原请求序号与当前页面，避免较慢请求被定时器不断取消。`test_console.cjs` |
+| QA30、31 | 漏跑收盘复盘时隐藏夜间去留，日卡两个 β 都留空 | 单独展示夜间结论，使用收缩估计的 `estimate`。`browser_shadow.py`、`test_console.cjs` |
+| QA32 | 增加市场对照后，过十秒仍可能签发 | 先核市场原件再取签发时钟，封装后再核一次，过时只保留停报。`test_approved_shadow` |

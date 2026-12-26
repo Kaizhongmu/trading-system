@@ -109,7 +109,7 @@ function view(v){
 }
 function gaps(items){return p([...new Set(items||[])].map(tr).join(" · ")||"未记录缺口","note");}
 function button(str,fn){const n=node("button",str);n.type="button";n.addEventListener("click",fn);return n;}
-let state=null,mode="",day="",slot="",page="",epoch=0,lastSeen=0,filter="",lane="",metric="intraday";
+let state=null,mode="",day="",slot="",page="",epoch=0,reading=0,lastSeen=0,filter="",lane="",metric="intraday";
 let expiryTimer,updateTimer;
 const body=$("body");
 function message(txt=""){$("notice").textContent=txt;$("notice").hidden=!txt;}
@@ -733,7 +733,7 @@ function checkClock(){
   if(state&&(changed||rollback||page==="day"&&!mode&&!dayFresh(state,now))){
     resetPast();forgetPoint();
     screen(empty("正在核对时效…"));
-    reload();
+    if(!reading||rollback)reload();
     return true;
   }
   return false;
@@ -834,6 +834,12 @@ function render(){
     expiryTimer=setTimeout(()=>{refreshTrial();if($("settings").open)trial();screen(empty("正在核对时效…"));reload()},Math.min(2147483600,Date.parse(deadline)-Date.now()+10));
   }
 }
+function retryDay(id,delay){
+  if(mode||location.hash!=="#day")return;
+  setTimeout(()=>{
+    if(id===epoch&&!mode&&location.hash==="#day")reload();
+  },delay);
+}
 async function reload(quietDay=false){
   if(archivedPoint){
     if(mode||location.hash!=="#live")forgetPoint(true);
@@ -844,6 +850,7 @@ async function reload(quietDay=false){
     else pastCurrent(Date.now());
   }
   let id=++epoch,params=new URLSearchParams();
+  reading=id;
   if(mode)params.set("run",mode);
   if(location.hash!=="#report"){
     if(day)params.set("day",day);
@@ -855,6 +862,7 @@ async function reload(quietDay=false){
     if(!mode&&location.hash==="#day"&&!dayFresh(d,Date.now())){
       screen(empty("当日资料已过时，等待本机时钟与版本重新对齐。"));
       $("health").textContent="重新核验";
+      retryDay(id,1000);
       return;
     }
     const unchanged=quietDay===true&&page==="day"&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&dayVersion(state)===dayVersion(d);
@@ -870,7 +878,8 @@ async function reload(quietDay=false){
     screen(box("",empty(mode?"该回放暂时未能核验，请检查运行目录或选择另一份回放。":"暂时无法显示已核记录。请检查本机服务后重新读取。"),
       button("回到本机研究",()=>{mode="";day="";slot="";location.hash="log";reload()})));
     console.warn("desk",err.name);
-  }
+    retryDay(id,5000);
+  }finally{if(id===reading)reading=0;}
 }
 window.addEventListener("hashchange",()=>{slot="";reload()});
 window.addEventListener("pageshow",e=>{if(e.persisted){refreshTrial();resetPast();forgetPoint();screen(empty("正在重新核验资料…"));reload();}});
@@ -879,6 +888,7 @@ setInterval(()=>{
   if(checkClock())return;
   if(pastPanel)pastCurrent(Date.now());
   if(archivedPoint)pointCurrent(Date.now());
+  if(reading)return;
   if(!document.hidden&&!mode&&page==="day"&&!$("refresh").disabled){
     if(state?.prior_drafts?.length||state?.market?.phase==="before"||Date.now()-Date.parse(state?.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
   }else if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload();

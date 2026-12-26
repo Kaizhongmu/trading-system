@@ -81,3 +81,21 @@ test("a local card cannot survive activation, early close, clock rollback or nex
   const early={...day,market:{session_type:"early_close",refresh_at:"2026-12-28T13:00:00-05:00"}};
   assert.equal(ready("2026-12-28T13:00:00-05:00",early),false);
 });
+test("on first visit the old pre-open response is retried only for the same active request",()=>{
+  let queue=[],calls=0;
+  const context=vm.createContext({mode:"",epoch:1,location:{hash:"#day"},setTimeout:fn=>queue.push(fn),reload:()=>calls++});
+  vm.runInContext(code.slice(code.indexOf("function retryDay("),code.indexOf("async function reload(")),context);
+  context.retryDay(1,1000);queue.pop()();assert.equal(calls,1);
+  context.retryDay(1,1000);context.location.hash="#live";queue.pop()();assert.equal(calls,1);
+  context.location.hash="#day";context.retryDay(1,1000);context.epoch++;queue.pop()();assert.equal(calls,1);
+});
+test("the current card and history render the shrunk beta estimates",()=>{
+  const results=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  let data;
+  const stub=()=>null;
+  const context=vm.createContext({box:stub,node:stub,stats:stub,pill:stub,p:stub,table:(_,r)=>{data=r},
+    local:stub,details:stub,view:stub,short:stub,count:stub,ret:stub,bp:stub,pct:stub,money:stub});
+  vm.runInContext(code.match(/const num=.*;/)[0]+"\n"+results.slice(results.indexOf("function verifiedDay("),results.indexOf("function verifiedIssue(")),context);
+  context.verifiedDay({issued:true,prior:{regime:{}},weekly:{baseline:{beta_market:{estimate:2.155144},beta_sector:{estimate:-1.346061}}}});
+  assert.equal(data[0][3],"2.1551");assert.equal(data[0][4],"-1.3461");
+});

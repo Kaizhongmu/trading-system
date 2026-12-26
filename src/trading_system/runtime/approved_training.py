@@ -101,7 +101,7 @@ def _panels(b, settings, dates, through, cutoff, root):
         if d > through:
             continue
         r = b.read(REVIEW, d)
-        if not r or instant(r["at"]) > cutoff or r["settings"] != bind(settings):
+        if not r or instant(r["at"]) > cutoff or r.get("settings") != bind(settings):
             continue
         if not r.get("panel"):
             excluded[d] = "INCOMPLETE_DAY"
@@ -209,10 +209,11 @@ def prepare(e, task):
     )
     try:
         first = next(
-            (r["day"] for _, r, _ in e.b.rows(REVIEW, cutoff) if r["settings"] == bind(settings)),
+            (r["day"] for _, r, _ in e.b.rows(REVIEW, cutoff) if r.get("settings") == bind(settings)),
             previous,
         )
         days = {d: s for d, s in days.items() if d >= first}
+        check(last.get("frozen_model"), "NO_FROZEN_COMPARISON")
         names = sorted(x["factor_id"] for x in last["frozen_model"]["coefficients"]["trend"])
         panel, versions, excluded = _panels(e.b, settings, days, previous, task.when, last)
         stats = _learn(panel, days, names, settings, task.when, weekly)
