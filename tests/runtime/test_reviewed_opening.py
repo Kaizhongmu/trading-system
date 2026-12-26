@@ -245,33 +245,39 @@ class OpeningReview(TestCase):
                 self.assertEqual(view["status"], "mature")
                 self.assertNotIn("momentum", view["issue"])
 
-    def test_warmup_never_suggests_a_trade_even_when_the_return_exceeds_cost(self):
+    def _priced(self, s, m, panels, i):
         from datetime import timedelta
-        from trading_system.core import validate
 
         if __package__:
             from .test_approved_cost import cost_packet
         else:
             from test_approved_cost import cost_packet
 
+        from unittest.mock import patch
+
+        market = sf.qa._slot_inputs(s.daily, i, rising=True, spread=0.01)
+        with patch.object(sf, "original", return_value=market):
+            (_, sig, ev), state = expected(m, panels, i)
+        task = s.jobs["slot", str(i)]
+        sf.deliver_panel(s, ev, i)
+        sf.stocks.deliver(s.root, s.pin, s.e.feed, sf.SETTINGS, ev)
+        price, _, receipt = cost_packet(i, sig, ev, 0.01)
+        s.e.feed.put(receipt)
+        s.e.shadow.prime(s.e, task.when - timedelta(seconds=6))
+        sf.witness_proposal(s, i, m, ev, verified_cost=price)
+        s.e.shadow.prime(s.e, task.when - timedelta(seconds=2))
+        return task, state, s.slot(i)
+
+    def test_warmup_never_suggests_a_trade_even_when_the_return_exceeds_cost(self):
+        from datetime import timedelta
+        from trading_system.core import validate
+
         m, panels = setup_model((0, 2))
         s = opened(self.book, m)
         self.assertTrue(s.activate()["slot_ready"])
         for i in (0, 2):
-            from unittest.mock import patch
-
-            market = sf.qa._slot_inputs(s.daily, i, rising=True, spread=0.01)
-            with patch.object(sf, "original", return_value=market):
-                (_, sig, ev), state = expected(m, panels, i)
-            task = s.jobs["slot", str(i)]
-            sf.deliver_panel(s, ev, i)
-            sf.stocks.deliver(s.root, s.pin, s.e.feed, sf.SETTINGS, ev)
-            price, _, receipt = cost_packet(i, sig, ev, 0.01)
-            s.e.feed.put(receipt)
-            s.e.shadow.prime(s.e, task.when - timedelta(seconds=6))
-            sf.witness_proposal(s, i, m, ev, verified_cost=price)
-            s.e.shadow.prime(s.e, task.when - timedelta(seconds=2))
-            f = s.slot(i)["forecast"]
+            task, state, rec = self._priced(s, m, panels, i)
+            f = rec["forecast"]
             c = f["cost"]
             self.assertEqual((c["outcome"], c["round_trip_cost_bps"]), ("COVERED", 0.03))
             now = (task.when + timedelta(seconds=1)).isoformat()
@@ -328,3 +334,40 @@ class OpeningReview(TestCase):
         item.update(raw=canonical(bar).decode(), sha256=bind(bar))
         with self.assertRaisesRegex(ValueError, "R02_OPENING_OPERAND"):
             produce()
+
+    def test_old_directional_warmup_does_not_disable_other_records(self):
+        from trading_system import slot_opening
+        from trading_system.runtime import approved_settlement
+        from unittest.mock import patch
+
+        m, panels = setup_model((0, 2))
+        s = opened(self.book, m)
+        day = s.activate()
+        # Reproduce the old emitter on an anonymous fixture only.
+        with patch.object(slot_opening, "cost", side_effect=lambda result, _: result):
+            _, _, first = self._priced(s, m, panels, 0)
+        self.assertEqual(first["forecast"]["cost"]["direction"], "DOWN")
+        _, _, normal = self._priced(s, m, panels, 2)
+        self.book.close()
+        self.book = Book(self.root / "fixture", "fixture")
+        s.reopen(self.book)
+        at = sf.et(sf.DAY, "09:36:09").isoformat()
+        with self.assertRaisesRegex(ValueError, "R02_OPENING_DIRECTION"):
+            approved_settlement.checked(day, first)
+        for i in (None, 0, 2):
+            result = approved_view.project(self.book, at, symbol="AA", day=sf.DAY, slot=i)
+            self.assertEqual(result["uses"], 1)
+            self.assertEqual(result["excluded_slots"], [0])
+            self.assertEqual(result["first_issue"]["slot"], 2)
+            if i == 0:
+                self.assertEqual(result["status"], "excluded")
+                self.assertIsNone(result["label"])
+                self.assertNotIn("issue", result)
+                self.assertEqual(result["excluded_issue"]["snapshot"], first["envelope"]["snapshot_hash"])
+            if i == 2:
+                self.assertEqual(result["issue"]["forecast"], normal["forecast"])
+        self.assertEqual(self.book.read("approved_forecast", sf.DAY + "/0"), first)
+        now = approved_view.current(self.book, at, enabled=True)
+        self.assertEqual(now["live"]["forecast"], normal["forecast"])
+        self.assertEqual(now["history"][0]["slots"][-1][2:], [None, False])
+        self.assertEqual(self.book.verify()["pending"], 0)

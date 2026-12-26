@@ -115,7 +115,7 @@ def _profile(home, day, mode):
     require_environment(plan, mode)
     control_sources(plan)
     check(
-        set(plan) - {"controls"}
+        set(plan) - {"controls", "residual_mapping"}
         == {
             "schema",
             "fixture",
@@ -163,7 +163,11 @@ class Opening:
         """An M2 card is readable even when the matching M3 approval is missing."""
         m = _read(self.delivery / "model.json", self.plan["model_pin"], missing="NO_VALIDATED_SLOT_MODEL")
         require_environment(dict(fixture=mode == "fixture", model=m), mode)
-        calc = approved_daily.part2(self.daily, **m, at=at)
+        if "residual_mapping" in self.plan:
+            check(type(self.plan["residual_mapping"]) is dict, "R02_RESIDUAL_MAPPING")
+        calc = approved_daily.part2(
+            self.daily, **m, at=at, residual_mapping=self.plan.get("residual_mapping")
+        )
         feeds = m["factor_review"]["feeds"]
         peers = m["factor_review"]["roster"][settings["symbol"]]["peers"]
         check(
@@ -622,3 +626,39 @@ def opening(home, settings, session, at, mode):
         "SHADOW_PRIOR_SCOPE",
     )
     return Opening(delivery, verifier, pin, plan, d)
+
+
+def residual_from_feed(feed, row, rec):
+    """Independent from factor tapes: reload the stamped M3 prices using the issue cutoff."""
+    from .. import slot_residual
+    from .approved_settlement import _bar
+
+    end = instant(rec["end"])
+    cutoff = rec["input_cutoff"]
+    stamps = feed.minutes(row["settings"], cutoff, row["day"], rec["end"])
+    n = 2 * (rec["slot"] + 1)
+    equity = stamps[row["symbol"]]
+    check(len(equity) == n, "R02_RESIDUAL_CLOCK")
+    reset = max((i for i, r in enumerate(equity, 1) if restrictions.interrupted(r)), default=0)
+    first = n - reset == 2
+    at = end - (1 if first else 2) * MINUTE
+    legs = {}
+    for role in slot_residual.ROLES:
+        symbol = row["feeds"][role]["instrument_id"]
+        start = _bar(feed, row, symbol, at, cutoff)
+        stop = _bar(feed, row, symbol, end, cutoff)
+        check(
+            start["source"] == stop["source"] == row["feeds"][role]["source_ref"]
+            and start["price_basis"]
+            == stop["price_basis"]
+            == ("adjusted" if role == "equity" else "index_points"),
+            "R02_RESIDUAL_PRICES",
+        )
+        legs[role] = dict(
+            start=start["open" if first else "close"],
+            close=stop["close"],
+            start_hash=start["bar_hash"],
+            stop_hash=stop["bar_hash"],
+        )
+    panel = row["residual_panels"][str(2 * rec["slot"] % 30)]
+    return slot_residual.observation(row["residual_basis"], panel, row["prior"], end, reset, legs)

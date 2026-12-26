@@ -56,6 +56,8 @@ def _day_view(book, row):
             "opening_pin",
         )
     }
+    if "residual_basis" in row:
+        d["residual_basis"] = row["residual_basis"]
     if "opening_plan" in row:
         d["opening_plan"] = row["opening_plan"]
     if row["issued"]:
@@ -122,12 +124,22 @@ def _slot_view(row, rec):
     if rec["forecast"]["kind"] == "PREDICTION":
         if "application" in rec:
             result["application"] = rec["application"]
+        if "residual" in rec:
+            result["residual"] = rec["residual"]
         if "volume" in rec:
             result["volume"] = rec["volume"]
         scales = slot_momentum.reviewed(row, rec["features"], rec["proof"])
         if scales:
             result["momentum"] = scales
     return result
+
+
+def _historical_status(row, record):
+    try:
+        return scoring.checked(row, record)
+    except scoring.ExcludedOpening:
+        # No label, number or direction is ever returned from this branch.
+        return None
 
 
 def project(book, at, *, symbol, day, slot=None):
@@ -158,18 +170,30 @@ def project(book, at, *, symbol, day, slot=None):
         rec = _read(book, SLOT, key, at)
         check(rec and rec["slot"] == slot, "SHADOW_SLOT")
         label = _label(book, SLOT, key, at)
-        ok = scoring.checked(row, rec)
+        ok = _historical_status(row, rec)
+        if ok is None:
+            label = None
         if rec.get("cost_proof"):
             src.verify_cost(feed, row, rec, rec["input_cutoff"])
         if rec.get("market_control"):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
+        if ok and "residual" in rec:
+            check(src.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
         check(ok or not label, "STOPPED_LABEL")
         if label:
             check(
                 scoring.minute_label(feed, row, rec, label["available_at"]) == label,
                 "SHADOW_LABEL_CHANGED",
             )
-        payload.update(issue=_slot_view(row, rec))
+        if ok is None:
+            payload["excluded_issue"] = dict(
+                end=rec["end"],
+                slot=slot,
+                snapshot=rec["envelope"]["snapshot_hash"],
+                reason="R02_OPENING_DIRECTION",
+            )
+        else:
+            payload.update(issue=_slot_view(row, rec))
     else:
         ok = row["issued"]
         label = _label(book, DAY, day, at)
@@ -178,7 +202,7 @@ def project(book, at, *, symbol, day, slot=None):
                 scoring.daily_label(feed, row, _session(day), label["available_at"]) == label,
                 "SHADOW_LABEL_CHANGED",
             )
-    status = "mature" if label else "pending" if ok else "stopped"
+    status = "excluded" if ok is None else "mature" if label else "pending" if ok else "stopped"
     payload["settlement_gaps"] = []
     if ok and not label:
         due = rec["forecast"]["horizon_end"] if slot is not None else _session(day)["close_at"]
@@ -203,14 +227,20 @@ def project(book, at, *, symbol, day, slot=None):
             else:
                 status = "unsettled"
                 payload["settlement_gaps"] = ["WAITING_FOR_SETTLEMENT"]
-    if row.get("controls", {}).get("execution"):
-        from .approved_execution import visible
-
-        payload.update(visible(book, row, at, rec if slot is not None else None))
     first_issue = None
     usage = []
+    excluded = []
     for key, r, _ in book.rows(SLOT, at, after=et(day, "00:00").isoformat()):
-        if r["day"] == day and scoring.checked(row, r):
+        if r["day"] != day:
+            continue
+        state = _historical_status(row, r)
+        if state is None:
+            check(
+                key == day + "/" + str(r["slot"]) and _read(book, SLOT, key, at) == r,
+                "SHADOW_ROW_CHANGED",
+            )
+            excluded.append(r["slot"])
+        if state:
             if first_issue is None:
                 check(
                     key == day + "/" + str(r["slot"]) and _read(book, SLOT, key, at) == r,
@@ -229,13 +259,19 @@ def project(book, at, *, symbol, day, slot=None):
                     **(dict(model_used=r["application"]["model_used"]) if "application" in r else {}),
                 )
             usage.append(r["end"])
-    review = book.read("approved_review", day)
+    if excluded:
+        payload["excluded_slots"] = excluded
+    if row.get("controls", {}).get("execution") and not excluded:
+        from .approved_execution import visible
+
+        payload.update(visible(book, row, at, rec if slot is not None else None))
+    review = book.read("approved_review", day) if not excluded else None
     if review and instant(review["at"]) <= instant(at):
         payload["review"] = review
     for key, note, _ in book.rows(
         "approved_training", at, after=et(day, "00:00").isoformat(), descending=True
     ):
-        if note["source_day"] == day and note["settings"] == bind(row["settings"]):
+        if not excluded and note["source_day"] == day and note["settings"] == bind(row["settings"]):
             check(
                 note["model"] == row["model_digest"]
                 and note["version"] == bind({k: v for k, v in note.items() if k != "version"})
@@ -251,7 +287,7 @@ def project(book, at, *, symbol, day, slot=None):
                 (
                     v["end"]
                     for _, v, _ in book.rows(SLOT, at, after=later["at"])
-                    if v["day"] == later["day"] and scoring.checked(later, v)
+                    if v["day"] == later["day"] and _historical_status(later, v)
                 ),
                 None,
             )
@@ -384,6 +420,8 @@ def current(b, at, *, enabled):
             check(rec["validity"]["minute"] == minute_plan["valid_until"], "SHADOW_VALIDITY")
         if rec.get("market_control"):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
+        if "residual" in rec:
+            check(src.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
         from .minute_resume import display_gap
 
         if reason := display_gap(feed, row["settings"], rec, at):

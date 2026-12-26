@@ -1045,3 +1045,37 @@ test("opening decisions show only the independently confirmed phase of that exac
     forecast:{...r.forecast,contributions:[{factor_id:"y"},{factor_id:"x"}]}};
   assert.equal(ctx.openingUse(active,d).warm,false);
 });
+
+test("residual breakdown requires the signed weekly estimate and each original price",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>x,table:(_,rows)=>rows,node:(_,x)=>x,hm:t=>new Date(t).toISOString().slice(11,19),
+    short:x=>x,num:x=>x,details:(_,v)=>v,stats:x=>x,view:v=>v};
+  vm.runInNewContext(source.slice(source.indexOf("function residualReadings("),source.indexOf("function openingUse(")),ctx);
+  const day="2026-03-31",end=day+"T13:32:00Z",symbol="AA",slot=0,factor_id="residual_bps";
+  const start=day+"T13:30:00Z",prior_card_id="card",baseline_id="week",method="cohort-overnight-residual/1";
+  const base={baseline_id,beta_market:{estimate:1.2},beta_sector:{estimate:-0.5}};
+  const legs={},anchors={},moves={},mapping={};
+  for(const [role,ticker,close] of [["equity","AA",99],["market","M",101],["sector","S",102]]){
+    legs[role]={start:100,close,start_hash:"first"+role,stop_hash:"last"+role};
+    anchors[role]={end,close,symbol:ticker,bar_hash:"last"+role};
+    moves[role]=10000*Math.log(close/100);
+    mapping[role]={instrument_id:ticker,kind:role+"_index",price_basis:"index_points"};
+  }
+  const raw=moves.equity-1.2*moves.market+0.5*moves.sector;
+  const sourcePin={snapshot_hash:"original"};
+  const daily={source:{baseline:sourcePin},weekly:{baseline:base},weekly_receipt:"signed",
+    prior:{prior_card_id,baseline_id},residual_basis:{method,prior_card_id,...base,source:sourcePin,weekly_receipt:"signed",mapping}};
+  const info={symbol,day,slot,end,start,start_kind:"open",reset:0,method,prior_card_id,baseline_id,
+    legs,moves,residual_bps:raw,reference:"proof"};
+  const entry={symbol,day,slot,anchors,residual:info,proof:{approved_refs:["proof"]},
+    features:{slot_end:end,factors:[{factor_id,value:{transform:"WINSOR_Z",raw,z:-0.31},source_bar_end:end,effective_from:end}]},
+    forecast:{slot_end:end,prior_card_id,contributions:[{factor_id,contribution_bps:0}]}};
+  const shown=ctx.residualReadings(entry,daily);
+  assert.equal(shown[2][0][1],raw+" bp");
+  assert.equal(shown[3][2][5],0.5*moves.sector);
+  for(const patch of [{start_kind:"close"},{slot:1},{reference:"older"},{residual_bps:0},{moves:{...moves,market:0}}]){
+    assert.match(ctx.residualReadings({...entry,residual:{...info,...patch}},daily),/暂不展示/);
+  }
+  assert.match(ctx.residualReadings(entry,{...daily,weekly_receipt:"newer"}),/暂不展示/);
+  assert.match(ctx.residualReadings(entry,{...daily,weekly:{baseline:{...base,beta_market:{estimate:1}}}}),/暂不展示/);
+});

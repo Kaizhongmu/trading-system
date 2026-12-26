@@ -1340,6 +1340,8 @@ def navigation(book, at, *, approved=False):
             """SELECT m.id, json_extract(CAST(m.body AS TEXT),'$.end'),
                    json_extract(CAST(m.body AS TEXT),'$.symbol'),
                    CASE WHEN m.topic='slot' THEN json_extract(CAST(m.body AS TEXT),'$.prediction.mean_bps') IS NOT NULL
+                        WHEN json_extract(CAST(m.body AS TEXT),'$.application.model_used')='WARMUP_DRIFT'
+                          AND json_extract(CAST(m.body AS TEXT),'$.forecast.cost.direction') IN ('UP','DOWN') THEN -1
                         ELSE json_extract(CAST(m.body AS TEXT),'$.forecast.kind')='PREDICTION' END, l.rowid,l.at,l.body
                FROM messages m LEFT JOIN labels l ON m.id=l.id AND m.topic=l.topic AND l.at<=?
                WHERE m.topic=? AND m.at<=? ORDER BY m.at DESC,m.seq DESC""",
@@ -1347,7 +1349,11 @@ def navigation(book, at, *, approved=False):
         ):
             day, i = key.split("/")
             if day in days and symbol == days[day]["symbol"] and instant(end) <= instant(at):
-                days[day]["slots"].append([int(i), end, bool(emitted), registered(slots, *label)])
+                days[day]["slots"].append(
+                    [int(i), end, None, False]
+                    if emitted == -1
+                    else [int(i), end, bool(emitted), registered(slots, *label)]
+                )
     return list(days.values())
 
 

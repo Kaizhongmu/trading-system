@@ -311,6 +311,7 @@ def part2(
     verified_digest,
     factor_review,
     at,
+    residual_mapping=None,
 ):
     """Bind M3's independent original review to this exact M2 delivery."""
     from ..realtime import Replay
@@ -333,8 +334,16 @@ def part2(
             < instant(env["valid_until"]),
             "DAILY_PART2_CLOCK",
         )
+        residual_ref = None
+        if "residual_profile" in factor_review or residual_mapping is not None:
+            from .. import slot_residual
+
+            basis = slot_residual.binding(daily, residual_mapping, factor_review)
+            check("residual_profile" in factor_review, "R02_RESIDUAL_BASELINE")
+            residual_ref = slot_residual.pin(basis)
         return Replay(
             prior=prior,
+            residual_ref=residual_ref,
             session=daily["session"],
             clock=daily["clock"],
             model=model,

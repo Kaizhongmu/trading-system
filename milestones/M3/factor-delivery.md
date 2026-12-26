@@ -56,3 +56,10 @@ D290 的 `volume_ratio` 仅接受有 `factor_review.volume_profile` 的已核模
 事前单独核准的 `factor_review.opening_plan` 使用 `method=reviewed-opening-drift/1`。`starts` 完整列出因子及其首格序号（从零起），`first_factor_slot` 等于各项最大值且必须留下可用的完整预测格。按 `signal_plan.first_slot` 的当日开盘边界唯一确定，不可按效果或收件情况延长。预热期间按日卡的剩余方差份额分摊未实现漂移并执行半个六分钟标准差上限。因子贡献为空。到期后全量计算。
 
 每格的独立读取方按 [slot_opening](../../src/trading_system/slot_opening.py) 中规定的字段和 UTC 时钟重算 `application.reference`，与历史序列引用一并交 `approved_refs`。所有原件含当格三路价格、历史面板、已到期因子均照常核验。未闭合因子只传 `MISSING` 与 `RT18_CLOCK_WARMUP`，时点为本格已读前缀末端。中断、迟到、无回执或已到期因子缺失不得使用此分支。`application` 随原预测在同一账本事务留存，收盘按每格实际采用的方法复算。
+## D210 两分钟市场与板块残差
+
+独立签件 `opening.json.residual_mapping` 绑定已核原件 `panel_ref`、`list_version`、原基准映射证据摘要 `evidence`、可知与核准时间 `known_at`、`reviewed_at`，以及 `market` 和 `sector`。两腿分别列明 `instrument_id`、`kind`、`price_basis` 和日线 `source_ref`，须能回查原映射为同一市场指数与板块指数（指数点位）。ETF 日线代理不得替代。映射须在周基线时点已知，原件独立核准在日卡交付后、特征复核截止前完成。
+
+`factor_review.residual_profile` 的 `basis` 采用 `cohort-overnight-residual/1`。[slot_residual.binding](../../src/trading_system/slot_residual.py) 以交付的 M2 日卡、周基线全量摘要、两项系数及不确定性、同类与周签、名单和三路映射复建。沿用 R04 同类隔夜斜率，不允许用单独声明的参数。`history` 按日登记当日开盘前已有的日卡、基线、映射摘要及双 β。每个历史点另附 `residual`，列明当日暴露引用、中断位置和三路起止价及起价原件摘要。终价原件仍用 `sources`。独立方核对原件，程序逐点重算后再进入 R02。同一参考系列固定方法和三路来源，不将今日 β 回填历史。
+
+首格和中断后刚满两分钟从本格开盘起算，其他格从两分钟前的收盘起算。三路取同一时段的对数收益，个股减去市场收益乘市场 β，再减板块收益乘板块 β。独立方将 `observation` 对应的 `reference` 纳入本格 `approved_refs`，覆盖方法、标的、日期、完整格号、起止价与原件、重置分界、日卡、基线和面板。签发前经原始分钟和收件库分别重算。成熟标签、当前与历史页按签发时点复核。独立市场 β 对照保留原自身时钟。可复现交付见 `tests/runtime/test_slot_residual.py`。

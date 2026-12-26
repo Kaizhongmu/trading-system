@@ -795,7 +795,7 @@ function journalPicker(rows,intraday,approved=false){
       (d.issued?d.labeled===null?" · 标签未通过":d.labeled?" · 已核结果":"":" · 未启用")]),key(row),k=>choose(days.find(d=>key(d)===k)));
     const bar=box("row",dateField);
     if(entry)bar.append(stampedSelector(title+"时间",options.map(([i,t,issued,labeled])=>
-      [String(i),hm(t)+(labeled===null?" · 标签未通过":labeled?" · 已核结果":issued?" · 无标签":" · 停报")]),String(slot),i=>choose(row,Number(i))));
+      [String(i),hm(t)+(issued===null?" · 已隔离":labeled===null?" · 标签未通过":labeled?" · 已核结果":issued?" · 无标签":" · 停报")]),String(slot),i=>choose(row,Number(i))));
     const query={symbol:row.symbol,day:row.day,slot,auto:true};
     const rejected=entry?entry[3]===null:row.labeled===null;
     content.replaceChildren(bar,rejected?p("此项标签的登记时间与结算任务不符。请核对原始收件记录，当前未计误差。","warn"):approved?approvedResult(query):resultBlock(query));
@@ -824,11 +824,18 @@ const shadowReasons={
   R02_MOMENTUM_REFERENCE:"动量对应的独立波动率核准记录不符，请检查日卡与复核原件。",
   R02_MOMENTUM_SCALE:"该回看窗口的日卡方差不足，无法计算动量，需重新复核波动率。",
   R02_MOMENTUM_CLOCK:"动量时间与已闭合的决策格不符，请检查分钟收件和日卡时段。",
+  R02_RESIDUAL_REFERENCE:"三路残差缺本格独立回执，待核下一格。",
+  R02_RESIDUAL_BASELINE:"所用周度系数与日卡基线不符或未获核准，待新版完整签件。",
+  R02_RESIDUAL_MAPPING:"市场、板块指数与原估计口径未核。待独立核准映射。",
+  R02_RESIDUAL_HISTORY:"历史残差与当时可用的原件不符。待新核准历史。",
+  R02_RESIDUAL_CLOCK:"残差窗口不完整，待连续已闭合的两分钟行情。",
+  R02_RESIDUAL_PRICES:"残差起止价格或三路依据不匹配，待核下一格。",
   R02_OPENING_PLAN:"开盘方案与模型因子或交易时段不一致。待独立复核新版本。",
   R02_OPENING_REFERENCE:"缺本格开盘方案核准记录。本格停报，待核下一格。",
   R02_OPENING_INTERRUPTED:"预热期间行情中断。等待连续行情及全部因子重新就绪。",
   R02_OPENING_CLOCK:"开盘时格与预热方案不一致。本格停报。",
   R02_OPENING_OPERAND:"形态预热中，交互项所需的位置或 VWAP 资料缺失。待完整时格。",
+  R02_OPENING_DIRECTION:"该预热记录带有不适用的方向，已隔离。仅可查原记录摘要。",
   R02_OPENING_REQUIRED:"已到可用时点的因子缺失。待完整时格。",
   R02_VOLUME_HISTORY:"同格历史量比无效。请核对原始成交量、历史均量及独立签件。",
   R02_VOLUME_PROFILE:"量比参考资料的版本、时格或成交量不符，请重新核准盘前资料。",
@@ -990,6 +997,46 @@ function volumeReadings(r){
     details("查看 20 日计算依据",box("",p(b.days[0]+" 至 "+b.days[19]+" · "+span+" · "+b.feed.source_ref,"note"),
        table(["交易日","同格成交量"],b.days.map((day,i)=>[day,num(b.values[i],2)])))));
 }
+function residualReadings(r,d){
+  const o=r.residual,b=d.residual_basis,f=r.forecast,x=r.features;
+  const key="residual_bps",fields=(x?.factors||[]).filter(t=>t.factor_id===key);
+  if(!o&&!b&&!fields.length)return null;
+  const invalid=()=>p("残差的基准、原始价格或复核记录不一致，暂不展示分项。","warn");
+  const term=f.contributions.find(c=>c.factor_id===key),v=fields[0]?.value,base=d.weekly?.baseline;
+  const t=Date.parse(f.slot_end),kind=o?.start_kind;
+  if(!b||!o||b.method!=="cohort-overnight-residual/1"||o.method!==b.method||!b.mapping||
+    !Number.isInteger(r.slot)||r.slot<0||o.slot!==r.slot||o.symbol!==r.symbol||o.day!==r.day||
+    !Number.isFinite(t)||Date.parse(o.end)!==t||Date.parse(o.start)!==t-120000||Date.parse(x?.slot_end)!==t||
+    d.prior?.prior_card_id!==f.prior_card_id||b.prior_card_id!==f.prior_card_id||o.prior_card_id!==f.prior_card_id||
+    base?.baseline_id!==b.baseline_id||b.baseline_id!==o.baseline_id||b.baseline_id!==d.prior?.baseline_id||
+    !b.source?.snapshot_hash||b.source.snapshot_hash!==d.source?.baseline?.snapshot_hash||
+    !b.weekly_receipt||b.weekly_receipt!==d.weekly_receipt||!o.reference||!r.proof?.approved_refs?.includes(o.reference)||
+    !Number.isInteger(o.reset)||o.reset<0||o.reset>2*r.slot||kind!==(o.reset===2*r.slot?"open":"close")||
+    fields.length!==1||Date.parse(fields[0].source_bar_end)!==t||Date.parse(fields[0].effective_from)!==t||
+    v?.transform!=="WINSOR_Z"||!Number.isFinite(v.z)||!Number.isFinite(term?.contribution_bps))return invalid();
+  const rows=[],moves={},part={};
+  for(const [role,label] of [["equity","个股"],["market","市场"],["sector","板块"]]){
+    const leg=o.legs?.[role],a=r.anchors?.[role],s=role==="equity",beta=s?1:b["beta_"+role]?.estimate;
+    const map=b.mapping[role];
+    if(!leg||!a||!leg.start_hash||!leg.stop_hash||leg.stop_hash!==a.bar_hash||a.close!==leg.close||
+      Date.parse(a.end)!==t||![leg.start,leg.close].every(n=>Number.isFinite(n)&&n>0)||!Number.isFinite(beta)||
+      (s?a.symbol!==r.symbol:beta!==base["beta_"+role]?.estimate||map?.instrument_id!==a.symbol||
+        map?.kind!==role+"_index"||map?.price_basis!=="index_points"))return invalid();
+    const value=o.moves?.[role];
+    if(!Number.isFinite(value)||Math.abs(value-10000*(Math.log(leg.close)-Math.log(leg.start)))>1e-8)return invalid();
+    moves[role]=value;part[role]=value*beta;
+    rows.push([label+" "+a.symbol,num(leg.start,5),num(leg.close,5),num(value,5),s?"—":num(beta,5),
+      num(s?value:-part[role],5)]);
+  }
+  const raw=moves.equity-part.market-part.sector;
+  if(!Number.isFinite(raw)||v.raw!==o.residual_bps||Math.abs(v.raw-raw)>1e-8)return invalid();
+  return box("used-residual",node("h4","市场与板块残差　"+hm(o.start)+" – "+hm(o.end)+" ET"),
+    stats([["两分钟残差",num(raw,5)+" bp","个股收益减去两项基准影响"],
+      ["时段标准化",num(v.z,5),"同一时段的历史资料"],["预测贡献",num(term.contribution_bps,5)+" bp","已计入本格"]]),
+    table(["来源",kind==="open"?"本格开盘":"上格收盘","格末收盘","收益 bp","β","带符号分项 bp"],rows),
+    p("β 来自剔除目标股后的同类隔夜收益估计。盘中沿用已核周基线 "+short(b.baseline_id)+"，以当时的三路闭合价格计算。","note"),
+    details("核对周基线、指数映射和三路原件",view({周基线:b,本格:o})));
+}
 function openingUse(r,d){
   const a=r.application,q=d.opening_plan;
   if(!q&&!a)return null;
@@ -1050,6 +1097,8 @@ function verifiedIssue(r,d){
   if(momentum)out.append(momentum);
   const volume=volumeReadings(r);
   if(volume)out.append(volume);
+  const residual=residualReadings(r,d);
+  if(residual)out.append(residual);
   if(r.ofi_control)out.append(orderComparison(r.ofi_control));
   return out;
 }
@@ -1154,8 +1203,9 @@ function approvedResult({symbol,day,slot}){
       if(version===next)return;
       const z=x.label;
       out.replaceChildren(p((x.mode==="fixture"?"隔离测试":"本机影子")+" · 历史记录　"+day+"　"+symbol,"note"),
-        slot==null?verifiedDay(x.daily):verifiedIssue(x.issue,x.daily));
-      if(x.status==="stopped")out.append(p("已停报，本格不计分。"));
+        slot==null?verifiedDay(x.daily):x.status==="excluded"?shadowGaps([x.excluded_issue.reason]):verifiedIssue(x.issue,x.daily));
+      if(x.status==="excluded")out.append(p(hm(x.excluded_issue.end)+" ET　·　原记录 "+short(x.excluded_issue.snapshot)+"。该格不计分。","note"));
+      else if(x.status==="stopped")out.append(p("已停报，本格不计分。"));
       else if(!z&&x.settlement_gaps?.length)out.append(p("窗口已于 "+local(x.due_at)+" ET 结束，尚无有效标签。","warn"),shadowGaps(x.settlement_gaps));
       else if(!z)out.append(p("目标窗口尚未结束，等待同标的、同口径的独立标签。","note"));
       else if(slot==null)out.append(table(["目标","预测","实际","实际减预测"],["overnight","intraday","close"].map(
@@ -1168,10 +1218,11 @@ function approvedResult({symbol,day,slot}){
             p("起点 "+money(x.issue.anchors.equity.close)+"　终点 "+money(z.prices.equity.close)+"　·　登记 "+local(z.available_at)+" ET。"),
             p("同窗市场实际 "+bp(z.realized.market)+"，板块实际 "+bp(z.realized.sector)+"。","note"));
       }
-      out.append(p("同版先验实际进入 "+x.uses+" 个预测。"+(x.uses?"首末格 "+hm(x.first)+" 至 "+hm(x.last)+" ET。":"")));
+      if(x.excluded_slots?.length)out.append(p("已隔离 "+x.excluded_slots.length+" 条预热记录。同日其余结果可单独核对，原日汇总不展示。","warn"));
+      out.append(p((x.excluded_slots?.length?"同版先验用于以下可核的 ":"同版先验实际进入 ")+x.uses+" 个预测。"+(x.uses?"首末格 "+hm(x.first)+" 至 "+hm(x.last)+" ET。":"")));
       if(x.first_issue)out.append(firstUse(x));
       if(x.executions)out.append(shadowExecution(x));
-      out.append(shadowReview(x));
+      if(!x.excluded_slots?.length)out.append(shadowReview(x));
       const n=x.next;
       out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+
           (n.first?"　首次实际使用 "+hm(n.first)+" ET。":"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));

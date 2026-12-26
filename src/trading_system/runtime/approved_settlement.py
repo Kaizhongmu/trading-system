@@ -3,7 +3,7 @@ from __future__ import annotations
 from math import erfc, expm1, isclose, sqrt
 
 from ..calibration import log_score
-from .. import slot_momentum, slot_volume, slot_opening
+from .. import slot_momentum, slot_volume, slot_opening, slot_residual
 from ..costs import cost_display, checked_cost
 from ..core import canonical, check, instant, validate
 from ..observations import log_bps
@@ -52,6 +52,10 @@ def check_day(row):
         and bind(row["sources"]["previous_close"]) == row["sources"]["previous_close_digest"],
         "SHADOW_PRIOR",
     )
+
+
+class ExcludedOpening(ValueError):
+    """Old directional drift results may only be mentioned as excluded in history."""
 
 
 def checked(row, rec):
@@ -122,6 +126,7 @@ def checked(row, rec):
     opening_ref = phase["reference"] if phase and phase["waiting"] else None
     slot_momentum.reviewed(row, features, proof)
     slot_volume.checked(row, rec)
+    slot_residual.checked(row, rec)
     if "ofi_control" in rec:
         from .approved_flow import checked as flow_checked
 
@@ -146,6 +151,7 @@ def checked(row, rec):
     value = f["drift_bps"] + sum(x["contribution_bps"] for x in f["contributions"])
     cost = f["cost"]
     cost_proof = rec.get("cost_proof")
+    excluded = False
     if cost_proof is None:
         check(cost == cost_display(value, None, None), "SHADOW_COST_UNVERIFIED")
     else:
@@ -157,6 +163,8 @@ def checked(row, rec):
             as_of=c["available_at"],
             method="historical_median",
         )
+        ordinary = cost_display(value, amount, c["verified_ref"])
+        excluded = bool(opening_ref and ordinary["outcome"] == "COVERED" and cost == ordinary)
         check(
             amount is not None
             and c["round_trip_bps"] == amount
@@ -173,16 +181,19 @@ def checked(row, rec):
             <= instant(proof["verified_at"])
             <= notice
             < instant(c["valid_until"])
-            and cost == slot_opening.cost(cost_display(value, amount, c["verified_ref"]), opening_ref),
+            and (excluded or cost == slot_opening.cost(ordinary, opening_ref)),
             "SHADOW_COST_UNVERIFIED",
         )
+    if excluded:
+        raise ExcludedOpening("R02_OPENING_DIRECTION")
     covered = cost.get("round_trip_cost_bps") is not None and abs(value) > cost["round_trip_cost_bps"]
     check(
         value == f["r_hat_bps"]
         and isclose(f["r_hat_percent"], 100 * expm1(value / 10000), abs_tol=1e-12)
         and isclose(f["p_up"], 0.5 * erfc(-value / f["sigma_6min_bps"] / sqrt(2)), abs_tol=1e-12)
         and (cost["outcome"] == "COVERED") == covered
-        and cost["direction"] == (("UP" if value > 0 else "DOWN") if covered and not opening_ref else "NONE"),
+        and cost["direction"]
+        == (("UP" if value > 0 else "DOWN") if covered and not opening_ref else "NONE"),
         "SHADOW_NUMBERS",
     )
     return True
@@ -212,6 +223,8 @@ def _basis(a, b):
 
 def minute_label(feed, row, rec, at):
     check(checked(row, rec), "SHADOW_UNISSUED")
+    if "residual" in rec:
+        check(source.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
     if rec.get("cost_proof"):
         source.verify_cost(feed, row, rec, rec["input_cutoff"])
     f = rec["forecast"]

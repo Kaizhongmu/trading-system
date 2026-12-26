@@ -8,7 +8,7 @@ from ..core import ET, check, instant, validate, _slot_validation
 from ..desk import dispatch_slot, ReviewedSlot
 from ..health import Guard, Signal, stopped
 from ..slots import MINUTE
-from .. import slot_volume, slot_opening
+from .. import slot_volume, slot_opening, slot_residual
 from . import approved_source as source, guard, restrictions
 from .outcomes import bind
 
@@ -48,6 +48,7 @@ def _envelope(row, issued, *, code):
             bind(issued["cost_proof"]) if issued.get("cost_proof") else None,
             bind(issued["market_control"]) if issued.get("market_control") else None,
             bind(issued["volume"]) if "volume" in issued else None,
+            bind(issued["residual"]) if "residual" in issued else None,
             bind(issued["application"]) if "application" in issued else None,
             bind(issued["flags"]) if "flags" in issued else None,
             bind(issued["validity"]) if "validity" in issued else None,
@@ -225,6 +226,9 @@ class Session:
                 decision=model["reason"],
                 feeds=params["factor_review"]["feeds"],
             )
+            if "residual_profile" in params["factor_review"]:
+                row["residual_basis"] = params["factor_review"]["residual_profile"]["basis"]
+                row["residual_panels"] = params["factor_review"]["history"][slot_residual.NAME]
             if "opening_plan" in params["factor_review"]:
                 row["opening_plan"] = params["factor_review"]["opening_plan"]
             if row["controls"]:
@@ -530,6 +534,13 @@ class Session:
             )
             cost_proof = source.slot_cost(e.feed, settings, day, index, end, at, inputs)
             market = source.market_from_feed(e.feed, row, rec) if not prepared.stop else None
+            residual = (
+                source.residual_from_feed(e.feed, row, rec)
+                if "residual_basis" in row and not prepared.stop
+                else None
+            )
+            if residual:
+                check(residual["reference"] in proof["approved_refs"], "R02_RESIDUAL_REFERENCE")
             independent = (
                 flow.estimate(e, row, observation, memo[1] if memo and memo[0] == key else None)
                 if not prepared.stop
@@ -539,6 +550,8 @@ class Session:
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
                 comparison = source.bind_market(market, issue)
+                if residual:
+                    rec["residual"] = residual
                 if "opening_plan" in row:
                     rec["application"] = slot_opening.application(row["opening_plan"], row["prior"], end)
                 if "volume_profile" in ctx.model["factor_review"]:
