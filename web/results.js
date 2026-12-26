@@ -100,7 +100,7 @@ function pricingResult(r){
       gaps(r.gaps||[r.reason]),p("只显示该日已落账的结果，缺失时格不重新签发。","note"));
   const isSlot=r.slot!=null,trip=r.downstream,t=r.training,n=r.next_activation;
   const item=r.points.find(x=>x.target===(isSlot?"six_minutes":"intraday"));
-  const sign=r.status==="mature"?"已核实际值":"等待独立标签";
+  const sign=r.status==="mature"?"已核实际值":r.reason==="DAY_INTERRUPTED"?"窗口中断 · 未计分":"等待独立标签";
   const name=r.symbol+"　"+r.day+(isSlot?"　"+hm(r.start)+" – "+hm(r.end):"　"+r.revision);
   const out=box("outcome",box("row",node("h4",name),pill(sign,r.status!=="mature")));
   out.append(stats([[isSlot?"六分钟估计":"日内估计",ret(item.model.mean_bps),bp(item.model.mean_bps)],
@@ -117,7 +117,8 @@ function pricingResult(r){
       out.append(p("结算行情截至 "+local(r.label_cutoff)+" ET，标签在 "+(Date.parse(r.label_at)-Date.parse(r.label_cutoff))+" 毫秒后登记。","note"));
     }
     out.append(p("标签登记于 "+local(r.label_at)+" ET。误差以对数基点计算，正值表示实际值高于预测。","note"));
-  }else out.append(p("等待目标窗口结束及可比的独立行情到达。缺失和中断均不按零值计分。","note"));
+  }else if(r.reason==="DAY_INTERRUPTED")out.append(p(tr(r.reason),"warn"));
+  else out.append(p("等待目标窗口结束及可比的独立行情到达。缺失和中断均不按零值计分。","note"));
   const paired=r.points.filter(x=>x.controls.length);
   if(paired.length)out.append(details("同一窗口的基准与冻结版",box("",...paired.map(z=>box("",node("h4",scoreLabels[z.target]),
     table(cols,[scoreLine("model",z.model,z.actual_bps),...z.controls.map(x=>scoreLine(x.method,x,z.actual_bps))]))))));

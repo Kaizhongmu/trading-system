@@ -296,6 +296,19 @@ class Engine:
         scope = bind(settings)
         state = base if revision else b.latest("memory/" + scope, at) or {}
         status = self.settle(at)
+        if self.price_study:
+            # The price list carries no positive evidence, but an independent
+            # withdrawal still vetoes the full original cohort before any fit.
+            holds = []
+            if restrictions.blocked(self.feed, settings, at):
+                holds.append("INACTIVE_TARGET")
+            peers = restrictions.inactive_peers(self.feed, settings, at)
+            if peers:
+                holds.append("INACTIVE_MEMBER")
+            if holds:
+                return dict(
+                    status="NO_PRIOR", fit=False, gaps=holds, inactive_peers=peers, settled=status
+                )
         panel = self.feed.panel(settings, at, target)
         old = self.previous_research(settings, at)
         common = dict(settings=settings, calendar=self.calendar, at=at, target=target, panel=panel)
@@ -400,6 +413,8 @@ class Engine:
             holds.append("AGENT3_BLOCKED")
         if restrictions.blocked(self.feed, settings, at):
             holds.append("INACTIVE_TARGET")
+        if "INACTIVE_MEMBER" not in holds and restrictions.inactive_peers(self.feed, settings, at):
+            holds.append("INACTIVE_MEMBER")
         usable = card.get("sigma_day") is not None and not holds
         model = old_model
         if not revision and (
@@ -554,7 +569,8 @@ class Engine:
             self.feed, settings, at
         )
         list_gap = self._list_gap(at)
-        issued = bool(choice and choice["eligible"] and not withdrawn and not list_gap)
+        peers = restrictions.inactive_peers(self.feed, settings, at) if not list_gap else []
+        issued = bool(choice and choice["eligible"] and not withdrawn and not list_gap and not peers)
         card = self.b.read("prior", choice["card"]) if choice else None
         frozen = self.b.read("prior", choice["frozen_card"]) if choice and choice["frozen_card"] else None
         row = dict(
@@ -579,10 +595,39 @@ class Engine:
             observed = panel.get(card["window_end"], {}).get(settings["symbol"])
             if observed:
                 row["price_scope"] = price_scope(observed)
+        if self.price_study and not choice and not list_gap:
+            # The list may have become usable after the last scheduled cutoff.
+            # Preserve the actual reason without manufacturing a late v1 or v2.
+            denied = next(
+                (
+                    v
+                    for _, v, _ in self.b.rows("task", at, descending=True)
+                    if v["target"] == day
+                    and v["task"] == "prepare"
+                    and any(
+                        x in v.get("gaps", ())
+                        for x in (
+                            "LIST_NOT_AVAILABLE_YET",
+                            "LIST_EXPIRED",
+                            "INACTIVE_MEMBER",
+                            "INACTIVE_TARGET",
+                        )
+                    )
+                ),
+                None,
+            )
+            if denied:
+                row["gaps"] = list(denied["gaps"])
+                if denied.get("inactive_peers"):
+                    row["inactive_peers"] = denied["inactive_peers"]
         if list_gap:
             row["gaps"] = [list_gap]
-        if withdrawn:
+        if withdrawn and "INACTIVE_TARGET" not in row["gaps"]:
             row["gaps"].append("INACTIVE_TARGET")
+        if peers:
+            row["inactive_peers"] = peers
+            if "INACTIVE_MEMBER" not in row["gaps"]:
+                row["gaps"].append("INACTIVE_MEMBER")
         self.b.send("daily", day, row)
         from . import daily_shadow
 

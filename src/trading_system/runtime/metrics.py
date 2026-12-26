@@ -230,6 +230,12 @@ def report(book, first, last, at):
                 sigma_day=card["sigma_day"],
                 mu_on=card["mu_on"],
             )
+            if day not in daily_labels:
+                from .restrictions import interrupted_day
+                from .inputs import Feed
+
+                if interrupted_day(Feed(book), issued, sessions[day], at):
+                    line["gaps"] = [*line["gaps"], "DAY_INTERRUPTED"]
             for k, bands in card["bands"].items():
                 if bands:
                     line.setdefault("bands", {})[k] = bands

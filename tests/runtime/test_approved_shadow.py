@@ -78,6 +78,43 @@ class ShadowTests(TestCase):
                 self.assertLessEqual(instant(r["forecast"]["issued_at"]), now)
         self.b.verify()
 
+    def test_halted_peer_prevents_activation_of_prior_and_model(self):
+        if __package__:
+            from .test_research_runtime import article, checked, ref
+        else:
+            from test_research_runtime import article, checked, ref
+        s = Sample(self.b)
+        doc = article(
+            symbols=["BB"],
+            domains=["g"],
+            **{
+                key: et(DAY, "08:0" + str(i)).isoformat()
+                for i, key in enumerate(
+                    ("published_at", "first_seen_at", "body_seen_at", "first_knowable_at", "available_at")
+                )
+            }
+        )
+        event = dict(
+            kind="listing",
+            symbol="BB",
+            article_refs=[ref(doc)],
+            status_ref=ref(doc),
+            by="author",
+            status="halted",
+            available_at=et(DAY, "08:59").isoformat(),
+        )
+        for item in checked(doc) + checked(event):
+            s.e.feed.put(dict(kind="news", fixture=True, available_at=item["available_at"], record=item))
+        original = s.activate()
+        self.assertFalse(original["issued"])
+        self.assertFalse(original["slot_ready"])
+        self.assertEqual(original["gaps"], ["INACTIVE_MEMBER"])
+        normal = self.b.read("daily", DAY)
+        self.assertIn("INACTIVE_MEMBER", normal["gaps"])
+        self.assertEqual(normal["inactive_peers"], ["BB"])
+        s.deliver(0)
+        self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["INACTIVE_MEMBER"])
+
     def test_part2_hold_preserves_independently_available_day(self):
         from trading_system.runtime import guard
 

@@ -194,3 +194,23 @@ test("the receipt survives closing before acknowledgement without superseding a 
     $("closeReplay").onclick();
   }
 });
+
+test("a sole list study is opened by verified name only when there is no default",async()=>{
+  let url,returned="one",calls=0;
+  const ctx=vm.createContext({URLSearchParams,AbortSignal,fetch:async request=>{
+    calls++;url=request;return {ok:true,json:async()=>({report:{run:returned}})};
+  }});
+  vm.runInContext(code.slice(code.indexOf("async function soleStudy("),code.indexOf("async function reload(")),ctx);
+  const single={runs:["one"]};
+  await ctx.soleStudy(single);
+  assert.equal(url,"/api/desk?run=one");
+  assert.equal(single.report.run,"one");
+  for(const other of [{runs:[]},{runs:["one","two"]},{runs:["one"],report:{run:"first"}},
+    {runs:["one"],report_error:"REPORT_UNVERIFIED"}])await ctx.soleStudy(other);
+  assert.equal(calls,1);
+  returned="wrong";
+  const invalid={runs:["one"]};
+  await ctx.soleStudy(invalid);
+  assert.equal(invalid.report,undefined);
+  assert.equal(invalid.report_error,"REPORT_UNVERIFIED");
+});

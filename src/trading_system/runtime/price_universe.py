@@ -31,6 +31,19 @@ def catalogue(root, at):
         and instant(receipt["sealed"]) <= instant(known) <= instant(at),
         "LIST_NOT_VERIFIED",
     )
+    if "published" in index:
+        name, expected = index["published"]
+        release = inside(root, name)
+        check(
+            release.parent == root and type(expected) is str and len(expected) == 64, "LIST_PUBLICATION"
+        )
+        old = decode(private_read(private_dir(release) / folder.name / "manifest.json", expected))
+        check(
+            old["run_id"] == folder.name
+            and old["receipt_sha256"] == index["receipt"]
+            and old["review"]["sha256"] == index["projection"],
+            "LIST_PUBLICATION",
+        )
     bundle = load_plan(inside(root, filename), pin, known)
     plan = bundle["plan"]
     review = bundle["review"]

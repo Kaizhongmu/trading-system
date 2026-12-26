@@ -176,6 +176,27 @@ class Feed:
         diagnostic = ("coefficient_prior", "diagnostic_review", "diagnostic_forecast")
         if kind in BOOK_SUPPLEMENTS:
             symbol, day, stop = validate_supplement(kind, row, ready)
+        elif kind == "interruption":
+            check(
+                self.book.mode == "replay"
+                and set(row)
+                == {
+                    "kind",
+                    "symbol",
+                    "source",
+                    "day",
+                    "start",
+                    "end",
+                    "available_at",
+                    "halt_status",
+                    "original",
+                }
+                and row["halt_status"] in ("halted", "resumed")
+                and re.fullmatch(r"[a-f0-9]{64}", row["original"]),
+                "INTERRUPTION_ONLY",
+            )
+            symbol, stop = validate_bar(dict(row, kind="minute"))
+            day = row["day"]
         elif kind in (
             "news",
             "learning",
@@ -434,7 +455,7 @@ class Feed:
                     bar[kind] = dict(item, transport_at=seen, minute_ref=anchor)
 
     def copy_observed(self, local, settings, at, *, daily_only=False):
-        """Only verified raw observations cross the boundary. No model, status or picks."""
+        """Copy verified observations only. No model, permissions or picks."""
         check(self.book.mode == "replay" and local.mode == "local", "IMPORT_MODE")
         if not local.conn.in_transaction:
             local.conn.execute("BEGIN")
@@ -446,12 +467,26 @@ class Feed:
             ):
                 # Keep the primary news records for halt / eligibility vetoes, even
                 # when the research list grants only a price study.
-                if daily_only and kind not in ("daily", "news", "source_gap"):
+                if daily_only and kind not in ("daily", "news", "source_gap", "minute"):
                     continue
                 if symbol and symbol not in names(settings) or kind == "review_receipt":
                     continue
                 item = decode(data)
-                if self.db.execute("SELECT 1 FROM inputs WHERE sha=?", (digest(data),)).fetchone():
+                sha = digest(data)
+                if daily_only and kind == "minute":
+                    from .restrictions import interrupted
+
+                    if not interrupted(item):
+                        continue
+                    kind = "interruption"
+                    item = dict(
+                        {k: item[k] for k in ("symbol", "source", "day", "start", "end", "available_at")},
+                        kind=kind,
+                        original=sha,
+                        halt_status="halted" if item.get("halted") else item["halt_status"],
+                    )
+                    sha = digest(canonical(item))
+                if self.db.execute("SELECT 1 FROM inputs WHERE sha=?", (sha,)).fetchone():
                     continue
                 self.put(item, received=at)
                 count[kind] = count.get(kind, 0) + 1

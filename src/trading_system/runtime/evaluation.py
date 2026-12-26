@@ -350,6 +350,8 @@ def _shortfalls(row):
     results = []
     if not row["daily"]:
         results.append("无可用日卡")
+    elif "DAY_INTERRUPTED" in row["gaps"]:
+        results.append("窗口有交易中断，日标签不计分")
     elif not row["settled"]:
         results.append("日标签未齐")
     if "LAGGED_DAILY" in row["gaps"]:

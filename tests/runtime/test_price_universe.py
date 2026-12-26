@@ -167,3 +167,203 @@ class PriceList(TestCase):
         self.assertEqual(d["navigation"], [])
         self.assertEqual(r["live_shadow_days"], 0)
         self.assertEqual(digest(canonical(d["active_settings"])), digest(canonical(SETTINGS)))
+
+    def _restricted(self, symbol, status, *, known=None, expiry=None, withdraw=None, resume=False):
+        import test_research_runtime as source
+
+        b = Book(self.home / "fixture", "fixture")
+        self.addCleanup(b.close)
+        b.select(stamp(FIRST, "00:00"), **SETTINGS)
+        e = Engine(b, FIRST, LAST, initialization={"price_study": self.options()["scope"]})
+        fill(e, n=0)
+        article = source.article(
+            symbols=[symbol],
+            published_at=stamp(FIRST, "12:00"),
+            first_seen_at=stamp(FIRST, "12:01"),
+            body_seen_at=stamp(FIRST, "12:02"),
+            first_knowable_at=stamp(FIRST, "12:03"),
+            available_at=stamp(FIRST, "12:04"),
+        )
+        row = dict(
+            kind="listing",
+            symbol=symbol,
+            article_refs=[source.ref(article)],
+            status_ref=source.ref(article),
+            by="author",
+            status=status,
+            exchange="NYSE",
+            instrument="common",
+            available_at=known or stamp(FIRST, "12:09"),
+        )
+        if expiry:
+            row["valid_until"] = expiry
+        records = source.checked(article) + source.checked(row)
+        if withdraw:
+            records.append(dict(records[-1], decision="rejected", available_at=withdraw))
+        if resume:
+            records += source.checked(
+                dict(
+                    row,
+                    status="active",
+                    valid_until=stamp("2026-12-01", "00:00"),
+                    available_at=stamp("2026-11-29", "14:00"),
+                )
+            )
+        with b.transaction():
+            for item in records:
+                e.feed.put(
+                    dict(kind="news", fixture=True, available_at=item["available_at"], record=item)
+                )
+        e.run(through=stamp(LAST, "16:10"))
+        return b, b.read("daily", LAST)
+
+    def test_halted_peer_vetoes_fit_label_and_page(self):
+        b, d = self._restricted("DDD", "halted")
+        end = stamp(LAST, "16:05")
+        self.assertIn("INACTIVE_MEMBER", d["gaps"])
+        self.assertEqual(d["inactive_peers"], ["DDD"])
+        self.assertFalse(d["issued"])
+        self.assertIsNone(b.latest("fit_review", end))
+        self.assertFalse(b.recorded("daily", LAST, end))
+        view = desk.project(b, at=end, day=LAST)
+        self.assertFalse(view["activated"])
+        self.assertIsNone(view["card"])
+        self.assertEqual(view["inactive_peers"], ["DDD"])
+
+    def test_delisting_after_fit_before_v1_stops_reuse(self):
+        b, d = self._restricted("EEE", "delisted", known=stamp("2026-11-29", "18:30"))
+        self.assertIsNotNone(b.latest("fit_review", stamp("2026-11-29", "18:00")))
+        self.assertFalse(d["issued"])
+        self.assertIn("INACTIVE_MEMBER", d["gaps"])
+
+    def test_peer_expiry_at_activation_keeps_original_card_but_does_not_issue(self):
+        b, d = self._restricted("EEE", "active", expiry=stamp(LAST, "09:00"))
+        self.assertTrue(d["checkpoint"]["eligible"])
+        self.assertFalse(d["issued"])
+        self.assertIn("INACTIVE_MEMBER", d["gaps"])
+        self.assertIsNone(desk.project(b, at=stamp(LAST, "10:00"), day=LAST)["card"])
+
+    def test_peer_withdrawal_after_v2_blocks_activation(self):
+        b, d = self._restricted(
+            "EEE", "active", expiry=stamp("2026-12-01", "00:00"), withdraw=stamp(LAST, "08:59")
+        )
+        self.assertTrue(d["checkpoint"]["eligible"])
+        self.assertFalse(d["issued"])
+        self.assertIn("INACTIVE_MEMBER", d["gaps"])
+
+    def test_separately_reviewed_resumption_before_v1_allows_original_group(self):
+        b, d = self._restricted("DDD", "halted", resume=True)
+        self.assertTrue(d["issued"], d["gaps"])
+        self.assertEqual(d["settings"], SETTINGS)
+        self.assertTrue(b.recorded("daily", LAST, stamp(LAST, "16:05")))
+        self.assertFalse(b.latest("event", stamp(LAST, "16:05")))
+        self.assertEqual(b.latest("agent3_review", stamp(LAST, "16:05"))["records"], 0)
+
+    def test_activation_after_missed_v1_and_v2_still_explains_absent_card(self):
+        b = Book(self.home / "fixture", "fixture")
+        self.addCleanup(b.close)
+        b.select(stamp(FIRST, "00:00"), **SETTINGS)
+        scope = dict(self.options()["scope"], available_at=stamp(LAST, "08:35"))
+        e = Engine(b, FIRST, LAST, initialization=dict(price_study=scope))
+        fill(e, n=0)
+        e.run(through=stamp(LAST, "10:00"))
+        d = b.read("daily", LAST)
+        self.assertFalse(d["issued"])
+        self.assertEqual(d["gaps"], ["LIST_NOT_AVAILABLE_YET"])
+
+    def test_list_drops_prices_not_interruption_markers(self):
+        from datetime import timedelta
+        from trading_system.runtime.inputs import Feed
+        from trading_system.runtime.restrictions import trade_spans
+
+        local = Book(self.home / "local", "local")
+        journal = Book(self.home / "replay", "replay")
+        for obj in (local, journal):
+            self.addCleanup(obj.close)
+        source, study = Feed(local), Feed(journal)
+        originals = []
+        for i, flag in enumerate(("halted", "resumed", "trading")):
+            begin = et(LAST, "11:02") + timedelta(minutes=i)
+            rec = dict(
+                kind="minute",
+                symbol="AAA",
+                source="anonymous",
+                day=LAST,
+                start=begin.isoformat(),
+                end=(begin + timedelta(minutes=1)).isoformat(),
+                available_at=(begin + timedelta(minutes=1, seconds=1)).isoformat(),
+                halt_status=flag,
+                open=73,
+                high=75,
+                low=71,
+                close=72,
+                volume=22,
+            )
+            source.put(rec)
+            originals.append(digest(canonical(rec)))
+        now = self.now.isoformat()
+        self.assertEqual(study.copy_observed(local, SETTINGS, now, daily_only=True), dict(interruption=2))
+        self.assertEqual(study.copy_observed(local, SETTINGS, now, daily_only=True), {})
+        self.assertFalse(trade_spans(study, "AAA", LAST, stamp(LAST, "11:03")))
+        self.assertEqual(len(trade_spans(study, "AAA", LAST, stamp(LAST, "11:04"))), 1)
+        self.assertEqual(trade_spans(study, "AAA", LAST, now), trade_spans(source, "AAA", LAST, now))
+        self.assertEqual(len(trade_spans(study, "AAA", LAST, now)), 2)
+        records = [decode(r[0]) for r in journal.conn.execute("SELECT data FROM inputs ORDER BY rowid")]
+        self.assertEqual([r["original"] for r in records], originals[:2])
+        self.assertFalse(any(set(r) & {"open", "high", "low", "close", "volume"} for r in records))
+        self.assertTrue(all(r["kind"] == "interruption" for r in records))
+        with self.assertRaisesRegex(ValueError, "INTERRUPTION_ONLY"):
+            source.put(records[0])
+        with self.assertRaisesRegex(ValueError, "INTERRUPTION_ONLY"):
+            study.put(dict(records[0], close=42))
+
+    def test_interruption_is_absent_from_daily_score_and_visible_as_a_gap(self):
+        from trading_system.runtime import result
+
+        b = Book(self.home / "fixture", "fixture")
+        self.addCleanup(b.close)
+        b.select(stamp(FIRST, "00:00"), **SETTINGS)
+        e = Engine(b, FIRST, LAST, initialization=dict(price_study=self.options()["scope"]))
+        fill(e, n=0)
+        e.feed.put(
+            dict(
+                kind="minute",
+                symbol="AAA",
+                source="notice",
+                day=LAST,
+                fixture=True,
+                start=stamp(LAST, "11:02"),
+                end=stamp(LAST, "11:03"),
+                available_at=stamp(LAST, "11:04"),
+                halt_status="halted",
+            )
+        )
+        at = stamp(LAST, "16:10")
+        e.run(through=at)
+        before = result.project(b, stamp(LAST, "11:03"), symbol="AAA", day=LAST)
+        self.assertIsNone(before["reason"])
+        data = result.project(b, at, symbol="AAA", day=LAST)
+        self.assertEqual(data["status"], "pending")
+        self.assertEqual(data["reason"], "DAY_INTERRUPTED")
+        self.assertIsNone(data["prices"])
+        self.assertTrue(all(p["actual_bps"] is None for p in data["points"]))
+        r = report(b, FIRST, LAST, at)
+        self.assertEqual(r["intraday"]["model"]["n"], 0)
+        self.assertIn("DAY_INTERRUPTED", r["days"][-1]["gaps"])
+        self.assertEqual(r["counts"]["daily"], 1)
+
+    def test_original_published_release_must_match_its_receipt(self):
+        release = workspace.private(workspace.private(self.root / "previous") / self.doc["run_id"])
+        record = dict(
+            run_id=release.name,
+            receipt_sha256=self.doc["receipt"],
+            review=dict(sha256=self.doc["projection"]),
+        )
+        p = release / "manifest.json"
+        pin = store_new(p, canonical(record))
+        self.index.write_bytes(canonical(dict(self.doc, published=["previous", pin])))
+        self.assertIn("pin", self.options())
+        p.write_bytes(canonical(dict(record, receipt_sha256="d" * 64)))
+        self.assertNotIn("pin", self.options())
+        self.index.write_bytes(canonical(dict(self.doc, published=["previous", digest(p.read_bytes())])))
+        self.assertNotIn("pin", self.options())

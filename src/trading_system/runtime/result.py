@@ -476,7 +476,10 @@ def _daily(book, row, at, feed, base):
     label = book.recorded("daily", row["day"], at)
     values = defaultdict(list)
     prices = None
+    from .restrictions import interrupted_day
+
     session = _session(row["day"])
+    interruption = not label and interrupted_day(feed, row, session, at)
     if label:
         evaluation._daily(feed, book, row, label, session, values)
         for tag, key in (("intraday", "id"), ("overnight", "on"), ("close", "close")):
@@ -498,6 +501,7 @@ def _daily(book, row, at, feed, base):
     source = [_bar(panel.get(base["window_end"], {}).get(symbol)) for symbol in names(row["settings"])]
     return dict(
         status="mature" if label else "pending",
+        reason="DAY_INTERRUPTED" if interruption else None,
         points=points,
         label_at=label and label["available_at"],
         label_cutoff=label and label.get("input_cutoff", label["available_at"]),

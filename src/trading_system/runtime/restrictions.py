@@ -116,7 +116,7 @@ def _minute_spans(feed, symbol, day, at, *, after=None):
 
     found = set()
     rows = feed.db.execute(
-        """SELECT data FROM inputs WHERE kind='minute' AND day=? AND symbol=? AND ready>? AND ready<=?
+        """SELECT data FROM inputs WHERE kind IN ('minute','interruption') AND day=? AND symbol=? AND ready>? AND ready<=?
         AND (instr(data,?) OR instr(data,?) OR instr(data,?))""",
         (
             day,
@@ -151,9 +151,25 @@ def crosses(spans, start, end):
     return any(a <= end and (b is None or b > start) for a, b in spans)
 
 
+def interrupted_day(feed, row, session, at):
+    spans = trade_spans(feed, row["symbol"], row["day"], at, row["settings"]["peers"])
+    return crosses(spans, instant(session["open_at"]), instant(session["close_at"]))
+
+
 def blocked(feed, settings, at):
     t = instant(at)
     return crosses(intervals(feed, settings["symbol"], at, settings["peers"]), t, t)
+
+
+def inactive_peers(feed, settings, at):
+    """Recheck negative evidence without promoting a company or importing its score."""
+    now = instant(at)
+    cohort = [settings["symbol"], *settings["peers"]]
+    return [
+        name
+        for name in settings["peers"]
+        if crosses(intervals(feed, name, at, [x for x in cohort if x != name]), now, now)
+    ]
 
 
 def interruption_since(feed, settings, day, at, completed):

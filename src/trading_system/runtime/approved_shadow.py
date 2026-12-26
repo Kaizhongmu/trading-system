@@ -165,6 +165,7 @@ class Session:
         try:
             status = _unavailable(e, settings, at)
             check(not status or status == ["HOLD_PART2"], status[0] if status else "HOLD")
+            check(not restrictions.inactive_peers(e.feed, settings, at), "INACTIVE_MEMBER")
             ctx = source.opening(self.home, settings, session, at, e.b.mode)
             d = ctx.daily
             row.update(

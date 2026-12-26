@@ -150,7 +150,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
         and card.get("sigma_day")
     )
     from .inputs import Feed
-    from .restrictions import blocked
+    from .restrictions import blocked, inactive_peers
 
     current_settings = daily["settings"] if daily else settings
     restricted = bool(current_settings and blocked(Feed(book), current_settings, at))
@@ -161,7 +161,8 @@ def project(book, *, at, day=None, slot=None, archive=None):
     )
     if restricted:
         active = False
-    if selected_restricted:
+    peer_holds = inactive_peers(Feed(book), settings, at) if settings and book.mode == "local" else []
+    if selected_restricted or peer_holds:
         preview_card = None
     if not active:
         card = None
@@ -333,7 +334,10 @@ def project(book, *, at, day=None, slot=None, archive=None):
         ):
             item = (
                 book.read("prior", future["card"])
-                if future.get("eligible") and future.get("card") and not selected_restricted
+                if future.get("eligible")
+                and future.get("card")
+                and not selected_restricted
+                and not peer_holds
                 else None
             )
             if item and (
@@ -346,7 +350,16 @@ def project(book, *, at, day=None, slot=None, archive=None):
                 at=future["at"],
                 target=future["target"],
                 revision=future["revision"],
-                holds=["INACTIVE_TARGET"] if selected_restricted else future.get("holds", []),
+                holds=list(
+                    dict.fromkeys(
+                        [
+                            *future.get("holds", []),
+                            *(["INACTIVE_TARGET"] if selected_restricted else []),
+                            *(["INACTIVE_MEMBER"] if peer_holds else []),
+                        ]
+                    )
+                ),
+                inactive_peers=peer_holds,
                 gaps=future.get("prior_gaps", []),
                 card=item,
             )
@@ -430,6 +443,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
         navigation=[[i, t.isoformat()] for i, t in navigation.items()],
         activated=active,
         day_gaps=stop_codes,
+        inactive_peers=(daily or {}).get("inactive_peers", []),
         provisional=preview_card,
         active_settings=daily and daily["settings"],
         revision=cp and cp["revision"],

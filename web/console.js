@@ -41,6 +41,8 @@ const words={
   zero:"零收益",market:"市场 β",yesterday:"昨日波动率",ofi:"仅真实 OFI",frozen:"冻结初始模型",unit_gate:"固定 g = 1",
   regular:"常规交易",early_close:"提前收盘",closed:"休市",UP:"向上",DOWN:"向下",NONE:"无方向建议",
   RESEARCH_DRIFT:"仅漂移诊断",RESEARCH_FIT:"研究拟合",VALIDATED_RESEARCH:"研究验证版",NO_PREDICTION:"停报",
+  INACTIVE_MEMBER:"指定同业停牌、退市或资格失效，需有效复核后重新制卡",INACTIVE_TARGET:"目标股停牌或资格失效，需有效复核后重新制卡",
+  DAY_INTERRUPTED:"当日窗口包含停复牌或资格中断，保留原预测，不计入误差",
   LIST_NOT_AVAILABLE_YET:"制卡时研究名单尚未核验，等待原名单生效后的下一次准备",LIST_EXPIRED:"研究名单已过期，需重新核验",
   NO_CHECKPOINT:"缺少当日版本",NO_USABLE_PRIOR:"无可用先验卡",LAGGED_DAILY:"最新日线晚到",RAW_PRICES:"原价口径",
   SHORT_SIGMA_HISTORY:"波动分位样本不足",RANGE_PROXY:"高低价区间代理",RV_5MIN:"五分钟已实现方差",IV_OFF:"未用隐含波动率",
@@ -485,6 +487,7 @@ function daily(d){
   let out=box("",title("02　每日跟踪",(c?s.symbol:d.selection.symbol)+" · "+target,
     "先验卡使用盘前锁定的参数。前一交易日的结果仅在实际可知后进入下一轮。"));
   if(d.price_study)out.append(p(priceStudyLine(d.price_study),"callout"));
+  if(d.inactive_peers?.length)out.append(p("制卡组别受限 · "+d.inactive_peers.join("、")+"。本次保留完整同业组，暂停发卡。","warn"));
   const proposals=priorDrafts(d);
   if(proposals)out.append(proposals);
   const approved=shadowArea(d,false);
@@ -627,7 +630,11 @@ function live(d){
 }
 function assessment(d){
   const r=d.report;
-  if(!r){screen(panel("隔离回放",empty(d.report_error?"回放文件校验失败。请用 ./trade verify --run 回放名称 核对原件。":"尚无完成的回放。请先保存选股，再点「按日回放」。")));return;}
+  if(!r){
+    const note=d.runs?.length?"请选择已保存的回放。打开后会重新核验这份结果。":"尚无完成的回放。请点「按日回放」选择股票和日期。";
+    screen(panel("隔离回放",empty((d.report_error?"默认回放未通过核验。":"")+note)));
+    return;
+  }
   let c=r.counts,x=r[metric],m=x.model, sel=node("select");
   const scope=r.initialization?.price_study;
   if(scope&&metric==="six_minutes"){metric="intraday";x=r[metric];m=x.model;}
@@ -885,9 +892,10 @@ function render(){
   $("mode").textContent=page==="report"?"隔离回放":tr(d.mode);
   $("time").textContent=local(page==="report"&&d.report?d.report.as_of:d.as_of)+" ET";
   const runs=(d.runs||[]).map(run=>[run,"回放 · "+run]);
-  const opts=page==="report"?runs:[["","本机研究"],...runs];
+  const noDefault=page==="report"&&!d.report&&runs.length>0;
+  const opts=page!=="report"?[["","本机研究"],...runs]:noDefault?[["","选择已保存的回放"],...runs]:runs;
   selectOptions($("environment"),opts,mode||(page==="report"?d.report?.run:""));
-  $("environment").hidden=page==="report"&&runs.length<2;
+  $("environment").hidden=page==="report"&&runs.length<2&&!noDefault;
   $("openReplay").hidden=!d.replay_available;
   $("change").hidden=Boolean(mode)||page==="report";
   $("day").hidden=!mode||!["live","day","research"].includes(page);
@@ -914,6 +922,19 @@ function retryDay(id,delay){
     if(id===epoch&&!mode&&location.hash===entry)reload();
   },delay);
 }
+async function soleStudy(d){
+  if(d.report||d.report_error||d.runs?.length!==1)return;
+  // The report page may have one verified study with no default pointer.
+  // Resolve it by name only for this view and keep the home page unchanged.
+  const run=d.runs[0];
+  try{
+    const response=await fetch("/api/desk?"+new URLSearchParams({run}),{cache:"no-store",signal:AbortSignal.timeout(20000)});
+    if(!response.ok)throw Error();
+    const study=(await response.json()).report;
+    if(study?.run!==run)throw Error();
+    d.report=study;
+  }catch{ d.report_error="REPORT_UNVERIFIED"; }
+}
 async function reload(quietDay=false){
   if(archivedPoint){
     if(mode||location.hash!=="#live")forgetPoint(true);
@@ -933,6 +954,10 @@ async function reload(quietDay=false){
   try{
     let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(10000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
+    if(!mode&&location.hash==="#report"){
+      await soleStudy(d);
+      if(id!==epoch)return;
+    }
     if(!mode&&["","#day","#research"].includes(location.hash)&&!dayFresh(d,Date.now())){
       screen(empty("当日资料已过时，等待本机时钟与版本重新对齐。"));
       $("health").textContent="重新核验";
