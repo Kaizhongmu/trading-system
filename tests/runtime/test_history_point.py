@@ -1,7 +1,8 @@
 """Private, disposable, synthetic history. No production archive or server."""
 from io import BytesIO
+from math import log, pi, sqrt
 from pathlib import Path
-from statistics import NormalDist
+from statistics import NormalDist, fmean
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
@@ -44,12 +45,12 @@ def tape(session, missing):
     return ("\n".join(rows) + "\n").encode()
 
 
-def sample_archive(path, session, missing):
+def sample_archive(path, session, missing, market_missing=None):
     data = BytesIO()
     entries, bars = [], {}
     with ZipFile(data, "w", ZIP_DEFLATED) as z:
         for symbol in SYMBOLS:
-            raw = tape(session, missing if symbol == "ABC" else None)
+            raw = tape(session, {"ABC": missing, SYMBOLS[MARKET]: market_missing}.get(symbol))
             bars[symbol] = list(src._bars(BytesIO(raw), session))
             for kind in ("day", "minute"):
                 name = f"{kind}_by_symbol/{symbol}_{kind}.csv"
@@ -115,8 +116,9 @@ class Point(TestCase):
         self.app = mock.start()
         self.addCleanup(mock.stop)
 
-    def install(self, missing=None):
-        archive_pin, bars = sample_archive(self.archive, self.session, missing)
+    def install(self, missing=None, market_missing=None, beta_missing=False):
+        self.beta_missing = beta_missing
+        archive_pin, bars = sample_archive(self.archive, self.session, missing, market_missing)
         initial = state(self.dates[59], 300, 1.0)
         prep = state(self.dates[60], 400, 2.0, initial["version"])
         first = put(self.minute / "initial.json", dict(state=initial))
@@ -187,6 +189,8 @@ class Point(TestCase):
 
     def market(self, frame, labels, origin, closed, initial):
         estimates = {i: dict(member=i, common=60, beta=1.2, reason=None) for i in (0, 1, 3)}
+        if self.beta_missing:
+            estimates[0].update(common=29, beta=None, reason="SHORT_HISTORY")
         records, counts = beta._before(self.session, frame, estimates, MARKET)
         scores, _ = beta._after(records, labels, MARKET)
         ident = dict(
@@ -379,6 +383,91 @@ class Point(TestCase):
         self.assertEqual(last["point"]["horizon_end"], self.session["close_at"])
         self.assertEqual(last["symbol"], "XYZ")
 
+    def test_day_uses_one_member_and_separate_zero_scales(self):
+        self.install()
+        first = self.get()
+        review = first["day_review"]
+        self.assertEqual(review, self.get(slot="191")["day_review"])
+        self.assertEqual(review["symbol"], "ABC")
+        self.assertEqual(review["day"], self.day)
+        self.assertEqual(review["version"], first["point"]["version"])
+        self.assertEqual((review["scheduled"], review["short_window"], review["gap_slots"]), (192, 14, 0))
+        self.assertEqual((review["issued"], review["labeled"], review["paired"]), (178, 178, 178))
+        rows = point.Ledger(self.root, lambda: AT).forecast(0)[0]["records"][56::4]
+
+        def price(i):
+            return 10000 + i + i % 7
+
+        y = [10000 * log(price(i + 6) / price(i)) for i in range(29, 384, 2)]
+        model = [r["mean_bps"] for r in rows]
+        for key, means, sigma in (
+            ("model", model, 8),
+            ("market_beta", [1.2 * x for x in model], 8),
+            ("zero_prediction", [0] * 178, 8),
+            ("original_zero", [0] * 178, 6),
+        ):
+            e = [a - b for a, b in zip(y, means, strict=True)]
+            scores = [-log(sigma * sqrt(2 * pi)) - (v / sigma) ** 2 / 2 for v in e]
+            side = review["common"]["sides"][key]
+            self.assertAlmostEqual(side["mae_bps"], fmean(map(abs, e)))
+            self.assertAlmostEqual(side["rmse_bps"], sqrt(fmean(v * v for v in e)))
+            self.assertAlmostEqual(side["log_score"], fmean(scores))
+            for level in (80, 90):
+                half = NormalDist(0, sigma).inv_cdf(0.5 + level / 200)
+                self.assertAlmostEqual(side[f"width_{level}_bps"], 2 * half)
+                self.assertEqual(side[f"covered_{level}"], fmean(abs(v) <= half for v in e))
+            if "zero" in key:
+                self.assertEqual(side["votes"], 0)
+                self.assertIsNone(side["hit_rate"])
+            else:
+                votes = [a * b > 0 for a, b in zip(y, means) if a]
+                self.assertEqual((side["hits"], side["votes"]), (sum(votes), len(votes)))
+            if key in ("model", "original_zero"):
+                self.assertEqual(side, review["all_labeled"]["sides"][key])
+            if key != "model":
+                self.assertAlmostEqual(
+                    review["common"]["delta"][key],
+                    review["common"]["sides"]["model"]["log_score"] - fmean(scores),
+                )
+        self.assertNotEqual(
+            review["common"]["delta"]["original_zero"], review["common"]["delta"]["zero_prediction"]
+        )
+        self.assertNotIn("results", review)
+        self.assertNotIn("records", review)
+
+    def test_market_forecast_not_market_outcome_controls_pairing(self):
+        self.install(market_missing=34)
+        result = self.get(slot=17)
+        r = result["day_review"]
+        self.assertEqual(result["point"]["market_gap"], "NO_MARKET_FORECAST")
+        self.assertEqual((r["all_labeled"]["n"], r["common"]["n"]), (178, 3))
+        self.assertEqual(r["unmatched_reasons"], {"NO_MARKET_FORECAST": 175})
+        self.assertEqual(r, self.get(slot=14)["day_review"])
+
+    def test_no_beta_does_not_discard_original_zero_comparisons(self):
+        self.install(beta_missing=True)
+        r = self.get()["day_review"]
+        self.assertEqual(r["all_labeled"]["n"], 178)
+        self.assertIsNone(r["common"])
+        self.assertEqual(r["unmatched_reasons"], {"SHORT_HISTORY": 178})
+        self.assertEqual(self.get(symbol="DEF")["day_review"]["paired"], 178)
+
+    def test_wrong_nonselected_score_or_parameter_invalidates_day_without_side_effects(self):
+        self.install()
+        view = point.Ledger(self.root, lambda: AT)
+        frame, pin = view.forecast(0)
+        closed, rep = view.review(0, pin)
+        other = next(x for x in reversed(closed["results"]) if x["member"] == 0)
+        other["model"]["error_bps"] += 1
+        with patch.object(point.Ledger, "review", return_value=(closed, rep)):
+            out = self.get()
+            self.assertEqual(out["status"], "unverified")
+            self.assertIsNone(out["day_review"])
+        frame["records"][-4]["features"][0] += 1
+        with patch.object(point.Ledger, "forecast", return_value=(frame, pin)):
+            self.assertEqual(self.get()["status"], "unverified")
+        self.assertEqual(self.get()["status"], "verified")
+
     def test_selection_never_substitutes_another_member_day_or_slot(self):
         self.install()
         for key, value in (
@@ -405,6 +494,11 @@ class Point(TestCase):
         self.assertIsNone(result["point"]["actual_bps"])
         self.assertIsNone(result["point"]["error_bps"])
         self.assertFalse(result["follow_up"]["included_in_update"])
+        r = result["day_review"]
+        self.assertEqual((r["issued"], r["missing_targets"], r["gap_slots"]), (3, 3, 175))
+        self.assertIsNone(r["all_labeled"])
+        self.assertIsNone(r["common"])
+        self.assertIsNone(self.get(slot=17)["day_review"])
         self.assertEqual(self.get(slot=17)["reason"], "GAP_SLOTS")
         self.assertEqual(self.get(slot=17, symbol="DEF")["status"], "verified")
 
@@ -414,7 +508,7 @@ class Point(TestCase):
         for times in ((START,), (EXPIRES,), (AT, EXPIRES), (AT, CHECKED)):
             answer = point.project(self.root, iter(times).__next__)
             self.assertEqual(answer["status"], "expired")
-            self.assertFalse(answer["symbols"] or answer["point"])
+            self.assertFalse(answer["symbols"] or answer["point"] or answer["day_review"])
         for path in (
             self.archive,
             self.review,

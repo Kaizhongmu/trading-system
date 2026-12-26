@@ -384,6 +384,53 @@ const pointMessages={
   SLOT_OUT_OF_SCOPE:"时格超出交易时段。",END_OF_DEVELOPMENT:"已到开发段边界。",NO_UPDATE:"本轮没有新版本。",
   missing:"本机缺完整研究原件。",expired:"已过原件核验有效期。",unverified:"历史原件核验失败。"
 };
+const dayControlGap={NO_MARKET_FORECAST:"同格市场未发",SHORT_HISTORY:"估计 β 的共同历史不足",MARKET_VARIANCE:"市场波动不可用"};
+function dayReviewOK(v){
+  const r=v.day_review;
+  if(!v.point)return r==null;
+  if(!r||r.day!==v.day||r.symbol!==v.symbol||r.version!==v.point.version||
+    ![r.scheduled,r.issued,r.short_window,r.gap_slots,r.labeled,r.missing_targets,r.paired,r.unpaired].every(n=>Number.isInteger(n)&&n>=0)||
+    r.scheduled!==v.slots.length||r.issued!==v.slots.filter(a=>a.issued).length||
+    r.scheduled!==r.issued+r.short_window+r.gap_slots||r.issued!==r.labeled+r.missing_targets||
+    r.labeled!==r.paired+r.unpaired)return false;
+  function validGroup(group,keys){
+    return keys.every(k=>{
+      const x=group?.sides?.[k];
+      return x&&Number.isFinite(x.mae_bps)&&Number.isFinite(x.rmse_bps)&&Number.isFinite(x.log_score)&&
+        [x.covered_80,x.covered_90].every(p=>Number.isFinite(p)&&p>=0&&p<=1)&&
+        [x.width_80_bps,x.width_90_bps,x.sigma_bps].every(w=>Number.isFinite(w)&&w>0)&&
+        (k==="model"||Number.isFinite(group.delta?.[k]))&&
+        Number.isInteger(x.hits)&&Number.isInteger(x.votes)&&x.hits>=0&&x.hits<=x.votes&&x.votes<=group.n&&
+        (!k.includes("zero")||x.votes===0)&&
+        (x.votes?Math.abs(x.hit_rate-x.hits/x.votes)<1e-12:x.hit_rate===null);
+    });
+  }
+  if(r.labeled&&!validGroup(r.all_labeled,["model","original_zero"]))return false;
+  if(r.paired&&!validGroup(r.common,["model","zero_prediction","market_beta","original_zero"]))return false;
+  return (r.labeled?r.all_labeled?.n===r.labeled:r.all_labeled===null)&&
+    (r.paired?r.common?.n===r.paired:r.common===null);
+}
+function historyReview(r){
+  const names={model:"个股模型",original_zero:"原零收益",zero_prediction:"同风险零收益",market_beta:"同格市场 β"};
+  const block=box("block history-day",node("h4",r.symbol+"　"+r.day+" · 当日六分钟复盘"),
+    p(count(r.scheduled)+" 格中，预热 "+count(r.short_window)+" 格，行情断档后停报 "+count(r.gap_slots)+" 格。模型 "+short(r.version)+"。","note"),
+    stats([["已发",count(r.issued),"每两分钟一格"],["可评分",count(r.labeled),"缺实际值 "+count(r.missing_targets)+" 格"],
+      ["三方共同",count(r.paired),"未配对 "+count(r.unpaired)+" 格"],["平均绝对误差",bp(r.all_labeled?.sides.model.mae_bps),"全部可评分的个股预测"]]));
+  if(r.unpaired)block.append(p(Object.entries(r.unmatched_reasons).map(([k,n])=>(dayControlGap[k]||"缺市场对照")+" "+count(n)+" 格").join("，")+"。","warn"));
+  function section(title,g){
+    if(!g)return box("block",node("h4",title),p("没有满足这组要求的样本。","note"));
+    const rows=["model","zero_prediction","market_beta","original_zero"].filter(k=>g.sides[k]).map(key=>[key,g.sides[key]]).map(([key,x])=>[
+      names[key],num(x.mae_bps),num(x.rmse_bps),x.votes?x.hits+"/"+x.votes+" · "+pct(x.hit_rate):key.includes("zero")?"不适用":"无有效票",
+      num(x.log_score,6),num(g.delta[key],6),num(x.sigma_bps),
+      pct(x.covered_80)+" / "+num(x.width_80_bps),pct(x.covered_90)+" / "+num(x.width_90_bps)]);
+    return box("block event-calculation",node("h4",title+" · "+count(g.n)+" 格"),
+      eventTable(["方法","平均绝对误差","均方根误差","方向命中","平均对数分","模型减对照","波动 σ","80% 覆盖 / 宽度","90% 覆盖 / 宽度"],rows));
+  }
+  block.append(section("全部有实际值的预测",r.all_labeled),section("同格市场可比样本",r.common),
+    p("误差、波动和区间宽度用 bp 表示。对数分越高越好，分差为模型减该行对照。原零收益单独估波动，另两项对照沿用个股波动。","note"),
+    p("实际不变不投方向票，零收益基准不判方向。相邻六分钟窗口有重叠，单日仅供描述，不计影子日。","note"));
+  return block;
+}
 function pointOutput(v){
   const x=v.point,f=v.follow_up;
   const out=box("block");
@@ -399,19 +446,23 @@ function pointOutput(v){
   const deltas=x.inputs.map(a=>[factors[a.name]||a.name,num(a.value_bps,4),num(a.contribution_bps,4)]);
   out.append(box("cols",box("",node("h4","当时输入与贡献"),
       table(["因子","原值 bp","贡献 bp"],[["截距","—",num(x.intercept_bps,4)],...deltas])),
-    box("",node("h4","同一窗口对照"),table(["方法","估计 bp","对数得分"],[
-      ["个股模型",num(x.mean_bps,4),num(x.log_score,6)],["同风险零收益",num(x.zero_bps,4),num(x.matched_zero_log_score,6)],
-      ["同格市场 β",num(x.market_beta_bps,4),num(x.market_beta_log_score,6)]]),
-      p("同格市场估计 "+bp(x.market_mean_bps)+"，β 为 "+num(x.market_beta,4)+"。","note"))));
+    box("event-calculation",node("h4","同一窗口对照"),eventTable(["方法","估计 bp","误差 bp","波动 bp","对数分"],[
+      ["个股模型",num(x.mean_bps,4),num(x.error_bps,4),num(x.sigma_bps),num(x.log_score,6)],
+      ["原零收益",num(x.zero_bps,4),num(x.actual_bps,4),num(x.zero_sigma_bps),num(x.zero_log_score,6)],
+      ["同风险零收益",num(x.zero_bps,4),num(x.actual_bps,4),num(x.sigma_bps),num(x.matched_zero_log_score,6)],
+      ["同格市场 β",num(x.market_beta_bps,4),num(x.actual_bps!=null&&x.market_beta_bps!=null?x.actual_bps-x.market_beta_bps:null,4),
+        num(x.market_beta_bps!=null?x.sigma_bps:null),num(x.market_beta_log_score,6)]]),
+      p(x.market_gap?dayControlGap[x.market_gap]||"缺市场对照。":"同格市场估计 "+bp(x.market_mean_bps)+"，β 为 "+num(x.market_beta,4)+"。","note"))));
   if(f){
     out.append(node("h4","后续更新与实际加载"),
       p(f.next_version?f.next_day+" 加载 "+short(f.next_version)+"，只用截至 "+f.next_through+" 的标签。":pointMessages[f.next_reason]||"缺下一日记录。"),
       p((f.included_in_update?"本格进入本日更新。":"本格未进入本日更新。")+"本轮合计新增 "+count(f.added_rows)+" 行。"+
         (f.effective_day?"按两日滞后规则，"+f.effective_day+" 加载更新版 "+short(f.updated_version)+"。":pointMessages[f.effective_reason]||"没有后续生效记录。")));
   }
+  out.append(historyReview(v.day_review));
   out.append(details("核对来源、时钟和版本",view({来源:v.evidence.source,研究:v.evidence.study,旧版快照:v.as_of,独立复演:v.reviewed_at,
     本次读取:v.checked_at,模型:x.version,预测:v.evidence.forecast_sha256,标签:v.evidence.review_sha256,
-    市场对照:v.evidence.beta_forecast_sha256,次日版本:f?.next_version,更新版:f?.updated_version})));
+    市场对照:v.evidence.beta_forecast_sha256,对照复核:v.evidence.beta_review_sha256,次日版本:f?.next_version,更新版:f?.updated_version})));
   return out;
 }
 function historyPoint(){
@@ -454,6 +505,7 @@ function historyPoint(){
       }
       pointChoice={symbol:v.symbol,day:v.day};if(v.slot!=null)pointChoice.slot=String(v.slot);
       if(v.point&&(!v.evidence?.checked_prices||v.slots.find(a=>a.slot===v.slot)?.end!==v.point.slot_end))throw Error();
+      if(!dayReviewOK(v))throw Error();
       content.replaceChildren(fields,pointOutput(v));
     }catch{
       if(archivedPoint===state&&id===state.serial)content.replaceChildren(p("无法核对当时的价格或预测记录。","warn"),button("重读原件",()=>select(options)));

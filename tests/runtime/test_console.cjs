@@ -509,3 +509,22 @@ test("a stock outside the verified replay list never submits the first symbol in
   assert.equal($("runReplay").disabled,false);
   assert.match($("replayScope").textContent,/同业 AAA/);
 });
+
+test("daily sample must bind to the same stock, date and issue with both denominators",()=>{
+  const ctx={};
+  const src=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  vm.runInNewContext(src.slice(src.indexOf("function dayReviewOK("),src.indexOf("function historyReview(")),ctx);
+  const side={votes:0,hits:0,hit_rate:null,mae_bps:3,rmse_bps:3,log_score:-2,covered_80:1,covered_90:1,width_80_bps:4,width_90_bps:6,sigma_bps:2};
+  const model={...side,votes:1,hits:1,hit_rate:1};
+  const all_labeled={sides:{model,original_zero:side},n:2,delta:{original_zero:0}};
+  const common={sides:{model,original_zero:side,zero_prediction:side,market_beta:model},n:1,delta:{original_zero:0,zero_prediction:0,market_beta:0}};
+  const day_review={symbol:"AA",day:"2022-10-03",version:"v1",scheduled:4,issued:3,short_window:1,gap_slots:0,labeled:2,missing_targets:1,paired:1,unpaired:1,all_labeled,common};
+  const v={point:{version:"v1"},symbol:day_review.symbol,day:day_review.day,day_review,slots:[false,true,true,true].map(issued=>({issued}))};
+  assert(ctx.dayReviewOK(v));
+  for(const edit of [{symbol:"BB"},{day:"2022-10-04"},{version:"v2"},{gap_slots:1},{issued:4},{labeled:1},{paired:2},{common:null},
+    {all_labeled:{...all_labeled,n:1}},{common:{...common,sides:{...common.sides,zero_prediction:model}}}]){
+    assert(!ctx.dayReviewOK({...v,day_review:{...day_review,...edit}}));
+  }
+  assert(!ctx.dayReviewOK({...v,point:null}));
+  assert(ctx.dayReviewOK({...v,point:null,day_review:null}));
+});

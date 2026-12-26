@@ -77,7 +77,45 @@ def exercise(page, width, destination, port):
     def field(k):
         return page.get_by_label("复盘" + k, exact=True)
 
+    def day_review(value, capture=False):
+        section = panel.locator(".history-day")
+        r = value["day_review"]
+        if not r:
+            assert not section.count()
+            return
+        assert (
+            r["symbol"] == value["symbol"]
+            and r["day"] == value["day"]
+            and r["version"] == value["point"]["version"]
+        )
+        assert r["issued"] == sum(z["issued"] for z in value["slots"])
+        assert (
+            r["labeled"] == r["issued"] - r["missing_targets"]
+            and r["paired"] == r["labeled"] - r["unpaired"]
+        )
+        text = section.inner_text()
+        assert r["symbol"] in text and r["day"] in text and r["version"][:12] in text
+        assert f"缺实际值 {r['missing_targets']} 格" in text
+        for key in ("all_labeled", "common"):
+            item = r[key]
+            if item:
+                for k, m in item["sides"].items():
+                    assert f"{m['mae_bps']:.2f}" in text
+                    assert f"{m['rmse_bps']:.2f}" in text
+                    assert f"{m['log_score']:.6f}" in text
+                    assert f"{m['width_90_bps']:.2f}" in text
+                    if m["votes"]:
+                        assert f"{m['hits']}/{m['votes']}" in text
+                    if k != "model":
+                        assert f"{item['delta'][k]:.6f}" in text
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        if destination and capture:
+            section.scroll_into_view_if_needed()
+            section.screenshot(path=str(destination / ("daily-study-" + str(width) + ".png")))
+        return text
+
     field("时格").wait_for()
+    day_review(source, True)
     assert p["version"][:12] in panel.inner_text()
     assert f"{p['mean_bps']:.4f} bp" in panel.inner_text()
     assert f"{p['error_bps']:.2f} bp" in panel.inner_text()
@@ -93,6 +131,7 @@ def exercise(page, width, destination, port):
             field(key).select_option(index=i)
         result = pending.value.json()
         field("时格").wait_for()
+        day_review(result)
         return result
 
     assert change("时格", 0)["status"] == "gap"
@@ -104,6 +143,7 @@ def exercise(page, width, destination, port):
     assert new["day"] != source["day"] and new["day"] in panel.inner_text()
     end = change("时格", len(new["slots"]) - 1)
     assert int(field("时格").input_value()) == end["slot"]
+    assert end["day_review"] == new["day_review"]
     if end.get("point"):
         assert end["point"]["version"][:12] in panel.inner_text()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
@@ -112,6 +152,28 @@ def exercise(page, width, destination, port):
         "history selection, four contributions, probability, gap, change, date and last slot",
         flush=True,
     )
+    # Visit a discontinuous member-day and a full outage inside the approved prefix.
+    change("股票", 2)
+    partial = change("日期", 4)
+    if partial["day_review"] and partial["day_review"]["missing_targets"]:
+        assert partial["day_review"]["gap_slots"] > 0
+        print(
+            width,
+            "interrupted",
+            partial["day_review"]["issued"],
+            partial["day_review"]["labeled"],
+            flush=True,
+        )
+    missing = change("日期", len(source["days"]) - 1)
+    if missing["reason"] == "NO_ISSUED_SLOT":
+        assert not missing["point"] and not missing["day_review"]
+        assert "没有可核的已发时格" in panel.inner_text()
+    with page.expect_response(lambda r: "/api/history-point?" in r.url) as pending:
+        page.reload()
+    again = pending.value.json()
+    field("时格").wait_for()
+    assert again["day_review"] == source["day_review"]
+    day_review(again)
     page.locator("#environment").select_option(index=1)
     page.get_by_label("查看时格", exact=True).wait_for()
     assert not field("股票").count()

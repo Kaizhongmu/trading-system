@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 from itertools import islice
-from math import erfc, isfinite, sqrt
+from math import erfc, sqrt
 import plistlib
 import re
 from zipfile import BadZipFile
 from zlib import error as ZipError
 
-from .. import historical_factors, history_fit, minute_replay, replay_terminal
+from .. import history_fit, minute_replay, replay_terminal
 from ..calibration import log_score
 from ..core import ET, canonical, check, digest, instant
 from ..slots import HORIZON, slot_schedule
+from .history_day import settle_day, verify_estimate, verify_prefixes
 from .history_point_source import Ledger
 
 
@@ -32,6 +33,7 @@ def _empty(status, reason=None):
         day=None,
         slot=None,
         point=None,
+        day_review=None,
         evidence=None,
         follow_up=None,
         as_of=None,
@@ -107,18 +109,7 @@ def _issue(session, prefix, grid, sample, model):
         and min(model["sigma_bps"], model["zero_sigma_bps"]) > 0,
         "POINT_MODEL",
     )
-    mean = history_fit._predict(model, x)
-    check(isfinite(mean), "POINT_NUMBER")
-    replay_terminal.limits(
-        sample,
-        dict(
-            features=x,
-            mean_bps=mean,
-            sigma_bps=model["sigma_bps"],
-            zero_bps=0,
-            zero_sigma_bps=model["zero_sigma_bps"],
-        ),
-    )
+    mean = verify_estimate(sample, x, model)
     inputs = [
         dict(name=name, value_bps=v, contribution_bps=b * (v - m) / s)
         for name, v, b, m, s in zip(
@@ -147,24 +138,11 @@ def _issue(session, prefix, grid, sample, model):
     )
 
 
-def _settle(point, sample, closed, bars):
-    """Rebuild the original close-to-close label and the exact stored score."""
-    end = point["slot_end"]
-    (receipt,) = [
-        r for r in closed["results"] if r["slot_end"] == end and r["member"] == sample["member"]
-    ]
-    label = historical_factors.historical_labels(bars, day=closed["day"], close="16:00").get(end)
-    expected = dict(member=sample["member"], slot_end=end)
-    if not label:
-        check(receipt == dict(expected, reason="MISSING_SIX_MINUTES"), "POINT_MISSING_LABEL")
+def _settle(point, score):
+    if score is None:
         return False
-    y = label["return_bps"]
-    score = minute_replay._score(sample, y)
-    expected.update(horizon_end=point["horizon_end"], **score)
-    check(
-        label["horizon_end"] == point["horizon_end"] and canonical(receipt) == canonical(expected),
-        "POINT_SCORE",
-    )
+    check(point["horizon_end"] == score["horizon_end"], "POINT_HORIZON")
+    y = score["actual_bps"]
     side = score["model"]
     point.update(
         actual_bps=y,
@@ -246,10 +224,13 @@ def _inspect(view, symbol, day, slot):
     )
     # Once the forecast and same-clock comparison have been independently
     # checked, release the remaining same-day tape and the original review.
-    closed, review_pin = view.review(index, pin)
     bars = [*prefix, *prices]
-    scored = _settle(point, record, closed, bars)
-    view.verify_pairs(pair, review_pin, records, closed)
+    sequence = issued["records"][member::4]
+    verify_prefixes(view.sessions[index], [s["end"] for s in out["slots"]], bars, sequence, model)
+    closed, review_pin = view.review(index, pin)
+    pairs = view.verify_pairs(pair, review_pin, records, closed)
+    labels, day_review = settle_day(member, sequence, bars, model, closed, records, pairs)
+    scored = _settle(point, labels.get(point["slot_end"]))
     follow = _follow_up(view, index, closed, len(bars) == 390)
     follow["included_in_update"] = scored and follow["complete_member"] and follow["added_rows"] > 0
     evidence = dict(
@@ -267,6 +248,7 @@ def _inspect(view, symbol, day, slot):
         status="verified" if scored else "gap",
         reason=None if scored else "MISSING_SIX_MINUTES",
         point=point,
+        day_review=dict(day_review, symbol=out["symbol"]),
         follow_up=follow,
         evidence=evidence,
     )

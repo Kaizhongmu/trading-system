@@ -279,3 +279,4 @@ class Ledger:
             closed,
             dict(day=row["day"], forecast=row["forecast"], source_review=review_pin, results=scores),
         )
+        return scores
