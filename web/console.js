@@ -44,7 +44,7 @@ const words={
   INACTIVE_MEMBER:"指定同业停牌、退市或资格失效，需有效复核后重新制卡",INACTIVE_TARGET:"目标股停牌或资格失效，需有效复核后重新制卡",
   DAY_INTERRUPTED:"当日窗口包含停复牌或资格中断，保留原预测，不计入误差",
   LIST_NOT_AVAILABLE_YET:"制卡时研究名单尚未核验，等待原名单生效后的下一次准备",LIST_EXPIRED:"研究名单已过期，需重新核验",
-  NO_CHECKPOINT:"缺少当日版本",NO_USABLE_PRIOR:"无可用先验卡",LAGGED_DAILY:"最新日线晚到",RAW_PRICES:"原价口径",
+  ADJUSTMENT_VERSION_MISSING:"缺少复权版本，不能跨日计算",NO_CHECKPOINT:"缺少当日版本",NO_USABLE_PRIOR:"无可用先验卡",LAGGED_DAILY:"最新日线晚到",RAW_PRICES:"原价口径",
   SHORT_SIGMA_HISTORY:"波动分位样本不足",RANGE_PROXY:"高低价区间代理",RV_5MIN:"五分钟已实现方差",IV_OFF:"未用隐含波动率",
   AGENT3_INCOMPLETE:"事件或结构数据不全",SINGLE_PEER:"单一同业",SCORE_UNAVAILABLE:"评分缺失",NO_TREND_EVIDENCE:"暂无已核趋势",
   BASELINE_BLOCKED:"个股基线未通过",R02_WARMUP:"时段样本不足",S28_WARMUP:"缩尾窗口未满",
@@ -326,6 +326,8 @@ function marketBlock(d,expanded=false){
   group.append(stats([[x.symbol+" 收盘",up?money(x.close):"—",info],["当日涨跌",up?ret(x.return_1):"—",up?bp(x.return_1):"待当日日线"],
     ["成交量",up?count(x.volume):"—",up?x.source:"未收到可用日线"],
     c?[(active?"日卡":a.label)+" · 日内",ret(c.mu_id),c.target+" · 波动 "+bp(c.sigma_day)]:["20 日涨跌",up?ret(x.return_20):"—","仅同口径完整窗口"]]));
+  const missingEdition=m.instruments.filter(row=>row.edition_missing).map(row=>row.symbol);
+  if(missingEdition.length)group.append(p(missingEdition.join("、")+" 缺有效复权版本，仅展示单日行情，不能核对跨日涨跌。","warn"));
   const absent=m.instruments.filter(row=>row.state!=="current").map(row=>row.symbol);
   if(absent.length){
     const action=d.service?.refreshing_daily?"正在更新当前选择。":

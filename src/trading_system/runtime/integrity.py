@@ -118,6 +118,12 @@ def basis(row):
     return tuple(row.get(k) for k in BASIS_FIELDS)
 
 
+def missing_adjustment_version(row):
+    """Raw diagnostics are separate. Adjusted prices must name their edition."""
+    code = row.get("adjustment_version")
+    return row.get("adjustment") == "adjusted" and not (type(code) is str and code.strip())
+
+
 def price_scope(row):
     return [row["source"], *basis(row)]
 

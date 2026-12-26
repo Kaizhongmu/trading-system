@@ -63,6 +63,123 @@ class Observations(TestCase):
         self.assertIsNone(last["volume_ratio"])
         self.assertEqual(short["history"]["reason"], "INCOMPLETE_FEATURES")
 
+    def test_lagged_prior_return_changes_only_dependent_times_and_weak_update(self):
+        from trading_system.runtime.daily_data import parameters
+        from trading_system.runtime.daily_factors import weak
+        from trading_system.core import instant
+
+        a, b = lab.article(), lab.article(lab.APPLE)
+        rule = dict(
+            metric="return_bps",
+            op="gt",
+            threshold=50,
+            condition="synthetic",
+            horizon=2,
+            unit="bps",
+            source_ref=lab.ref(a),
+        )
+        rules = [rule, dict(rule, metric="close_position", threshold=0.8, unit="ratio")]
+        source = lab.checked(a) + lab.checked(b) + lab.checked(lab.company([a, b], invalidations=rules))
+        panel = lab.market()
+        panel["2026-12-22"]["UNIT"].update(open=69, close=69, high=70, low=68)
+        panel["2026-12-23"]["UNIT"].update(
+            open=70, close=73.5, high=74.25, low=69, available_at=lab.clock("18:00")
+        )
+        panel[lab.DAY]["UNIT"].update(open=73, close=73.9, high=74, low=71)
+        before = selected(lab.run(source, panel=panel, at=lab.clock("17:59")))
+        self.assertIsNone(before["days"][-1]["return_bps"])
+        self.assertFalse(before["inferences"])
+        self.assertEqual([x["state"] for x in before["invalidation"]], ["unknown", "unknown"])
+        result = lab.run(source, panel=panel, at=lab.clock("18:01"))
+        obs = selected(result)
+        stamps = obs["days"][-1]["field_at"]
+        for k in ("gap_bps", "return_bps", "ma_distance_sigma"):
+            self.assertEqual(stamps[k], lab.clock("18:00"))
+        self.assertEqual(instant(stamps["close_position"]), instant(lab.clock("13:00")))
+        self.assertEqual(obs["inferences"][0]["available_at"], lab.clock("18:00"))
+        alerts = {x["rule"]["metric"]: x for x in obs["invalidation"]}
+        self.assertEqual(alerts["close_position"]["state"], "unknown")
+        self.assertEqual(alerts["return_bps"]["state"], "triggered")
+        self.assertIn("REASSESS", result["gaps"])
+
+        def components(t):
+            return weak(
+                result,
+                lab.SETTINGS,
+                panel,
+                (0.5, 0.5),
+                parameters(lab.SETTINGS)["defaults"],
+                100,
+                instant(lab.clock(t)),
+            )["components"]
+
+        self.assertNotIn("inference", components("17:59"))
+        self.assertGreater(components("18:00")["inference"], 0)
+        panel["2026-12-22"]["UNIT"].update(available_at=lab.clock("19:00"))
+        latest = selected(lab.run(source, panel=panel, at=lab.clock("19:30")))
+        self.assertEqual(latest["days"][-1]["field_at"]["return_bps"], lab.clock("18:00"))
+        self.assertEqual(latest["days"][-1]["field_at"]["ma_distance_sigma"], lab.clock("19:00"))
+        self.assertEqual(latest["inferences"][0]["available_at"], lab.clock("19:00"))
+
+    def test_market_window_receipts_are_independent(self):
+        panel = lab.market()
+        stamp = lab.clock("18:30", "2026-11-05")
+        panel["2026-10-30"]["UNIT"]["available_at"] = stamp
+        o = selected(lab.run([], panel=panel, at=lab.clock("21:00", "2026-11-05"), target="2026-11-06"))
+        row = o["days"][-1]
+        self.assertEqual(row["field_at"]["return_bps"], row["available_at"])
+        self.assertEqual(row["field_at"]["volume_ratio"], stamp)
+        self.assertEqual(row["field_at"]["ma_distance_sigma"], stamp)
+
+    def test_missing_adjustment_version_blocks_cross_day_and_card_only(self):
+        import test_daily
+
+        for bad in (None, "", " ", 7, False):
+            panel = lab.market()
+            for prices in panel.values():
+                prices["UNIT"]["adjustment_version"] = bad
+            row = selected(lab.run([], panel=panel))["days"][-1]
+            self.assertIsNone(row["return_bps"])
+            self.assertIsNone(row["ma_distance_sigma"])
+            self.assertIsNotNone(row["close_position"])
+            args = test_daily.sample()
+            for prices in args["panel"].values():
+                for x in prices.values():
+                    x.update(adjustment="adjusted", adjustment_version=bad)
+            self.assertIn("ADJUSTMENT_VERSION_MISSING", test_daily.card(args)["gaps"])
+        for basis in ("raw", "adjusted"):
+            for prices in args["panel"].values():
+                for x in prices.values():
+                    x.update(adjustment=basis, adjustment_version="ok" if basis == "adjusted" else None)
+            self.assertIsNotNone(test_daily.card(args)["mu_id"])
+
+    def test_market_chart_retains_last_candle_only_for_unversioned_adjustments(self):
+        from trading_system.runtime.market_view import snapshot
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as folder:
+            b = Book(Path(folder) / "fixture", "fixture")
+            e = Engine(b, FIRST, LAST)
+            write = e.feed.put
+
+            def edit(x, **kw):
+                if x["kind"] == "daily" and x["symbol"] == "AAA":
+                    x.pop("adjustment_version")
+                return write(x, **kw)
+
+            try:
+                with patch.object(e.feed, "put", side_effect=edit):
+                    fill(e, n=0)
+                result = snapshot(b, SETTINGS, et(FIRST, "14:00").isoformat())
+                x, y = result["instruments"][:2]
+                self.assertTrue(x["edition_missing"])
+                self.assertIsNotNone(x["close"])
+                self.assertEqual(x["sessions"], 1)
+                self.assertNotIn("return_1", x)
+                self.assertIn("return_20", y)
+            finally:
+                b.close()
+
     def test_attached_snapshot_and_day_edge_do_not_change_the_issued_card(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "fixture"

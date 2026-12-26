@@ -5,7 +5,7 @@ from datetime import date
 from math import fsum, isclose, log, sqrt
 
 from ..baseline import _levels, _number
-from .integrity import scope_ok
+from .integrity import missing_adjustment_version, scope_ok
 from ..core import ET, canonical, check, decode, digest, instant
 from ..desk_inputs import settings as run_settings
 from ..observations import log_bps, range_position
@@ -203,6 +203,7 @@ def _row(panel, day, name, close, cutoff):
         "DAILY_HALT_OR_GAP",
     )
     check(scope_ok(row, name, day), "DAILY_SCOPE")
+    check(not missing_adjustment_version(row), "ADJUSTMENT_VERSION_MISSING")
     for k in ("open", "close"):
         range_position(row[k], row["low"], row["high"])
     check(_number(row["volume"]) > 0, "NO_DAILY_VOLUME")

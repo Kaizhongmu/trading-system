@@ -11,7 +11,7 @@ from ..candles import _atr, _patterns, _shape
 from ..core import ET, check, instant
 from ..observations import historical_match, log_bps, ma_distance, range_position, volume_ratio
 from .daily_data import safe_fields
-from .integrity import price_scope, scope_ok
+from .integrity import missing_adjustment_version, price_scope, scope_ok
 from .source_rules import subjects
 from .outcomes import _adjusted, _residual_fit
 from .research_evidence import ERRORS, number, ref, text
@@ -92,6 +92,8 @@ def _rows(symbol, days, dates, panel, end, errors):
 
 def _comparable(rows, i, count):
     """Keep original dates. Never join two vendors or two adjustment editions."""
+    if missing_adjustment_version(rows[i]):
+        return [None] * min(i, count) + [rows[i]]
     identity = price_scope(rows[i])
     return [v if v and price_scope(v) == identity else None for v in rows[max(0, i - count) : i + 1]]
 
@@ -102,6 +104,43 @@ def _history_volume(i, rows, days, dates):
         v["volume"] if v and dates[d]["session_type"] == session else None
         for d, v in zip(days[max(0, i - 20) : i], _comparable(rows, i, 20)[:-1])
     ]
+
+
+def _fields_at(result, i, rows, policy):
+    """Use the latest receipt of each statistic, not the time of its final bar."""
+    stock = rows[i]
+
+    def latest(back):
+        values = _comparable(rows, i, back)
+        return max((v["available_at"] for v in values if v), key=instant)
+
+    ready = {
+        k: stock["available_at"] for k in ("open_position", "close_position") if result[k] is not None
+    }
+    closes = latest(1)
+    for k in ("return_bps", "gap_bps"):
+        if result[k] is not None:
+            ready[k] = closes
+    if result["volume_ratio"] is not None:
+        ready["volume_ratio"] = latest(20)
+    if result["ma_distance_sigma"] is not None:
+        ready["ma_distance_sigma"] = latest(max(19, policy.sigma_days))
+    if result["after_hours_bps"] is not None:
+        ready["after_hours_bps"] = max(stock["available_at"], result["post_at"], key=instant)
+    # The pattern code discards the prefix before the most recent gap.
+    suffix = []
+    for bar in reversed(_comparable(rows, i, 20)):
+        if not bar:
+            break
+        suffix.append(bar["available_at"])
+    ready["pattern_text"] = max(suffix, key=instant)
+    return ready
+
+
+def _known(row, metric):
+    return row.get("field_at", {}).get(
+        metric, row["post_at"] if metric == "after_hours_bps" else row["available_at"]
+    )
 
 
 def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
@@ -140,17 +179,23 @@ def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
         )
         if after is not None:
             result["post_at"] = post_at
+        fields = _fields_at(result, i, rows, policy)
+        # Retain the existing edition for observations with an unchanged receipt clock.
+        if any(instant(ts) != instant(_known(result, k)) for k, ts in fields.items()):
+            result["field_at"] = fields
         if inputs is not None:
             history = days[max(0, i - 20) : i]
             count = sum(x is not None for x in recent)
             average = fsum(recent) / 20 if count == 20 else None
             inputs.update(
                 snapshot_ref=result["snapshot_ref"],
+                field_at=fields,
                 session=dates[day]["session_type"],
                 source=r["source"],
                 available_at=r["available_at"],
                 adjustment=r.get("adjustment"),
-                edition=r.get("adjustment_version"),
+                edition=None if missing_adjustment_version(r) else r.get("adjustment_version"),
+                edition_missing=missing_adjustment_version(r),
                 previous_close=prev,
                 previous_day=days[i - 1] if prev else None,
                 **{k: r[k] for k in ("open", "high", "low", "close", "volume")},
@@ -326,7 +371,9 @@ def _structure(days, policy):
             text=("连续收高，可能存在追涨压力。" if positive else "连续收低，可能存在抛售压力。") + "仅据日线无法确认交易者身份或动机。",
             confidence=edge * 2 / (2 + policy.confidence_strength),
             direction=direction if adjusted else None,
-            available_at=days[-1]["available_at"],
+            available_at=max(
+                (_known(d, k) for d in days for k in ("return_bps", "close_position")), key=instant
+            ),
             basis="two_closes",
             evidence_refs=[r["snapshot_ref"] for r in days],
         )
@@ -348,9 +395,7 @@ def _checks(company, observations, indicators):
                 "open_position": "ratio",
                 "close_position": "ratio",
             }.get(rule["metric"])
-            observed = (
-                row.get("post_at") if rule["metric"] == "after_hours_bps" else row.get("available_at")
-            )
+            observed = _known(row, rule["metric"]) if unit else None
             if unit and unit == rule["unit"] and instant(observed) >= instant(company["as_of"]):
                 candidates.append((instant(observed), row[rule["metric"]], [row["snapshot_ref"]]))
         for item in indicators:
@@ -377,6 +422,7 @@ def _checks(company, observations, indicators):
                 value=value,
                 evidence_refs=refs,
                 request_reassessment=state == "triggered",
+                **({"available_at": latest.isoformat()} if candidates else {}),
             )
         )
     return results

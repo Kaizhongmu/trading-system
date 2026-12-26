@@ -9,7 +9,7 @@ from ..observations import log_bps
 from .clock import SCHEDULE_NOTICE, date_at, et
 from .inputs import utc, names, validate_bar
 from .daily_refresh import close_checks
-from .integrity import price_scope, scope_ok
+from .integrity import missing_adjustment_version, price_scope, scope_ok
 
 
 @lru_cache(maxsize=16)
@@ -24,7 +24,9 @@ def _values(latest, bar, day, symbol, close):
         validate_bar(bar)
         if not scope_ok(bar, symbol, day) or instant(bar["available_at"]) < instant(close):
             return None
-        if price_scope(bar) != price_scope(latest):
+        if price_scope(bar) != price_scope(latest) or (
+            day != latest["day"] and missing_adjustment_version(latest)
+        ):
             return None
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -83,6 +85,7 @@ def snapshot(book, settings, at):
             received=bar["available_at"],
             source=bar["source"],
             basis=bar.get("adjustment", "unknown"),
+            edition_missing=missing_adjustment_version(bar),
             open=bar["open"],
             high=bar["high"],
             low=bar["low"],

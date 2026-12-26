@@ -154,11 +154,19 @@ function marketObservation(row,r){
       const why=y.volume_count<20?"此前 20 日仅 "+y.volume_count+" 日有同口径、同时长的成交量"+(other?"，其中 "+other+" 日时长不同":""):"此前 20 日均量为零";
       basis.append(p(x.day+" · "+why+"，量比留空。","note"));
     }
-    const basisName=({raw:"原价",adjusted:"复权价"})[y.adjustment]||"复权未核";
+    if(y.edition_missing)basis.append(p(x.day+" · 复权版本未核，无法跨日比较。","warn"));
+    const basisName=y.edition_missing?"复权版本未核":({raw:"原价",adjusted:"复权价"})[y.adjustment]||"复权未核";
     source.append(node("h4",x.day+" · "+basisName+" · "+y.source),
       p("该日行情可用 "+local(y.available_at)+" ET"+(y.edition?"，价格版本 "+y.edition:"")+"。","note"),
       p(y.previous_day?"前收来自 "+y.previous_day+"，可用 "+local(y.previous_at)+" ET。":"缺可比前收，涨跌与跳空不计算。","note"),
       p("观测快照 "+short(x.snapshot_ref)+"。"+(y.post_at?"盘后行情可用 "+local(y.post_at)+" ET。":"未收到可用的盘后行情。"),"note"));
+    const timeNames={return_bps:"涨跌",gap_bps:"跳空",volume_ratio:"量比",ma_distance_sigma:"距均线",pattern_text:"形态",after_hours_bps:"盘后"};
+    const later=new Map();
+    for(const [k,t] of Object.entries(y.field_at||{}))if(timeNames[k]&&Date.parse(t)>=Date.parse(y.available_at)&&t!==y.available_at){
+      if(!later.has(t))later.set(t,[]);
+      later.get(t).push(timeNames[k]);
+    }
+    for(const [time,items] of later)source.append(p(items.join("、")+" 在 "+local(time)+" ET 才可计算。","note"));
   }
   source.append(p("涨跌和跳空均以可比前收为起点，分别算到收盘和开盘。距均线用收盘价减 20 日均价，再除以收盘价和日对数收益标准差。量比使用当日以前的 20 个交易日。","note"));
   const h=row.history;
@@ -166,7 +174,7 @@ function marketObservation(row,r){
     ADJUSTMENT_UNVERIFIED:"缺同版复权序列",INSUFFICIENT_MATURED_RESIDUALS:"成熟的次日残差不足",ZERO_FEATURE_VARIANCE:"历史特征没有足够变化",NO_MATCH:"没有同时满足条件的样本"};
   const inference=box("",node("h4","市场推断"));
   if(!row.inferences?.length)inference.append(p("没有可验证的推断。"));
-  for(const item of row.inferences||[])inference.append(p(item.text),p((item.basis==="two_closes"?"两日收盘位置":"已核新闻")+" · 置信度 "+pct(item.confidence),"note"));
+  for(const item of row.inferences||[])inference.append(p(item.text),p((item.basis==="two_closes"?"两日收盘位置":"已核新闻")+" · 置信度 "+pct(item.confidence)+" · 可用 "+local(item.available_at)+" ET","note"));
   const result=panel(row.symbol+" · 交易观测",p("研究截止 "+local(r.at)+" ET　·　版本 "+short(r.version),"note"),basis,
     details("计算依据与收件时间",source),
     box("cols",inference,box("",node("h4","历史契合 · "+h.sample_count+" 例"),
