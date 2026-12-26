@@ -260,6 +260,7 @@ def verified(fd, src, proof, frozen, pin, opening_pin, start, plan, sessions, en
         raw = _read(proof, _name(end) + ".verified")
     except FileNotFoundError:
         return None
+    witness_pin = digest(raw)
     witness = decode(raw)
     check(
         witness.keys() == {"approval", "end", "reviewer", "capture", "verified_at", "envelopes"}
@@ -284,4 +285,4 @@ def verified(fd, src, proof, frozen, pin, opening_pin, start, plan, sessions, en
             "PRODUCER_CHANGED",
         )
         check(witness["envelopes"][key] == digest(envelope), "UNVERIFIED_PACKET")
-    return frozenset(witness["envelopes"].values()), witness["verified_at"]
+    return frozenset(witness["envelopes"].values()), witness["verified_at"], witness_pin

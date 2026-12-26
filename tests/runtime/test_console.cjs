@@ -534,3 +534,58 @@ test("daily sample must bind to the same stock, date and issue with both denomin
   assert(!ctx.dayReviewOK({...v,point:null}));
   assert(ctx.dayReviewOK({...v,point:null,day_review:null}));
 });
+
+async function loadLanding(hash,support,overrides={},fail=false){
+  const requests=[],shown=[],nodes={},token="8".repeat(64);
+  const info={service:"trading-research",workspace:"unit",mode:"local",token};
+  const current=support===true;
+  if(support!==undefined)info.current_view=support;
+  const record={mode:info.mode,token,service:{...info},research:{},
+    ...(current?{view:"current",report:null}:{report:{run:"archive"},report_error:"old"}),...overrides};
+  const ctx=vm.createContext({
+    URLSearchParams,AbortSignal,mode:"",day:"",slot:"",state:null,page:"research",location:{hash},
+    reading:0,archivedPoint:null,pastPanel:null,epoch:0,openingStudy:null,
+    $:k=>nodes[k]??={replaceChildren(){},open:false},screen(){},box(){},empty(){},button(){},
+    resetPast(){},forgetPoint(){},retryDay(){},currentTrial(){},refreshTrial(){},syncStudyAddress(){},
+    message(){},dayFresh(){return true},render(){shown.push(ctx.state)},console:{warn(){}},
+    fetch:async q=>{
+      requests.push(q);
+      if(q==="/api/status")return {ok:true,json:async()=>info};
+      return {ok:!fail,json:async()=>record};
+    }
+  });
+  vm.runInContext(code.slice(code.indexOf("async function soleStudy("),code.indexOf('window.addEventListener("popstate"')),ctx);
+  await ctx.reload();
+  return {requests,shown};
+}
+test("new assets open a running legacy worker and omit its archive only on the landing views",async()=>{
+  for(const support of [true,undefined]){
+    for(const hash of ["","#live","#log","#research"]){
+      const {requests,shown}=await loadLanding(hash,support);
+      assert.deepEqual(requests,["/api/status",support?"/api/desk?view=current":"/api/desk?"]);
+      assert.equal(shown.length,1);
+      assert.equal(shown[0].report,null);
+      assert(!shown[0].report_error);
+    }
+  }
+  for(const hash of ["#day","#report"]){
+    const {requests,shown}=await loadLanding(hash,undefined);
+    assert.deepEqual(requests,["/api/desk?"]);
+    assert.equal(shown[0].report.run,"archive");
+  }
+});
+test("a broken or different worker cannot fall back to a different view",async()=>{
+  for(const support of [true,undefined]){
+    for(const overrides of [{token:"7".repeat(64)},{mode:"fixture"},{run:"other"},{research:[]},
+      {service:{workspace:"other",current_view:support}},{service:{workspace:"unit",current_view:!support}},
+      ...(support?[{report:{run:"archive"}},{view:"old"}]:[])]){
+      const result=await loadLanding("#live",support,overrides);
+      assert.equal(result.shown.length,0);
+      assert.equal(result.requests.length,2);
+    }
+  }
+  assert.deepEqual((await loadLanding("",false)).requests,["/api/status"]);
+  const refused=await loadLanding("",true,{},true);
+  assert.equal(refused.shown.length,0);
+  assert.deepEqual(refused.requests,["/api/status","/api/desk?view=current"]);
+});

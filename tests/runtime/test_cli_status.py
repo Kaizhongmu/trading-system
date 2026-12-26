@@ -62,6 +62,8 @@ class Control(TestCase):
             b"{}",
             b"invalid",
             json.dumps(dict(page, token="wrong")).encode(),
+            json.dumps(dict(page, run="other")).encode(),
+            json.dumps(dict(page, service={"workspace": "w", "current_view": True})).encode(),
         ):
             reply.read.side_effect = [status, desk]
             with self.assertRaisesRegex(ValueError, "DESK_UNAVAILABLE"):
@@ -95,12 +97,15 @@ class Control(TestCase):
             token=live["token"],
             mode="local",
             view="current",
-            service=dict(workspace="w", status="ready", job="intake"),
+            service=dict(workspace="w", status="ready", job="intake", current_view=True),
             research={},
             report=None,
         )
         for bad in (
             dict(page, view="history"),
+            dict(page, service={"workspace": "w"}),
+            {k: v for k, v in page.items() if k != "report"},
+            dict(page, run="other"),
             dict(page, report={"run": "old"}),
             dict(page, service=None),
             None,

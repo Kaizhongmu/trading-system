@@ -712,6 +712,14 @@ def display(home, params, archive, clock, mode, *, approved=False):
 
 
 def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies=None):
+    def service_snapshot():
+        data = runtime.copy()
+        if "workspace" not in data:
+            data["workspace"] = digest(str(home.resolve()).encode())
+        if mode in ("local", "fixture"):
+            data["current_view"] = True
+        return data
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -762,7 +770,8 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                     return self.reply(200, (WEB / name).read_bytes(), mime)
                 if url.path == "/api/status":
                     return self.reply(
-                        200, dict(service="trading-research", mode=mode, token=token, **runtime.copy())
+                        200,
+                        dict(service="trading-research", mode=mode, token=token, **service_snapshot()),
                     )
                 if self.path == "/api/replay" and mode == "local" and studies:
                     options = studies.options()
@@ -832,7 +841,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         dict(
                             data,
                             token=token,
-                            service=runtime.copy(),
+                            service=service_snapshot(),
                             replay_available=bool(studies) and mode == "local",
                         ),
                     )

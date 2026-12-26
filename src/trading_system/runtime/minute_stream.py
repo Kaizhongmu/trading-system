@@ -21,7 +21,7 @@ from .minute_producer import Producer, _code
 from .minute_producer_source import _packet, channels
 
 
-def _tail(src, name, opening_pin, prior):
+def _tail(src, name, opening_pin, prior, *, sealed_only=False):
     """Read at most the previous sealed byte range and one new minute, not the day."""
     descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src)
     try:
@@ -45,9 +45,13 @@ def _tail(src, name, opening_pin, prior):
             check(info.st_size >= start, "STREAM_TRUNCATED")
             previous = os.pread(descriptor, start - offset, offset)
             check(digest(previous) == prior["digest"], "STREAM_PREFIX_CHANGED")
-        check(info.st_size <= start + LIMIT, "STREAM_BURST")
-        raw = os.pread(descriptor, info.st_size - start, start)
-        check(len(raw) == info.st_size - start, "STREAM_TRUNCATED")
+        if sealed_only:
+            check(prior, "STREAM_CURSOR")
+            raw = b""
+        else:
+            check(info.st_size <= start + LIMIT, "STREAM_BURST")
+            raw = os.pread(descriptor, info.st_size - start, start)
+            check(len(raw) == info.st_size - start, "STREAM_TRUNCATED")
         after = os.fstat(descriptor)
         check(
             after.st_size >= info.st_size

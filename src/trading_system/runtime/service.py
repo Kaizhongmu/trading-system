@@ -41,6 +41,7 @@ def contact(port, stop=False, *, workspace=None, ready=False):
             conn.close()
             conn = HTTPConnection("127.0.0.1", port, timeout=10)
             try:
+                check("current_view" not in data or data["current_view"] is True, "DESK_UNAVAILABLE")
                 current = data.get("current_view") is True
                 conn.request("GET", "/api/desk?view=current" if current else "/api/desk?")
                 desk = conn.getresponse()
@@ -50,7 +51,13 @@ def contact(port, stop=False, *, workspace=None, ready=False):
                     type(page) is dict
                     and page.get("token") == token
                     and isinstance(page.get("service"), dict)
-                    and (not current or (page.get("view") == "current" and page.get("report") is None))
+                    and "run" not in page
+                    and page.get("mode") in ("local", "fixture")
+                    and page["service"].get("current_view") is data.get("current_view")
+                    and (
+                        not current
+                        or (page.get("view") == "current" and "report" in page and page["report"] is None)
+                    )
                     and page.get("mode") == data["mode"]
                     and page["service"]["workspace"] == data["workspace"]
                     and isinstance(page["research"], dict)

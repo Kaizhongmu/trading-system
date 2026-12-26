@@ -172,7 +172,7 @@ class Producer:
                     if old or _exists(fd, name + ".batch"):
                         return report("BLOCKED", "MINUTE_VERIFICATION_LOST")
                     return report("WAITING", "MINUTE_VERIFICATION_PENDING")
-                pins, checked = witness
+                pins, checked, verification = witness
                 if not _exists(fd, name + ".decision"):
                     check(not old and not _exists(fd, name + ".batch"), "INCOMPLETE_MINUTE_DECISION")
                     before = intake._now()
@@ -201,6 +201,7 @@ class Producer:
                     result,
                     producer=dict(
                         capture=digest(frozen),
+                        verification=verification,
                         exports=len(pins),
                         last_received_at=max(rec["received"].values(), key=instant),
                         staged_at=rec["stored_at"],

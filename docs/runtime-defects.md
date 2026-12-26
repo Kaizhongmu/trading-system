@@ -239,3 +239,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT71 | 历史样本能查一格及跨股汇总，无法查所选股票整日误差、原零收益及市场对照 | 逐格核所选股票输入、版本和结果。所有可评分格与三方共同格分列。test_history_point、test_console 和 browser_business 覆盖缺标签、缺对照、非选中格错值、过期、切换和刷新 |
 | RT70-B | 旧版收到含指数挂起的两批行情，重启跳过完成的收件作业后仍可新发 | 计算端在接续前核当日批次与三路决定。主版、冻结版、影子准备和签发均拒绝受影响原件。test_minute_resume 及 browser_minute_start 覆盖正常保留、断档、预热后改件和重启停报 |
 | RT72 | 首页会连带核对上次隔离报告，重启首读超时会阻止启动脚本打开浏览器，返回的阶段也可能已滞后 | 当前首页、盘中和记录明确只取本机页。仍核实同一实例、账本、模式、研究和返回时间。历史结果独立核对，合并查询拒绝。test_cli_status、test_application 与 browser_business 覆盖 |
+| RT70-C | 完整和部分收件的原柱、信封与生产凭据复核不一致。丢失或撤换独立回执仍可能发出 | 首次消费核对整批原件，区分独立收件与本机采集，预热不提前缓存。test_minute_resume 与 browser_minute_start 核拒绝及正常发出、结算 |
+| RT72-A | 服务进程仍用先前版本时，新脚本请求未知的当前视图，导致首页不可用 | 首页先查实例所支持的读取方式。旧版取原首页后不展示其附带回放。新版异常不降级。test_console 与 test_cli_status 核路由和实例一致性 |

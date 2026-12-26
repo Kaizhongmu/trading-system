@@ -1316,11 +1316,31 @@ async function reload(quietDay=false){
     if(slot!=="")params.set("slot",slot);
   }
   const current=!opening&&!mode&&!params.size&&!["#day","#report"].includes(location.hash);
-  if(current)params.set("view","current");
   try{
-    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(current?10000:25000)});
+    let endpoint=null;
+    if(current){
+      // An existing worker can still serve the newly installed browser files.
+      const status=await fetch("/api/status",{cache:"no-store",signal:AbortSignal.timeout(3500)});
+      if(!status.ok)throw Error("status");
+      endpoint=await status.json();
+      if(id!==epoch)return;
+      if(endpoint.service!=="trading-research"||!["local","fixture"].includes(endpoint.mode)||
+        !/^[a-f0-9]{64}$/.test(endpoint.token)||typeof endpoint.workspace!=="string"||!endpoint.workspace||
+        ("current_view" in endpoint&&endpoint.current_view!==true))throw Error("service");
+      if(endpoint.current_view===true)params.set("view","current");
+    }
+    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(endpoint?.current_view?10000:25000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
-    if(current&&(d.view!=="current"||d.report||d.run||!["local","fixture"].includes(d.mode)))throw Error("current");
+    if(current){
+      if(d.mode!==endpoint.mode||d.token!==endpoint.token||d.service?.workspace!==endpoint.workspace||
+        d.service?.current_view!==endpoint.current_view||"run" in d||!d.research||typeof d.research!=="object"||Array.isArray(d.research))
+        throw Error("workspace");
+      if(endpoint.current_view===true){
+        if(d.view!=="current"||d.report!==null)throw Error("current");
+      }else{
+        d.report=null;d.report_error=null;
+      }
+    }
     if(opening){
       if(d.study_key!==opening.key||!d.run||d.mode!=="replay"||
         day&&(!d.study_range||d.study_range[0]>day||d.study_range[1]<day))throw Error("study");

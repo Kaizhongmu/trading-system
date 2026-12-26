@@ -1,11 +1,12 @@
-"""Validate the M3 prefix already in the journal before this process took over."""
+"""Bind minutes to their original M3 decisions before the first use by this worker."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import sqlite3
 
 from .. import minute_intake as intake
-from ..core import canonical, check, decode, digest, instant
-from ..market_feed import _directory
+from ..core import ET, canonical, check, decode, digest, instant
+from ..market_feed import _directory, _read
 from ..shadow_exchange import private_dir
 from . import minute_bridge as bridge
 from .connections import minute_source
@@ -13,17 +14,14 @@ from .inputs import names, utc
 
 
 class RestoredMinutes:
-    """A new receiver checks new imports. Only earlier committed inputs need recovery."""
+    """Reopen receipts for each newly consumed minute, including a restored prefix."""
 
     def __init__(self, feed):
         self.feed = feed
-        self.bound = 0
-        if feed.book.mode in ("fixture", "local"):
-            self.bound = feed.db.execute("SELECT coalesce(max(rowid),0) FROM inputs").fetchone()[0]
         self.checked = set()
 
     def gap(self, settings, at, day, end, *, preview=False):
-        if not self.bound:
+        if self.feed.book.mode not in ("local", "fixture"):
             return None
         ids = names(settings)[:3]
         try:
@@ -32,8 +30,8 @@ class RestoredMinutes:
             todo = set()
             for seq, raw in self.feed.db.execute(
                 """SELECT rowid,data FROM inputs WHERE kind='minute' AND day=? AND ready<=?
-                   AND stop<=? AND rowid<=? AND symbol IN (?,?,?)""",
-                (day, utc(at), utc(end.isoformat()), self.bound, *ids),
+                   AND stop<=? AND symbol IN (?,?,?)""",
+                (day, utc(at), utc(end.isoformat()), *ids),
             ):
                 if (ids, seq) in self.checked:
                     continue
@@ -50,7 +48,7 @@ class RestoredMinutes:
                 plan, sessions = intake._approved(fd, root, pin, instant(at))
                 check(bridge._selection(plan, settings) == ids, "MINUTE_SELECTION")
                 for t in sorted({t for _, t in todo}):
-                    self._restore(fd, t, pin, plan, sessions, ids, at, day)
+                    self._restore(root, fd, t, pin, plan, sessions, ids, at, day)
             # Remember only complete successes, scoped to this engine and exact
             # immutable input row. A restart must re-open the original documents.
             if not preview:
@@ -63,26 +61,46 @@ class RestoredMinutes:
             return "MARKET_MINUTE_EVIDENCE"
         return None
 
-    def _restore(self, fd, end, pin, plan, sessions, ids, at, day):
+    def _restore(self, root, fd, end, pin, plan, sessions, ids, at, day):
         old = bridge._existing(self.feed, ids, pin, day, end)
         first = instant(old[ids[0]]["available_at"])
         check(first <= instant(at), "MINUTE_CLOCK")
         proof = bridge._proof(fd, end, pin, self.feed.book.mode == "fixture", first)
-        stamp, _, packets = proof
+        stamp, stored, packets = proof
         decision = digest(canonical(stamp))
         for symbol in ids:
             item = old[symbol]
             envelope, bar = packets[symbol]
+            name = digest(canonical([pin, symbol, end.isoformat()]))
             check(
                 instant(item["available_at"]) == first
                 and item["decision"] == decision
                 and item["receipt"] == stamp["receipt"]
                 and item["bar_hash"] == digest(bar.encode())
-                and item["envelope"] == digest(envelope.encode()),
+                and item["envelope"] == digest(envelope.encode())
+                and item["envelope"] in stamp["verified"]
+                and _read(fd, name + ".bar") == bar.encode()
+                and _read(fd, name + ".envelope") == envelope.encode(),
                 "MINUTE_CHANGED",
             )
         bridge._guard_scope(plan, ids, stamp["guard"])
-        if stamp["status"] == "MINUTE_ONLY":
+        job = self.feed.book.read("minute_pull", end.astimezone(ET).isoformat())
+        if job is not None:
+            check(
+                job["status"] in ("MINUTE_ONLY", "PARTIAL_MINUTE", "HALTED")
+                and first <= instant(job["as_of"]) <= instant(at)
+                and instant(job["end"]) == end,
+                "MINUTE_RECEIPT",
+            )
+        if job and job.get("producer"):
+            self._producer(root, fd, end, pin, plan, sessions, ids, job, stamp, stored)
+        else:
+            # A crash after the import but before minute_pull must not turn a
+            # local capture into a stand-alone, independently delivered batch.
+            from .minute_producer import _exists
+
+            check(not _exists(fd, bridge._name(end) + ".capture"), "MISSING_PRODUCER")
+        if stamp["status"] in ("MINUTE_ONLY", "PARTIAL_MINUTE") and ids[0] in stamp["allowed"]:
             check(all(stamp["allowed"].get(k) == old[k]["bar_hash"] for k in ids), "DECISION_BAR")
         else:
             # The earlier receiver could also store an interruption without an
@@ -92,3 +110,42 @@ class RestoredMinutes:
                 all(old[r["symbol"]] == dict(r, available_at=first.isoformat()) for r in rows),
                 "MINUTE_CHANGED",
             )
+
+    def _producer(self, root, fd, end, pin, plan, sessions, ids, job, stamp, stored):
+        from .minute_producer_source import channels, verified
+
+        # Stand-alone M3 packets have no local producer. For local production,
+        # bind the original source, opening, transport and independent check.
+        home = self.feed.book.root.parent
+        day = plan["session_date"]
+        issued = job["producer"]
+        frozen = _read(fd, bridge._name(end) + ".capture")
+        check(digest(frozen) == issued["capture"], "CAPTURE_CHANGED")
+        with ExitStack() as context:
+            src, proof, opening_pin, start = channels(
+                home,
+                day,
+                pin,
+                self.feed.book.mode == "fixture",
+                instant(sessions[ids[0]]["open_at"]),
+                context,
+                root,
+            )
+            check(instant(plan["approved_at"]) <= instant(start["verified_at"]), "PRODUCER_OPENING")
+            bridge._guard_scope(plan, ids, start["guard"])
+            result = verified(
+                fd, src, proof, frozen, pin, opening_pin, start, plan, sessions, end, stored
+            )
+            check(result, "MINUTE_VERIFICATION_LOST")
+            pins, checked, original = result
+            check(
+                sorted(pins) == stamp["verified"]
+                and checked == issued["verified_at"]
+                and stamp["checked_at"] == issued["checked_at"]
+                and issued.get("verification", original) == original,
+                "VERIFICATION_CHANGED",
+            )
+            if job.get("stream"):
+                from .minute_stream import _tail
+
+                _tail(src, day + ".jsonl", opening_pin, job["stream"], sealed_only=True)

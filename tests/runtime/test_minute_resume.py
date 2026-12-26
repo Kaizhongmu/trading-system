@@ -21,10 +21,10 @@ from test_minute_stream import base, et, DAY, END, SECOND, MINUTE, SETTINGS
 
 
 class Recovery(TestCase):
-    def legacy(self, symbol):
+    def legacy(self, symbol, *, restart=True):
         stream = source.Stream()
         self.addCleanup(stream.doCleanups)
-        opening = {"global": None, "instruments": {symbol: ["PRESERVED_HOLD"]}}
+        opening = {"global": None, "instruments": {symbol: ["PRESERVED_HOLD"]}} if symbol else {}
         original = base.Producer.configure
         with patch.object(base.Producer, "configure", lambda c: original(c, guard=opening)):
             stream.setUp()
@@ -35,10 +35,11 @@ class Recovery(TestCase):
         with patch.object(bridge.intake, "_index_held", return_value=False):
             for t in (END, END + MINUTE):
                 result = stream.deliver(t)
-                self.assertEqual(result["status"], "PARTIAL_MINUTE")
+                self.assertEqual(result["status"], "PARTIAL_MINUTE" if symbol else "MINUTE_ONLY")
         self.assertIsNone(c.book.read("slot", DAY + "/0"))
         self.assertEqual(c.book.verify()["imports"], 2)
-        stream.reopen()
+        if restart:
+            stream.reopen()
         return c
 
     def dispatch(self, c):
@@ -99,6 +100,59 @@ class Recovery(TestCase):
         self.assertTrue(s.activate()["slot_ready"])
         return s
 
+    def test_intact_and_withdrawn_producer_packets_on_first_use(self):
+        for kind in (
+            "opening",
+            "verified",
+            "capture",
+            "source",
+            "bar",
+            "envelope",
+            "stream",
+            "export",
+            "intact",
+        ):
+            with self.subTest(kind=kind):
+                c = self.legacy(None)
+                if kind != "intact":
+                    if kind == "opening":
+                        path = c.verifier / "opening.json"
+                    elif kind == "verified":
+                        path = next(c.verifier.glob("*.verified"))
+                    elif kind in ("stream", "export"):
+                        path = next(c.exports.glob("*.jsonl" if kind == "stream" else "*.json"))
+                    else:
+                        path = next(c.root.glob("*." + kind))
+                    path.rename(path.with_suffix(".missing"))
+                rec, out, _ = self.dispatch(c)
+                if kind == "intact":
+                    self.assertEqual(out["status"], "pending")
+                else:
+                    self.assertEqual(out["status"], "stopped")
+                    self.assertIn("MARKET_MINUTE_EVIDENCE", rec["prediction"]["gaps"])
+
+    def test_capture_without_producer_receipt_cannot_be_treated_as_direct_delivery(self):
+        c = self.legacy(None)
+        read = c.book.read
+
+        def interrupted(topic, key):
+            if topic == "minute_pull":
+                return None
+            return read(topic, key)
+
+        with patch.object(c.book, "read", side_effect=interrupted):
+            rec, out, _ = self.dispatch(c)
+        self.assertEqual(out["status"], "stopped")
+        self.assertIn("MARKET_MINUTE_EVIDENCE", rec["prediction"]["gaps"])
+
+    def test_issuer_rechecks_independent_witness_even_before_restart(self):
+        c = self.legacy(None, restart=False)
+        p = next(c.verifier.glob("*.verified"))
+        p.write_bytes(p.read_bytes() + b" ")
+        rec, out, _ = self.dispatch(c)
+        self.assertEqual(out["status"], "stopped")
+        self.assertIn("MARKET_MINUTE_EVIDENCE", rec["prediction"]["gaps"])
+
     def test_approved_slot_also_checks_legacy_guard_without_a_poll_job(self):
         s = self.shadow()
         # Use the original signed partial verdict, with no minute_pull summary.
@@ -119,14 +173,18 @@ class Recovery(TestCase):
         self.assertEqual(book.verify()["imports"], 2)
 
     def test_prime_does_not_freeze_permission_before_dispatch(self):
-        s = self.shadow()
-        s.deliver(0)
-        s.reopen(s.e.b)
-        s.e.shadow.prime(s.e, et(APPROVED_DAY, "09:32") + 4 * SECOND)
-        path = next(s.root.glob("*.batch"))
-        path.write_bytes(path.read_bytes() + b" ")
-        rec = s.slot(0)
-        self.assertIn("MARKET_MINUTE_EVIDENCE", rec["forecast"]["reason_codes"])
+        for kind in ("batch", "bar", "envelope"):
+            with self.subTest(kind=kind):
+                s = self.shadow()
+                s.deliver(0)
+                s.reopen(s.e.b)
+                s.e.shadow.prime(s.e, et(APPROVED_DAY, "09:32") + 4 * SECOND)
+                path = next(s.root.glob("*." + kind))
+                path.write_bytes(path.read_bytes() + b" ")
+                rec = s.slot(0)
+                self.assertIn("MARKET_MINUTE_EVIDENCE", rec["forecast"]["reason_codes"])
+                self.assertNotEqual(rec["forecast"]["kind"], "PREDICTION")
+                self.assertIsNone(approved_view.current(s.e.b, rec["at"], enabled=True).get("live"))
 
     def test_historical_replay_never_opens_live_m3_documents(self):
         with TemporaryDirectory() as d:
