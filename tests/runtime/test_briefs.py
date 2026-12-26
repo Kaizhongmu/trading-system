@@ -404,6 +404,18 @@ class Packets(TestCase):
         self.assertEqual(self.row(key, "13:13")["status"], "superseded")
         self.assertFalse(run(self.f.records("news", clock("13:13")))["trends"])
 
+    def test_preformatted_column_move_reopens_review(self):
+        key = self.send("agent1")
+        self.material()
+        before = self.material(1, "13:05", "<pre>Q1       Q2\n0.61</pre>")
+        packet = self.row(key, "13:06")["packet"]
+        self.review(packet)
+        self.assertEqual(self.row(key, "13:09")["status"], "delivered")
+        after = self.material(1, "13:10", "<pre>Q1       Q2\n         0.61</pre>")
+        self.assertNotEqual(before["edition"], after["edition"])
+        self.assertEqual(self.row(key, "13:11")["status"], "superseded")
+        self.assertFalse(run(self.f.records("news", clock("13:11")))["trends"])
+
     def test_authorized_direct_origin_does_not_extend_to_all_event_sources(self):
         doc = report("agent3")
         doc["readings"] = readings(2)

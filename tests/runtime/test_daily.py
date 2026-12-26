@@ -353,6 +353,73 @@ class Responses(unittest.TestCase):
         self.assertIsNone(curves["curves"][self.group]["h_on"][0])
         self.assertEqual(labels, independent(self.args, 15))
 
+    def test_joint_response_with_disputed_guidance_never_reassigns_the_return(self):
+        labels = independent(self.args, 16, joint=True)
+        self.args["research"]["event_ledger"] = [
+            dict(labels[1]["event"], exclusions=["direct_transmission_conflict"])
+        ]
+        result = estimate(self.args, labels)["responses"]
+        self.assertEqual(result["exclusions"]["DISPUTED_OVERLAP"], 2)
+        self.assertEqual(result["mature_sessions"], 15)
+        self.assertEqual(result["observations"], 30)
+        for side, raw in (("h_on", 9.0), ("h_id", 5.0)):
+            point = result["curves"][self.group][side][0]
+            self.assertEqual(point["eligible_events"], 15)
+            self.assertAlmostEqual(point["raw_bps"], raw)
+        self.assertEqual(result, estimate(self.args, labels[::-1])["responses"])
+        self.args["research"]["event_ledger"] = [
+            dict(r["event"], exclusions=["same_tier_conflict"]) for r in labels[1::2]
+        ]
+        held = estimate(self.args, labels)["responses"]
+        self.assertEqual(held["mature_sessions"], 0)
+        self.assertEqual(held["observations"], 0)
+        self.assertIn("SHORT_EVENT_LIBRARY", held["gaps"])
+        self.assertFalse(held["curves"])
+        self.assertEqual(labels, independent(self.args, 16, joint=True))
+
+    def test_disputed_window_without_a_label_blocks_only_affected_security_and_period(self):
+        labels = independent(self.args, 16)
+        day = labels[0]["day"]
+        issue = event("other", day, kind="guidance", direction=-1.0)
+        published = day + "T11:30:00-05:00"
+        item = dict(
+            issue,
+            first_published_at=published,
+            available_at=published,
+            exclusions=["origin_clock_conflict"],
+        )
+        ledger = self.args["research"]["event_ledger"] = [item]
+        result = estimate(self.args, labels)["responses"]
+        self.assertEqual(result["exclusions"]["DISPUTED_OVERLAP"], 1)
+        self.assertEqual(result["curves"][self.group]["h_on"][0]["eligible_events"], 16)
+        self.assertEqual(result["curves"][self.group]["h_id"][0]["eligible_events"], 15)
+        other = labels[1]["day"]
+        item.update(attributions=[dict(issue, first_day=other, available_at=other + "T12:00:00+00:00")])
+        affected = estimate(self.args, labels)["responses"]
+        self.assertEqual(affected["exclusions"]["DISPUTED_OVERLAP"], 3)
+        self.assertEqual(affected["curves"][self.group]["h_on"][0]["eligible_events"], 15)
+        self.assertIsNone(affected["curves"][self.group]["h_id"][0])
+        for harmless in (
+            dict(item, symbols=["PD"]),
+            dict(item, available_at="2026-12-09T12:00:00+00:00"),
+        ):
+            ledger[:] = [harmless]
+            untouched = estimate(self.args, labels)["responses"]
+            self.assertEqual(untouched["observations"], 32)
+            self.assertNotIn("DISPUTED_OVERLAP", untouched["exclusions"])
+
+    def test_disputed_event_covers_unlabeled_intervening_trading_days_through_ten(self):
+        dates = [s for s in self.args["calendar"] if s["open_at"]]
+        selected = [0, 1, 3, 4, 5, 6, 9, 10, 11, 12]
+        labels = [label(event(str(i), dates[i]["session_date"]), dates[i], 0, 1.0, 2.0) for i in selected]
+        self.args["research"]["event_ledger"] = [
+            dict(event("other", dates[0]["session_date"]), exclusions=["superseded"])
+        ]
+        result = estimate(self.args, labels)["responses"]
+        self.assertEqual(result["mature_sessions"], 2)
+        self.assertEqual(result["observations"], 4)
+        self.assertEqual(result["exclusions"]["DISPUTED_OVERLAP"], 16)
+
     def test_joint_shape_and_shared_scale(self):
         for n in (15, 29, 30):
             rows = independent(self.args, n, joint=True)

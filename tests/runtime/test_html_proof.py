@@ -77,3 +77,38 @@ class StaticEvidence(TestCase):
         self.assertNotEqual(
             body("EPS <img src='report-a' alt='1'>"), body("EPS <img src='report-b' alt='1'>")
         )
+
+    def test_preformatted_amounts_retain_their_columns(self):
+        first = "Q1       Q2\n0.61"
+        second = "Q1       Q2\n         0.61"
+        for tag in (
+            "pre",
+            "textarea",
+            "div style='white-space:pre'",
+            "span style='white-space: pre-wrap'",
+        ):
+
+            def measured(value):
+                return body("<" + tag + ">" + value + "</" + tag.split()[0] + ">")
+
+            self.assertNotEqual(measured(first), measured(second))
+        self.assertEqual(body("<pre>Q1\n0.61</pre>"), body("<pre>Q1\r\n0.<b>61</b></pre>"))
+        self.assertNotEqual(body("<pre>Q1\n0.61</pre>"), body("<pre>Q1 0.61</pre>"))
+        self.assertEqual(body(first), body(second))
+
+    def test_visibility_cascade_requires_new_evidence_before_reuse(self):
+        for template in (
+            "<span style='display:none;display:inline'>{}</span>",
+            "<span style='visibility:hidden'><span style='visibility:visible'>{}</span></span>",
+            "<span style='display:none!important; display:block!important'>{}</span>",
+            "<span hidden style='display:inline'>{}</span>",
+            "<span style='visibility:hidden'><b style='all:initial'>{}</b></span>",
+        ):
+            self.assertNotEqual(
+                body("EPS " + template.format("0.61")), body("EPS " + template.format("0.55"))
+            )
+        css = "<style>[hidden] { display:inline!important }</style>"
+        self.assertNotEqual(
+            body("EPS <span hidden>0.61</span>", css), body("EPS <span hidden>0.55</span>", css)
+        )
+        self.assertEqual(body("EPS<span hidden>stale</span>"), body("EPS"))

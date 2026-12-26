@@ -1,5 +1,9 @@
 # 当前进度
 
+## 本地运行与历史评估 · 第八版复验
+
+已修订 1153a39 的[重叠收益、跨批旧票及预格式表格](docs/runtime-defects.md)。`PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime -v` 通过 368 项。前版四项短集成、隔离两周运行、三份摘要恢复与同样本复算一致，已保留原件。下一步独立复核本次提交，短流程后用原窗口另存结果，验证存档版本和备份恢复。实人材料、同步分时行情、成交成本和独立双盘仍需外部凭据。
+
 ## 本地运行与历史评估 · 第七版复验
 
 已修订 3cda148 的[分包归因、撤回重评、网页金额与命令恢复提示](docs/runtime-defects.md)。`PYTHONPATH=src:tests/runtime .venv/bin/python -B -m unittest discover -s tests/runtime -v` 通过 361 项，规则与技能 35 项。前版短流程、14 天隔离运行、恢复摘要、独立原价复算均一致，旧账留存。下一步绑定提交独立复核，短集成后跑同一窗口，核对服务、恢复和评估。原文、实人独立核验、同步分钟、成交成本及独立实物备份还需外部条件。

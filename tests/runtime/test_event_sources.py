@@ -198,3 +198,73 @@ class Attribution(TestCase):
             bad = deepcopy(successor)
             bad["ballots"][0].update(change)
             self.assertFalse(flag(chain + checked(bad), "12:28")["major"])
+
+    def test_reused_poll_or_one_historical_seat_never_reactivates_a_later_review(self):
+        from datetime import datetime, timedelta
+
+        a, b = article(**timed(1)), article(APPLE, **timed(1))
+
+        def revision(n, t):
+            return dict(
+                b,
+                revision=n,
+                updated_at=clock("12:%02d" % (t - 4)),
+                body_seen_at=clock("12:%02d" % (t - 3)),
+                first_knowable_at=clock("12:%02d" % (t - 2)),
+                available_at=clock("12:%02d" % t),
+                body_sha256=ref(("revised", n)),
+            )
+
+        def ballot(material, t, ident, start, parent=None):
+            job = voted(material, "12:%02d" % t, "12:%02d" % (t + 1))
+            if parent:
+                job["replaces_assessment"] = ref(parent)
+            if ident:
+                for seat, v in enumerate(job["ballots"], 1):
+                    v.update(poll=ident, receipt=ref(start + seat), seat=seat)
+            return job
+
+        b2, b3 = revision(2, 25), revision(3, 33)
+        first = ballot([a, b], 17, "first", 0)
+        second = ballot([a, b2], 26, "second", 10, first)
+        prefix = (
+            checked(a)
+            + checked(b)
+            + checked(company([a], quarters=[], basis={}, available_at=clock("12:09")))
+            + checked(first)
+        )
+        # No revision at all. Adding or dropping a source must not renew old votes.
+        unlinked = dict(first, article_refs=[ref(a)], available_at=clock("12:31"))
+        self.assertFalse(flag(prefix + checked(unlinked), "12:32")["major"])
+        for micros in (-1, 0, 1):
+            boundary = ballot([a], 26, "second", 10, first)
+            boundary["ballots"][-1]["at"] = (
+                datetime.fromisoformat(clock("12:25")) + timedelta(microseconds=micros)
+            ).isoformat()
+            self.assertEqual(flag(prefix + checked(b2) + checked(boundary), "12:28")["major"], micros > 0)
+        history = prefix + checked(b2) + checked(second) + checked(b3)
+        self.assertTrue(flag(history, "12:28")["major"])
+        self.assertFalse(flag(history, "12:34")["major"])
+        proper = ballot([a, b3], 38, "third", 20, second)
+        bad_seat = ballot([a, b3], 35, "third", 20, second)
+        bad_seat["ballots"][1]["receipt"] = ref(1).upper()
+        for bad in [
+            bad_seat,
+            ballot([a, b3], 35, "second", 20, second),
+            ballot([a, b3], 35, "first", 20, second),
+            ballot([a, b3], 35, " FiRST ", 20, second),
+            ballot([a, b3], 35, "third", 0, second),
+            ballot([a, b3], 35, None, 0, second),
+            ballot([a, b3], 35, "third", 20, first),
+        ]:
+            failed = history + checked(bad)
+            self.assertFalse(flag(failed, "12:37")["major"])
+            state = run(failed, at=clock("12:37"))
+            self.assertFalse(state["events"])
+            self.assertEqual(len(state["event_versions"]), 2)
+            self.assertIn("superseded", state["event_ledger"][0]["exclusions"])
+            recovered = failed + checked(proper)
+            self.assertTrue(flag(recovered, "12:40")["major"])
+            after = run(recovered, previous=state, at=clock("12:40"))
+            self.assertEqual(after["event_versions"][:-1], state["event_versions"])
+            self.assertEqual(after["events"][0]["revision"], 3)

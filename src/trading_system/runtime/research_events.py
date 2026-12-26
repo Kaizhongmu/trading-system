@@ -10,7 +10,7 @@ from ..events import EventKey, _TIERS, _TYPES, direction_group, disagreements
 from ..run_policy import overlay
 from ..sessions import period
 from .book import ticker
-from .source_rules import subjects, blind
+from .source_rules import subjects, blind, principal
 from .research_evidence import ERRORS, number, ref, text
 
 _SURPRISE = ("above", "inline", "below", "no_baseline")
@@ -44,7 +44,7 @@ def _poll(job, articles):
         check(
             all(text(v["receipt"]) and text(v["poll"]) and type(v["seat"]) is int for v in votes)
             and len({v["poll"] for v in votes}) == 1
-            and len({v["receipt"] for v in votes}) == 3
+            and len({principal(v["receipt"]) for v in votes}) == 3
             and {v["seat"] for v in votes} == {1, 2, 3},
             "BALLOT_BINDING",
         )
@@ -99,6 +99,8 @@ def _assessment(job, history, dates):
     if job.get("replaces_assessment") is not None:
         check(text(job["replaces_assessment"]), "INVALID_EVENT_REPLACEMENT")
     direct = all(symbol in r["symbols"] for r in reports)
+    ratings = _poll(job, reports)
+    poll = job["ballots"][0].get("poll")
     tier = reports[0]["credibility"]
     return dict(
         event_id=event_id,
@@ -130,10 +132,10 @@ def _assessment(job, history, dates):
         current=job["current"],
         _retired=job.get("support_retired_at"),
         _replaces=job.get("replaces_assessment"),
-        _witnesses=tuple(v.get("receipt") or ref(v) for v in job["ballots"]),
-        _poll_id=job["ballots"][0].get("poll"),
+        _witnesses=tuple(principal(v["receipt"]) if poll else ref(v) for v in job["ballots"]),
+        _poll_id=principal(poll) if poll else None,
         _voted=min((v["at"] for v in job["ballots"]), key=instant),
-        **_poll(job, reports),
+        **ratings,
     )
 
 
@@ -162,15 +164,15 @@ def _successor_valid(known, item, timeline):
         )
         if not linked and item["_replaces"] != known["assessment_ref"]:
             return False
-        if instant(item["_voted"]) < instant(known["_retired"]):
-            return False
-        if known.get("_poll_id") and item.get("_poll_id") == known["_poll_id"]:
+        if instant(item["_voted"]) <= instant(known["_retired"]):
             return False
         if set(item["_witnesses"]) & set(known["_witnesses"]):
             return False
     elif same:
         # Re-sending the same material cannot extend a live ten-minute window.
-        if set(known["article_refs"]) == set(item["article_refs"]):
+        if set(known["article_refs"]) == set(item["article_refs"]) or not set(
+            known["_witnesses"]
+        ).isdisjoint(item["_witnesses"]):
             return False
         if any(known[k] != item[k] for k in ("direction", "intensity", "surprise")):
             return False
@@ -184,7 +186,18 @@ def _consolidate(rows, timeline, errors):
     versions, seen, current, first = [], set(), {}, {}
     ambiguous = set()
     accepted = {}
+    # An event can change primary, add a source, withdraw, and later revert to
+    # an earlier edition. Single-use identifiers belong to the whole history.
+    polls, witnesses, replaced = set(), set(), set()
     for item in rows:
+        poll = item["_poll_id"]
+        if (
+            (polls and not poll)
+            or poll in polls
+            or (poll and not witnesses.isdisjoint(item["_witnesses"]))
+        ):
+            errors["STALE_EVENT_ASSESSMENT"] += 1
+            continue
         primary = timeline[item["source_ref"]]
         role = item["relation"]
         origin = role, primary["channel"], primary["article_id"]
@@ -193,7 +206,7 @@ def _consolidate(rows, timeline, errors):
         if predecessor:
             # Do not let a citation to some earlier version bypass the active predecessor.
             prev = accepted.get(predecessor)
-            if not prev or known and prev != known:
+            if not prev or predecessor in replaced or known and prev != known:
                 errors["INVALID_EVENT_REPLACEMENT"] += 1
                 continue
             known = prev
@@ -207,7 +220,7 @@ def _consolidate(rows, timeline, errors):
             errors["INVALID_EVENT_REPLACEMENT"] += 1
             continue
         if any(
-            instant(item["_voted"]) < instant(v["_retired"])
+            instant(item["_voted"]) <= instant(v["_retired"])
             and (
                 v["source_ref"] in item["article_refs"] or set(item["_witnesses"]) & set(v["_witnesses"])
             )
@@ -215,6 +228,11 @@ def _consolidate(rows, timeline, errors):
         ):
             errors["STALE_EVENT_ASSESSMENT"] += 1
             continue
+        if poll:
+            polls.add(poll)
+            witnesses.update(item["_witnesses"])
+        if known:
+            replaced.add(known["assessment_ref"])
         accepted[item["assessment_ref"]] = item
         first.setdefault(role, item)
         if instant(item["first_published_at"]) < instant(first[role]["first_published_at"]):
@@ -243,6 +261,7 @@ def _consolidate(rows, timeline, errors):
         )
         if len(roles) > 1:
             event["review_reasons"].append("direct_transmission_conflict")
+        if len(roles) > 1 or selected in ambiguous:
             fields = (
                 "relation",
                 "transmission",
@@ -258,7 +277,7 @@ def _consolidate(rows, timeline, errors):
             )
             event["attributions"] = [
                 {k: v[k] for k in fields}
-                for v in sorted(available, key=lambda r: (r["relation"], r["assessment_ref"]))
+                for v in sorted(accepted.values(), key=lambda r: (r["relation"], r["assessment_ref"]))
             ]
         if selected in ambiguous:
             event["review_reasons"].append("origin_clock_conflict")

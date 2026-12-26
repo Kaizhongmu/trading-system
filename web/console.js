@@ -61,7 +61,7 @@ const words={
   attempts:"尝试次数",started_at:"开始时间",failed_attempts:"失败次数",without_body:"缺少正文",observations:"观察",
   usable:"可用",leads:"线索",bodies:"读到正文",failures:"缺口数",channel:"路径",effective_at:"生效时间",
   direct_transmission_conflict:"直接与传导来源待分辨",origin_clock_conflict:"首发时钟冲突",STALE_EVENT_ASSESSMENT:"旧投票或重复事件",
-  DISPUTED_EVENT_LINK:"事件归因待复核",relation:"影响方式",attributions:"分项来源",direct:"直接影响",transmitted:"间接传导",transmission:"传导说明",
+  DISPUTED_EVENT_LINK:"事件归因待复核",DISPUTED_OVERLAP:"同一收益段含争议事件",INVALID_EVENT_REPLACEMENT:"事件前版无法核实",relation:"影响方式",attributions:"分项来源",direct:"直接影响",transmitted:"间接传导",transmission:"传导说明",
   VERIFY_COMPANY_MEMBERSHIP:"待核公司业务方向与资格",delisted:"已退市",invalid:"资料冲突",
   SEARCH_NOT_CONNECTED:"搜索会话未连接",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
 };

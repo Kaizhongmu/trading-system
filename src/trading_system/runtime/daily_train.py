@@ -309,7 +309,7 @@ def fit(*, settings, at, target, calendar, panel, research, labels, previous):
         # Keep the original labels immutable. An unresolved direction/time conflict
         # is not permission to fit the original attribution in a later cycle.
         held = {
-            x["event_id"]
+            x["event_id"]: x
             for x in research.get("event_ledger", [])
             if (
                 {

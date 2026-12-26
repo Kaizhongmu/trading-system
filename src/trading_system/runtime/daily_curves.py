@@ -124,6 +124,29 @@ def _joint(rows, support, threshold):
     return results
 
 
+def _quarantine(blocked, calendar, days, ordinal, event, symbols, cutoff):
+    """A single residual cannot be reassigned when an overlapping exposure is disputed."""
+    for version in (event, *event.get("attributions", ())):
+        first = version.get("first_day")
+        if first not in ordinal or (
+            version.get("available_at") and instant(version["available_at"]) > cutoff
+        ):
+            continue
+        start = ordinal[first]
+        publication = version.get("first_published_at")
+        # An intraday release cannot affect the already realized overnight move.
+        # Otherwise cover both sides unless an explicit time establishes the boundary.
+        intraday = version.get("session_type") == "intraday"
+        if publication:
+            at = instant(publication)
+            intraday = instant(calendar[first]["open_at"]) <= at < instant(calendar[first]["close_at"])
+        for k, day in enumerate(days[start : start + 11]):
+            for symbol in symbols:
+                blocked.add((day, symbol, "id"))
+                if k or not intraday:
+                    blocked.add((day, symbol, "on"))
+
+
 def _observed(calendar, labels, cutoff, names, held=frozenset()):
     """Resolve by parent and symbol. Never use post-event revisions as initial features."""
     days = list(calendar)
@@ -131,6 +154,20 @@ def _observed(calendar, labels, cutoff, names, held=frozenset()):
     events, outcomes, observed, snapshots = {}, {}, {}, {}
     candidates = defaultdict(list)
     exclusions = defaultdict(int)
+    blocked = set()
+    # The event itself may have no mature label at one of the intervening ages.
+    # Use the as-of register plus the original labels, never a future revision.
+    if isinstance(held, dict):
+        for entry in held.values():
+            _quarantine(
+                blocked,
+                calendar,
+                days,
+                ordinal,
+                entry,
+                names.intersection(entry.get("symbols", ())),
+                cutoff,
+            )
     for row in labels:
         day, name = row["day"], row["symbol"]
         if name not in names or day >= days[-1] or instant(row["available_at"]) > cutoff:
@@ -142,6 +179,7 @@ def _observed(calendar, labels, cutoff, names, held=frozenset()):
         check(instant(session["close_at"]) <= instant(row["available_at"]), "IMMATURE_LABEL")
         event, k = row["event"], row["k"]
         if event.get("event_id") in held:
+            _quarantine(blocked, calendar, days, ordinal, event, {name}, cutoff)
             exclusions["DISPUTED_EVENT_LINK"] += 1
             continue
         if event.get("review_reasons") or event.get("is_backfill"):
@@ -175,6 +213,9 @@ def _observed(calendar, labels, cutoff, names, held=frozenset()):
             candidates[target].append((first, child, _number(value), row.get("source"), row.get("beta")))
     rebased = 0
     for target, entries in candidates.items():
+        if target in blocked:
+            exclusions["DISPUTED_OVERLAP"] += 1
+            continue
         # Labels are residuals under their own pre-event fits. In an overlap use
         # one pre-window basis, belonging to the earliest event, for the one
         # realized outcome. Source changes or a disagreement under the same

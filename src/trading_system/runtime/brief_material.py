@@ -63,7 +63,7 @@ class TextProof(HTMLParser):
     )
     # Roles and numeric presentation that can change the meaning with identical text.
     SEMANTIC = set(
-        "table tr th td del s strike sup sub ruby img video source embed object iframe input".split()
+        "pre textarea table tr th td del s strike sup sub ruby img video source embed object iframe input".split()
     )
     HIDDEN = set("script style noscript template ix:hidden ix:header".split())
 
@@ -143,7 +143,22 @@ class TextProof(HTMLParser):
             return
         invisible = self._concealed(tag, params)
         check(len(self.stack) < 512, "HTML_NESTING")
-        self.layout.append(("open", tag, attrs))
+        if tag not in self.HIDDEN:
+            self.layout.append(("open", tag, attrs))
+        # Static markup with conflicting style declarations or a visible child of
+        # a hidden parent cannot be interpreted safely by dropping the subtree.
+        style = re.sub(r"/\*.*?\*/", "", params.get("style") or "", flags=re.S).casefold()
+        properties = re.findall(r"(?:^|;)\s*([\w-]+)\s*:", style)
+        if (
+            len(properties) != len(set(properties))
+            or self.hidden
+            and style
+            or "hidden" in params
+            and "display" in properties
+            or set(properties) & {"white-space", "white-space-collapse", "all", "text-wrap"}
+            or len(params) != len(attrs)
+        ):
+            self.complex = True
         if tag not in self.VOID:
             self.stack.append((tag, invisible))
             self.hidden += int(invisible)
@@ -183,7 +198,8 @@ class TextProof(HTMLParser):
             self.style_depth = max(self.style_depth - 1, 0)
         if not self.in_body or tag in self.VOID:
             return
-        self.layout.append(("end", tag))
+        if tag not in self.HIDDEN:
+            self.layout.append(("end", tag))
         if tag == "body":
             check(not self.hidden, "HTML_INCOMPLETE")
             self.ended = True
@@ -200,8 +216,13 @@ class TextProof(HTMLParser):
     def handle_data(self, data):
         if self.style_depth:
             self.styles.append(data)
-        if self.in_body and not self.hidden:
-            self.content.append(data)
+        if self.in_body:
+            if not self.hidden:
+                self.content.append(data)
+            # When CSS can override visibility, include the static text and
+            # position in the private witness. Never execute or hash script code.
+            if not any(tag in self.HIDDEN for tag, _ in self.stack):
+                self.layout.append(("text", data))
 
     def fingerprint(self):
         check(self.ended and not self.hidden and not self.style_depth, "HTML_INCOMPLETE")
@@ -209,15 +230,23 @@ class TextProof(HTMLParser):
         parts = []
         text = []
         visible = False
+        preserve = 0
         for part in [*self.content, None]:
             if type(part) is str:
                 text.append(part)
                 continue
-            normalized = " ".join("".join(text).split())
+            joined = "".join(text)
+            normalized = (
+                joined.replace("\r\n", "\n").replace("\r", "\n") if preserve else " ".join(joined.split())
+            )
             if normalized:
                 parts.append(normalized)
-                visible = True
+                visible |= bool(normalized.strip())
             if part:
+                if part[1] in ("pre", "textarea"):
+                    preserve = max(
+                        0, preserve + (1 if part[0] == "start" else -1 if part[0] == "end" else 0)
+                    )
                 parts.append(part)
             text = []
         check(visible, "HTML_INCOMPLETE")
