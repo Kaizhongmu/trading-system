@@ -535,6 +535,10 @@ class Packets(TestCase):
         state = self.row(new, "13:12")
         self.assertEqual(state["status"], "awaiting_review", state)
         self.assertNotEqual(packet, state["packet"])
+        current = briefs.queue(self.b, clock("13:12"), show_readings=True)["rows"][0]
+        self.assertEqual(current["draft"], new)
+        self.assertNotIn("reading", current["support"][0])
+        self.assertTrue(current["support"][1]["reading"]["inherited"])
         self.review(state["packet"], "13:13")
         result = self.row(new, "13:14")
         self.assertEqual(result["status"], "delivered", result)
@@ -590,6 +594,74 @@ class Packets(TestCase):
         self.assertEqual(ready["support"][0]["edition"], doc["version_ref"])
         self.assertIsNone(self.b.read("research_delivery", key))
         self.b.verify()
+
+    def test_repaired_domains_match_every_reported_clock_in_the_correct_edition(self):
+        baseline = report("agent1")
+        for row in baseline["readings"]:
+            row["domains"] = ["example.org"]
+        refs = []
+        for i, when in enumerate((clock("13:01"), "2026-12-24T18:01:00Z", clock("13:03"), "bad")):
+            notes = [dict(finding="finding"), dict(finding="other", date=when)]
+
+            def post():
+                sent = briefs.dispatch(
+                    self.b,
+                    "agent1",
+                    clock("13:04"),
+                    baseline,
+                    self.articles,
+                    notes,
+                    origin="request-" + str(i),
+                    symbol="UNIT",
+                )
+                refs.extend(sent["drafts"])
+
+            self.b.once("research/original/" + str(i), clock("13:04"), post)
+        self.material()
+        self.material(1)
+        for prev in refs:
+            self.assertEqual(self.row(prev, "13:06")["reason"], "SUBJECT_MISMATCH")
+        current = self.send("agent1", when="13:07")
+        self.row(current, "13:08")
+        selected = briefs.queue(self.b, clock("13:08"), show_readings=True)["rows"][0]
+        self.assertCountEqual(selected["earlier_topics"], refs[:2])
+        self.material(1, "13:09", "correction")
+        self.row(current, "13:10")
+        later = briefs.queue(self.b, clock("13:10"), show_readings=True)["rows"][0]
+        self.assertNotIn("earlier_topics", later)
+        self.assertTrue(later["support"][1]["reading"]["inherited"])
+
+    def test_only_changed_editions_offer_fresh_summaries_after_a_decision(self):
+        key = self.send("agent1")
+        self.material()
+        self.material(1)
+        packet = self.row(key, "13:07")["packet"]
+        self.review(packet, decision="rejected", complete_originals=False)
+        self.assertEqual(self.row(key, "13:12")["status"], "rejected")
+        new = self.material(1, "13:13", "amended report")
+        jobs = report("agent1")
+        change = dict(speaker="Other issuer", opinion="Revised assessment")
+        jobs["readings"][1].update(facts=["Revised results"], opinions=[change])
+        jobs["trend"][0]["logic"] = "New proposal"
+        updated = self.send("agent1", jobs, "13:14")
+        self.assertEqual(self.row(updated, "13:15")["status"], "awaiting_review")
+        rows = briefs.queue(self.b, clock("13:15"), limit=2, show_readings=True)["rows"]
+        self.assertEqual(len(rows), 2)
+        current = next(row for row in rows if row["draft"] == updated)
+        prior = next(row for row in rows if row["draft"] != updated)
+        self.assertTrue(prior["support"][1]["reading"]["inherited"])
+        self.assertEqual(prior["support"][1]["reading"]["facts"], ["fact"])
+        self.assertNotEqual(prior["packet"], current["packet"])
+        self.assertNotIn("reading", current["support"][0])
+        revised = current["support"][1]
+        self.assertEqual(revised["edition"], new["version_ref"])
+        self.assertEqual(revised["reading"]["facts"], ["Revised results"])
+        self.assertEqual(revised["reading"]["opinions"], [change])
+        self.assertFalse(revised["reading"]["inherited"])
+        self.assertFalse(run(self.f.records("news", clock("13:15")))["trends"])
+        self.assertEqual(
+            briefs.queue(self.b, clock("13:12"), show_readings=True)["rows"][0]["status"], "rejected"
+        )
 
     def test_industry_proposal_keeps_initial_rejection_and_corrected_source_times(self):
         jobs = dict(

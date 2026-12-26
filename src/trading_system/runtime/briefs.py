@@ -366,13 +366,27 @@ def _pending_detail(draft, latest, originals, at, *, show_value):
     return detail
 
 
-def _topic_family(draft):
+def _edition(material):
+    return material["channel"], material["source_url"], material.get("edition", material["id"])
+
+
+def _topic_family(draft, row):
     """Same proposal, citations, findings and claims. Only domain labels may differ."""
+    from .brief_material import published_time
+
     refs = []
-    for item in draft["references"]:
+    for item, src in zip(draft["references"], row["support"]):
+        try:
+            pub = instant(src["published"])
+            if instant(src["received"]) > instant(row["at"]):
+                return None
+            if item.get("reported_date") and instant(published_time(item["reported_date"])) != pub:
+                return None
+        except ERRORS:
+            return None
         reading = item.get("reading") or {}
         fields = {k: v for k, v in reading.items() if k != "domains"}
-        refs.append(dict(item, reading=fields, reported_date=item.get("reported_date") or None))
+        refs.append(dict(item, reading=fields, reported_date=pub.isoformat(), edition=src["edition"]))
     return ref(
         [
             draft["mode"],
@@ -397,7 +411,9 @@ def _review_display(rows, drafts, active, closed, at):
         if row.get("reason") == "SUBJECT_MISMATCH" and any(
             src["host_in_topics"] for src in row.get("support", [])
         ):
-            older.setdefault(_topic_family(drafts[row["draft"]]), []).append(row)
+            identity = _topic_family(drafts[row["draft"]], row)
+            if identity:
+                older.setdefault(identity, []).append(row)
     for row in rows:
         if row["status"] != "awaiting_review" or row.get("stage") != "editorial":
             continue
@@ -419,7 +435,7 @@ def _review_display(rows, drafts, active, closed, at):
             continue
         for item, article, original in zip(row["support"], packet["articles"], packet["materials"]):
             if (
-                item["lead"] in closed
+                _edition(original) in closed
                 or original["channel"] != WEB
                 or article["channel"] != WEB
                 or not item.get("edition")
@@ -448,6 +464,10 @@ def _review_display(rows, drafts, active, closed, at):
                     body_seen=article["body_seen_at"],
                     first_knowable=article["first_knowable_at"],
                     submitted=packet["at"],
+                    inherited=bool(
+                        draft.get("replaces")
+                        or (original.get("prior") and instant(draft["at"]) < instant(original["at"]))
+                    ),
                     facts=article["facts"],
                     opinions=article["attributed_opinions"],
                     usable=False,
@@ -455,7 +475,7 @@ def _review_display(rows, drafts, active, closed, at):
         if older and all(s.get("reading") for s in row["support"]):
             matches = [
                 prev["draft"]
-                for prev in older.get(_topic_family(draft), [])
+                for prev in older.get(_topic_family(draft, row), [])
                 if instant(prev["created"]) < instant(row["created"])
             ]
             if matches:
@@ -474,16 +494,25 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
         for k, s in states.items()
         if s["state"]["status"] == "awaiting_review"
     }
-    active = {}
+    active, closed = {}, set()
+    revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
     if pending:
+        # A final review closes the edition it actually saw. A new edition at the
+        # same URL remains independently reviewable, even if the lead is reused.
+        decided = {key: record["packet"] for key, record in completed.items()}
+        if show_readings and revisions:
+            for _, poll, _ in book.rows("research_poll", at):
+                if poll["draft"] in revisions:
+                    decided.setdefault(poll["draft"], poll["packet"])
         for _, packet, _ in book.rows("research_packet", at):
             key = packet["draft"]
             if key in pending and ref(packet) == pending[key]:
                 active[key] = packet
-    revisions = {key: r for key, r, _ in book.rows("research_replacement", at)}
+            if show_readings and key in decided and ref(packet) == decided[key]:
+                closed.update(_edition(item) for item in packet["materials"])
     counts = Counter()
     assigned = set()
-    view_drafts, closed = {}, set()
+    view_drafts = {}
     for key, draft, _ in book.rows("research_draft", at, descending=True):
         state = states.get(key, {"at": draft["at"], "state": dict(status="pending")})
         info = state["state"]
@@ -507,11 +536,8 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
             ):
                 info = dict(status="blocked", reason="DRAFT_SOURCE_CHANGED")
         counts[info["status"]] += 1
-        if show_readings:
-            if len(rows) < limit:
-                view_drafts[key] = draft
-            if info["status"] in ("rejected", "superseded", "delivered"):
-                closed.update(refs)
+        if show_readings and len(rows) < limit:
+            view_drafts[key] = draft
         # The page is bounded, but terminal decisions about visible articles
         # must remain in force after unrelated drafts push them off it.
         if len(rows) < limit or not focus.isdisjoint(refs):

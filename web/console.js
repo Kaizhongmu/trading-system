@@ -235,14 +235,16 @@ function reviewText(src){
   const items=(heading,claims,empty)=>box("",node("h4",heading),...(claims.length?
     claims.map(s=>p(s)): [p(empty,"note")]));
   return box("draft-reading block",
+    a.inherited?p("原件改版后沿用旧稿提案，下列内容须按新版重新核对。","warn"):box(""),
     p("线索首见 "+local(a.first_seen)+" ET　·　正文读取 "+local(a.body_seen)+" ET","note"),
     p("本机最早可知 "+local(a.first_knowable)+" ET　·　送审 "+local(a.submitted)+" ET","note"),
-    box("cols",items("待核事实",a.facts,"本稿未列事实。"),
-      items("原文观点与归属 · 待核",a.opinions.map(o=>o.speaker+"　"+o.opinion),"本稿未列署名观点。")));
+    box("cols",items(a.inherited?"旧稿待核事实":"待核事实",a.facts,"本稿未列事实。"),
+      items((a.inherited?"旧稿 · ":"")+"原文观点与归属 · 待核",a.opinions.map(o=>o.speaker+"　"+o.opinion),"本稿未列署名观点。")));
 }
 function briefSupport(x,news,state,related,jump){
   const items=x.support||[],m=x.measurement;
-  const note=state+" · "+x.role+" · 当次关注 "+x.symbol+" · "+local(x.at)+" ET";
+  const inherited=items.some(src=>src.reading?.inherited);
+  const note=state+(inherited?" · 旧稿待重核":"")+" · "+x.role+" · 当次关注 "+x.symbol+" · "+local(x.at)+" ET";
   if(!items.length)return details(tr(x.kind)+" · "+short(x.draft),view(x),note);
   const focus=m?(m.scope==="category"?m.category:m.symbol+" · "+m.category):null;
   const original=items[0].reading||news.get(items[0].lead);
