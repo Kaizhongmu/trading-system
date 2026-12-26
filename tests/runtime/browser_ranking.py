@@ -23,6 +23,16 @@ def exercise(port, width, output, settle, neutral, on_receipt):
                 page.goto(f"http://127.0.0.1:{port}/#research")
             initial = response.value.json()["research"]
             assert initial["rank"] == 6 and initial["score"] == 3.15, initial["rank"]
+            firm = next(c for c in initial["companies"] if c["symbol"] == "UNIT")
+            card = page.locator("summary").filter(has_text="UNIT · " + firm["detail"]["name"]).first
+            card.click()
+            item = card.locator("..")
+            item.get_by_text("核对公司财季 · 4 季", exact=True).click()
+            period = item.locator(".company-fiscal")
+            expect(period.locator("table").first.locator("tbody tr")).to_have_count(4)
+            expect(period).to_contain_text(f"{firm['detail']['financials']['rule40']:.2f} 个百分点")
+            expect(period).to_contain_text(f"贡献 {firm['contributions']['rule40']:.4f} 分")
+            card.click()
             page.locator("#change").click()
             row = page.locator("#trial tr").filter(has_text="UNIT")
             expect(row).to_contain_text("3.15")

@@ -60,6 +60,13 @@ def _amount(value):
     return Fraction(str(value))
 
 
+def fiscal_rates(revenue, income, previous):
+    """Rates for one period (or totals for equal length windows), never mean quarterly ratios."""
+    growth = 100 * (revenue / previous - 1) if previous and previous > 0 and revenue is not None else None
+    margin = 100 * income / revenue if revenue and revenue > 0 and income is not None else None
+    return growth, margin
+
+
 def _quarters(job, evidence):
     """Never add YTD values or mix units. All periods at a common disclosure cutoff."""
     rows = job.get("quarters", [])
@@ -89,6 +96,7 @@ def _quarters(job, evidence):
         scale.add(unit)
         v = {k: _amount(raw.get(k)) for k in _AMOUNTS}
         revenue, prior = v["revenue"], v["prior_revenue"]
+        growth, margin = fiscal_rates(revenue, v["operating_income"], prior)
         for k, val in v.items():
             if val is not None:
                 totals[k].append(str(raw[k]))
@@ -108,11 +116,9 @@ def _quarters(job, evidence):
                 source_ref=raw["source_ref"],
                 revenue=raw.get("revenue"),
                 operating_income=raw.get("operating_income"),
-                growth_pct=float(100 * (revenue / prior - 1))
-                if prior and prior > 0 and revenue is not None
-                else None,
+                growth_pct=float(growth) if growth is not None else None,
                 gross_margin_pct=ratio("gross_profit"),
-                operating_margin_pct=ratio("operating_income"),
+                operating_margin_pct=float(margin) if margin is not None else None,
                 free_cash_flow=float(fc - cap) if fc is not None and cap is not None else None,
                 cash=raw.get("cash"),
                 debt=raw.get("debt"),
@@ -121,14 +127,17 @@ def _quarters(job, evidence):
         )
     check(len(scale) == 1, "FISCAL_SCALE")
     metrics = {}
-    if len(totals["revenue"]) == 4:
-        current = sum(map(Fraction, totals["revenue"]))
-        if current > 0 and len(totals["prior_revenue"]) == 4:
-            prior_total = sum(map(Fraction, totals["prior_revenue"]))
-            if prior_total > 0:
-                metrics["growth"] = 100 * (current / prior_total - 1)
-        if current > 0 and len(totals["operating_income"]) == 4:
-            metrics["profitability"] = 100 * sum(map(Fraction, totals["operating_income"])) / current
+
+    def total(k):
+        return sum(map(Fraction, totals[k])) if len(totals[k]) == 4 else None
+
+    revenue = total("revenue")
+    if revenue and revenue > 0:
+        growth, margin = fiscal_rates(revenue, total("operating_income"), total("prior_revenue"))
+        if growth is not None:
+            metrics["growth"] = growth
+        if margin is not None:
+            metrics["profitability"] = margin
     if len(metrics) == 2:
         raw_score, band = rule40(totals)
         metrics["rule40"] = raw_score

@@ -105,6 +105,23 @@ class LocalTrial(TestCase):
                 dict(source_ids=["A1", "A2"], checked_at="2026-03-10T11:06:00-04:00"),
             )
             self.assertEqual(info["rule40_pct"], 10)
+            financial = info["rule40_inputs"]
+            self.assertEqual(financial["prior_detail"], "total_only")
+            self.assertEqual(financial["unit"], "USD million")
+            self.assertEqual(
+                financial["total"],
+                dict(
+                    revenue="40",
+                    operating_income="4",
+                    prior_revenue="40",
+                    growth_pct=0,
+                    operating_margin_pct=10,
+                ),
+            )
+            self.assertEqual([x["quarter"] for x in financial["periods"]], financial["quarters"])
+            self.assertTrue(
+                all(x["prior_revenue"] is None and x["growth_pct"] is None for x in financial["periods"])
+            )
             self.assertEqual(info["available_at"], offer["as_of"])
             self.assertEqual(info["valid_until"], offer["valid_until"])
             self.assertNotIn("Private words", str(offer))
@@ -116,6 +133,8 @@ class LocalTrial(TestCase):
             info["facts"].clear()
             changed = visible.preview(self.root, at=stamp(21), weights=weights)["companies"][0]
             self.assertTrue(changed["detail"]["facts"])
+            self.assertEqual(changed["detail"]["rule40_inputs"], financial)
+            self.assertEqual(changed["contributions"]["rule40"], 2)
             self.assertEqual(changed["provisional_interval"], dict(lower=2.0, upper=2.0))
             self.assertIsNone(changed["total"])
             self.assertIsNone(changed["rank"])
@@ -123,6 +142,33 @@ class LocalTrial(TestCase):
             self.assertFalse(visible.preview(self.root, at=offer["valid_until"])["companies"])
             self.assertFalse(visible.preview(self.root, at="2026-03-10T11:09:59-04:00")["companies"])
             self.assertEqual(read.call_count, 1)
+
+    def test_quarter_prior_rates_keep_amounts_and_reject_unbound_changes(self):
+        trial(self.root)
+        path = self.root / "评分依据-v2.json"
+        basis = decode(path.read_bytes())
+        base = basis["companies"]["UNIT"]
+        base.update(
+            revenue=["4.000", "6.500", "9.500", "20"],
+            operating_income=["-1.9", "0", "1.9", "4"],
+            prior_revenue=["0", "5", "15", "20"],
+        )
+        basis["checksum"] = ref({k: v for k, v in basis.items() if k != "checksum"})
+        path.write_bytes(canonical(basis))
+        (report,) = visible.preview(self.root, at=stamp(20))["companies"]
+        summary = report["detail"]["rule40_inputs"]
+        self.assertEqual(summary["prior_detail"], "quarters")
+        self.assertEqual(summary["periods"][0]["revenue"], "4.000")
+        self.assertEqual(summary["periods"][0]["operating_margin_pct"], -47.5)
+        self.assertIsNone(summary["periods"][0]["growth_pct"])
+        self.assertEqual(summary["periods"][1]["growth_pct"], 30)
+        self.assertEqual(summary["periods"][1]["operating_margin_pct"], 0)
+        self.assertEqual(summary["total"]["revenue"], "40.000")
+        self.assertEqual(summary["total"]["operating_margin_pct"], 10)
+        self.assertIsNone(report["scores"]["growth"])
+        base["revenue"][2] = "9.6"
+        path.write_bytes(canonical(basis))
+        self.assertFalse(visible.preview(self.root, at=stamp(21))["companies"])
 
     def test_per_day_new_arrival_before_expiry_and_no_stale_cache_after_replacement(self):
         file = trial(self.root)

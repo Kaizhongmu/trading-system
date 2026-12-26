@@ -46,17 +46,85 @@ function trendHistory(r){
   if(h.gaps.length)out.append(gaps(h.gaps));
   return out;
 }
+function rateLabel(v){
+  return Number.isFinite(v)?num(v)+"%":"—";
+}
+function fiscalPanel(c){
+  const detail=c.detail,trial=detail.rule40_inputs;
+  const list=trial?.periods||detail.quarters||[];
+  if(!list.length)return box("");
+  const unit=trial?.unit||list[0].unit;
+  const out=box("company-fiscal",p((unit==="USD million"?"金额单位为百万美元":"金额单位为 "+unit)+"。同比按可核对的上年同季计算，横线表示资料不足或分母不可用。","note"));
+  const rows=list.map(x=>[x.quarter,x.revenue,rateLabel(x.growth_pct),x.operating_income,rateLabel(x.operating_margin_pct),
+    ...(trial?[x.prior_revenue]:[rateLabel(x.gross_margin_pct),x.free_cash_flow,x.cash,x.debt,rateLabel(x.sbc_pct)])]);
+  if(trial?.total){
+    out.classList.add("has-totals");
+    const t=trial.total;
+    rows.push(["四季合计",t.revenue,rateLabel(t.growth_pct),t.operating_income,rateLabel(t.operating_margin_pct),t.prior_revenue]);
+  }
+  out.append(eventTable(["财季","营收","营收同比","营业利润","营业利润率",
+    ...(trial?["上年营收"]:["毛利率","自由现金流","现金","债务","股权激励占营收"])],rows));
+  if(trial?.prior_detail==="total_only")out.append(p("上年仅有四季营收合计，未拆成单季。","note"));
+  const growth=trial?.total?.growth_pct??detail.financials?.growth;
+  const margin=trial?.total?.operating_margin_pct??detail.financials?.profitability;
+  const total=detail.rule40_pct??detail.financials?.rule40;
+  if([growth,margin,total].every(Number.isFinite)){
+    out.append(p("四季营收同比 "+rateLabel(growth)+"，营业利润率 "+rateLabel(margin)+"。Rule of 40 合计 "+num(total)+" 个百分点。","callout"));
+    if(c.scores?.rule40!=null)out.append(p("此项 "+c.scores.rule40+" 分，权重 "+pct(c.weights.rule40/100,2)+"，贡献 "+num(c.contributions.rule40,4)+" 分。"));
+    out.append(p("用四季合计金额计算，分档前保留原精度。分界为 0、20、40、60 个百分点，等于分界值时归入较低档。","note"));
+  }
+  if(trial){
+    out.append(p("四季合计依据　"+trial.source_ids.join(" · ")+"。增速和盈利单独打分还需足够的可比同业。","note"));
+  }else{
+    out.append(details("财季来源与披露时间",table(["财季","期末","披露 ET","原件"],list.map(x=>[x.quarter,x.period_end,local(x.disclosed_at),x.source_ref]))));
+  }
+  return out;
+}
+function reviewedCompany(c){
+  const a=c.detail||{};
+  const main=box("block");
+  if(a.name){
+    main.append(p("资料截至 "+local(c.as_of)+" ET　·　评分版本 "+short(c.score_version),"note"));
+    const rows=weightKeys.map((key,i)=>{
+      const v=c.reasons?.[key];
+      const why=v?.reason||v?.method;
+      const peers=v?.peers!=null?" · 同业 "+v.peers+" 家 · 含自身的平均顺位 "+num(v.mean_rank):"";
+      return [dims[i],c.scores[key],pct(c.weights[key]/100,2),num(c.contributions[key],4),
+        why?why+peers+(v.pct!=null?" · "+num(v.pct)+" 个百分点":""):"缺少可核分项"];
+    });
+    main.append(table(["分项","评分","权重","贡献","依据"],rows));
+    if(a.quarters?.length)main.append(details("核对公司财季 · "+a.quarters.length+" 季",fiscalPanel(c)));
+    const fields={conclusion:"结论",product_route:"产品与技术路线",barriers:"技术壁垒",incumbent_comparison:"存量市场比较",native_comparison:"新技术竞争力",
+      failure_conditions:"失效条件",guidance:"指引与实绩",valuation:"估值",analyst:"分析师观点",holdings_13f:"机构持仓",bull_case:"看多理由",bear_case:"看空理由",insiders:"内部人交易",risks:"风险"};
+    for(const [kind,label] of [["fact","可核事实"],["issuer","公司说法"],["third_party","第三方观点"]]){
+      const lines=[];
+      for(const [field,title] of Object.entries(fields))for(const v of a.claims?.[field]||[]){
+        if(v.kind!==kind)continue;
+        const card=box("block",node("h4",title+(v.impact_rank?" · "+v.impact_rank:"")),p(v.text),
+          p("原件 "+short(v.source_ref)+" · "+local(v.source_date)+" ET","note"));
+        if(v.note)card.append(p(v.note,"note"));
+        if(v.unit)card.append(p("指引 "+(v.expected??"—")+" · 实际 "+(v.actual??"—")+" · 偏差 "+num(v.deviation)+" · "+v.unit));
+        if(v.plan)card.append(p({"10b5-1":"10b5-1 计划内",outside_plan:"计划外",unknown:"计划未核实"}[v.plan]));
+        lines.push(card);
+      }
+      if(lines.length)main.append(details(label+" · "+lines.length+" 项",box("",...lines)));
+    }
+    if(a.invalidations?.length)main.append(details("后续验证与失效条件",view(a.invalidations)));
+  }
+  main.append(gaps(c.gaps),details("完整分项与来源",view({detail:c.detail,reasons:c.reasons,加权贡献:c.contributions})));
+  return main;
+}
 function companyEvidence(c){
   const detail=c.detail;
   const rows=weightKeys.map((key,i)=>{
     const z=detail.score_evidence[key];
-    return [dims[i],c.scores[key],pct(c.weights[key]/100,0),num(c.contributions[key]),c.reasons[key],
+    return [dims[i],c.scores[key],pct(c.weights[key]/100,2),num(c.contributions[key],4),c.reasons[key],
       z.source_ids.join(" · "),local(z.checked_at)];
   });
   const out=box("block",p("研究登记 "+local(detail.available_at)+" ET　·　原稿发布时点未独立核定。","note"),
      table(["分项","评分","权重","贡献","依据","原件","原件核对 ET"],rows),
      p("Rule of 40　"+detail.rule40_inputs.formula+"　·　"+num(detail.rule40_pct)+" 个百分点"),
-     details("核对四个财季",view(detail.rule40_inputs)));
+     details("核对四个财季",detail.rule40_inputs.periods?fiscalPanel(c):view(detail.rule40_inputs)));
   for(const [k,name] of [["facts","可核事实"],["management","管理层观点"],["assessment","研究判断"],["risks","主要风险"],["watch","后续核对"]]){
     const list=detail[k]||[];
     if(list.length)out.append(details(name+" · "+list.length+" 项",box("",...list.map((item,i)=>

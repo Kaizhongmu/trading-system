@@ -281,13 +281,12 @@ def pending_responses(book, feed, at, open_issues, used, symbol, *, changes=None
     # A second valid response for one fault must not conceal an overlapping proof for another.
     candidates = {}
     for key, item, pin, refs in received:
-        common = sorted({r for r in refs if counts[r] > 1})
+        common = sorted({r for r in refs if counts[r] > 1 or r in used})
         if (
             item["stage"] == "REUSED"
             or common
             or reviews[item["review_ref"]] != 1
             or len(set(refs)) != len(refs)
-            or used.intersection(refs)
         ):
             if common and changes is not None and not book.read("recovery_change", item["receipt"]):
                 # Retain the conflict after a different response resolves the other incident.

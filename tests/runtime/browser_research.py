@@ -73,6 +73,29 @@ def exercise(page, port, width, where, leads):
         )
         summary.click()
         expect(page.get_by_text(firm["reasons"]["rule40"], exact=True).last).to_be_visible()
+        record = summary.locator("..")
+        record.get_by_text("核对四个财季", exact=True).click()
+        fiscal = record.locator(".company-fiscal")
+        data = firm["detail"]["rule40_inputs"]
+        expect(fiscal).to_be_visible()
+        amounts = fiscal.locator("tbody tr")
+        expect(amounts).to_have_count(5)
+        for i, line in enumerate([*data["periods"], data["total"]]):
+            expect(amounts.nth(i)).to_contain_text(line.get("quarter", "四季合计"))
+            cells = amounts.nth(i).locator("td").all_text_contents()
+            rate = lambda x: f"{x:.2f}%" if x is not None else "—"
+            assert cells[1:] == [
+                line["revenue"],
+                rate(line["growth_pct"]),
+                line["operating_income"],
+                rate(line["operating_margin_pct"]),
+                line["prior_revenue"] or "—",
+            ]
+        assert ("上年仅有四季营收合计" in fiscal.inner_text()) == (data["prior_detail"] == "total_only")
+        expect(fiscal).to_contain_text(f"{firm['detail']['rule40_pct']:.2f} 个百分点")
+        expect(fiscal).to_contain_text(f"贡献 {firm['contributions']['rule40']:.4f} 分")
+        if where and firm == firms[0]:
+            fiscal.screenshot(path=where / f"quarters-{width}.png")
         summary.click()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.locator("#change").click()

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date
+from decimal import Decimal, localcontext
+from fractions import Fraction
 import os
 from pathlib import Path
 import re
@@ -12,7 +14,7 @@ from ..core import ET, check, decode, instant
 from ..desk_inputs import inside
 from ..shadow_exchange import private_dir, private_read
 from .book import WEIGHTS
-from .research_companies import reweight
+from .research_companies import reweight, fiscal_rates
 from .research_evidence import ERRORS
 from .research_sources import candidate_records
 
@@ -84,6 +86,46 @@ def _citations(line, available):
     return list(dict.fromkeys(refs))
 
 
+def _amounts(basis, company):
+    """Expose only the reviewed amounts used by T01. No implied quarterly split of prior totals."""
+    source = basis["companies"][company["symbol"]]
+    keys = ("revenue", "operating_income", "prior_revenue")
+    prior = source["prior_revenue"]
+    per_quarter = len(prior) == 4
+
+    def row(revenue, income, previous):
+        growth, margin = fiscal_rates(
+            Fraction(revenue), Fraction(income), Fraction(previous) if previous is not None else None
+        )
+        return dict(
+            revenue=revenue,
+            operating_income=income,
+            prior_revenue=previous,
+            growth_pct=float(growth) if growth is not None else None,
+            operating_margin_pct=float(margin) if margin is not None else None,
+        )
+
+    # score_rows checked type, scale, four consecutive periods and a positive total for both windows.
+    with localcontext() as ctx:
+        ctx.prec = 40
+        totals = [format(sum(map(Decimal, source[key])), "f") for key in keys]
+    growth, margin = fiscal_rates(*map(Fraction, totals))
+    check(float(growth + margin) == company["detail"]["rule40_pct"], "TRIAL_RATES")
+    return dict(
+        periods=[
+            dict(
+                quarter=q,
+                **row(
+                    source["revenue"][n], source["operating_income"][n], prior[n] if per_quarter else None
+                ),
+            )
+            for n, q in enumerate(basis["quarters"])
+        ],
+        total=row(*totals),
+        prior_detail="quarters" if per_quarter else "total_only",
+    )
+
+
 def _trial(folder, watch, stamp):
     # The existing adapter verifies the approved pair of originals per
     # issuer, their ledgers and the full desktop packet, then recalculates T01.
@@ -120,6 +162,7 @@ def _trial(folder, watch, stamp):
             unit=basis["unit"],
             source_ids=info["score_evidence"]["rule40"]["source_ids"],
             formula="四季营收同比增速 + 同期营业利润率",
+            **_amounts(basis, row),
         )
         info.update(
             available_at=trial["as_of"],

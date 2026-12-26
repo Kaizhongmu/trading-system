@@ -237,6 +237,8 @@ class Recover(TestCase):
         )
         self.assertEqual(self.receive("09:12"), [])
         self.assertEqual(guard.outstanding(self.b, stamp("09:12"), "AAA", "PART2")[0][0], other)
+        self.reopen()
+        self.assertEqual(self.status("09:12")["incidents"][0]["progress"]["stage"], "REUSED")
 
     def test_background_loop_reads_external_approval_without_an_inbox_change(self):
         from unittest.mock import patch, Mock

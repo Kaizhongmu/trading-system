@@ -207,7 +207,7 @@ function companies(list,heading,archive){
       c.provisional_interval?num(c.provisional_interval.lower)+" – "+num(c.provisional_interval.upper):"—",
       ...weightKeys.map(k=>c.scores[k])])));
   for(const c of list){
-    const row=archive&&c.detail?.score_evidence?companyEvidence(c):box("",gaps(c.gaps),view({detail:c.detail,reasons:c.reasons,加权贡献:c.contributions}));
+    const row=archive&&c.detail?.score_evidence?companyEvidence(c):reviewedCompany(c);
     if(!mode&&c.symbol&&c.symbol!==state.selection?.symbol)row.append(button("设置为关注股票",()=>setup(c)));
     container.append(details((c.symbol||"标杆")+" · "+(c.detail?.name||c.category||"研究详情"),row));
   }
