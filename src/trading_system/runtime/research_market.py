@@ -71,6 +71,9 @@ def _rows(symbol, days, dates, panel, end, errors):
                     # values or hashing the rolling sequence of source rows.
                     check(scope_ok(raw, symbol, day), "BAR_IDENTITY")
                     raw = dict(safe_fields(raw, end), symbol=symbol, day=day)
+                    raw.pop(
+                        "pre_versions", None
+                    )  # S12 alternatives never change an archived OHLC observation.
                     check(
                         instant(dates[day]["close_at"]) <= stamp
                         and text(raw["source"])

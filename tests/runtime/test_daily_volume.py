@@ -37,6 +37,10 @@ def premarket(e, mode="aligned"):
         source = "alternate" if mode == "source" and day == days[-5] else "fixture"
         when = "07:00" if mode == "clock" and day == days[-5] else "08:29"
         value = 300 if day == MON else 1100 if day == FRI else 100
+        if mode == "zero":
+            value = 190 if day == MON else 0 if day == FRI else 100
+        if mode == "allzero" and day != MON:
+            value = 0
         if mode == "missing" and day == days[-5]:
             continue
         for symbol in ("AAA", "BBB", "CCC"):
@@ -53,6 +57,21 @@ def premarket(e, mode="aligned"):
                     available_at=et(day, "08:29").isoformat(),
                 )
             )
+    if mode in ("later", "other", "corrected", "simultaneous"):
+        day = days[-5]
+        put(
+            dict(
+                kind="pre",
+                fixture=True,
+                symbol="AAA",
+                day=day,
+                source="alternate" if mode in ("other", "simultaneous") else "fixture",
+                pre_volume=350,
+                pre_bps=2,
+                observed_at=et(day, "08:45" if mode == "later" else "08:29").isoformat(),
+                available_at=et(day, "08:29" if mode == "simultaneous" else "08:46").isoformat(),
+            )
+        )
     return days
 
 
@@ -181,6 +200,86 @@ class Volume(TestCase):
                     self.assertEqual(desk.project(b, at=at)["card"], c)
                 finally:
                     b.close()
+
+    def test_matching_clock_source_zero_and_correction_reach_first_slot(self):
+        for mode in ("later", "other", "zero", "corrected", "simultaneous", "allzero"):
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                path = Path(directory) / "fixture"
+                b = Book(path, "fixture")
+                try:
+                    b.select(et(FRI, "00:00").isoformat(), **SETTINGS)
+                    e = Engine(b, "2026-11-07", MON)
+                    days = premarket(e, mode)
+                    at = et(MON, "09:38:08").isoformat()
+                    e.run(through=at)
+                    c = desk.project(b, at=et(MON, "09:32:08").isoformat())["card"]
+                    risk = c["risk"]
+                    w = risk["pre_volume_window"]
+                    self.assertEqual((w["samples"], w["missing"]), (20, []))
+                    compare = next(x for x in w["observations"] if x["day"] == days[-5])
+                    self.assertEqual(
+                        compare["volume"], 350 if mode == "corrected" else 0 if mode == "allzero" else 100
+                    )
+                    self.assertEqual(
+                        compare["available_at"],
+                        et(days[-5], "08:46" if mode == "corrected" else "08:29").isoformat(),
+                    )
+                    expected = 300 / 162.5 if mode == "corrected" else 2
+                    if mode == "allzero":
+                        self.assertEqual(w["mean"], 0)
+                        self.assertIsNone(risk["pre_volume_ratio"])
+                        extra = 0
+                    else:
+                        self.assertEqual(risk["pre_volume_ratio"], expected)
+                        extra = risk["har_bps"] * 0.05 * (expected - 1)
+                    self.assertAlmostEqual(risk["volume_bps"], extra)
+                    slot = b.read("slot", MON + "/0")["prediction"]
+                    self.assertEqual(slot["card_version"], c["version"])
+                    self.assertAlmostEqual(
+                        slot["sigma_bps"],
+                        c["sigma_day"] * (sum(c["shares"][1:4]) / sum(c["shares"])) ** 0.5,
+                    )
+                    data = result.project(b, at, symbol="AAA", day=MON, slot=0)
+                    self.assertEqual(data["card_version"], c["version"])
+                    self.assertEqual(data["status"], "mature")
+                    before = b.verify()
+                finally:
+                    b.close()
+                b = Book(path, "fixture", readonly=True)
+                try:
+                    self.assertEqual(result.project(b, at, symbol="AAA", day=MON, slot=0), data)
+                    self.assertEqual(b.verify(), before)
+                finally:
+                    b.close()
+
+    def test_current_observation_conflict_is_not_decided_by_sorting_vendors(self):
+        with TemporaryDirectory() as directory:
+            b = Book(Path(directory) / "fixture", "fixture")
+            try:
+                e = Engine(b, "2026-11-07", MON)
+                at = et(MON, "08:29").isoformat()
+                current = dict(
+                    kind="pre",
+                    fixture=True,
+                    symbol="AAA",
+                    source="fixture",
+                    day=MON,
+                    observed_at=at,
+                    available_at=at,
+                    pre_bps=2,
+                    pre_volume=100,
+                )
+                e.feed.put(current)
+                e.feed.put(dict(current, source="alternate", pre_volume=30))
+                self.assertNotIn("AAA", e.feed.panel(SETTINGS, at, MON)[MON])
+                later = et(MON, "08:30").isoformat()
+                e.feed.put(dict(current, available_at=later, pre_volume=200))
+                self.assertNotIn("AAA", e.feed.panel(SETTINGS, at, MON)[MON])
+                self.assertEqual(e.feed.panel(SETTINGS, later, MON)[MON]["AAA"]["pre_volume"], 200)
+                with self.assertRaisesRegex(ValueError, "PRE_VOLUME"):
+                    e.feed.put(dict(current, available_at=later, pre_volume=-1))
+            finally:
+                b.close()
 
     def test_pre_day_before_target_and_premarket_only_match_across_short_close(self):
         for d in ("2026-11-30", "2026-12-07"):

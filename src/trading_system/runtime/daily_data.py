@@ -214,6 +214,12 @@ def _row(panel, day, name, close, cutoff):
 
 def safe_fields(row, cutoff):
     """Mask ancillary values, receipts and timestamps as a unit before computing any digest."""
+    if "pre_versions" in row:
+        versions = [v for v in row["pre_versions"] if instant(v["pre_at"]) <= cutoff]
+        if versions:
+            row = dict(row, **versions[-1], pre_versions=versions)
+        else:
+            row = {k: v for k, v in row.items() if not k.startswith("pre_")}
     hidden = tuple(
         name + "_"
         for name in ("pre", "post", "iv", "rv")
@@ -369,22 +375,35 @@ def pre_volume_window(history, symbol, pre, pre_day, calendar):
     check(current >= 0, "PRE_VOLUME")
     clock = _pre_clock(pre_day, pre.get("observed_at"), pre["available_at"])
     prior = [k for k in calendar if k < pre_day and calendar[k]["open_at"]][-20:]
-    values = []
+    values, observations = [], []
     for day in prior:
         bar = history.get(day, {}).get(symbol, {})
-        ready = bar.get("pre_at")
-        when = bar.get("pre_observed_at")
-        quantity = bar.get("pre_volume")
-        if not (
-            clock
-            and bar.get("pre_source", bar.get("source")) == pre["source"]
-            and _pre_clock(day, when, ready) == clock
-            and type(quantity) in (int, float)
-            and 0 < quantity <= 2**63 - 1
-        ):
+        candidates = (
+            item
+            for item in bar.get("pre_versions", [bar])
+            if clock
+            and item.get("pre_source", item.get("source")) == pre["source"]
+            and _pre_clock(day, item.get("pre_observed_at"), item.get("pre_at")) == clock
+        )
+        latest = max(candidates, key=lambda v: instant(v["pre_at"]), default={})
+        quantity = latest.get("pre_volume")
+        if not (type(quantity) in (int, float) and 0 <= quantity <= 2**63 - 1):
             quantity = None
         values.append(quantity)
-    return dict(volume_window(prior, values, pre_day, current), clock=clock, source=pre["source"])
+        observations.append(
+            dict(
+                day=day,
+                volume=quantity,
+                observed_at=latest.get("pre_observed_at"),
+                available_at=latest.get("pre_at"),
+            )
+        )
+    return dict(
+        volume_window(prior, values, pre_day, current),
+        clock=clock,
+        source=pre["source"],
+        observations=observations,
+    )
 
 
 def premarket(panel, day, name, cutoff, *, same_day):

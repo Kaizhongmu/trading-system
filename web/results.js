@@ -36,6 +36,9 @@ function volumeEffect(risk){
   const body=box("volume-effect",table(["时段","比较日","当期量","此前均量","量比","基准窗口"],rows),
     p("按前 20 个交易日逐日核对。正盘只比较相同时长，盘前只比较同来源、同观察时刻。","note"));
   if(pre)body.append(p("盘前数据来自 "+pre.source+"，观察时间 "+(pre.clock?pre.clock+" ET":"未核实")+"。","note"));
+  if(pre?.observations?.length)body.append(details("查看盘前量比的逐日输入",eventTable(
+    ["日期","成交量","观察 ET","收件 ET"],
+    pre.observations.map(x=>[x.day,count(x.volume),x.observed_at?hm(x.observed_at):"—",x.available_at?hm(x.available_at):"—"]))));
   for(const [label,w] of [["正盘",daily],["盘前",pre]]){
     if(w?.missing?.length)body.append(p(label+"缺少可比量的日期　"+w.missing.join("、"),"note"));
   }

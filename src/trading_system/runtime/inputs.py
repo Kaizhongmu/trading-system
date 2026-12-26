@@ -107,6 +107,8 @@ def validate_bar(row):
         "UNTRADABLE",
     )
     if row["kind"] == "pre":
+        qty = row.get("pre_volume")
+        check(qty is None or (type(qty) in (int, float) and 0 <= qty <= 2**63 - 1), "PRE_VOLUME")
         check(
             opening - timedelta(hours=5, minutes=30) <= instant(row["observed_at"]) <= ready < opening
             and type(row["pre_bps"]) in (int, float)
@@ -114,7 +116,7 @@ def validate_bar(row):
             and all(k not in row for k in ("open", "high", "low", "close", "volume")),
             "PRE_CLOCK",
         )
-        return symbol, ""
+        return symbol, utc(row["observed_at"]) + "/" + digest(source.encode())
     if row["kind"] == "minute":
         begin, end = instant(row["start"]), instant(row["end"])
         check(
@@ -203,6 +205,31 @@ def _minute_series(by_stop):
         else:
             rows.append(next(iter(choices[stop].values())))
     return rows
+
+
+def _pre_join(row, pre):
+    """Keep other observation clocks for S12. A correction only supersedes its own series."""
+    previous = row.get("pre_versions", [])
+    if not previous and row.get("pre_at") and row.get("pre_observed_at"):
+        previous = [
+            dict(
+                pre_at=row["pre_at"],
+                pre_observed_at=row["pre_observed_at"],
+                pre_source=row.get("pre_source", row["source"]),
+                pre_volume=row.get("pre_volume"),
+                pre_bps=row.get("pre_bps"),
+            )
+        ]
+    version = dict(
+        pre_bps=pre["pre_bps"],
+        pre_volume=pre.get("pre_volume"),
+        pre_at=pre["available_at"],
+        pre_observed_at=pre["observed_at"],
+        pre_source=pre["source"],
+    )
+    if previous:
+        row["pre_versions"] = [*previous, version]
+    row.update(version)
 
 
 class Feed:
@@ -300,6 +327,20 @@ class Feed:
         else:
             symbol, stop = validate_bar(row)
             day = row["day"]
+            if kind == "pre":
+                # Older journals used an empty stop. Never admit a second
+                # value for the same original clock by changing its key.
+                old = self.db.execute(
+                    "SELECT sha, data FROM inputs WHERE kind='pre' AND symbol=? AND day=? AND stop='' AND ready=?",
+                    (symbol, day, ready),
+                ).fetchone()
+                if old is not None and old[0] != sha:
+                    prior = decode(old[1])
+                    check(
+                        (prior["source"], utc(prior["observed_at"]))
+                        != (row["source"], utc(row["observed_at"])),
+                        "PRE_CONFLICT",
+                    )
         # An identical retransmission is harmless. Conflicting simultaneous values are not.
         self.db.execute(
             """INSERT INTO inputs VALUES (?,?,?,?,?,?,?)
@@ -431,6 +472,7 @@ class Feed:
     def panel(self, settings, at, target, *, only=None, since=""):
         ids = names(settings) if only is None else frozenset(only)
         result = {}
+        ambiguous = set()
         for day, symbol, data in self.db.execute(
             """
             SELECT day,symbol,data FROM inputs WHERE
@@ -444,6 +486,18 @@ class Feed:
                 group = result.setdefault(day, {})
                 older = group.get(symbol, {})
                 current = decode(data)
+                current.pop("pre_versions", None)
+                if day == target and older:
+                    a, b = (
+                        tuple(instant(v[k]) for k in ("available_at", "observed_at"))
+                        for v in (older, current)
+                    )
+                    if a == b:
+                        ambiguous.add(symbol)
+                        continue
+                    if a > b:
+                        continue
+                    ambiguous.discard(symbol)
                 if (
                     adjustment_kind(current) == "raw"
                     and adjustment_kind(older) == "adjusted"
@@ -451,21 +505,16 @@ class Feed:
                 ):
                     continue
                 group[symbol] = current
+        for name in ambiguous:
+            result[target].pop(name, None)
         for day, symbol, data in self.db.execute(
             """
             SELECT day,symbol,data FROM inputs WHERE kind='pre' AND day<? AND ready<=? AND day>=?
-            ORDER BY day,symbol,ready""",
+            ORDER BY day,symbol,ready,stop""",
             (target, utc(at), since),
         ):
             if symbol in result.get(day, {}):
-                pre = decode(data)
-                result[day][symbol].update(
-                    pre_bps=pre["pre_bps"],
-                    pre_volume=pre.get("pre_volume"),
-                    pre_at=pre["available_at"],
-                    pre_observed_at=pre["observed_at"],
-                    pre_source=pre["source"],
-                )
+                _pre_join(result[day][symbol], decode(data))
         return result
 
     @contextmanager
