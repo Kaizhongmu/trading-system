@@ -268,3 +268,94 @@ class Rank(TestCase):
                 b.verify()
             finally:
                 b.close()
+
+    def test_late_review_then_restart_preserves_labels_and_prepare_cutoff(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            e = prepared(root, amplitude=True)
+            b = e.b
+            try:
+                b.select(lab.clock("17:00"), **new)
+                scheduled(e, new)
+                task = next(t for t in e.tasks(day, new) if t.name == "prepare" and t.part == "v1")
+                now = task.when + timedelta(milliseconds=398)
+                e.clock = lambda: now
+                close_and_settle(e, new, delayed=False)
+                before = b.conn.execute("SELECT * FROM labels ORDER BY rowid").fetchall()
+                self.assertEqual([r[0] for r in before], ["slot", "slot", "daily", "event_window"])
+            finally:
+                b.close()
+            reopened = Book(root / "fixture", "fixture")
+            try:
+                e = Engine(reopened, first, day)
+                e.clock = lambda: now + timedelta(milliseconds=100)
+                self.assertTrue(e.execute(task))
+                self.assertFalse(e.execute(task))
+                self.assertEqual(reopened.read("checkpoint", task.key)["matured_errors"], 0)
+                self.assertEqual(
+                    reopened.read("task", task.key)["settled"],
+                    dict(minutes=0, daily=0, events=dict(filled=0, gaps={})),
+                )
+                self.assertEqual(
+                    reopened.conn.execute("SELECT * FROM labels ORDER BY rowid").fetchall(), before
+                )
+                self.assertEqual(reopened.verify()["labels"], 4)
+                for topic in ("daily", "event_window"):
+                    self.assertFalse(list(reopened.rows(topic, task.when.isoformat(), labeled=True)))
+                    self.assertEqual(len(list(reopened.rows(topic, now.isoformat(), labeled=True))), 1)
+                report = result.project(reopened, now.isoformat(), symbol="UNIT", day=day)
+                self.assertEqual(report["event_results"][0]["status"], "mature")
+                self.assertEqual(instant(report["label_at"]), now)
+            finally:
+                reopened.close()
+
+    def test_legacy_delay_needs_correct_prepare_and_same_transaction(self):
+        from unittest.mock import patch
+        from trading_system.runtime import outcomes
+
+        for separate in (False, True):
+            with self.subTest(separate=separate), TemporaryDirectory() as folder:
+                e = prepared(Path(folder).resolve(), amplitude=True)
+                b = e.b
+                try:
+                    b.select(lab.clock("17:00"), **new)
+                    scheduled(e, new)
+                    deferred = []
+
+                    def legacy(book, topic, key, data):
+                        if separate and topic == "daily":
+                            deferred.append((topic, key, data))
+                        else:
+                            book.label(topic, key, data)
+
+                    with patch.object(outcomes, "_record", legacy):
+                        at = close_and_settle(e, new, delayed=True)
+                    if separate:
+                        b.once("different", at.isoformat(), lambda: b.label(*deferred[0]))
+                    cutoff = et(day, "23:59")
+                    before = b.conn.execute("SELECT * FROM seals ORDER BY seq").fetchall()
+                    for slot in (None, 0, 1):
+                        kw = dict(symbol="UNIT", day=day, slot=slot)
+                        earlier = result.project(b, (at - timedelta(microseconds=1)).isoformat(), **kw)
+                        self.assertEqual(earlier["event_results"][0]["status"], "pending")
+                        if separate and slot is None:
+                            with self.assertRaisesRegex(ValueError, "LABEL_TIMESTAMP"):
+                                result.project(b, at.isoformat(), **kw)
+                            continue
+                        value = result.project(b, at.isoformat(), **kw)
+                        self.assertEqual(value["status"], "mature")
+                        self.assertEqual(instant(value["event_results"][0]["label_at"]), at)
+                        self.assertAlmostEqual(value["event_results"][0]["id_bps"], 23.7613985979)
+                        if slot != 0:
+                            self.assertEqual(instant(value["label_at"]), at)
+                            self.assertEqual(instant(value["label_cutoff"]), cutoff)
+                        if slot == 1:
+                            self.assertAlmostEqual(
+                                value["points"][0]["actual_bps"], 10000 * log(110.27 / 110.09)
+                            )
+                    self.assertEqual(
+                        b.conn.execute("SELECT * FROM seals ORDER BY seq").fetchall(), before
+                    )
+                    b.verify()
+                finally:
+                    b.close()

@@ -16,13 +16,69 @@ from . import evaluation
 from .workspace import child, read_report
 
 
+def _legacy_label(book, topic, rowid, registered, data):
+    """Only older prepare jobs stored the scheduled cutoff inside a delayed label."""
+    from .clock import calendar, day_tasks
+
+    cutoff = data["available_at"]
+    check(
+        topic in ("slot", "daily", "event_window")
+        and "input_cutoff" not in data
+        and 0 < (instant(registered) - instant(cutoff)).total_seconds() < 60,
+        "LABEL_TIMESTAMP",
+    )
+    # Find the one verified transaction that actually wrote this label. A task
+    # with a matching wall time elsewhere in the book does not suffice.
+    book.verify()
+    db = book.conn
+    bounds = dict(jobs=0, labels=0, messages=0)
+    for (raw,) in db.execute("SELECT ends FROM seals ORDER BY seq"):
+        end = decode(raw)
+        if end["labels"] >= rowid:
+            break
+        bounds = end
+    else:
+        raise ValueError("LABEL_TIMESTAMP")
+    check(end["jobs"] == bounds["jobs"] + 1, "LABEL_TIMESTAMP")
+    day = date_at(cutoff)
+    dates = {s["session_date"]: s for s in calendar(day, day)}
+    tasks = day_tasks(day, dates, 2, deploy=book.mode != "local")
+    scheduled = next((t for t in tasks if t.name == "prepare" and t.when.isoformat() == cutoff), None)
+    check(scheduled, "LABEL_TIMESTAMP")
+    prior = db.execute(
+        "SELECT m.body FROM jobs j JOIN messages m ON m.job=j.id "
+        "WHERE j.rowid=? AND j.id=? AND j.at=? AND m.topic='task' AND m.id=j.id "
+        "AND m.at=j.at AND m.seq>? AND m.seq<=?",
+        (end["jobs"], scheduled.key, registered, bounds["messages"], end["messages"]),
+    ).fetchone()
+    check(prior, "LABEL_TIMESTAMP")
+    notice = decode(prior[0])
+    settled = notice.get("settled", {})
+    check(
+        notice.get("task") == "prepare"
+        and notice.get("part") == scheduled.part
+        and notice.get("target") == scheduled.target
+        and notice.get("mode") == book.mode
+        and notice.get("status") in ("ESTIMATED", "NO_PRIOR")
+        and utc(notice["at"]) == registered
+        and {
+            "slot": settled.get("minutes"),
+            "daily": settled.get("daily"),
+            "event_window": settled.get("events", {}).get("filled"),
+        }[topic],
+        "LABEL_TIMESTAMP",
+    )
+    return dict(data, input_cutoff=cutoff, available_at=registered)
+
+
 def _label(book, topic, key, at):
     row = book.conn.execute(
-        "SELECT at,body FROM labels WHERE topic=? AND id=? AND at<=?", (topic, key, utc(at))
+        "SELECT at,body,rowid FROM labels WHERE topic=? AND id=? AND at<=?", (topic, key, utc(at))
     ).fetchone()
     if row:
         data = decode(row[1])
-        check(utc(data["available_at"]) == row[0], "LABEL_TIMESTAMP")
+        if utc(data["available_at"]) != row[0]:
+            return _legacy_label(book, topic, row[2], row[0], data)
         return data
 
 

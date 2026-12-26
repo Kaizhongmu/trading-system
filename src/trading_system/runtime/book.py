@@ -245,6 +245,19 @@ class Book:
         for key, body, *label in self.conn.execute(sql, params):
             yield key, decode(body), decode(label[0]) if label and label[0] else None
 
+    def unsettled(self, topic, at):
+        """Write queue only. Never use a later label as a feature or write it twice."""
+        check(self.job, "SETTLEMENT_OUTSIDE_JOB")
+        t = instant(at).isoformat(timespec="microseconds")
+        return [
+            (key, decode(body))
+            for key, body in self.conn.execute(
+                "SELECT m.id,m.body FROM messages m WHERE m.topic=? AND m.at<=? AND NOT EXISTS "
+                "(SELECT 1 FROM labels l WHERE l.topic=m.topic AND l.id=m.id) ORDER BY m.at,m.seq",
+                (topic, t),
+            )
+        ]
+
     def has(self, job):
         return bool(self.conn.execute("SELECT 1 FROM jobs WHERE id=?", (job,)).fetchone())
 

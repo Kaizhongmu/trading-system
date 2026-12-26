@@ -164,3 +164,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | QA35 | 无关草稿挤出最近一页后，已驳回摘要再次出现 | 保留页面关联线索在列表外的终审，状态改变触发刷新。切换环境和日期立即撤下旧结果。`test_briefs`、`test_console.cjs` |
 | RT45 | 从日卡或六分钟复盘不能核对当次排名、个股收缩和事件标签 | 分别读取当日交接和基线估计所用原版，按当时权重重算。独立标签按事件、标的和同日时段复核。`test_company_handoff`、`browser_ranking.py` |
 | RT46 | 计划截止与实际登记差几毫秒，标签时间不一致致复盘无法打开 | 延时到达时保留独立输入截止。收盘标签、事件标签和六分钟标签均按实际写入时刻可见，复算只用原截止的行情。`test_event_prior_residual_and_late_night_registration_are_separate` |
+| RT46 复验 | 旧版在准备任务晚到时将计划时刻写入三个标签正文，查询报 LABEL_TIMESTAMP | 只读核验同次事务内的计划、任务、标签和实际登记时间，恢复旧截止。跨事务、无收件或提前查询不放行。见 `test_company_handoff` |
+| QA36 | 夜间复盘晚到后重启，准备按计划截止再次写入已登记的日线和事件标签 | 写入只认尚未登记的主键，读侧按原时点筛选。重启不改原件，不把延后登记的结果送入较早的训练。见 `test_company_handoff` |

@@ -58,7 +58,7 @@ with sync_playwright() as p:
             page.locator("#day").wait_for(state="visible")
             page.locator("#day").select_option(index=1)
             page.wait_for_function(
-                "()=>document.querySelector('#body h2').textContent.includes(document.querySelector('#day').value)"
+                "()=>document.querySelector('#body h2')?.textContent.includes(document.querySelector('#day').value)"
             )
             page.locator('nav a[href="#live"]').click()
             page.locator('[aria-label="查看时格"]').wait_for()

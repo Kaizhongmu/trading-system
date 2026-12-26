@@ -226,7 +226,7 @@ def settle_events(book, feed, dates, at):
     gaps = {}
     traded = [d for d, s in dates.items() if s["open_at"]]
     n = 0
-    for key, item, _ in list(book.rows("event_window", at, labeled=False)):
+    for key, item in book.unsettled("event_window", at):
         if item["day"] not in dates or instant(dates[item["day"]]["close_at"]) > instant(at):
             continue
         origin = book.read("event_origin", item["origin"])
@@ -255,7 +255,7 @@ def _observable(bar, symbol, day):
 
 def settle_daily(book, feed, dates, at):
     n = 0
-    for key, row, _ in list(book.rows("daily", at, labeled=False)):
+    for key, row in book.unsettled("daily", at):
         symbol, day = row["symbol"], row["day"]
         if not row["issued"] or day not in dates or instant(dates[day]["close_at"]) > instant(at):
             continue
