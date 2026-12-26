@@ -83,6 +83,46 @@ class StaticEvidence(TestCase):
         with self.assertRaisesRegex(ValueError, "PUBLICATION_CONFLICT"):
             run(dict(story, datePublished=modified), primary + og)
 
+    def test_only_head_page_metadata_can_supply_the_open_graph_clock(self):
+        url = "https://example.org/main"
+        stamp = "2026-12-24T18:01:02Z"
+        meta = f'<meta property="article:published_time" content="{stamp}">'
+        canonical = f'<link rel="canonical" href="{url}">'
+
+        def read(head="", body="", tail=""):
+            raw = f"<html><head>{canonical}{head}</head><body>main{body}</body>{tail}</html>"
+            return _public(raw.encode(), url, None)[2]
+
+        related = f'<aside><article itemid="{url}2">{meta}</article></aside>'
+        self.assertIsNone(read(body=related))
+        self.assertIsNone(read(tail=meta))
+        self.assertIsNone(read(f'<meta property="og:url" content="{url}2">' + meta))
+        self.assertEqual(read(f'<meta property="og:url" content="{url}">' + meta), stamp)
+        self.assertEqual(read(meta, related.replace("02Z", "03Z")), stamp)
+        self.assertEqual(_public((meta + "<body>main</body>").encode(), url, None)[2], stamp)
+        for tag in ("template", "noscript", "iframe", "title"):
+            self.assertIsNone(read(f"<{tag}>{meta}</{tag}>"))
+            self.assertEqual(read(f"<{tag}>{meta.replace('02Z','03Z')}</{tag}>" + meta), stamp)
+        with self.assertRaisesRegex(ValueError, "PUBLICATION_CONFLICT"):
+            read(meta.replace("content=", 'content="invalid" content='))
+        micro = f'<article itemscope itemtype="https://schema.org/Article" itemid="{url}">'
+        date = f'<meta itemprop="datePublished" content="{stamp}"></article>'
+        self.assertEqual(read(body=micro + date), stamp)
+        for other in (f'<meta itemprop="url" content="{url}2">', f'<link itemprop="url" href="{url}2">'):
+            self.assertIsNone(read(body=micro + other + date))
+
+    def test_explicit_source_offsets_are_normalized_only_at_the_document_boundary(self):
+        from trading_system.core import instant
+        from trading_system.runtime.brief_material import published_time
+
+        for item in ("2026-12-24T10:01:02-08:00", "2026-12-25T02:01:02+08:00"):
+            with self.assertRaises(ValueError):
+                instant(item)
+            self.assertEqual(published_time(item), "2026-12-24T18:01:02+00:00")
+        for offset in ("+14:01", "-00:00", "+01:60", "", "Z ", "-25:00"):
+            with self.assertRaises(ValueError):
+                published_time("2026-12-24T10:01:02" + offset)
+
     def test_inline_digits_do_not_acquire_spaces(self):
         for plain, styled in (
             ("Revenue $10m", "Revenue $<b>10</b>m"),

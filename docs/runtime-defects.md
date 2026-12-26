@@ -228,3 +228,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT66-A | 未发卡时页面不显示的推断仍可从接口读到。拆股等明确公司行动日的原价可跨日产生伪跳空 | 无卡仅计算事实。保留单日收盘与位置。跨越公司行动的原价停算并提示，同版复权可继续。test_close_prices 覆盖上一日和当日行动、无卡连涨及复权对照 |
 | RT67 | 主文标有带时区的首发，但收件只识别一种格式。行业误填网站，指标无法通过主题检查。排版修订后待审显示可能取错原件 | 核对主页面标识和发布时间，区分业务与网址。待审值绑定实际送审原件。改正文先撤旧件，保留旧拒件和新稿。test_html_proof、test_briefs 与 browser_brief_support |
 | RT68 | 第 7.95 秒仍在等独立收件。第 7.98 秒收齐，轮询间隔或循环内跨时使第 8 秒计算未读入三路 | 跨过派发时刻时以实钟取一次最新闭合分钟。保留十秒时限，发出后到件不更改原判。test_minute_stream、test_desktop_minute 与 browser_minute_start 覆盖两种轮询、跨时、晚件与到期误差 |
+| RT67-A | 相关报道的首发时间可填入主文章或造成错误冲突，其他时区的有效原文时间不能送审 | 页头声明和页面地址一致才采纳。主文单独核对。外部时差在网页收件处折为 UTC 并保留原始表达。test_html_proof 与 test_briefs 覆盖相关稿、模板和跨时区重送 |
+| RT67-B | 被拒的指标仍能从总摘要读到数值 | 在送往页面和下游的队列中撤下所有未形成有效待审件的拟议值。保留原稿、主体与原因。test_briefs 和 browser_brief_support |

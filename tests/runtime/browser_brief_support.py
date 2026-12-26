@@ -51,6 +51,7 @@ def check(page, port, width, output):
                         item.screenshot(path=output / f"brief-{width}.png")
             else:
                 assert "待核值" not in detail.inner_text()
+                assert "value" not in row.get("measurement", {})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             item.locator("summary").first.click()
         assert count == summary.get("awaiting_review", 0)

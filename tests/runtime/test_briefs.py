@@ -530,6 +530,28 @@ class Packets(TestCase):
         self.material(1)
         self.assertEqual(self.row(key, "13:06")["reason"], "TREND_CROSSCHECK")
 
+    def test_related_clock_blocks_handoff_until_source_proves_its_own_instant(self):
+        key = self.send("agent1")
+        self.material(1)
+        other = '<aside><article><meta property="article:published_time" content="2026-12-24T18:01:00Z"></article></aside>'
+
+        def receipt(head, t):
+            raw = f"<html><head>{head}</head><body>original{other}</body></html>".encode()
+            path = write(self.root / ("source" + t), raw)
+            return brief_material.acquire(self.b, self.articles[0], path=path, clock=lambda: clock(t))
+
+        self.assertIsNone(receipt("", "13:05")["published_at"])
+        self.assertEqual(self.row(key, "13:06")["reason"], "BRIEF_PUBLICATION")
+        stamp = "2026-12-24T10:01:00-08:00"
+        doc = receipt(f'<meta property="article:published_time" content="{stamp}">', "13:07")
+        self.assertEqual(doc["source_timestamps"], [stamp])
+        self.assertEqual(instant(doc["published_at"]), instant(clock("13:01")))
+        ready = self.row(key, "13:08")
+        self.assertEqual(ready["status"], "awaiting_review")
+        self.assertEqual(ready["support"][0]["edition"], doc["version_ref"])
+        self.assertIsNone(self.b.read("research_delivery", key))
+        self.b.verify()
+
     def test_industry_proposal_keeps_initial_rejection_and_corrected_source_times(self):
         jobs = dict(
             readings=readings(2),
@@ -556,12 +578,20 @@ class Packets(TestCase):
             v["domains"] = ["example.org"]
             v["symbols"] = []
         original = self.send("agent1", jobs)
+        pending = briefs.queue(self.b, clock("13:04"))["rows"][0]
+        self.assertEqual(pending["status"], "pending")
+        self.assertNotIn("value", pending["measurement"])
+        waiting = self.row(original, "13:04")
+        self.assertEqual(waiting["status"], "awaiting_source")
+        self.assertNotIn("value", waiting["measurement"])
         a = self.material()
         b = self.material(1)
         rejected = self.row(original, "13:06")
         self.assertEqual(rejected["reason"], "SUBJECT_MISMATCH")
         self.assertNotIn("packet", rejected)
         self.assertTrue(all(x["host_in_topics"] for x in rejected["support"]))
+        self.assertNotIn("value", rejected["measurement"])
+        self.assertEqual(self.b.read("research_draft", original)["proposal"]["value"], 120)
         jobs["readings"][0]["domains"] = ["test"]
         partial = self.send("agent1", jobs, "13:07")
         self.assertEqual(self.row(partial, "13:08")["status"], "blocked")

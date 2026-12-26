@@ -1,6 +1,7 @@
 """Source receipts for the local research queue. No article text in the journal."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 import os
@@ -78,6 +79,9 @@ class TextProof(HTMLParser):
         self.style_depth = 0
         self.locations = set()
         self.dates = set()
+        self.og_urls = set()
+        self.header_closed = False
+        self.head_containers = []
         self.items = {}
         self.articles = []
         self.linked_data = False
@@ -138,16 +142,17 @@ class TextProof(HTMLParser):
     def _publication(self, tag, attrs, params, invisible):
         # datePublished is a property of the enclosing item. A related story,
         # image, author, modification time or generic <time> is not the article clock.
-        if not self.hidden and not invisible and tag == "meta" and self.items:
+        if not self.hidden and not invisible and self.items and tag in ("meta", "link", "a"):
             item = self.items[max(self.items)]
             if item is not None:
                 prop = params.get("itemprop")
-                if prop in ("datePublished", "mainEntityOfPage"):
+                if prop in ("datePublished", "mainEntityOfPage", "url"):
                     check(len(params) == len(attrs), "PUBLICATION_CONFLICT")
-                if prop == "datePublished" and "itemscope" not in params:
+                if tag == "meta" and prop == "datePublished" and "itemscope" not in params:
                     item["dates"].add(params.get("content"))
-                if prop == "mainEntityOfPage":
-                    item["pages"].add(params.get("itemid") or params.get("content"))
+                if prop in ("mainEntityOfPage", "url"):
+                    targets = {params[k] for k in ("itemid", "content", "href") if k in params}
+                    item["pages" if prop == "mainEntityOfPage" else "urls"].update(targets or {None})
         if tag in self.VOID or ("itemscope" not in params and tag != "article"):
             return
         item = None
@@ -166,7 +171,7 @@ class TextProof(HTMLParser):
                 "https://schema.org/BlogPosting",
             )
         ):
-            item = dict(dates=set(), pages=set())
+            item = dict(dates=set(), pages=set(), urls=set())
             if params.get("itemid"):
                 item["pages"].add(params["itemid"])
             self.articles.append(item)
@@ -198,11 +203,11 @@ class TextProof(HTMLParser):
 
     def publication_dates(self, url):
         # Require the document address AND the article's main-page link.
-        values = self.dates.copy()
+        values = self.dates.copy() if self.og_urls <= {url} else set()
         if self.locations == {url}:
             candidates = [t for link, t in self.linked_dates if link == url]
             for item in self.articles:
-                if item["pages"] == {url}:
+                if item["pages"] == {url} and item["urls"] <= {url}:
                     candidates.extend(item["dates"])
             for stamp in candidates:
                 if type(stamp) is str and re.fullmatch(r"\d{4}-\d\d-\d\d", stamp):
@@ -211,11 +216,45 @@ class TextProof(HTMLParser):
                 values.add(stamp)
         return values
 
+    def _head(self, tag, attrs, params):
+        """Only direct page metadata, including a page with an implicit head."""
+        if self.header_closed or self.in_body or self.ended:
+            return False
+        if tag == "body":
+            self.header_closed = True
+            return False
+        if self.head_containers or tag in ("template", "noscript", "title", "style", "iframe", "script"):
+            visible_script = not self.head_containers and tag == "script"
+            if tag not in self.VOID:
+                check(len(self.head_containers) < 512, "HTML_NESTING")
+                self.head_containers.append(tag)
+            return visible_script
+        if tag not in ("html", "head", "base", "link", "meta"):
+            self.header_closed = True
+            return False
+        if tag == "meta" and not self._concealed(tag, params):
+            keys = {v for k, v in attrs if k in ("property", "name")}
+            if keys & {"article:published_time", "og:url"}:
+                check(len(params) == len(attrs) and len(keys) == 1, "PUBLICATION_CONFLICT")
+                targets = self.og_urls if "og:url" in keys else self.dates
+                targets.add(params.get("content"))
+        return True
+
     def handle_starttag(self, tag, attrs):
         params = dict(attrs)
+        head = self._head(tag, attrs, params)
         if tag == "script":
             self.linked_data = (
-                not self.hidden
+                (
+                    head
+                    or (
+                        self.in_body
+                        and not any(
+                            t in ("aside", "iframe", "template", "noscript") for t, _ in self.stack
+                        )
+                    )
+                )
+                and not self.hidden
                 and not self.ended
                 and len(params) == len(attrs)
                 and "src" not in params
@@ -225,12 +264,11 @@ class TextProof(HTMLParser):
             self.style_depth += 1
         if tag == "link":
             rel = (params.get("rel") or "").casefold().split()
-            if "canonical" in rel and params.get("href"):
+            if head and "canonical" in rel:
+                check(len(params) == len(attrs) and params.get("href"), "CANONICAL_URL")
                 self.locations.add(params["href"])
             if "stylesheet" in rel:
                 self.styles.append(params.get("href") or "")
-        if tag == "meta" and (params.get("property") or params.get("name")) == "article:published_time":
-            self.dates.add(params.get("content"))
         if tag == "body":
             check(not self.in_body and not self.ended, "HTML_INCOMPLETE")
             self.in_body = True
@@ -290,6 +328,12 @@ class TextProof(HTMLParser):
             self.complex = True
 
     def handle_endtag(self, tag):
+        if not self.header_closed:
+            if self.head_containers:
+                if self.head_containers[-1] == tag:
+                    self.head_containers.pop()
+            elif tag in ("head", "html"):
+                self.header_closed = True
         if tag == "script":
             self.linked_data = False
         if tag == "style":
@@ -359,8 +403,39 @@ class TextProof(HTMLParser):
         return digest(canonical(parts)) if len(parts) != 1 else digest(parts[0].encode())
 
 
-def _public(raw, url, published):
+def published_time(value):
+    """Translate explicit source offsets at the Web boundary, never internal job clocks."""
+    try:
+        instant(value)
+        return value
+    except ValueError:
+        check(
+            isinstance(value, str)
+            and re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                r"(?:\.[0-9]{1,6})?[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00)",
+                value,
+            )
+            and not value.endswith("-00:00"),
+            "SOURCE_TIMESTAMP",
+        )
+        try:
+            return datetime.fromisoformat(value).astimezone(timezone.utc).isoformat()
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("SOURCE_TIMESTAMP") from exc
+
+
+def _public(raw, url, published, *, originals=None):
     check(type(raw) is bytes and 0 < len(raw) <= LIMIT, "SOURCE_SIZE")
+
+    def normalize(stamp):
+        value = published_time(stamp)
+        if originals is not None and value != stamp:
+            originals.add(stamp)
+        return value
+
+    if published is not None:
+        published = normalize(published)
     if raw.startswith(b"%PDF-"):
         check(raw.rstrip().endswith(b"%%EOF") and b"startxref" in raw, "PDF_INCOMPLETE")
         return "pdf", digest(raw), published
@@ -369,7 +444,7 @@ def _public(raw, url, published):
     parser.close()
     body_hash = parser.fingerprint()
     check(not parser.locations or parser.locations == {url}, "CANONICAL_URL")
-    dates = parser.publication_dates(url)
+    dates = {normalize(t) for t in parser.publication_dates(url)}
     check(len({instant(v) for v in dates}) <= 1, "PUBLICATION_CONFLICT")
     if dates:
         value = min(dates)
@@ -464,7 +539,8 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
             raw = _get(url, agent if sec else "LocalResearch/1")
         else:
             raw = read_private(path, cutoff=started)
-        kind, body, when = _public(raw, url, published_at)
+        original_times = set()
+        kind, body, when = _public(raw, url, published_at, originals=original_times)
         data = dict(
             source_url=url,
             body_sha256=body,
@@ -474,6 +550,8 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
             material_ref=digest(canonical([url, digest(raw)])),
             body_seen_at=clock(),
         )
+        if original_times:
+            data["source_timestamps"] = sorted(original_times)
     at = clock()
     check(
         instant(ready) <= instant(started) <= instant(at)

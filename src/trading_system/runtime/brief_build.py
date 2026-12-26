@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from ..core import check, instant
 from ..news_routes import APPLE
 from . import research_companies as companies
-from .brief_material import source
+from .brief_material import published_time, source
 from .book import ticker
 from .inputs import Feed
 from .research_evidence import _claims, ref, text, register
@@ -307,7 +307,8 @@ def assemble(book, draft, at):
             return dict(packet, job=_paper(draft, proof, original))
         if slot.get("reported_date"):
             check(
-                instant(slot["reported_date"]) == instant(proof.get("published_at")), "BRIEF_PUBLICATION"
+                instant(published_time(slot["reported_date"])) == instant(proof.get("published_at")),
+                "BRIEF_PUBLICATION",
             )
         row = _article(
             original, slot["reading"], slot["finding"], proof, at, draft["by"], editions, draft["at"]

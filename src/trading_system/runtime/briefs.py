@@ -327,7 +327,7 @@ def _status(book, key, at, data, previous):
     book.once("research/status/" + identity, at, lambda: book.send("research_status", identity, row))
 
 
-def _pending_detail(draft, latest, originals, at):
+def _pending_detail(draft, latest, originals, at, *, show_value):
     """Show the proposed statistical subject and source clocks, never private article text."""
     from ..news_routes import WEB
 
@@ -342,12 +342,13 @@ def _pending_detail(draft, latest, originals, at):
                 "symbol",
                 "period",
                 "observed_on",
-                "value",
                 "unit",
                 "purpose",
                 "scope",
             )
         }
+        if show_value:
+            detail["measurement"]["value"] = proposal.get("value")
     items = []
     for item in draft["references"]:
         key = item["lead"]
@@ -411,7 +412,9 @@ def queue(book, at, limit=100, *, lead_refs=()):
         if len(rows) < limit or not focus.isdisjoint(refs):
             section = rows if len(rows) < limit else linked
             detail = (
-                _pending_detail(draft, latest, originals, at)
+                _pending_detail(
+                    draft, latest, originals, at, show_value=info["status"] == "awaiting_review"
+                )
                 if section is rows
                 and info.get("reason") != "DRAFT_SOURCE_CHANGED"
                 and info["status"] in ("pending", "awaiting_review", "blocked", "awaiting_source")
