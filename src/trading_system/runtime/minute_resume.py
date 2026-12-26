@@ -16,18 +16,26 @@ from .connections import minute_source
 from .inputs import names, utc
 
 
+def known_vetoes(book, start, end, at):
+    """An in-flight job can have started earlier than its last stream read."""
+    if book.mode not in ("local", "fixture"):
+        return
+    cutoff = instant(at)
+    for key, data in book.conn.execute(
+        "SELECT id,body FROM messages WHERE topic='minute_veto' AND id>=? AND id<=? AND at<=? ORDER BY at",
+        (utc(start.isoformat()), utc(end.isoformat()), utc(at)),
+    ):
+        entry = decode(data)
+        if instant(entry["at"]) <= cutoff:
+            yield key, entry["reason"]
+
+
 def window_veto(book, start, end, at):
     """Only vetoes already observed at this cutoff can withhold a result."""
-    if book.mode not in ("local", "fixture"):
-        return None
-    hit = book.conn.execute(
-        "SELECT body FROM messages WHERE topic='minute_veto' AND id>=? AND id<=? AND at<=? ORDER BY at LIMIT 1",
-        (utc(start.isoformat()), utc(end.isoformat()), utc(at)),
-    ).fetchone()
-    return decode(hit[0])["reason"] if hit else None
+    return next((reason for _, reason in known_vetoes(book, start, end, at)), None)
 
 
-def stream_veto(book, end, at):
+def stream_veto(book, end, at, *, handoff=False):
     """Check the open tail just before a new issue or label, never amend a sealed result."""
     if book.mode not in ("fixture", "local"):
         return None
@@ -90,8 +98,19 @@ def stream_veto(book, end, at):
         )
         # Remember a failed close even if a later check sees just the old bytes.
         # The original receipt and previously published values remain intact.
-        if book.job and not book.read("minute_veto", utc(key)):
-            book.send("minute_veto", utc(key), dict(end=key, at=at, reason=reason))
+        if (book.job or handoff) and not book.read("minute_veto", utc(key)):
+
+            def record():
+                book.send("minute_veto", utc(key), dict(end=key, at=at, reason=reason))
+
+            if book.job:
+                record()
+            else:
+                # The worker can notice a conflict while preparing an independent
+                # submission between two scheduled transactions. Read-only page
+                # checks never enter this branch. Preserve the first veto even
+                # if the conflicting line is truncated before the next poll.
+                book.once("minute_veto/" + utc(key), at, record)
         return reason
 
 

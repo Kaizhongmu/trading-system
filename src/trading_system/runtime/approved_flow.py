@@ -139,9 +139,17 @@ def capture(e, ctx, row, i, end, at):
             return reason
         current = e.clock().isoformat() if e.clock else at
         ctx.current(e.b.root.parent, row["settings"], current, e.b.mode)
+        from .minute_resume import stream_veto
+
+        inspected = e.clock().isoformat() if e.clock else at
+        if reason := stream_veto(e.b, end, inspected, handoff=True):
+            return reason
         seen = e.clock().isoformat() if e.clock else at
         limit = end + (7 if obs["mode"] == TRUE else 10) * SECONDS
-        check(instant(obs["at"]) <= instant(current) <= instant(seen) <= limit, "FLOW_LATE")
+        check(
+            instant(obs["at"]) <= instant(current) <= instant(inspected) <= instant(seen) <= limit,
+            "FLOW_LATE",
+        )
         if seen != obs["at"]:
             obs.pop("version")
             obs.update(at=seen)
@@ -214,7 +222,13 @@ def _normalize(e, row, obs, memo=None):
     history = []
     pins = []
     if same:
+        from .inputs import utc
+        from .minute_resume import known_vetoes
+
         allowed = set(same)
+        # Previously accepted observations remain in the journal, but a
+        # conflict known by this fit cannot warm a subsequent comparator.
+        removed = dict(known_vetoes(e.b, instant(e.dates[same[0]]["open_at"]), instant(fit), fit))
         for key, old, verdict in e.b.rows(
             _topic(row, obs["slot"]), fit, labeled=True, after=e.dates[same[0]]["open_at"]
         ):
@@ -229,6 +243,8 @@ def _normalize(e, row, obs, memo=None):
                 and old["kind"] == QUOTE,
                 "FLOW_HISTORY_CHANGED",
             )
+            if removed and utc(old["end"]) in removed:
+                continue
             history.append(_value(old))
             pins.append(old["version"])
         sessions = [s for s in sessions if s["session_date"] >= same[0]]

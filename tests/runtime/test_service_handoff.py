@@ -65,7 +65,7 @@ def deliver_prior(home, book, settings, session, args):
     return raw, saved
 
 
-def supplier(home, book, stack, cfg):
+def supplier(home, book, stack, cfg, *, controls=None):
     settings, session, args = cfg
     raw, saved = deliver_prior(home, book, settings, session, args)
     audit = et(DAY, "08:48").isoformat()
@@ -74,7 +74,10 @@ def supplier(home, book, stack, cfg):
     stack.enter_context(patch.object(sf, "daily", return_value=(raw, saved)))
     sf.original.cache_clear()
     stack.callback(sf.original.cache_clear)
-    s = sf.Sample(book, event="current", alter=dict(producer=PRODUCER))
+    options = dict(producer=PRODUCER)
+    if controls:
+        options["controls"] = controls
+    s = sf.Sample(book, event="current", alter=options)
     plan = decode(private_read(s.root / "approval.json"))
     opening = instant(session["open_at"])
     source = private_dir(home / "minute-source", create=True)
@@ -153,9 +156,25 @@ def exports(s, root, plan, end, minute, j, expected):
     return observed
 
 
-def phase(home, state, stack, config, conflict, withdraw=False):
+def repeat_line(path, *, identical):
+    last = path.read_bytes().splitlines()[-1]
+    if not identical:
+        changed = decode(last)
+        changed["volume"] += 1
+        last = canonical(changed)
+    with path.open("ab") as dest:
+        dest.write(last + b"\n")
+
+
+def phase(home, state, stack, config, conflict, withdraw=False, tail=None):
     yield et(DAY, "08:46")
-    s, out, v, plan, opening = supplier(home, state.b, stack, config)
+    if tail:
+        if __package__:
+            from .test_approved_flow import ROUTES, flow_packet
+        else:
+            from test_approved_flow import ROUTES, flow_packet
+    s, out, v, plan, opening = supplier(home, state.b, stack, config, controls=ROUTES if tail else None)
+    equity = out / (DAY + ".AA.jsonl")
     yield et(DAY, "08:58")
     yield et(DAY, "09:00")
     row = state.b.read("approved_day", DAY)
@@ -180,6 +199,24 @@ def phase(home, state, stack, config, conflict, withdraw=False):
                 envelopes=observed,
             )
             store_new(v / (name + ".verified"), canonical(proof))
+            if j == 3 and tail == "draft":
+                from trading_system.runtime import feature_producer as producer
+
+                fn = producer._factors
+                original = equity.read_bytes()
+
+                def append(*args, **kwargs):
+                    value = fn(*args, **kwargs)
+                    repeat_line(equity, identical=False)
+                    return value
+
+                with patch.object(producer, "_factors", side_effect=append):
+                    yield end + 3 * SEC
+                assert not (s.delivery / "1.json").exists()
+                # Removing the conflicting line after observation cannot erase the veto.
+                equity.write_bytes(original)
+                yield end + 8 * SEC
+                return
             yield end + 3 * SEC
         assert instant(sig.slot_end) == end
         yield end + 4 * SEC
@@ -191,13 +228,18 @@ def phase(home, state, stack, config, conflict, withdraw=False):
         for h in ev["health"].values():
             h["available_at"] = (end + 3 * SEC).isoformat()
         sf.witness_proposal(s, i, m, ev)
+        if tail and i == 1:
+            flow_packet(s, i, sig, ev)
+            if tail in ("before", "same"):
+                repeat_line(equity, identical=tail == "same")
         yield end + 6 * SEC
+        if tail and i == 1:
+            if tail == "after":
+                repeat_line(equity, identical=False)
+            yield end + 8 * SEC
+            return
         if conflict and i == 3:
-            path = out / (DAY + ".AA.jsonl")
-            value = decode(path.read_bytes().splitlines()[-1])
-            value["volume"] += 1
-            with path.open("ab") as dest:
-                dest.write(canonical(value) + b"\n")
+            repeat_line(equity, identical=False)
         if withdraw and i == 1:
             ordinary = state.current.slot
 
@@ -223,7 +265,7 @@ def phase(home, state, stack, config, conflict, withdraw=False):
             assert not state.current.restored_minutes.checked
 
 
-def exercise(home, *, conflict=False, withdraw=False):
+def exercise(home, *, conflict=False, withdraw=False, tail=None):
     state = SimpleNamespace(b=Book(home / "fixture", "fixture"), now=et(DAY, "08:45"))
     config = prior.prepare(home)
     state.b.select(et(DAY, "00:00").isoformat(), **config[0])
@@ -261,7 +303,7 @@ def exercise(home, *, conflict=False, withdraw=False):
         return state.current
 
     with ExitStack() as stack:
-        times = phase(home, state, stack, config, conflict, withdraw)
+        times = phase(home, state, stack, config, conflict, withdraw, tail)
         for restart in range(2):
             with patch.object(service, "Book", return_value=state.b), patch.object(
                 service, "server", side_effect=serve
@@ -312,6 +354,35 @@ class Handoff(TestCase):
             desk.display(home, {}, None, lambda: state.now, "fixture", approved=True)["prior_drafts"], []
         )
         return approved_view.project(book, self.at, day=DAY, symbol="AA", slot=0)
+
+    def test_continuous_source_conflict_never_feeds_the_flow_history(self):
+        from trading_system.runtime import approved_flow as flow
+
+        for tail in ("draft", "before", "after", "same"):
+            with self.subTest(tail=tail), TemporaryDirectory() as tmp:
+                state = exercise(Path(tmp).resolve(), tail=tail)
+                book = state.b
+                try:
+                    at = state.now.isoformat()
+                    day = book.read("approved_day", DAY)
+                    report = approved_view.project(book, at, day=DAY, symbol="AA", slot=1)
+                    topic = flow._topic(day, 1)
+                    raw = book.read(topic, flow._key(day, 1))
+                    self.assertEqual(raw and raw["raw"], 5.0 if tail in ("after", "same") else None)
+                    kept = [(x["raw"], v["accepted"]) for _, x, v in book.rows(topic, at, labeled=True)]
+                    if tail == "same":
+                        self.assertEqual(kept, [(5.0, True)])
+                        self.assertEqual((report["status"], report["uses"]), ("pending", 2))
+                        self.assertIsNone(book.latest("minute_veto", at))
+                    else:
+                        self.assertFalse(kept)
+                        self.assertEqual((report["status"], report["uses"]), ("stopped", 1))
+                        self.assertEqual(
+                            book.latest("minute_veto", at)["reason"], "MARKET_MINUTE_CONFLICT"
+                        )
+                    self.assertEqual(book.verify()["pending"], 0)
+                finally:
+                    book.close()
 
     def test_worker_observes_witness_withdrawal_between_the_two_dispatches(self):
         with TemporaryDirectory() as tmp:

@@ -305,7 +305,15 @@ def produce(e, ctx, settings, index, end, at):
         raise ValueError(gap)
     checked = observed()
     ctx.current(e.b.root.parent, settings, checked.isoformat(), e.b.mode)
-    check(now <= finished <= checked <= observed() < end + timedelta(seconds=8), "FEATURE_DEADLINE")
+    from .minute_resume import stream_veto
+
+    inspected = observed()
+    if reason := stream_veto(e.b, end, inspected.isoformat(), handoff=True):
+        raise ValueError(reason)
+    check(
+        now <= finished <= checked <= inspected <= observed() < end + timedelta(seconds=8),
+        "FEATURE_DEADLINE",
+    )
     _write(target, raw)
     return dict(
         status="AWAITING_REVIEW",

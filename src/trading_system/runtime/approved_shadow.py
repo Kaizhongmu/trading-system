@@ -299,6 +299,8 @@ class Session:
         row = e.b.read(DAY, day)
         if not row or not row["slot_ready"]:
             return
+        if self.delivery and self.delivery[0] != key:
+            self.delivery = None
         if self.produce and not e.restored_minutes.complete_close(
             row["settings"], day, end, now.isoformat()
         ):
@@ -421,6 +423,7 @@ class Session:
         )
         fallback = rec.copy()
         from . import approved_flow as flow
+        from .minute_resume import stream_veto
 
         gap = self.flow_gap[1] if self.flow_gap and self.flow_gap[0] == key else None
         memo, self._flow_warm = self._flow_warm, None
@@ -571,10 +574,11 @@ class Session:
                     observation = None
                     guard.slot_holds(e.b, symbol, sent, [veto])
                     raise ValueError(veto)
-                from .minute_resume import stream_veto
-
-                if veto := stream_veto(e.b, end, sent):
-                    guard.slot_holds(e.b, symbol, sent, [veto])
+                inspected = now()
+                check(instant(inspected) >= t, "SHADOW_CLOCK")
+                if veto := stream_veto(e.b, end, inspected):
+                    observation = None
+                    guard.slot_holds(e.b, symbol, inspected, [veto])
                     raise ValueError(veto)
                 if observation and "raw" in observation:
                     reason = flow.withdrawal(e.b, row, observation["raw"])
@@ -583,7 +587,7 @@ class Session:
                         rec["ofi_control"] = dict(mode="MISSING", mean_bps=None, reason=reason)
                 release = now()
                 actual = instant(release)
-                check(actual >= t, "SHADOW_CLOCK")
+                check(actual >= instant(inspected), "SHADOW_CLOCK")
                 check(actual <= end + timedelta(seconds=10), "LATE_COMPUTE")
                 check(actual < expires, "SHADOW_EXPIRED")
                 check(not restrictions.crosses(limits, t, actual), "ISSUE_INTERRUPTION")
@@ -629,6 +633,7 @@ class Session:
             if issue["kind"] == "PREDICTION" or (
                 not e.restored_minutes.gap(settings, at, day, end)
                 and not flow.withdrawal(e.b, row, observation["raw"])
+                and not stream_veto(e.b, end, now())
             ):
                 flow.retain(e.b, row, observation["raw"])
         return dict(

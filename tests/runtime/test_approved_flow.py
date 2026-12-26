@@ -376,4 +376,22 @@ class Flow(TestCase):
             self.assertEqual(norm["observations"], expected)
             self.assertIsNone(norm["value"])
             self.assertEqual(norm["reason"], "MISSING_OR_WARMUP")
+        # Legacy accepted quotes can predate a veto discovered by a later
+        # comparison. Keep the earlier fit and original label unchanged.
+        from trading_system.runtime.inputs import utc
+
+        noticed = et(nxt, "09:00:01").isoformat()
+        self.b.once(
+            "late-notice",
+            current["at"],
+            lambda: self.b.send(
+                "minute_veto",
+                utc(old["end"]),
+                dict(end=old["end"], at=noticed, reason="MARKET_MINUTE_CONFLICT"),
+            ),
+        )
+        self.assertEqual(flow._normalize(engine, current, newer)["observations"], 1)
+        after = flow._normalize(engine, dict(current, at=noticed), newer)
+        self.assertEqual((after["observations"], after["value"]), (0, None))
+        self.assertEqual(len(list(self.b.rows(flow._topic(row, 2), noticed, labeled=True))), 1)
         self.b.verify()
