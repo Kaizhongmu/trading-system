@@ -36,6 +36,57 @@ class ShadowTests(TestCase):
             params["slot"] = [str(slot)]
         return view.historical(self.home, params, "fixture", lambda: et(DAY, when))
 
+    def test_part2_hold_preserves_independently_available_day(self):
+        from trading_system.runtime import guard
+
+        s = Sample(self.b, event="current")
+        at = et(DAY, "08:59").isoformat()
+        self.b.once("existing-hold", at, lambda: guard.trip(self.b, at, "PART2", "AA", ["SLOT_DEADLINE"]))
+        original = s.activate()
+        self.assertTrue(original["issued"])
+        self.assertFalse(original["slot_ready"])
+        self.assertEqual(original["gaps"], ["HOLD_PART2"])
+        self.assertEqual(self.query("09:01")["daily"]["prior"], original["prior"])
+        self.assertIn("daily", view.current(self.b, et(DAY, "09:01").isoformat(), enabled=True))
+        s.deliver(0)
+        self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["HOLD_PART2"])
+        self.assertTrue(guard.outstanding(self.b, et(DAY, "09:35").isoformat(), "AA", "PART2"))
+
+    def test_due_gap_is_not_pending_or_a_label(self):
+        s = self.start()
+        s.deliver(0)
+        s.slot(0)
+        self.assertEqual(self.query("09:37:59", 0)["status"], "pending")
+        missed = self.query("09:38", 0)
+        self.assertIsNone(missed["label"])
+        self.assertEqual(missed["status"], "missing")
+        self.assertEqual(missed["settlement_gaps"], ["SHADOW_LABEL_GAP"])
+        s.deliver(3)
+        self.assertEqual(self.query("09:38", 0)["settlement_gaps"], ["WAITING_FOR_SETTLEMENT"])
+        s.slot(3)
+        self.assertEqual(self.query("09:38:08", 0)["status"], "mature")
+        self.assertEqual(self.query("09:38:08", 0)["settlement_gaps"], [])
+        self.assertEqual(self.query("09:38", 0)["status"], "unsettled")
+        self.assertEqual(self.query("15:59")["status"], "pending")
+        self.assertEqual(self.query("16:00")["settlement_gaps"], ["SHADOW_LABEL_GAP"])
+        self.assertEqual(self.b.verify()["labels"], 1)
+
+    def test_restart_different_code_can_report_stop_but_keeps_prior_history(self):
+        s = self.start()
+        s.deliver(0)
+        first = s.slot(0)
+        s.reopen(self.b)
+        s.e.shadow.code = "b" * 64
+        s.deliver(1)
+        stopped = s.slot(1)
+        self.assertEqual(stopped["forecast"]["reason_codes"], ["SHADOW_CODE_CHANGED"])
+        self.assertEqual(stopped["envelope"]["versions"]["code"], "b" * 64)
+        self.assertEqual(self.query("09:36", 1)["status"], "stopped")
+        self.assertEqual(self.query("09:36", 0)["issue"]["forecast"], first["forecast"])
+        self.assertEqual(self.query("09:36")["uses"], 1)
+        with self.assertRaises(ValueError):
+            scoring.checked(self.b.read("approved_day", DAY), dict(first, code="b" * 64))
+
     def test_regular_scheduler_delivery_label_gap_and_next(self):
         s = self.start()
         at = et(DAY, "09:32:08")

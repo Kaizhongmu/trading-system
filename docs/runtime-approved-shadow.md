@@ -12,7 +12,7 @@
 
 ## 盘前的独立原件
 
-1. 已授权的保管人分别指定两个仓外目录。`delivery` 只放待查原件，`verifier` 由独立核验渠道维护，二者不相互嵌套。目录模式 0700，文件模式 0600。接收进程只读。身份、许可、职责隔离和保管路径由独立岗在应用外核实，本机摘要用于验字节。
+1. 已授权的保管人分别指定两个仓外目录。`delivery` 只放待查原件，`verifier` 由独立核验渠道维护，二者不相互嵌套。目录模式 0700，文件模式 0600。默认接收进程只读。仅在明确启用本机特征生产且原件指定该来源时，进程才会向待查目录写入当前格。身份、许可、职责隔离和保管路径由独立岗在应用外核实，本机摘要用于验字节。
 2. `shadow-inputs.json` 由保管岗安放在工作台私有根下，以美东交易日为键。每行提供 `delivery` 和 `verifier` 绝对路径、独立审核人 `reviewer` 与 `opening_pin`。后者是盘前核准单原字节的 SHA-256，不能从交付方的自报值生成。
 3. `verifier/opening.json` 记录 `schema`、`fixture`、`day`、`symbol`、`producer`、`reviewer`、`review_ref`、`verified_at`、`purpose`、`delivery`、`verifier`、`daily_pin`、`model_pin`、`minute_pin` 和 `valid_until`。用途须为 `LOCAL_SHADOW`，两个目录标识均为规范 JSON 数组 `[绝对路径, 设备号, inode]` 的摘要。实钟的 `fixture` 必须是布尔假。岗位和原件版本一经锁定，变更须等下一交易日重新核准。
 4. `delivery/daily.json` 是[三阶段原件](runtime-approved-daily.md)。`delivery/model.json` 是同页 `part2` 的全部模型入参，去掉日卡和实际调用钟。还需同日 [minutes.json](runtime-minute.md) 的独立股票、市场和板块指数批准件。模型、分钟与日卡三个摘要须逐项对应。09:00 ET 验收，原模型沿用 [M3 最终截止与履历核验](../milestones/M3/factor-delivery.md)。缺模型时单独保留已查验的日卡。
@@ -26,6 +26,21 @@
 * 到齐后可先计算。格末后第八秒的调度任务重新取两份原件、核对盘前批准、收件摘要、三路行情及保护状态，最迟十秒。被撤销、变化、停牌、迟到或缺失均停报。旧格不重新发出。仅在当前格有效时显示当前值。核准过期时旧值只在历史记录中可查。
 * `approved_day` 和 `approved_forecast` 使用独立的消息主题，后者携带 `communicate.envelope` 和 `predictions.forecast`。同一账本事务登记输入截止、参数、引用、实际时间与状态。`/api/shadow-result` 只接受 `symbol, day` 与可选的 `slot`，返回同股、同格的后续标签和使用情况。收盘前没有当日标签。成本不可核时显示未知且方向为 `NONE`。有效日另由完整必要对照及独立验收确定。
 
+## 盘前和盘中自动交接
+
+`--prior-producer` 监测当日[周包和增量](runtime-prior-producer.md)。在美东时间 07:10 到 09:00 锁定前检查 v1，在 08:30 后另查已配置的 v2。按原始资料截止计算，两版分开写。打开「每日跟踪」查看待审卡、事件数和核准依据。原件不齐显示原因，重启后不重记相同草案。被拒和待审稿均不传给盘中。09:00 后查验独立签发的日卡，盘中已有熔断只挡盘中启用。
+
+`--feature-producer` 包含 `--approved-shadow`。已经有独立开盘批准、[连续导出](runtime-minute-stream.md)和独立复核端时，可按下列方式运行。若服务已在运行，更改开关必须用 `restart` 并保留需要的其他参数。用 `./trade status` 核对。实际发出和复盘以「盘中预测」及带日期的历史记录为准。
+
+```sh
+./trade start --prior-producer --minute-stream --feature-producer
+```
+
+- 开盘原件的 `producer` 须为 `local-r02/1`。按当日模型的 `factor_review.history` 准备 `delivery/r02-偏移.json`，键为因子，值为 M3 `delivery.history` 对应历史序列。偏移为两倍格号除以 30 的余数。每条序列须符合盘前冻结的同位置摘要，历史或版本不全不能试算替代。
+- 本机读取已闭合的三路分钟原件、核收记录与有效事件，核价后按原 R02 规则生成特征。在待查目录只写一次本格 `序号.json`，不写 `verifier`。该版本的 `inputs.delivery` 以 `history_ref` 和 `minutes` 传输。独立端先核提交件摘要和三路原始来源，再按冻结偏移展开 `history_ref` 为 `history`，从可信原件复算特征并独立决定核准引用。核验用展开前的 `payload` 和展开后的 M3 `receipt`。预测程序不能批准自己的草案。
+- 盘中影子签发须同股同格核对已知价差、中位与压力档、双边滑点样本、原始分钟、实收时间和有效期。有效期届满或补件冲突时只撤下当前成本及方向。历史页面保留签发时的判断。已结束但无标签的窗口单列缺价、中断、口径不符或待结算，查询不写回标签。
+- 版本变化后，未改变的历史按原版读取，新格保留停报和执行版。补齐材料后按下一次合法时钟启动，不追补旧格。
+
 ## 复现
 
-隔离工程验收运行 `test_approved_daily`、`test_approved_shadow` 和 `test_approved_close`。`tests/runtime/browser_shadow.py` 另外在临时目录通过实际 HTTP 和 Chrome 确认日卡、事件链、分钟预测、待成熟与到期结果。`browser_journal.py` 检查本机研究记录跨日回读。所有样本只供工程核算。
+隔离工程验收运行 `test_approved_daily`、`test_approved_shadow` 和 `test_approved_close`。`tests/runtime/browser_shadow.py` 另外在临时目录通过实际 HTTP 和 Chrome 确认日卡、事件链、分钟预测、待成熟与到期结果。`browser_journal.py` 检查本机研究记录跨日回读。`browser_shadow.py --auto` 另测自动草案、待核特征、重启和窗口到期无标签。`PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/full_shadow_day.py` 在临时目录推进常规日的三路行情和独立测试回执，半日重启，最后复算三格实际收益。所有样本只供工程核算。

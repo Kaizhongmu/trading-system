@@ -44,6 +44,7 @@ def _message(row, issued, *, code):
             proof.get("payload"),
             proof.get("receipt"),
             issued.get("minute_prefix"),
+            bind(issued["cost_proof"]) if issued.get("cost_proof") else None,
         )
         if v
     ]
@@ -110,13 +111,15 @@ def _base(day, settings, session, at):
 class Session:
     """One approved selection per session. Reopen from the exact premarket originals."""
 
-    def __init__(self, home):
+    def __init__(self, home, *, produce=False):
         from .workspace import code_version
 
         self.home = home
         self.code = code_version()
         self.prepared = None
         self.attempted = None
+        self.produce = produce
+        self.delivery = None
         self.loaded = None
 
     def _activate(self, e, day, settings, at):
@@ -126,7 +129,7 @@ class Session:
         self.loaded = None
         try:
             status = _unavailable(e, settings, at)
-            check(not status, status[0] if status else "HOLD")
+            check(not status or status == ["HOLD_PART2"], status[0] if status else "HOLD")
             ctx = source.opening(self.home, settings, session, at, e.b.mode)
             d = ctx.daily
             row.update(
@@ -153,6 +156,8 @@ class Session:
                     )
                 },
             )
+            # A Part 2 incident blocks activation of the minute model only.
+            check(not status, "HOLD_PART2")
             ctx.bind(self.home, settings, at, e.b.mode)
             params = ctx.model
             model = params["model"]
@@ -236,6 +241,23 @@ class Session:
             if not self.loaded or self.loaded[0] != day:
                 self._restore(e, row, now.isoformat())
             ctx = self.loaded[1]
+            if self.produce:
+                from .feature_producer import produce, PRODUCER
+
+                check(ctx.plan["producer"] == PRODUCER, "FEATURE_MODE")
+                name = str(index) + ".json"
+                if not (ctx.delivery / name).exists() and not (ctx.verifier / name).exists():
+                    # Only use the actual current minute after its imported receipt.
+                    if not self.delivery or self.delivery[0] != key:
+                        try:
+                            result = produce(e, ctx, row["settings"], index, end, now.isoformat())
+                        except source.ERRORS as exc:
+                            fault = source.reason(exc)
+                            if fault == "SHADOW_MINUTE_GAP":
+                                return
+                            result = dict(status="WITHHELD", reason=fault, slot=index, day=day)
+                        self.delivery = (key, result)
+                    return
             if not (ctx.verifier / (str(index) + ".json")).is_file():
                 return
             settings = row["settings"]
@@ -269,6 +291,7 @@ class Session:
             end=end.isoformat(),
             run=bind([source.VERSION, day, index, symbol, row.get("opening_pin")]),
             selection=bind(settings),
+            code=self.code,
             input_cutoff=at,
             production=False,
             orders=False,
@@ -278,6 +301,7 @@ class Session:
         circuit = Guard({})
         state = []
         try:
+            check(row["code"] == self.code, "SHADOW_CODE_CHANGED")
             check(row["issued"] and row["slot_ready"], (row["gaps"] or ["NO_APPROVED_ACTIVATION"])[0])
             check(settings == row["settings"] and instant(row["at"]) <= instant(at), "SHADOW_SELECTION")
             check(instant(now()) - end <= timedelta(seconds=10), "LATE_COMPUTE")
@@ -291,6 +315,20 @@ class Session:
                     state.append("SHADOW_MINUTE_GAP")
                 raise ValueError(state[0])
             ctx = self._restore(e, row, at)
+            if self.produce:
+                from .feature_producer import PRODUCER
+
+                check(ctx.plan["producer"] == PRODUCER, "FEATURE_MODE")
+                if self.delivery and self.delivery[0] == key:
+                    rec["feature_delivery"] = self.delivery[1]
+                    check(
+                        self.delivery[1]["status"] == "AWAITING_REVIEW",
+                        self.delivery[1].get("reason", "FEATURE_NOT_READY"),
+                    )
+                    private_payload = source.private_read(ctx.delivery / (str(index) + ".json"))
+                    check(
+                        source.digest(private_payload) == self.delivery[1]["payload"], "FEATURE_CHANGED"
+                    )
             signal, inputs, proof, anchors, prefix = ctx.slot(e.feed, settings, index, end, at)
             if self.prepared and self.prepared[0] == key:
                 _, binding, prepared, circuit = self.prepared
@@ -308,9 +346,12 @@ class Session:
                 not restrictions.interruption_since(e.feed, settings, day, at, now()),
                 "ISSUE_INTERRUPTION",
             )
-            issue = dispatch_slot(signal, clock=now, prepared=prepared)
+            cost_proof = source.slot_cost(e.feed, settings, day, index, end, at, inputs)
+            issue = dispatch_slot(signal, clock=now, prepared=prepared, cost_proof=cost_proof)
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
+                if issue["cost"]["outcome"] != "UNKNOWN":
+                    rec["cost_proof"] = cost_proof
                 rec.update(
                     proof=proof,
                     anchors=anchors,

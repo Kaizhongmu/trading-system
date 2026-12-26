@@ -197,14 +197,52 @@ def project(book, *, at, day=None, slot=None, archive=None):
     if current and instant(current["at"]) > instant(at):
         current = None
     live = _brief(current)
-    if live and restricted:
+    interruptions = []
+    if (
+        live
+        and daily
+        and book.mode == "local"
+        and slot is None
+        and current["day"] == date_at(wall)
+        and current["prediction"].get("expires_at")
+        and instant(wall) < instant(current["prediction"]["expires_at"])
+    ):
+        from .restrictions import interruption_since
+
+        interruptions = interruption_since(
+            Feed(book), daily["settings"], day, current["input_cutoff"], wall
+        )
+    if live and (restricted or interruptions):
         from .signal_kernel import stopped
 
-        live["prediction"] = stopped("INACTIVE_TARGET")
+        live["prediction"] = stopped(*(["INACTIVE_TARGET"] if restricted else []), *interruptions)
         live["frozen"] = None
     if live:
         live["quality"] = current["features"]["quality"]
         live["factors"] = current["features"]["raw"]
+        if book.mode == "local" and slot is None and live["prediction"].get("cost_bps") is not None:
+            from ..costs import cost_display
+            from .signal_factors import _get_cost
+
+            receipt = live["quality"].get("cost_receipt")
+            accepted = None
+            if receipt and daily and instant(wall) < instant(receipt["valid_until"]):
+                tape = Feed(book).minutes(daily["settings"], wall, day, current["end"])[current["symbol"]]
+                if tape:
+                    _, accepted = _get_cost(
+                        tape[-1],
+                        current["symbol"],
+                        current["slot"],
+                        instant(current["end"]),
+                        instant(current["input_cutoff"]),
+                    )
+            if not accepted or accepted != receipt:
+                p = live["prediction"]
+                live["prediction"] = dict(
+                    p, cost_bps=None, direction="NONE", cost=cost_display(p["mean_bps"], None, None)
+                )
+                live["frozen"] = None
+                live["quality"] = dict(live["quality"], cost_withdrawn=True)
         live["valid"] = bool(
             book.mode == "local"
             and latest
@@ -436,6 +474,9 @@ def display(home, params, archive, clock, mode, *, approved=False):
             from .result import navigation
             from .approved_view import current as shadow_current
 
+            from .prior_poll import current as draft_current
+
+            value["prior_drafts"] = draft_current(book, value["selection"], date_at(at), at)
             value["local_history"] = navigation(book, at)
             value["approved"] = shadow_current(book, at, enabled=approved)
         if mode == "local" and not day and slot is None:

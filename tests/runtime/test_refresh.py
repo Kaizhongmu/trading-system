@@ -333,5 +333,64 @@ class Daily(TestCase):
         current = project(self.b, at=now.isoformat())
         self.assertIsNone(current["prepared"])
         self.assertTrue(current["activated"])
+        start = et(monday, "09:30")
+        for i in range(2):
+            end = start + timedelta(minutes=i + 1)
+            for j, symbol in enumerate(names(CFG)[:3]):
+                price = 75 + j + sin(i * 0.12 + j) * 0.1
+                self.feed.put(
+                    dict(
+                        symbol=symbol,
+                        kind="minute",
+                        day=monday,
+                        start=(end - timedelta(minutes=1)).isoformat(),
+                        end=end.isoformat(),
+                        source="anonymous",
+                        available_at=(end + timedelta(seconds=2)).isoformat(),
+                        open=price - 0.003,
+                        close=price,
+                        low=price - 0.005,
+                        high=price + 0.007,
+                        volume=103,
+                        vwap=price,
+                        spread_bps=1.0,
+                        slippage_bps=0.5,
+                    )
+                )
+        first = next(x for x in engine.tasks(monday, CFG) if x.name == "slot" and x.part == "0")
+        now = first.when
+        engine.execute(first)
+        issued = self.b.read("slot", monday + "/0")
+        self.assertIsNotNone(issued["prediction"]["mean_bps"])
+        notice = et(monday, "09:33:03")
+        # A pending selection must not change which three instruments revoke
+        # the currently displayed value.
+        self.b.select(
+            et(monday, "09:32:58").isoformat(), **dict(CFG, symbol="EEE", market="FFF", sector="GGG")
+        )
+        for symbol, gap in zip(
+            names(CFG)[:3], ("SYMBOL_HALTED_OR_WARMUP", "MARKET_HALT_STATUS", "SECTOR_HALT_STATUS")
+        ):
+            self.feed.put(
+                dict(
+                    symbol=symbol,
+                    kind="minute",
+                    day=monday,
+                    source="anonymous-halt",
+                    start=end.isoformat(),
+                    end=et(monday, "09:33").isoformat(),
+                    available_at=notice.isoformat(),
+                    halt_status="halted",
+                )
+            )
+            prior = project(self.b, at=(notice - timedelta(microseconds=1)).isoformat())["live"]
+            self.assertTrue(prior["valid"])
+            self.assertEqual(prior["prediction"], issued["prediction"])
+            after = project(self.b, at=notice.isoformat())["live"]
+            self.assertFalse(after["valid"])
+            self.assertIn(gap, after["prediction"]["gaps"])
+            self.assertIsNone(after["prediction"]["mean_bps"])
+            self.assertEqual(self.b.read("slot", monday + "/0"), issued)
+        self.b.verify()
         self.assertEqual(current["revision"], "v1")
         self.b.verify()

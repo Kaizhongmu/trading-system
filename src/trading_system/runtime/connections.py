@@ -140,10 +140,14 @@ def minute_source(home, day):
 class MinutePoll:
     """Poll only the latest closed minute. A late or missing decision never fills an old slot."""
 
-    def __init__(self, home, *, producer=False):
+    def __init__(self, home, *, producer=False, stream=False):
         self.home = home
         self.producer = None
-        if producer:
+        if stream:
+            from .minute_stream import Stream
+
+            self.producer = Stream(home)
+        elif producer:
             from .minute_producer import Producer
 
             self.producer = Producer(home)

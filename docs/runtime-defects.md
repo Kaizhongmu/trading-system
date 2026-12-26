@@ -135,3 +135,9 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT30 | 休市期间首屏无最近收盘，切换标的短时间内仍可能看到上一份研究。旧版盘中对照无法从本入口查阅 | 按时钟展示最近 21 个交易日内同口径的真实价格。休市、早收、迟到、可见修订、准备与启用分别显示。仅在本机读取已核的匿名研究，复验绑定、无权限、过期和时钟倒退均不提供数值。见 `test_refresh`、`test_past_results` |
 | RT31 | `e0774ea` 仅回放有时格入口，显式空回放名误入本机 | 以已锁日卡的股票、日期和时格定位历史结果，空值拒绝。跨日、成熟、刷新、换股由 `test_application` 和 `browser_journal.py` 核对 |
 | RT32 | 旧观察信封固定停报，授权分钟无法接入可见预测 | 保留旧账，新影子在同一调度器分流。`test_approved_daily`、`test_approved_shadow`、`test_approved_close` 和 `browser_shadow.py` 交叉核对原件、状态、事件、已发与标签，并测篡改和撤数 |
+| RT32-A | 第 0 格使用第 191 格低成本误显示已覆盖 | 同格、同股、同原件、同价差、滑点样本双档和时点独立复算。`test_approved_cost` 覆盖低于成本、覆盖、异格和过期撤下 |
+| RT33 | 开盘后换版，后续停报导致历史读取失败 | 开盘版和执行版分别核验，只准换版停报。`test_approved_shadow` 核原格和停报可查 |
+| RT34 | 仅盘中熔断时无法读日卡 | 先核盘前获准原卡，保留盘中拦截。`test_approved_shadow` |
+| RT35 | 到期缺价与窗口未结束均显示等待 | 查询逐格核同一窗口，缺价、口径不符、中断、待结算和已有标签分开显示，不写账。`test_approved_shadow`、`browser_shadow.py --auto` |
+| QA26 | 到期前发出、到期后抵达的试阅资料仍上屏 | 收到、切页、试算、挂起恢复及过期时重新核对。`test_console.cjs` |
+| QA27 | 当格签发后任一路停牌，或墙钟回拨到签发前，旧值仍显示 | 用当日锁定组合核中断，区分历史和当前值。`test_refresh`、`test_console.cjs` |

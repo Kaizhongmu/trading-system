@@ -1,15 +1,17 @@
 """Disposable third-party delivery and witness. No code in the application signs a slot."""
 from functools import lru_cache
+from datetime import timedelta
 from pathlib import Path
 
-from trading_system.core import canonical, instant, check
+from trading_system.core import canonical, instant, check, decode, digest
 from trading_system.runtime.approved_daily import dump
 from trading_system.runtime.approved_source import VERSION, _location
 from trading_system.runtime.approved_shadow import Session
 from trading_system.runtime.book import selection
 from trading_system.runtime.clock import et
 from trading_system.runtime.engine import Engine
-from trading_system.shadow_exchange import private_dir, store_new
+from trading_system.runtime.outcomes import bind
+from trading_system.shadow_exchange import private_dir, store_new, private_read
 
 if __package__:
     from . import approved_minute_fixture as stocks, test_approved_daily as qa
@@ -30,6 +32,89 @@ def daily(event):
 @lru_cache(maxsize=9)
 def original(index, event):
     return qa._slot_inputs(daily(event)[1], index, rising=True)
+
+
+def witnessed(model, signal, values, refs):
+    """Reconstruct the independently admitted input sequence in anonymous tests only."""
+    check(model["model"]["run_id"] == "run" and signal["instrument_id"] == "AA", "FIXTURE_ONLY")
+    return bind(
+        [
+            model["verified_digest"],
+            signal,
+            *[
+                values[k]
+                for k in ("health", "halted", "warm", "features", "cost", "cost_ref", "bucket", "flags")
+            ],
+            sorted(refs),
+            values["at"],
+            values["delivery"],
+        ]
+    )
+
+
+def witness_proposal(s, index, m, ev, *, time=5):
+    """Only tests can act as an external party. Recheck independently supplied sources."""
+    name = str(index) + ".json"
+    check(s.e.b.mode == "fixture" and s.plan["fixture"] is True, "FIXTURE_ONLY")
+    raw = private_read(s.delivery / name)
+    packet = decode(raw)
+    keys = packet["inputs"]
+    features = keys["features"]
+    assert keys["delivery"]["history_ref"] == bind(ev["delivery"]["history"])
+    assert keys["delivery"]["minutes"] == ev["delivery"]["minutes"]
+    for field in (
+        "factors",
+        "slot_end",
+        "r_sofar_bps",
+        "market_snapshot_ref",
+        "transform_audit_ref",
+        "prior_card_id",
+    ):
+        assert features[field] == ev["features"][field], field
+    assert all(keys[k] == ev[k] for k in ("health", "halted", "warm", "flags"))
+    assert keys["cost"] is None and not features["flag_updates"]
+    assert "receipt" not in keys and "approved_refs" not in keys
+    assert s.plan["producer"] == packet["producer"] == "local-r02/1"
+    refs = sorted((set(ev["approved_refs"]) - {"o"}) | {features["order_flow_quality_ref"]})
+    values = dict(keys, delivery=ev["delivery"])
+    receipt = witnessed(m, packet["signal"], values, refs)
+    proof = dict(
+        schema=VERSION,
+        fixture=True,
+        opening_pin=s.op,
+        reviewer=s.plan["reviewer"],
+        review_ref="qa-" + name,
+        slot=index,
+        payload=digest(raw),
+        receipt=receipt,
+        approved_refs=refs,
+        verified_at=(instant(ev["at"]) + timedelta(seconds=time)).isoformat(),
+        valid_until=s.plan["valid_until"],
+    )
+    return store_new(s.verifier / name, canonical(proof))
+
+
+def deliver_panel(s, ev, index):
+    path = s.delivery / ("r02-" + str(2 * index % 30) + ".json")
+    if not path.exists():
+        store_new(path, canonical(ev["delivery"]["history"]))
+
+
+def propose(s, index, *, verify=True, with_panel=True, precomputed=None):
+    m, sig, ev = precomputed or original(index, s.event)
+    task = s.jobs["slot", str(index)]
+    assert instant(sig.slot_end) == task.when - timedelta(seconds=8)
+    if with_panel:
+        deliver_panel(s, ev, index)
+    stocks.deliver(s.root, s.pin, s.e.feed, SETTINGS, ev)
+    s.e.shadow.prime(s.e, task.when - timedelta(seconds=6))
+    if verify:
+        assert s.e.shadow.delivery[1]["status"] == "AWAITING_REVIEW", s.e.shadow.delivery
+        witness_proposal(s, index, m, ev)
+        s.e.shadow.prime(s.e, task.when - timedelta(seconds=2))
+        assert s.e.shadow.prepared and s.e.shadow.prepared[0] == DAY + "/" + str(index)
+    assert not s.e.b.read("approved_forecast", DAY + "/" + str(index))
+    return s.e.shadow.delivery
 
 
 class Sample:
@@ -81,15 +166,17 @@ class Sample:
         self.reopen(book)
 
     def reopen(self, book):
-        self.e = Engine(book, DAY, DAY, shadow=Session(self.home))
+        self.e = Engine(
+            book, DAY, DAY, shadow=Session(self.home, produce=self.plan["producer"] == "local-r02/1")
+        )
         self.jobs = {(task.name, task.part): task for task in self.e.tasks(DAY, SETTINGS)}
 
     def activate(self):
         self.e.execute(self.jobs["activate", ""])
         return self.e.b.read("approved_day", DAY)
 
-    def deliver(self, index, *, review=True, prices=True, witness=None, changes=None):
-        m, signal, ev = original(index, self.event)
+    def deliver(self, index, *, review=True, prices=True, witness=None, changes=None, source=None):
+        m, signal, ev = source or original(index, self.event)
         check(self.e.b.mode == "fixture", "FIXTURE_ONLY")
         if prices:
             stocks.deliver(self.root, self.pin, self.e.feed, SETTINGS, ev)

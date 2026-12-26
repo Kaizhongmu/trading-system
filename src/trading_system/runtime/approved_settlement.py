@@ -3,6 +3,7 @@ from __future__ import annotations
 from math import erfc, expm1, isclose, sqrt
 
 from ..calibration import log_score
+from ..costs import cost_display, checked_cost
 from ..core import canonical, check, instant, validate
 from ..observations import log_bps
 from ..slots import MINUTE, HORIZON
@@ -58,6 +59,17 @@ def checked(row, rec):
     check_day(row)
     f, v = rec["forecast"], rec["envelope"]
     validate("predictions.forecast", f)
+    # The premarket activation is immutable. An upgrade can report a stop
+    # under its own version, but cannot issue forecasts against the old one.
+    code = rec.get("code", v["versions"]["code"])
+    check(
+        source._pin(code)
+        and (
+            code == row["code"]
+            or (f["kind"] == "NO_PREDICTION" and f["reason_codes"] == ["SHADOW_CODE_CHANGED"])
+        ),
+        "SHADOW_CODE_CHANGED",
+    )
     check(
         rec["schema"] == source.VERSION
         and rec["day"] == row["day"] == f["target_session"]
@@ -70,7 +82,7 @@ def checked(row, rec):
         and type(rec["slot"]) is int
         and rec["slot"] >= 0
         and instant(rec["end"]) == instant(f["slot_end"])
-        and canonical(v) == canonical(_message(row, rec, code=row["code"])),
+        and canonical(v) == canonical(_message(row, rec, code=code)),
         "SHADOW_BINDING",
     )
     if f["kind"] != "PREDICTION":
@@ -106,6 +118,37 @@ def checked(row, rec):
     )
     value = f["drift_bps"] + sum(x["contribution_bps"] for x in f["contributions"])
     cost = f["cost"]
+    cost_proof = rec.get("cost_proof")
+    if cost_proof is None:
+        check(cost == cost_display(value, None, None), "SHADOW_COST_UNVERIFIED")
+    else:
+        c = cost_proof
+        amount = checked_cost(
+            c["cost"],
+            instrument_id=row["symbol"],
+            time_bucket=str(rec["slot"]),
+            as_of=c["available_at"],
+            method="historical_median",
+        )
+        check(
+            amount is not None
+            and c["round_trip_bps"] == amount
+            and c["pressure_bps"] >= amount
+            and c["instrument_id"] == row["symbol"]
+            and c["slot"] == rec["slot"]
+            and c["minute_ref"] == rec["anchors"]["equity"]["bar_hash"]
+            and source._pin(c["digest"])
+            and c["verified_ref"] in proof["approved_refs"]
+            and start
+            <= instant(c["available_at"])
+            <= instant(c["cutoff"])
+            <= instant(features["available_at"])
+            <= instant(proof["verified_at"])
+            <= notice
+            < instant(c["valid_until"])
+            and cost == cost_display(value, amount, c["verified_ref"]),
+            "SHADOW_COST_UNVERIFIED",
+        )
     covered = cost.get("round_trip_cost_bps") is not None and abs(value) > cost["round_trip_cost_bps"]
     check(
         value == f["r_hat_bps"]
@@ -142,6 +185,8 @@ def _basis(a, b):
 
 def minute_label(feed, row, rec, at):
     check(checked(row, rec), "SHADOW_UNISSUED")
+    if rec.get("cost_proof"):
+        source.verify_cost(feed, row, rec, rec["input_cutoff"])
     f = rec["forecast"]
     start, stop = instant(rec["end"]), instant(f["horizon_end"])
     check(instant(at) >= stop, "SHADOW_UNMATURED")

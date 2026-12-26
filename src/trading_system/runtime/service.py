@@ -139,18 +139,36 @@ def serve(
     filings=False,
     minutes=False,
     producer=False,
+    stream=False,
+    drafts=False,
     approved_shadow=False,
+    features=False,
     originals=False,
 ):
     from .connections import MinutePoll
 
+    producer = producer or stream
+    approved_shadow = approved_shadow or features
     minutes = minutes or producer or approved_shadow
     shadow = None
     if approved_shadow:
         from .approved_shadow import Session
 
-        shadow = Session(home)
-    bridge = MinutePoll(home, producer=True) if producer else MinutePoll(home) if minutes else None
+        shadow = Session(home, produce=features)
+    bridge = (
+        MinutePoll(home, stream=True)
+        if stream
+        else MinutePoll(home, producer=True)
+        if producer
+        else MinutePoll(home)
+        if minutes
+        else None
+    )
+    prior_poll = None
+    if drafts:
+        from .prior_poll import PriorPoll
+
+        prior_poll = PriorPoll(home)
     stop, notify = threading.Event(), threading.Event()
     runtime = dict(
         status="starting",
@@ -166,7 +184,10 @@ def serve(
         collect_originals=originals,
         minute_bridge=minutes,
         minute_producer=producer,
+        minute_stream=stream,
+        prior_producer=drafts,
         approved_shadow=approved_shadow,
+        feature_producer=features,
         orders=False,
         production=False,
         workspace=digest(str(home.resolve()).encode()),
@@ -243,6 +264,8 @@ def serve(
                             shadow=shadow,
                         )
                         rebuild = True
+                    if prior_poll:
+                        prior_poll.tick(engine, current, settings)
                     if bridge:
                         bridge.tick(engine, current, settings)
                     if shadow:

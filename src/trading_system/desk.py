@@ -209,7 +209,7 @@ class ReviewedSlot:
         self.used = False
 
 
-def dispatch_slot(signal, *, clock, reasons=(), prepared=None):
+def dispatch_slot(signal, *, clock, reasons=(), prepared=None, cost_proof=None):
     """Observe without authorization or consume a single checked slot."""
     if prepared is None:
         check(bool(reasons), "UNREVIEWED_SLOT")
@@ -228,6 +228,16 @@ def dispatch_slot(signal, *, clock, reasons=(), prepared=None):
     result = dict(vars(signal), **prepared.values, kind="PREDICTION", forecast_id=digest(canonical(identity)),
                   prior_card_id=prepared.prior, feature_snapshot_id=prepared.feature,
                   issued_at=issued, latency_ms=lag.total_seconds() * 1000)
+    if result["cost"]["outcome"] != "UNKNOWN":
+        from .costs import cost_display
+
+        receipt = cost_proof or {}
+        if not (receipt and receipt["instrument_id"] == signal.instrument_id
+                and receipt["verified_ref"] == result["cost"]["cost_ref"]
+                and receipt["round_trip_bps"] == result["cost"]["round_trip_cost_bps"]
+                and instant(receipt["available_at"]) <= instant(receipt["cutoff"])
+                <= instant(prepared.as_of) <= instant(issued) < instant(receipt["valid_until"])):
+            result["cost"] = cost_display(result["r_hat_bps"], None, None)
     validate("predictions.forecast", result)
     return result
 

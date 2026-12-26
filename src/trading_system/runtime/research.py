@@ -134,6 +134,7 @@ def intraday_flag(*, settings, at, calendar, records):
         version=event["version"] if event else None,
         available_at=event["assessment_visible_at"] if event else at,
         assessed_at=event["assessed_at"] if event else None,
+        first_known_at=event["first_known_at"] if event else None,
         observed_at=at,
     )
 

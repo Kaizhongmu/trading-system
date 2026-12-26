@@ -38,3 +38,32 @@ test("a pending response cannot restore a panel after leaving it",async()=>{
   await flush();
   assert.equal(pending.values.length,0);
 });
+const clockFns=code.slice(code.indexOf("function currentTrial("),code.indexOf("function refreshTrial("));
+const policy={};
+vm.runInNewContext(clockFns,policy);
+test("company preview and its changes disappear at expiry, before eligibility or on rollback",()=>{
+  for(const [now,seen,ok] of [[10000,9999,true],[19999,15000,true],[20000,19999,false],[21000,0,false],[9999,0,false],[13000,15000,false]]){
+    const a={as_of:new Date(10000).toISOString(),valid_until:new Date(20000).toISOString(),companies:[{symbol:"AAA"}]};
+    const r={archive:a,old_changes:[{valid_until:a.valid_until}]};
+    assert.equal(policy.currentTrial(r,now,seen),!ok);
+    assert.equal(r.archive.companies.length,ok?1:0);
+    assert.equal(r.old_changes?.length||0,ok?1:0);
+    if(!ok){
+      policy.currentTrial(r,12000,0);
+      assert.equal(r.archive.companies.length,0);
+    }
+  }
+});
+test("local current values and their cost decisions have independent deadlines",()=>{
+  const a={valid:true,at:new Date(12000),prediction:{expires_at:new Date(20000),cost_bps:.23,direction:"DOWN"},
+    quality:{cost_receipt:{valid_until:new Date(14000)}}};
+  assert.equal(policy.currentLocal(a,11999),false);
+  assert.equal(policy.currentLocal(a,12000),true);
+  assert.equal(policy.currentLocal(a,19999),true);
+  assert.equal(policy.currentLocal(a,20000),false);
+  assert.equal(policy.currentCost(a,true,13999).cost_bps,.23);
+  assert.equal(policy.currentCost(a,true,14000).direction,"NONE");
+  assert.equal(policy.currentCost(a,true,14000).cost_bps,null);
+  assert.equal(policy.currentCost(a,false,20000).direction,"DOWN");
+  assert.equal(a.prediction.cost_bps,.23);
+});

@@ -75,6 +75,9 @@ def _options():
         "--public-filings", action="store_true", help="从私有 sources.json 读取获准的 SEC 和公司公告地址"
     )
     parser.add_argument("--collect-originals", action="store_true", help="夜间为本日草稿读取已核准的 SEC 与发行人公开材料")
+    parser.add_argument("--prior-producer", action="store_true", help="盘前用已审核的周包、增量和前收生成待审日卡，不启用投递")
+    parser.add_argument("--minute-stream", action="store_true", help="从获准的本机逐行导出读取已闭分钟并送入受核通道")
+    parser.add_argument("--feature-producer", action="store_true", help="按盘前核定的 R02 原件生成待核特征，仍须由独立渠道验收")
     parser.add_argument("--approved-shadow", action="store_true", help="仅在原件与独立逐格核验已接通时运行本机影子预测")
     parser.add_argument("--minute-bridge", action="store_true", help="从私有 minutes.json 接收已通过核准的分钟流")
     parser.add_argument("--minute-producer", action="store_true", help="从已核准的三路行情导出生成分钟消息，等待独立核验后收取")
@@ -167,7 +170,10 @@ def main():
             filings=args.public_filings,
             minutes=args.minute_bridge or args.minute_producer,
             producer=args.minute_producer,
+            stream=args.minute_stream,
+            drafts=args.prior_producer,
             approved_shadow=args.approved_shadow,
+            features=args.feature_producer,
             originals=args.collect_originals,
         )
         return
@@ -217,9 +223,15 @@ def main():
                 cmd.append("--subscription")
             if args.public_filings:
                 cmd.append("--public-filings")
+            if args.prior_producer:
+                cmd.append("--prior-producer")
+            if args.feature_producer:
+                cmd.append("--feature-producer")
             if args.approved_shadow:
                 cmd.append("--approved-shadow")
-            if args.minute_producer:
+            if args.minute_stream:
+                cmd.append("--minute-stream")
+            elif args.minute_producer:
                 cmd.append("--minute-producer")
             elif args.minute_bridge:
                 cmd.append("--minute-bridge")
@@ -236,6 +248,29 @@ def main():
                 if active:
                     break
             check(active, "START_TIMEOUT")
+        requested = {
+            "minute_stream": args.minute_stream,
+            "minute_producer": args.minute_producer,
+            "prior_producer": args.prior_producer,
+            "feature_producer": args.feature_producer,
+            "minute_bridge": args.minute_bridge,
+            "approved_shadow": args.approved_shadow,
+            "automatic_daily": args.fetch_daily,
+            "reader": args.reader,
+            "subscription": args.subscription,
+            "public_filings": args.public_filings,
+            "collect_originals": args.collect_originals,
+        }
+        absent = [key for key, enabled in requested.items() if enabled and not active.get(key)]
+        if absent:
+            return show(
+                dict(
+                    url=url,
+                    status=active,
+                    inactive=absent,
+                    instructions="原服务仍在运行。核对权限与完整参数后，用 restart 启用所列功能。",
+                )
+            )
         return show(dict(url=url, status=active))
     if action == "daily-evidence":
         from .daily_shadow import evidence

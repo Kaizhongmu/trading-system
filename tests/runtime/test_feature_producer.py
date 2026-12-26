@@ -1,0 +1,94 @@
+"""Closed minutes to proposed R02, review and the original M3 slot."""
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from trading_system.core import canonical, instant
+from trading_system.runtime.approved_view import project
+from trading_system.runtime.feature_producer import produce, PRODUCER
+from trading_system.runtime.book import Book
+from trading_system.shadow_exchange import private_read, store_new
+
+if __package__:
+    from .approved_slot_fixture import Sample, original, propose, DAY, SETTINGS, et
+else:
+    from approved_slot_fixture import Sample, original, propose, DAY, SETTINGS, et
+
+
+class Producer(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.b = Book(self.home / "fixture", "fixture")
+        self.addCleanup(lambda: self.b.close())
+        self.s = Sample(self.b, alter=dict(producer=PRODUCER))
+        self.assertTrue(self.s.activate()["slot_ready"])
+
+    def test_proposed_only_then_verified_reload_and_maturity(self):
+        s = self.s
+        s.e.shadow.prime(s.e, et(DAY, "09:32:01"))
+        self.assertFalse((s.delivery / "0.json").exists())
+        propose(s, 0)
+        pending = s.slot(0)
+        self.assertEqual(pending["forecast"]["kind"], "PREDICTION", pending["forecast"])
+        self.assertAlmostEqual(pending["forecast"]["r_hat_bps"], -0.761849565, places=8)
+        self.assertEqual(pending["feature_delivery"]["payload"], pending["proof"]["payload"])
+        self.assertEqual(pending["forecast"]["cost"]["direction"], "NONE")
+        self.b.close()
+        self.b = Book(self.home / "fixture", "fixture")
+        s.reopen(self.b)
+        previous = sorted(s.verifier.iterdir())
+        proposed = propose(s, 1, verify=False)
+        self.assertEqual(proposed[1]["status"], "AWAITING_REVIEW")
+        self.assertIsNone(proposed[1]["receipt"])
+        self.assertEqual(previous, sorted(s.verifier.iterdir()))
+        self.assertEqual(s.slot(1)["forecast"]["reason_codes"], ["NO_SLOT_REVIEW"])
+        propose(s, 3)
+        self.assertEqual(s.slot(3)["forecast"]["kind"], "PREDICTION")
+        x = project(self.b, et(DAY, "09:38:08").isoformat(), symbol="AA", day=DAY, slot=0)
+        self.assertAlmostEqual(x["label"]["actual_bps"], 58.651194524)
+        self.assertEqual(x["issue"]["forecast"], pending["forecast"])
+        self.assertEqual(x["uses"], 2)
+        self.assertEqual(self.b.verify()["labels"], 1)
+
+    def test_missing_frozen_history_and_expired_window_never_write(self):
+        s = self.s
+        state = propose(s, 0, verify=False, with_panel=False)
+        self.assertEqual(state[1]["reason"], "R02_MISSING_PANEL")
+        self.assertFalse((s.delivery / "0.json").exists())
+        self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["R02_MISSING_PANEL"])
+        before = private_read(s.verifier / "opening.json")
+        e = s.e
+        with self.assertRaisesRegex(ValueError, "FEATURE_TIME"):
+            produce(
+                e,
+                e.shadow.loaded[1],
+                SETTINGS,
+                0,
+                instant(original(0, False)[1].slot_end),
+                et(DAY, "09:32:08").isoformat(),
+            )
+        self.assertEqual(private_read(s.verifier / "opening.json"), before)
+        self.assertFalse((s.delivery / "0.json").exists())
+        store_new(s.delivery / "r02-2.json", canonical(original(0, False)[2]["delivery"]["history"]))
+        self.assertEqual(propose(s, 1, verify=False, with_panel=False)[1]["reason"], "R02_PANEL_PIN")
+        self.assertFalse((s.delivery / "1.json").exists())
+        self.assertEqual(s.slot(1)["forecast"]["reason_codes"], ["R02_PANEL_PIN"])
+
+    def test_received_proposal_immutable_before_decision(self):
+        s = self.s
+        propose(s, 0)
+        with (s.delivery / "0.json").open("ab") as f:
+            f.write(b" ")
+        self.assertEqual(s.slot(0)["forecast"]["reason_codes"], ["FEATURE_CHANGED"])
+        with self.assertRaisesRegex(ValueError, "FEATURE_TIME"):
+            produce(
+                s.e,
+                s.e.shadow.loaded[1],
+                SETTINGS,
+                0,
+                instant(original(0, False)[1].slot_end),
+                (et(DAY, "09:32") + timedelta(seconds=2)).isoformat(),
+            )

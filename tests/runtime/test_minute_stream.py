@@ -1,0 +1,309 @@
+"""An anonymous, append-only source feeding the real MinutePoll and M3 bridge."""
+from math import log
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
+import test_minute_producer as base
+from trading_system.core import canonical, decode, digest, instant
+from trading_system.runtime import minute_stream
+from trading_system.runtime.book import Book
+from trading_system.runtime.clock import et
+from trading_system.runtime.engine import Engine
+from trading_system.runtime.result import project
+from trading_system.slots import MINUTE
+
+END, SECOND, DAY, SETTINGS = base.END, base.SECOND, base.FIRST, base.SETTINGS
+
+
+class Stream(TestCase):
+    def setUp(self):
+        self.c = base.Producer()
+        self.addCleanup(self.c.doCleanups)
+        self.c.setUp()
+        self.c.configure()
+        self.path = self.c.exports / (DAY + ".jsonl")
+        self.attach()
+
+    def attach(self):
+        self.c.poller = base.MinutePoll(self.c.home, stream=True)
+
+    def reopen(self):
+        self.c.book.close()
+        self.c.open()
+        self.attach()
+
+    def lines(self, end=END, **changes):
+        # Use the independent supplier fixture without ever creating split files.
+        lines = []
+        with patch.object(base, "store_new", side_effect=lambda path, raw: lines.append(raw)):
+            self.c.publish(end, **changes)
+        return lines
+
+    def append(self, *lines):
+        with os.fdopen(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as stream:
+            stream.writelines(lines)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def tick(self, end=END, delay=1):
+        at = end + delay * SECOND
+        self.c.m3.now.return_value = at
+        return self.c.poller.producer.tick(
+            self.c.engine, at, SETTINGS, root=self.c.root, approval_pin=self.c.pin
+        )
+
+    def deliver(self, end=END, *extra):
+        self.append(*extra, *self.lines(end))
+        self.assertIsNone(self.c.poll(end))
+        self.c.observe(end)
+        result = self.c.poll(end, 3)
+        self.assertEqual(result["rows"], 3, result)
+        return result
+
+    def test_synchronized_lines_feed_visible_prediction_and_same_window_error(self):
+        self.c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
+        base.fill(self.c.engine, n=0)
+        self.c.engine.run(through=et(DAY, "09:30").isoformat())
+        for i in range(8):
+            end = END + i * MINUTE
+            cursor = self.deliver(end)["stream"]
+            self.assertEqual(cursor["rows"], 3)
+            self.assertEqual(cursor["stop"], self.path.stat().st_size)
+            self.assertNotIn("AAA", str(cursor))
+            at = (end + 8 * SECOND).isoformat()
+            self.c.engine.run(through=at)
+            if i == 1:
+                pending = project(self.c.book, at, symbol="AAA", day=DAY, slot=0)
+                self.assertEqual(pending["status"], "pending")
+                self.assertIsNone(pending["points"][0]["actual_bps"])
+                self.assertTrue(all(b["receipt"] for b in pending["input_bars"]))
+                self.reopen()
+                self.assertIsNone(self.c.poll(end, 9))
+        result = project(self.c.book, at, symbol="AAA", day=DAY, slot=0)
+        self.assertEqual(result["status"], "mature")
+        self.assertEqual(result["prediction_ref"], pending["prediction_ref"])
+        point = result["points"][0]
+        actual = 10000 * log(75.14 / 75.02)
+        self.assertAlmostEqual(point["actual_bps"], actual, places=9)
+        self.assertAlmostEqual(point["model"]["error_bps"], actual - point["model"]["mean_bps"], places=9)
+        self.assertEqual(self.c.book.verify()["imports"], 8)
+        self.reopen()
+        self.assertEqual(project(self.c.book, at, symbol="AAA", day=DAY, slot=0), result)
+
+    def test_incomplete_line_out_of_order_retry_and_resume(self):
+        a, b, c = self.lines()
+        self.append(c, c, a, b[:-5])
+        self.assertEqual(self.tick()["reason_codes"], ["STREAM_INCOMPLETE_LINE"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+        self.append(b[-5:])
+        self.assertIsNone(self.c.poll(delay=1.5))
+        paths = {key: self.c.exports / (base.prefix(END) + "." + key + ".json") for key in base.KEYS}
+        self.assertEqual([p.read_bytes() for p in paths.values()], [a, b, c])
+        original = [p.stat().st_mtime_ns for p in paths.values()]
+        self.reopen()
+        self.c.observe()
+        result = self.c.poll(delay=3)
+        self.assertEqual(result["status"], "MINUTE_ONLY", result)
+        self.assertEqual(result["stream"]["duplicates"], 1)
+        self.assertEqual(result["stream"]["digest"], digest(c + c + a + b))
+        self.assertEqual(instant(result["producer"]["last_received_at"]), END + 1.5 * SECOND)
+        self.assertEqual(instant(result["stream"]["last_read_at"]), END + 3 * SECOND)
+        self.assertEqual(original, [p.stat().st_mtime_ns for p in paths.values()])
+        self.assertIsNone(self.c.poll(delay=4))
+        self.assertEqual(self.c.book.verify()["inputs"], 3)
+        self.assertEqual(self.deliver(END + MINUTE, b, c)["stream"]["duplicates"], 2)
+
+    def test_unchanged_current_prefix_only_reads_prior_range_after_restart(self):
+        self.deliver()
+        previous = self.deliver(END + MINUTE)["stream"]
+        self.reopen()
+        with patch.object(minute_stream.os, "pread", wraps=os.pread) as pread, patch.object(
+            os, "listdir", side_effect=AssertionError("no scans")
+        ):
+            self.deliver(END + 2 * MINUTE)
+        self.assertTrue(pread.called)
+        self.assertEqual({c.args[2] for c in pread.call_args_list}, {previous["start"], previous["stop"]})
+        self.assertGreater(previous["start"], 0)
+
+    def test_partial_write_is_never_consumed_at_deadline(self):
+        a, b, c = self.lines()
+        self.append(a, b, c[:-1])
+        self.assertIsNone(self.c.poll())
+        final = self.c.poll(delay=10)
+        self.assertEqual(final["reason_codes"], ["STREAM_INCOMPLETE_LINE", "MINUTE_DEADLINE"])
+        self.append(b"\n")
+        self.reopen()
+        self.assertIsNone(self.c.poll(delay=11))
+        self.append(*self.lines(END + MINUTE))
+        self.assertEqual(self.c.poll(END + MINUTE)["reason_codes"], ["STREAM_GAP"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+        self.assertEqual(self.c.book.verify()["inputs"], 0)
+
+    def test_lost_tail_while_waiting_rejects_the_first_observation(self):
+        a, b, c = self.lines()
+        self.append(a, b)
+        self.assertEqual(self.tick()["reason_codes"], ["STREAM_INCOMPLETE_MINUTE"])
+        self.path.write_bytes(a + c)
+        self.assertEqual(self.tick(delay=2)["reason_codes"], ["STREAM_TAIL_CHANGED"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+
+    def test_conflict_does_not_overwrite_a_source_or_create_any_inputs(self):
+        a, b, c = self.lines()
+        conflicting = canonical(dict(decode(a), close=75.001)) + b"\n"
+        self.append(a, b, c, conflicting)
+        self.assertEqual(self.c.poll()["reason_codes"], ["STREAM_CONFLICT"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+        self.assertEqual(self.c.book.verify()["inputs"], 0)
+
+    def test_preexisting_split_record_is_never_replaced(self):
+        a, b, c = self.lines()
+        self.append(a, b, c)
+        target = self.c.exports / (base.prefix(END) + ".CCC.json")
+        base.store_new(target, c + b" ")
+        self.assertEqual(self.c.poll()["reason_codes"], ["STREAM_EXPORT_CONFLICT"])
+        self.assertEqual(target.read_bytes(), c + b" ")
+        self.assertEqual(list(self.c.exports.glob("*.json")), [target])
+
+    def test_no_manual_or_trusted_approval_inference(self):
+        self.append(*self.lines())
+        self.assertEqual(self.tick()["reason_codes"], ["MINUTE_VERIFICATION_PENDING"])
+        self.assertFalse(list(self.c.root.glob("*.batch")))
+        self.assertEqual(
+            self.c.poll(delay=10)["reason_codes"], ["MINUTE_VERIFICATION_PENDING", "MINUTE_DEADLINE"]
+        )
+        self.assertEqual(self.c.book.verify()["inputs"], 0)
+
+    def test_future_backfill_wrong_feed_or_changed_basis_never_exported(self):
+        for update, reason in (
+            (dict(is_backfill=True), "EXPORT_SCOPE"),
+            (dict(fixture=False), "EXPORT_SCOPE"),
+            (dict(kind="etf"), "EXPORT_SCOPE"),
+            (dict(symbol="OUTSIDE"), "STREAM_SCOPE"),
+            (dict(published_at=(END + 2 * SECOND).isoformat()), "EXPORT_CLOCK"),
+            (dict(end=(END + MINUTE).isoformat()), "STREAM_INTERVAL"),
+            (dict(adjustment_version="old"), "EXPORT_SCOPE"),
+        ):
+            with self.subTest(change=update):
+                self.attach()
+                self.path.write_bytes(b"".join(self.lines(AAA=update)))
+                self.path.chmod(0o600)
+                self.assertEqual(self.tick()["reason_codes"], [reason])
+                self.assertFalse(list(self.c.exports.glob("*.json")))
+
+    def test_rotated_same_bytes_and_changed_last_minute_rejected(self):
+        self.deliver()
+        prior = self.path.read_bytes()
+        self.reopen()
+        self.path.write_bytes(prior[:-1])
+        self.assertEqual(self.tick(END + MINUTE)["reason_codes"], ["STREAM_TRUNCATED"])
+        self.path.write_bytes(prior.replace(b"75.0", b"74.0", 1))
+        self.assertEqual(self.tick(END + MINUTE)["reason_codes"], ["STREAM_PREFIX_CHANGED"])
+        self.path.rename(self.c.exports / "retired")
+        self.append(prior, *self.lines(END + MINUTE))
+        self.assertEqual(self.tick(END + MINUTE)["reason_codes"], ["STREAM_REPLACED"])
+        self.assertEqual(self.c.book.verify()["imports"], 1)
+
+    def test_owner_only_links_approvals_and_actual_clock(self):
+        self.assertEqual(self.tick()["reason_codes"], ["STREAM_MISSING"])
+        self.append(*self.lines())
+        self.assertEqual(self.tick(delay=10.001)["reason_codes"], ["LATE_MINUTE"])
+        self.path.chmod(0o644)
+        self.assertEqual(self.tick()["reason_codes"], ["STREAM_FILE"])
+        self.path.chmod(0o600)
+        os.link(self.path, self.c.exports / "other")
+        self.assertEqual(self.tick()["reason_codes"], ["STREAM_FILE"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+
+    def test_stream_never_feeds_replay(self):
+        replay = Book(self.c.home / "replay", "replay")
+        self.addCleanup(replay.close)
+        self.append(*self.lines())
+        report = self.c.poller.producer.tick(
+            Engine(replay, DAY, DAY), END, SETTINGS, root=self.c.root, approval_pin=self.c.pin
+        )
+        self.assertEqual(report["reason_codes"], ["COPY_SEALED_OBSERVATIONS"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+
+    def test_clocked_export_without_verifier_never_gains_credit_after_restart(self):
+        self.append(*self.lines())
+        self.assertIsNone(self.c.poll())
+        self.reopen()
+        self.assertIsNone(self.c.poll(delay=3))
+        self.assertFalse(list(self.c.root.glob("*.batch")))
+        self.assertEqual(self.c.book.verify()["imports"], 0)
+
+    def test_fully_formed_future_record_cannot_hide_behind_a_partial_line(self):
+        a, b, _ = self.lines(AAA=dict(published_at=(END + 2 * SECOND).isoformat()))
+        self.append(a, b[:12])
+        self.assertEqual(self.c.poll()["reason_codes"], ["EXPORT_CLOCK"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+
+    def test_incompatible_approval_stops_before_reading_the_stream(self):
+        self.append(*self.lines())
+        path = self.c.verifier / "opening.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with patch.object(minute_stream, "_tail", side_effect=AssertionError("read without approval")):
+            self.assertEqual(self.c.poll()["reason_codes"], ["PRODUCER_OPENING_PIN"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+
+    def test_late_capture_after_reading_must_not_export(self):
+        self.append(*self.lines())
+        times = [END + SECOND] * 2 + [END + 11 * SECOND] * 2
+        with patch("trading_system.minute_intake._now", side_effect=times):
+            self.assertEqual(self.tick()["reason_codes"], ["LATE_MINUTE"])
+        self.assertFalse(list(self.c.exports.glob("*.json")))
+
+    def test_publish_latency_counts_even_if_the_exports_are_already_visible(self):
+        self.append(*self.lines())
+        times = [END + SECOND] * 3 + [END + 11 * SECOND] * 2
+        with patch("trading_system.minute_intake._now", side_effect=times):
+            self.assertEqual(self.tick()["reason_codes"], ["LATE_MINUTE"])
+        self.assertEqual(len(list(self.c.exports.glob("*.json"))), 3)
+        self.assertFalse(list(self.c.root.glob("*.capture")))
+        self.assertEqual(self.c.book.verify()["inputs"], 0)
+
+
+def measure():
+    """Optional local timing run, independent of the fast unit suite."""
+    from statistics import median
+    from time import perf_counter
+
+    sample = Stream()
+    times = {k: [] for k in ("capture", "witness_and_pull", "slot_or_settle")}
+    try:
+        sample.setUp()
+        c = sample.c
+        c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
+        base.fill(c.engine, n=0)
+        c.engine.run(through=et(DAY, "09:30").isoformat())
+        for i in range(210):
+            end = END + i * MINUTE
+            sample.append(*sample.lines(end))
+            start = perf_counter()
+            sample.assertIsNone(c.poll(end))
+            middle = perf_counter()
+            c.observe(end)
+            sample.assertEqual(c.poll(end, 3)["rows"], 3)
+            finish = perf_counter()
+            times["capture"].append((middle - start) * 1000)
+            times["witness_and_pull"].append((finish - middle) * 1000)
+            if i % 2:
+                c.engine.run(through=(end + 8 * SECOND).isoformat())
+                times["slot_or_settle"].append((perf_counter() - finish) * 1000)
+            if i == 99:
+                sample.reopen()
+                sample.assertIsNone(c.poll(end, 9))
+        c.engine.run(through=et(DAY, "13:02").isoformat())
+        counts = c.book.read("review", DAY)["counts"]
+        sample.assertEqual(c.book.verify()["imports"], 210)
+        sample.assertEqual([counts[k] for k in ("planned", "issued", "labeled")], [102] * 3)
+        print("fixture: 210 synchronized minutes, 102 forecasts and labels")
+        for k, rows in times.items():
+            print(k, len(rows), "median_ms", round(median(rows), 2), "max_ms", round(max(rows), 2))
+    finally:
+        sample.doCleanups()
+
+
+if __name__ == "__main__":
+    measure()

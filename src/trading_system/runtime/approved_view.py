@@ -92,6 +92,8 @@ def _slot_view(rec):
             "at",
             "end",
             "input_cutoff",
+            "cost_proof",
+            "feature_delivery",
             "forecast",
             "anchors",
             "expires_at",
@@ -132,6 +134,8 @@ def project(book, at, *, symbol, day, slot=None):
         check(rec and rec["slot"] == slot, "SHADOW_SLOT")
         label = _label(book, SLOT, key, at)
         ok = scoring.checked(row, rec)
+        if rec.get("cost_proof"):
+            src.verify_cost(feed, row, rec, rec["input_cutoff"])
         check(ok or not label, "STOPPED_LABEL")
         if label:
             check(
@@ -147,6 +151,25 @@ def project(book, at, *, symbol, day, slot=None):
                 scoring.daily_label(feed, row, _session(day), label["available_at"]) == label,
                 "SHADOW_LABEL_CHANGED",
             )
+    status = "mature" if label else "pending" if ok else "stopped"
+    payload["settlement_gaps"] = []
+    if ok and not label:
+        due = rec["forecast"]["horizon_end"] if slot is not None else _session(day)["close_at"]
+        payload["due_at"] = due
+        if instant(at) >= instant(due):
+            # Explain a missed label using this exact window and the query
+            # clock. A read never supplies the worker's missing settlement.
+            try:
+                if slot is not None:
+                    scoring.minute_label(feed, row, rec, at)
+                else:
+                    scoring.daily_label(feed, row, _session(day), at)
+            except src.ERRORS as exc:
+                status = "missing"
+                payload["settlement_gaps"] = [src.reason(exc)]
+            else:
+                status = "unsettled"
+                payload["settlement_gaps"] = ["WAITING_FOR_SETTLEMENT"]
     usage = []
     for key, r, _ in book.rows(SLOT, at, after=et(day, "00:00").isoformat()):
         if r["day"] == day and scoring.checked(row, r):
@@ -180,7 +203,7 @@ def project(book, at, *, symbol, day, slot=None):
             break
     return dict(
         payload,
-        status="mature" if label else "pending" if ok else "stopped",
+        status=status,
         label=label,
         uses=len(usage),
         first=usage[0] if usage else None,
@@ -277,7 +300,22 @@ def current(b, at, *, enabled):
         check(plan["minute_pin"] == approval, "SHADOW_MINUTE_PIN")
         with src._directory(root) as fd:
             src.minute_intake._approved(fd, root, approval, instant(at))
-        result["live"] = _slot_view(rec)
+        visible = _slot_view(rec)
+        if rec.get("cost_proof"):
+            from ..costs import cost_display
+
+            try:
+                src.verify_cost(feed, row, rec, at)
+                check(instant(at) < instant(rec["cost_proof"]["valid_until"]), "SHADOW_COST_EXPIRED")
+            except src.ERRORS as exc:
+                # The immutable envelope still describes the original historical
+                # issue. Do not extend an expired cost into the current view.
+                f = visible["forecast"]
+                visible.update(
+                    cost_withdrawn=src.reason(exc),
+                    forecast=dict(f, cost=cost_display(f["r_hat_bps"], None, None)),
+                )
+        result["live"] = visible
         return result
     except src.ERRORS as exc:
         return dict(result, gaps=[src.reason(exc)])

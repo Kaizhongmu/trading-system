@@ -244,6 +244,14 @@ class Opening:
             and type(inputs["warm"]) is bool,
             "SHADOW_SLOT_INPUTS",
         )
+        from .feature_producer import PRODUCER, panel
+
+        if packet["producer"] == PRODUCER:
+            compact = inputs["delivery"]
+            check(set(compact) == {"history_ref", "minutes"}, "R02_DELIVERY")
+            history = panel(self, 2 * index % 30)
+            check(digest(canonical(history)) == compact["history_ref"], "R02_PANEL_PIN")
+            inputs = dict(inputs, delivery=dict(history=history, minutes=compact["minutes"]))
         cutoff, verified = instant(inputs["at"]), instant(witness["verified_at"])
         check(
             end <= cutoff <= verified <= instant(at) < instant(witness["valid_until"])
@@ -311,6 +319,63 @@ class Opening:
             anchors,
             digest(canonical(points)),
         )
+
+
+def _cost(stock, symbol, index, end, cutoff):
+    """An S36 reference is a locator, never the sample or approval itself."""
+    from .signal_factors import _get_cost
+
+    total, proof = _get_cost(stock, symbol, index, end, cutoff)
+    if proof is None or stock.get("spread_bps") is None:
+        return None
+    evidence = stock["cost_evidence"]
+    median = evidence["costs"][0]
+    if (
+        evidence.get("minute_ref") != stock["bar_hash"]
+        or instant(stock["end"]) != end
+        or stock["symbol"] != symbol
+        or instant(stock["available_at"]) > cutoff
+    ):
+        return None
+    return dict(
+        proof,
+        slot=index,
+        minute_ref=stock["bar_hash"],
+        instrument_id=symbol,
+        cutoff=cutoff.isoformat(),
+        cost=median,
+        round_trip_bps=total,
+    )
+
+
+def slot_cost(feed, settings, day, index, end, at, inputs):
+    """Only real, independently received same-minute samples may enable direction."""
+    if inputs["cost"] is None or inputs["bucket"] != str(index):
+        return None
+    try:
+        cutoff = min(instant(inputs["at"]), instant(inputs["features"]["available_at"]))
+        symbol = settings["symbol"]
+        stock = feed.minutes(settings, at, day, end.isoformat())[symbol][-1]
+        proof = _cost(stock, symbol, index, end, cutoff)
+        if (
+            proof
+            and proof["verified_ref"] == inputs["cost_ref"] in inputs["approved_refs"]
+            and canonical(proof["cost"]) == canonical(inputs["cost"])
+        ):
+            return proof
+    except ERRORS:
+        return None
+    return None
+
+
+def verify_cost(feed, row, rec, at):
+    proof = rec["cost_proof"]
+    end = instant(rec["end"])
+    stock = feed.minutes(row["settings"], at, row["day"], rec["end"])[row["symbol"]][-1]
+    check(
+        _cost(stock, row["symbol"], rec["slot"], end, instant(proof["cutoff"])) == proof,
+        "SHADOW_COST_CHANGED",
+    )
 
 
 def anchor(row):

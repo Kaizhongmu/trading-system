@@ -71,6 +71,10 @@ python3.11 -m venv .venv
 | `./trade financials` | 从本机已授权的一对原件或获准公开地址生成 [SEC 财季待核材料](runtime-sec.md)。 |
 | `--public-filings` | 仅读本人私有 `sources.json` 核准的 SEC 或发行人索引。一次收件用 `./trade filings`。 |
 | `--subscription` | 明确开启才使用已登录的 ChatGPT 订阅低频检索，可能把关注股票代码发往公共资料检索。检查用 `./trade subscription-status`。额度未知或剩余不超过 5% 时拒绝新批。盘中和回放均不调用。 |
+| `--prior-producer` | 用[独立原件](runtime-prior-producer.md)在盘前生成待复核日卡。不会代替审核。 |
+| `--minute-stream` | 自动读取[三路逐行原件](runtime-minute-stream.md)。已分文件的源用 [`--minute-producer`](runtime-minute-producer.md)。 |
+| `--approved-shadow` | 按[核准影子说明](runtime-approved-shadow.md)读入盘前原件及逐格独立回执，显示预测和同窗误差。 |
+| `--feature-producer` | 含 `--approved-shadow`，从当天获准分钟和冻结历史生成待核特征，仍需独立回执。 |
 | `--minute-bridge` | 仅收[独立核准的同步分钟源](runtime-minute.md)，还需每日许可和 `minutes.json`。无源、缺路、迟到均不能发出相应预测。 |
 | `./trade library --file "$BOOK"` | 按[学习登记规则](runtime-signals.md)在本机提取授权 EPUB 的文字，逐章定位并登记可检验假设。没有分析插图时明确保留限制。 |
 | `./trade daily-evidence --last "$DAY"` | 查指定日频发卡的候选证据要求。`./trade streak` 独立核对[实钟登记、原始账和共同有效日](runtime-streak.md)。 |

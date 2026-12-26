@@ -355,7 +355,7 @@ def _rising_pair(name, pair, index):
         item.update(raw=canonical(bar).decode(), sha256=qa.mid(bar))
 
 
-def _retime(index, signal, evaluation, review, session, clock, *, rising):
+def _retime(index, signal, evaluation, review, session, clock, *, rising, spread=3):
     """One frozen model, continuous minute prefixes and slot-specific reference panels."""
     assert 0 <= index < 195
     bucket, offset = divmod(2 * index, 30)
@@ -364,7 +364,7 @@ def _retime(index, signal, evaluation, review, session, clock, *, rising):
     ref = slot.series_ref(signal.instrument_id, key, feeds)
     review["history"][key] = _history_pins(canonical(feeds), ref).copy()
     points = _panel(feeds, ref, offset)
-    current = slot.point(_shift(session, offset), bucket, ref, feeds, 3)
+    current = slot.point(_shift(session, offset), bucket, ref, feeds, spread)
     z = slot.normalize_seasonal(
         current,
         points,
@@ -379,6 +379,10 @@ def _retime(index, signal, evaluation, review, session, clock, *, rising):
         for name, pair in slot.minutes(_shift(session, 2 * i), feeds).items():
             if rising and i:
                 _rising_pair(name, pair, i)
+            if name == "equity" and spread != 3:
+                for point in pair:
+                    bar = dict(decode(point["raw"].encode()), spread_bps=spread)
+                    point.update(raw=canonical(bar).decode(), sha256=qa.mid(bar))
             minutes[name].extend(pair)
     delivery = dict(minutes=minutes, history={key: points})
     features = evaluation["features"]
@@ -395,7 +399,7 @@ def _retime(index, signal, evaluation, review, session, clock, *, rising):
     )
     (factor,) = features["factors"]
     factor.update(source_bar_end=end, effective_from=end)
-    factor["value"].update(z=z, reference_ref=ref)
+    factor["value"].update(z=z, reference_ref=ref, raw=spread)
     refs = {
         slot.DECISION,
         "o",
@@ -408,7 +412,7 @@ def _retime(index, signal, evaluation, review, session, clock, *, rising):
     return replace(signal, slot_end=end)
 
 
-def _slot_inputs(daily, index=0, *, rising=False):
+def _slot_inputs(daily, index=0, *, rising=False, spread=3):
     # Capture only the original arithmetic fixture's generated arguments. The
     # subjects of the tests are the real coordinator, Replay and Replay.evaluate.
     symbol = daily["prior"]["instrument_id"]
@@ -424,7 +428,7 @@ def _slot_inputs(daily, index=0, *, rising=False):
         review["feeds"]["sector"]["instrument_id"] = "SC"
         review["roster"] = {symbol: dict(market_index="MB", sector_index="SC", peers=["BB", "CC"])}
         gates[7] = qa.mid(review["roster"])
-    signal = _retime(index, signal, evaluation, review, session, clock, rising=rising)
+    signal = _retime(index, signal, evaluation, review, session, clock, rising=rising, spread=spread)
     review.update(prior_envelope=daily["prior_envelope"], prior_route=daily["prior_route"])
     gates[2] = qa.mid([review["prior_route"], review["prior_envelope"]])
     gates[-1] = qa.mid(review)

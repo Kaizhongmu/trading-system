@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 
-def exercise(port):
+def exercise(port, scenario):
     from playwright.sync_api import sync_playwright, expect
     from math import isclose, log, erfc, sqrt
 
@@ -18,12 +18,36 @@ def exercise(port):
             failures = []
             page.on("pageerror", lambda error: failures.append(str(error)))
             page.set_default_timeout(12000)
+            if scenario == "draft":
+                with page.expect_response(lambda r: "/api/desk?" in r.url) as response:
+                    page.goto(f"http://127.0.0.1:{port}/#day")
+                body = response.value.json()
+                (one,) = body["prior_drafts"]
+                assert one["issued"] is False and not body["approved"].get("daily")
+                expect(page.get_by_text("盘前日卡交接", exact=True)).to_be_visible()
+                expect(page.get_by_text(one["prior_card_id"][:12], exact=True)).to_be_visible()
+                expect(page.get_by_text("待复核", exact=False).first).to_be_visible()
+                assert not failures and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                print(w, "unreleased draft", one["prior_card_id"][:12], flush=True)
+                page.close()
+                continue
+            if scenario == "missing":
+                page.goto(f"http://127.0.0.1:{port}/#live")
+                page.get_by_label("核准影子时格时间", exact=True).select_option("3")
+                out = page.locator(".shadow-result")
+                expect(out).to_contain_text("缺少已核验的同窗价格")
+                assert not failures and "尚未结束" not in out.inner_text()
+                print(w, "after due time, missing original", flush=True)
+                page.close()
+                continue
             with page.expect_response(lambda r: "/api/shadow-result?" in r.url) as request:
                 page.goto(f"http://127.0.0.1:{port}/#live")
             assert request.value.ok, request.value.status
             read = request.value.json()
             assert read["mode"] == "fixture" and read["status"] == "mature"
             f = read["issue"]["forecast"]
+            if scenario == "auto":
+                assert read["issue"]["feature_delivery"]["payload"] == read["issue"]["proof"]["payload"]
             label = read["label"]
             price = 10000 * log(102.60 / 102)
             mu = f["drift_bps"] + sum(i["contribution_bps"] for i in f["contributions"])
@@ -64,8 +88,11 @@ def exercise(port):
         browser.close()
 
 
-def serve(driver):
-    from approved_slot_fixture import Sample, DAY, et
+def serve(driver, auto):
+    from approved_slot_fixture import Sample, DAY, et, propose
+    from trading_system.runtime.feature_producer import PRODUCER
+    from trading_system.runtime.prior_poll import PriorPoll
+    from test_prior_producer import prepare
     from trading_system.core import instant
     from trading_system.runtime.book import Book
     from trading_system.runtime.desk import server
@@ -74,15 +101,22 @@ def serve(driver):
         root = Path(folder).resolve()
         b = Book(root / "fixture", "fixture")
         try:
-            app = Sample(b, "current")
+            app = Sample(b, "current", alter={"producer": PRODUCER} if auto else None)
+            if auto:
+                settings, _, _ = prepare(root)
+                (draft,) = PriorPoll(root).tick(app.e, et(DAY, "08:45"), settings)
+                assert not draft["issued"] and draft["prior"] == app.daily["prior"]
             row = app.activate()
             assert row["slot_ready"], row["gaps"]
             for i in range(4):
-                app.deliver(i)
-                task = app.jobs["slot", str(i)]
-                from datetime import timedelta
+                if auto:
+                    propose(app, i)
+                else:
+                    app.deliver(i)
+                    task = app.jobs["slot", str(i)]
+                    from datetime import timedelta
 
-                app.e.shadow.prime(app.e, task.when - timedelta(seconds=5))
+                    app.e.shadow.prime(app.e, task.when - timedelta(seconds=5))
                 assert app.e.shadow.prepared and not b.read("approved_forecast", DAY + "/" + str(i))
                 issue = app.slot(i)
                 assert issue["forecast"]["kind"] == "PREDICTION", issue["forecast"]
@@ -104,11 +138,26 @@ def serve(driver):
             )
             Thread(target=service.serve_forever, daemon=True).start()
             try:
-                subprocess.run(
-                    [driver, "-B", str(Path(__file__).resolve()), "--inspect", str(service.server_port)],
-                    check=True,
-                    timeout=120,
+                scenarios = (
+                    (("draft", "08:46"), ("auto", "09:38:09"), ("missing", "09:44:08"))
+                    if auto
+                    else (("manual", "09:38:09"),)
                 )
+                for case, stamp in scenarios:
+                    now = et(DAY, stamp)
+                    subprocess.run(
+                        [
+                            driver,
+                            "-B",
+                            str(Path(__file__).resolve()),
+                            "--inspect",
+                            str(service.server_port),
+                            "--scenario",
+                            case,
+                        ],
+                        check=True,
+                        timeout=120,
+                    )
             finally:
                 service.shutdown()
                 service.server_close()
@@ -121,8 +170,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--driver", default=sys.executable)
     parser.add_argument("--inspect", type=int)
+    parser.add_argument("--auto", action="store_true")
+    parser.add_argument("--scenario", default="manual")
     args = parser.parse_args()
     if args.inspect:
-        exercise(args.inspect)
+        exercise(args.inspect, args.scenario)
     else:
-        serve(args.driver)
+        serve(args.driver, args.auto)
