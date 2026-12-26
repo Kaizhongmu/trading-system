@@ -125,6 +125,16 @@ function missingDaily(rows,at){
   }
   return out;
 }
+function lockedGap(d){
+  const cfg=d.active_settings,symbol=cfg?.symbol;
+  if(d.activated||!symbol)return box("");
+  const changed=JSON.stringify(cfg)!==JSON.stringify(d.selection);
+  return box("locked-gap",p(d.day+" · "+symbol+" · "+(d.day_issued?"当日已启用，当前停报":"当日未启用先验卡"),"warn"),
+    p("当日锁定 "+symbol+" · 市场 "+cfg.market+" · 板块 "+cfg.sector+
+      (changed?"。当前选择 "+d.selection.symbol+"，两组设置分开计算。":""),"note"),
+    missingDaily(d.day_missing,d.day_cutoff),
+    d.day_gaps?.length?gaps(d.day_gaps):box(""));
+}
 function dailyTerms(r){
   const a=r.attribution;
   if(!a||a.version!==r.card_version||a.symbol!==r.symbol||a.target!==r.day)

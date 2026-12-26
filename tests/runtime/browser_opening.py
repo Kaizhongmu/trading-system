@@ -27,7 +27,23 @@ def browse(records, output):
                     page.goto("http://127.0.0.1:" + str(port) + "/#" + view)
                 current = desk.value.json()
                 root = page.locator("#body")
-                if stage in ("missing", "filled"):
+
+                def locked():
+                    focus = root.locator(".locked-gap")
+                    expect(focus).to_be_visible()
+                    expect(focus).to_contain_text("AAA · 当日未启用先验卡")
+                    expect(focus).to_contain_text("当日锁定 AAA · 市场 BBB · 板块 CCC")
+                    expect(focus).to_contain_text("缺少 2026-12-22 BBB 的合格日线")
+                    if stage == "stop-switch":
+                        expect(focus).to_contain_text("当前选择 EEE")
+                    else:
+                        expect(root).to_contain_text("日线已到 4 / 4")
+
+                if stage.startswith("stop-"):
+                    assert current["provisional"] is None and current["prepared"] is None
+                    locked()
+                    expect(root.locator("h2").first).to_contain_text("AAA")
+                elif stage in ("missing", "filled"):
                     expect(root).to_contain_text("缺少 2026-12-22 BBB 的合格日线")
                     expect(root).to_contain_text("日线已到 4 / 4")
                     if stage == "missing":
@@ -97,12 +113,14 @@ def browse(records, output):
                         r["points"][0]["actual_bps"],
                         flush=True,
                     )
-                if stage in ("late", "complete", "changed", "missing", "filled"):
+                if view == "day":
                     with page.expect_response(lambda r: "/api/desk?view=current" in r.url) as again:
                         page.locator('nav a[href="#research"]').click()
                     front = again.value.json()
                     expect(page.locator("nav [aria-current=page]")).to_contain_text("方向与公司")
-                    if stage in ("missing", "filled"):
+                    if stage.startswith("stop-"):
+                        locked()
+                    elif stage in ("missing", "filled"):
                         expect(root).to_contain_text("缺少 2026-12-22 BBB 的合格日线")
                     elif stage == "changed":
                         expect(root).to_contain_text("DDD · 日频停报")
@@ -120,7 +138,7 @@ def browse(records, output):
 
 
 def prove(driver, output):
-    from test_opening import Session
+    from test_opening import Session, MON, CFG, et
     from trading_system.runtime import desk
 
     with ExitStack() as stack:
@@ -149,6 +167,16 @@ def prove(driver, output):
         publish(broken, "missing")
         broken.supply()
         publish(broken, "filled")
+        blocked = Session(missing=True)
+        stack.callback(blocked.close)
+        blocked.prepare(late=True)
+        blocked.run(MON, "activate")
+        publish(blocked, "stop-early")
+        blocked.now = et(MON, "09:45")
+        publish(blocked, "stop-session")
+        blocked.now = et(MON, "09:46")
+        blocked.b.select(blocked.now.isoformat(), **dict(CFG, symbol="EEE", market="FFF", sector="GGG"))
+        publish(blocked, "stop-switch")
         for late, stage in ((True, "late"), (False, "complete")):
             s = Session()
             stack.callback(s.close)

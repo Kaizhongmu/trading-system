@@ -460,6 +460,18 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         from .market_view import snapshot
 
         market = snapshot(book, settings, at)
+        # An off-session trial is retired at activation (including a refusal)
+        # or at the open when the activation itself was missed.
+        if (
+            preview_card
+            and market
+            and (
+                market["phase"] == "during"
+                or preview_card.get("target") != market["next_market"]
+                or (daily and preview_card["target"] == day)
+            )
+        ):
+            preview_card = None
         # The result of an off-session preparation is visible immediately. Only
         # activation can turn a scheduled v1/v2 into the intraday input.
         future = book.latest("checkpoint", at)
@@ -650,6 +662,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         opening=opening,
         day_missing=day_missing,
         day_cutoff=(daily and daily.get("card") or {}).get("at"),
+        day_issued=bool(daily and daily["issued"]),
         provisional_missing=trial_missing,
         as_of=at,
         mode=book.mode,

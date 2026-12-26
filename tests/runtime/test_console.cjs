@@ -609,3 +609,23 @@ test("an interrupted last read on pagehide cannot report a failure in the depart
   assert.equal(ctx.epoch,2);
   assert.equal(warnings,0);
 });
+
+test("v2 from an older running service without its opening record never becomes the assumed version",()=>{
+  const ctx=vm.createContext({panel:(...items)=>items,box:()=>"",p:msg=>msg,gaps:items=>items.join(" · ")});
+  for(const [a,b] of [["function study(","function marketBlock("],["function noOpening(","let pastPanel="]]){
+    vm.runInContext(code.slice(code.indexOf(a),code.indexOf(b)),ctx);
+  }
+  const card={target:"date",symbol:"XYZ",sigma_day:15,mu_id:-4,version:"rev"};
+  const d={market:{next_market:"date",phase:"before"},selection:{symbol:"XYZ"},provisional:card};
+  for(const gaps of [[],["NO_SECTOR_PRE"]]){
+    d.prepared={target:"date",revision:"v2",card,holds:[],gaps};
+    assert.equal(ctx.study(d),null);
+    assert.match(ctx.studyPanel(d)[1],/未提供盘前选版/);
+    d.prepared.opening={picked:"original"};
+    assert.equal(ctx.study(d),null);
+    d.prepared.fallback={card:{...card,version:"original",mu_id:3}};
+    assert.equal(ctx.study(d).card.mu_id,3);
+    d.prepared.opening.picked="rev";
+    assert.equal(ctx.study(d).card.mu_id,-4);
+  }
+});

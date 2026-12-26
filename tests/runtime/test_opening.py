@@ -228,3 +228,32 @@ class Opening(TestCase):
         for route in (before["opening"], after["opening"]):
             self.assertIsNone(route["picked"])
             self.assertTrue(all(r["id"] is None for r in route["rows"]))
+
+    def test_no_trial_can_replace_a_missed_or_refused_opening(self):
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                s = self.begin(missing=missing)
+                s.prepare(late=True)
+                s.preview()
+                self.assertIsNotNone(s.screen()["provisional"])
+                if missing:
+                    s.run(MON, "activate")
+                else:
+                    s.now = et(MON, "09:30")
+                for quick in (False, True):
+                    view = s.screen(quick=quick)
+                    self.assertFalse(view["activated"])
+                    self.assertIsNone(view["provisional"])
+                    self.assertIsNone(view["provisional_basis"])
+                    self.assertIsNone(view["prepared"])
+                if not missing:
+                    continue
+                s.now = et(MON, "09:45")
+                s.b.select(s.now.isoformat(), **dict(CFG, symbol="EEE", market="FFF", sector="GGG"))
+                for quick in (False, True):
+                    view = s.screen(quick=quick)
+                    self.assertEqual(view["active_settings"], CFG)
+                    self.assertEqual(view["selection"]["symbol"], "EEE")
+                    self.assertEqual(view["day_missing"], [dict(day=MISSING, symbols=["BBB"])])
+                    self.assertEqual(view["day_cutoff"], et(SUN, "23:59").isoformat())
+                    self.assertFalse(view["day_issued"])

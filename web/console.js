@@ -382,9 +382,9 @@ function study(d){
   const draft=d.provisional;
   const usable=c=>c?.sigma_day>0&&c.symbol===d.selection.symbol&&c.target===expected;
   if(pending?.holds?.length)return null;
-  if(usable(pending?.fallback?.card)&&pending.opening?.picked===pending.fallback.card.version)
+  if(usable(pending?.fallback?.card)&&pending.revision==="v2"&&pending.opening?.picked===pending.fallback.card.version)
     return {card:pending.fallback.card,label:"待启用版本 v1",evidence:pending.fallback.evidence};
-  if(pending?.revision==="v2"&&pending.opening&&!pending.opening.picked)return null;
+  if(pending?.revision==="v2"&&(!pending.opening?.picked||pending.opening.picked!==pending.card?.version))return null;
   if(usable(pending?.card))
     return {card:pending.card,label:pending.revision==="friday"?"周五预估":pending.revision==="initial"?"周末初估":pending.revision==="v2"?"盘前修订候选 v2":"待启用版本 "+pending.revision};
   return usable(draft)?{card:draft,label:"非定时试算"}:null;
@@ -419,6 +419,8 @@ function marketBlock(d,expanded=false){
     requestAnimationFrame(()=>candles(graph,x.prices));
   }
   if(!expanded&&!active){
+    if(d.prepared?.revision==="v2"&&!d.prepared.opening)group.append(noOpening());
+    if(!d.activated&&d.active_settings)group.append(lockedGap(d));
     if(d.prepared?.missing?.length)group.append(missingDaily(d.prepared.missing,d.prepared.at));
     else if(!part&&d.provisional_missing?.length)group.append(missingDaily(d.provisional_missing,d.provisional?.at));
     const blocked=[...new Set([...(d.prepared?.holds||[]),...(d.provisional_holds||[])])];
@@ -436,12 +438,17 @@ function marketBlock(d,expanded=false){
 function studyVersions(c){
   return p("日卡 "+short(c.version)+"　·　研究 "+short(c.research_version)+"　·　基线 "+short(c.baseline_version)+"　·　价格 "+short(c.panel_version),"note");
 }
+function noOpening(){
+  return p("当前服务未提供盘前选版记录，无法确认采用 v1 还是 v2。请核对服务版本，或等开盘前启用记录。","warn");
+}
 function studyPanel(d){
   const trial=study(d),scheduled=d.prepared;
   const unavailable=scheduled&&!scheduled.card&&!scheduled.fallback;
   const missing=()=>box("",gaps([...(scheduled.holds||[]),...(scheduled.gaps||[])]),
     missingDaily(scheduled.missing,scheduled.at));
   if(!trial){
+    if(scheduled?.revision==="v2"&&!scheduled.opening)return panel(d.selection.symbol+" · "+scheduled.target+" · 待核对盘前版本",noOpening(),
+      scheduled.holds?.length?gaps(scheduled.holds):box(""),scheduled.gaps?.length?gaps(scheduled.gaps):box(""));
     if(scheduled)return panel(d.selection.symbol+" · "+scheduled.target+" · 先验卡暂未启用",openingHistory(scheduled.opening),missing(),
       d.provisional?.gaps?.length?details("非定时试算也未制卡",box("",gaps(d.provisional.gaps),missingDaily(d.provisional_missing,d.provisional.at))):box(""));
     if(d.provisional_holds?.length)return panel(d.selection.symbol+" · 非定时试算 · 暂停",gaps(d.provisional_holds));
@@ -601,8 +608,10 @@ function research(d){
 }
 function daily(d){
   const r=d.research,c=d.card,s=d.active_settings||d.selection;
-  const target=c?.target||study(d)?.card.target||r.target||d.day;
-  let out=box("",title("02　每日跟踪",(c?s.symbol:d.selection.symbol)+" · "+target,
+  const pending=study(d);
+  const locked=d.active_settings&&!pending&&!d.prepared;
+  const target=c?.target||pending?.card.target||(locked?d.day:d.prepared?.target||r.target||d.day);
+  let out=box("",title("02　每日跟踪",(c||locked?s.symbol:d.selection.symbol)+" · "+target,
     "先验卡使用盘前锁定的参数。前一交易日的结果仅在实际可知后进入下一轮。"));
   if(d.price_study)out.append(p(priceStudyLine(d.price_study),"callout"));
   if(d.incidents?.some(r=>r.part==="PART1")||d.clearances?.some(r=>r.part==="PART1"))out.append(recoveryPanel(d,"PART1"));
@@ -624,9 +633,9 @@ function daily(d){
       details("周度基线与复核",view(d.baseline))));
   }else {
     const trial=studyPanel(d);
-    if(d.day_missing?.length)out.append(missingDaily(d.day_missing,d.day_cutoff));
+    if(d.active_settings)out.append(lockedGap(d));
     if(trial)out.append(trial);
-    else out.append(empty("当期先验卡未启用。"+(d.day_gaps?.map(tr).join(" · ")||"等待夜间任务或有效数据。")));
+    else if(!d.active_settings)out.append(empty("当期先验卡未启用。"+(d.day_gaps?.map(tr).join(" · ")||"等待夜间任务或有效数据。")));
     const draft=d.provisional;
     if(!d.market&&draft?.sigma_day)out.append(panel("非定时试算 · "+draft.symbol+" · "+draft.target,
       table(["日线截至","隔夜预期","日内预期","日内波动"],[[draft.window_end,ret(draft.mu_on),ret(draft.mu_id),bp(draft.sigma_day)]]),gaps(draft.gaps)));
@@ -1050,7 +1059,7 @@ function dayFresh(d,now){
 function dayVersion(d){
   const a=d?.approved;
   return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
-    d?.prepared,d?.lock_changed,d?.day_missing,d?.opening,d?.provisional_missing,d?.provisional?.version,d?.provisional_holds,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
+    d?.prepared,d?.lock_changed,d?.active_settings,d?.day_missing,d?.day_cutoff,d?.day_issued,d?.opening,d?.provisional_missing,d?.provisional?.version,d?.provisional_holds,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
     d?.counts?.settlement,d?.research?.event_tracking?.windows,d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.map(x=>[x.day,x.labeled])],
     (k,v)=>k==="as_of"?undefined:v);
 }
