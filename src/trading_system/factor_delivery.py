@@ -6,6 +6,7 @@ minute bytes through communicate. No approval authority or publishing here.
 from datetime import date, timedelta
 from functools import lru_cache
 from hashlib import sha256
+from math import isfinite
 import re
 from types import MappingProxyType
 from typing import NamedTuple
@@ -247,6 +248,13 @@ def snapshot(tapes, prior, review, slot_end, available_at):
                       momentum_scales=scales,
                       volume_history=baseline["values"] if baseline else ())
     if state:
+        # Longer period patterns may still depend on an already due intraday position.
+        for name in state["waiting"]:
+            _, interaction, position = name.partition("_x_")
+            if interaction:
+                value = raw["raw"][position]
+                if type(value) not in (int, float) or not isfinite(value):
+                    raise SampleGap("R02_OPENING_OPERAND")
         raw["application"] = state
     if baseline:
         raw["volume_reference"] = slot_volume.reference(tapes[0].calendar, baseline)

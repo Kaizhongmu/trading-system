@@ -31,6 +31,8 @@
         "p_up",
         "cost"
       ],
+      "if": {"properties": {"cost":{"required":["opening_ref"]}}},
+      "then": {"properties":{"contributions":{"maxItems":0}}},
       "properties": {
         "instrument_id": {"type":"string","minLength":1,"pattern":"\\S"},
         "target_session": {"type":"string","format":"date"},
@@ -88,6 +90,19 @@
                 "cost_ref": {"type":"string","minLength":1,"pattern":"\\S"},
                 "outcome": {"const":"COVERED"},
                 "direction": {"enum":["UP","DOWN"]}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["round_trip_cost_bps","cost_ref","outcome","direction","restriction","opening_ref"],
+              "properties": {
+                "round_trip_cost_bps": {"type":"number","minimum":0},
+                "cost_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+                "outcome": {"const":"COVERED"},
+                "restriction": {"const":"WARMUP_DRIFT"},
+                "opening_ref": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                "direction": {"const":"NONE"}
               }
             },
             {

@@ -118,7 +118,8 @@ def checked(row, rec):
         and instant(features["slot_end"]) == start,
         "SHADOW_SNAPSHOT",
     )
-    slot_opening.checked(row, rec)
+    phase = slot_opening.checked(row, rec)
+    opening_ref = phase["reference"] if phase and phase["waiting"] else None
     slot_momentum.reviewed(row, features, proof)
     slot_volume.checked(row, rec)
     if "ofi_control" in rec:
@@ -172,7 +173,7 @@ def checked(row, rec):
             <= instant(proof["verified_at"])
             <= notice
             < instant(c["valid_until"])
-            and cost == cost_display(value, amount, c["verified_ref"]),
+            and cost == slot_opening.cost(cost_display(value, amount, c["verified_ref"]), opening_ref),
             "SHADOW_COST_UNVERIFIED",
         )
     covered = cost.get("round_trip_cost_bps") is not None and abs(value) > cost["round_trip_cost_bps"]
@@ -181,7 +182,7 @@ def checked(row, rec):
         and isclose(f["r_hat_percent"], 100 * expm1(value / 10000), abs_tol=1e-12)
         and isclose(f["p_up"], 0.5 * erfc(-value / f["sigma_6min_bps"] / sqrt(2)), abs_tol=1e-12)
         and (cost["outcome"] == "COVERED") == covered
-        and cost["direction"] == (("UP" if value > 0 else "DOWN") if covered else "NONE"),
+        and cost["direction"] == (("UP" if value > 0 else "DOWN") if covered and not opening_ref else "NONE"),
         "SHADOW_NUMBERS",
     )
     return True

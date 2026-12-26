@@ -244,3 +244,87 @@ class OpeningReview(TestCase):
             else:
                 self.assertEqual(view["status"], "mature")
                 self.assertNotIn("momentum", view["issue"])
+
+    def test_warmup_never_suggests_a_trade_even_when_the_return_exceeds_cost(self):
+        from datetime import timedelta
+        from trading_system.core import validate
+
+        if __package__:
+            from .test_approved_cost import cost_packet
+        else:
+            from test_approved_cost import cost_packet
+
+        m, panels = setup_model((0, 2))
+        s = opened(self.book, m)
+        self.assertTrue(s.activate()["slot_ready"])
+        for i in (0, 2):
+            from unittest.mock import patch
+
+            market = sf.qa._slot_inputs(s.daily, i, rising=True, spread=0.01)
+            with patch.object(sf, "original", return_value=market):
+                (_, sig, ev), state = expected(m, panels, i)
+            task = s.jobs["slot", str(i)]
+            sf.deliver_panel(s, ev, i)
+            sf.stocks.deliver(s.root, s.pin, s.e.feed, sf.SETTINGS, ev)
+            price, _, receipt = cost_packet(i, sig, ev, 0.01)
+            s.e.feed.put(receipt)
+            s.e.shadow.prime(s.e, task.when - timedelta(seconds=6))
+            sf.witness_proposal(s, i, m, ev, verified_cost=price)
+            s.e.shadow.prime(s.e, task.when - timedelta(seconds=2))
+            f = s.slot(i)["forecast"]
+            c = f["cost"]
+            self.assertEqual((c["outcome"], c["round_trip_cost_bps"]), ("COVERED", 0.03))
+            now = (task.when + timedelta(seconds=1)).isoformat()
+            self.assertEqual(approved_view.current(self.book, now, enabled=True)["live"]["forecast"], f)
+            self.assertEqual(
+                approved_view.project(self.book, now, symbol="AA", day=sf.DAY, slot=i)["issue"][
+                    "forecast"
+                ],
+                f,
+            )
+            if i == 0:
+                self.assertEqual(c["direction"], "NONE")
+                self.assertEqual(c["restriction"], "WARMUP_DRIFT")
+                self.assertEqual(c["opening_ref"], state["reference"])
+                bad = dict(c, direction="DOWN")
+            else:
+                self.assertEqual(c["direction"], "DOWN")
+                self.assertNotIn("restriction", c)
+                bad = dict(
+                    c, direction="NONE", restriction="WARMUP_DRIFT", opening_ref=state["reference"]
+                )
+            with self.assertRaisesRegex(ValueError, "SCHEMA_"):
+                validate("predictions.forecast", dict(f, cost=bad))
+
+    def test_a_longer_interaction_must_keep_the_current_position_operand(self):
+        from trading_system.core import canonical, decode
+        from trading_system.factor_delivery import inspect_minutes, snapshot
+
+        key = "c6_marubozu_x_vwap_distance"
+        plan = dict(PLAN, starts={key: 2})
+        m, panels = setup_model((0,), plan)
+        saved = sf.daily("current")[1]
+        frozen = canonical(
+            dict(
+                review=m["factor_review"],
+                session=saved["session"],
+                prior=saved["prior"],
+                as_of=m["as_of"],
+                sessions=saved["clock"]["sessions"],
+            )
+        )
+        _, _, ev = evidence(m, panels, 0, waiting=(key,))
+        f = ev["features"]
+
+        def produce():
+            _, (tapes, _) = inspect_minutes(frozen, ev["delivery"]["minutes"], health=ev["health"])
+            return snapshot(tapes, saved["prior"], m["factor_review"], f["slot_end"], f["available_at"])
+
+        self.assertEqual(produce()["application"]["waiting"], [key])
+        item = ev["delivery"]["minutes"]["equity"][0]
+        bar = decode(item["raw"].encode())
+        self.assertGreater(bar["volume"], 0)
+        bar.update(vwap=None, missing_fields=sorted(set(bar["missing_fields"]) | {"vwap"}))
+        item.update(raw=canonical(bar).decode(), sha256=bind(bar))
+        with self.assertRaisesRegex(ValueError, "R02_OPENING_OPERAND"):
+            produce()

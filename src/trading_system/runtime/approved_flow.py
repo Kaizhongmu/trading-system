@@ -11,7 +11,7 @@ from ..slots import MINUTE
 from . import approved_source as src, restrictions, signal_training as train
 from .outcomes import bind
 from .signal_factors import scope, number
-from .signal_plan import first_slot
+from .signal_plan import first_slot, comparison_plan
 
 RAW = "approved_flow/"
 MODEL = "approved_ofi/"
@@ -287,8 +287,28 @@ def _normalize(e, row, obs, memo=None):
     return norm
 
 
+def _window(row):
+    plan = row.get("opening_plan")
+    if plan is None:
+        return None
+    from ..slot_opening import plan as opening_plan
+
+    keys = sorted(plan["starts"])
+    check(plan == opening_plan(keys) and plan["first_factor_slot"] > 0, "R02_OPENING_PLAN")
+    return dict(plan=bind(plan), comparison=comparison_plan(keys, 2, policy="reviewed-ofi/1"))
+
+
 def _model_topic(row):
-    return MODEL + bind([series(row, QUOTE), row["settings"], row["rule_version"]])
+    keys = [series(row, QUOTE), row["settings"], row["rule_version"]]
+    if "opening_plan" in row:
+        keys.append(_window(row))
+    return MODEL + bind(keys)
+
+
+def _applicable(row, i):
+    if "opening_plan" not in row:
+        return True
+    return i >= _window(row)["comparison"]["first_slot"]
 
 
 def load_model(b, row, at):
@@ -298,6 +318,7 @@ def load_model(b, row, at):
     if (
         doc
         and _pinned(doc)
+        and doc.get("window") == _window(row)
         and doc["from_day"] <= row["day"]
         and doc["through"] < row["day"]
         and (
@@ -362,7 +383,8 @@ def estimate(e, row, observation, memo=None):
     obs = observation["raw"]
     try:
         norm = _normalize(e, row, obs, memo)
-        model = row.get("ofi_model")
+        usable = _applicable(row, obs["slot"])
+        model = row.get("ofi_model") if usable else None
         value = norm["value"]
         beta = model["beta"] if model else None
         mean = beta * value if value is not None and beta is not None else None
@@ -373,7 +395,8 @@ def estimate(e, row, observation, memo=None):
             beta=beta,
             model=model["version"] if model else None,
             mean_bps=mean,
-            reason=norm["reason"] or ("NO_OFI_MODEL" if not model else None),
+            reason=norm["reason"]
+            or ("FLOW_OPENING" if not usable else "NO_OFI_MODEL" if not model else None),
         )
     except src.ERRORS as exc:
         return dict(mode="MISSING", mean_bps=None, reason=src.reason(exc))
@@ -425,7 +448,9 @@ def checked(row, rec):
         check(data["mean_bps"] is None and data["reason"] == "PROXY_ONLY", "SHADOW_FLOW_CHANGED")
         return
     norm = data["norm"]
-    model = row.get("ofi_model")
+    usable = _applicable(row, obs["slot"])
+    model = row.get("ofi_model") if usable else None
+    check(usable or data["reason"] == (norm["reason"] or "FLOW_OPENING"), "SHADOW_FLOW_MODEL")
     check(
         norm["series_ref"] == obs["series"]
         and norm["fit_at"] == row["at"]
@@ -434,6 +459,7 @@ def checked(row, rec):
             and data["beta"] is data["model"] is None
             or model
             and _pinned(model)
+            and model.get("window") == _window(row)
             and data["model"] == model["version"]
             and data["beta"] == model["beta"]
             and model["series"] == obs["series"]
@@ -478,7 +504,10 @@ def refit(b, root, days, panel, params, *, fit_at, target):
     dates = list(days)[-train.TRAIN - train.EMBARGO : -train.EMBARGO]
     # Discard the entire day if a comparator was missing on an applicable
     # closed slot. The leading quote-anchor gap stays visible on the first slot.
-    batches = train.complete_flow_batches(panel, dates, first_slot("ofi", 2), instant(fit_at))
+    window = _window(root)
+    first = window["comparison"]["first_slot"] if window else first_slot("ofi", 2)
+    keys = tuple(root["opening_plan"]["starts"]) if window else ()
+    batches = train.complete_flow_batches(panel, dates, first, instant(fit_at), names=keys)
     points = [p for batch in batches for p in batch]
     beta = train.ofi_fit(points, params) if len(batches) >= train.OOS else None
     if beta is None:
@@ -494,6 +523,7 @@ def refit(b, root, days, panel, params, *, fit_at, target):
         ridge=params["ridge"],
         beta=beta,
         method="zero-intercept-ofi-ridge/1",
+        **(dict(window=window) if window else {}),
         inputs=bind(
             [
                 [p["comparison_ref"], p["day"], p["slot"], p["z"]["ofi"], p["y"], p["ready"].isoformat()]

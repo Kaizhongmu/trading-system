@@ -67,6 +67,13 @@ def warming(record):
     return record.get("application", {}).get("model_used") == DRIFT
 
 
+def cost(result, reference):
+    """Coverage remains measurable. A drift-only observation never recommends a trade."""
+    if reference and result["outcome"] == "COVERED":
+        return dict(result, direction="NONE", restriction=DRIFT, opening_ref=reference)
+    return result
+
+
 def checked(day, record):
     plan_row = day.get("opening_plan")
     rows = record["features"]["factors"]

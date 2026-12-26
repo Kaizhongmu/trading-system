@@ -828,6 +828,7 @@ const shadowReasons={
   R02_OPENING_REFERENCE:"缺本格开盘方案核准记录。本格停报，待核下一格。",
   R02_OPENING_INTERRUPTED:"预热期间行情中断。等待连续行情及全部因子重新就绪。",
   R02_OPENING_CLOCK:"开盘时格与预热方案不一致。本格停报。",
+  R02_OPENING_OPERAND:"形态预热中，交互项所需的位置或 VWAP 资料缺失。待完整时格。",
   R02_OPENING_REQUIRED:"已到可用时点的因子缺失。待完整时格。",
   R02_VOLUME_HISTORY:"同格历史量比无效。请核对原始成交量、历史均量及独立签件。",
   R02_VOLUME_PROFILE:"量比参考资料的版本、时格或成交量不符，请重新核准盘前资料。",
@@ -893,7 +894,7 @@ function orderComparison(c){
   const states={FLOW_NO_ANCHOR:"首档缺少窗口前的连续盘口",NO_ORDER_FLOW:"未收到同格核准盘口",
     NO_CONTROL_REVIEW:"缺本格独立盘口回执，已撤下对照",PRIVATE_INPUT:"盘口原件权限异常，已撤下对照",FLOW_CHANGED:"盘口原件有冲突",FLOW_LATE:"整包晚于可用期限",FLOW_SOURCE:"数据源或场所不在获准范围",
     MISSING_OR_WARMUP:"同位置历史不足",ZERO_SCALE:"历史尺度为零",INSUFFICIENT_PHASES:"完整时段不足三个",
-    NO_OFI_MODEL:"缺少开盘前冻结的订单流系数",FLOW_NOT_ELIGIBLE:"逐笔不连续或超时",PROXY_ONLY:"仅有成交方向代理"};
+    FLOW_OPENING:"开盘预热格只记录盘口，不做共同对照",NO_OFI_MODEL:"缺少开盘前冻结的订单流系数",FLOW_NOT_ELIGIBLE:"逐笔不连续或超时",PROXY_ONLY:"仅有成交方向代理"};
   const v=c.raw,n=c.norm;
   const out=box("block",node("h4","独立订单流对照"));
   if(v)out.append(p((c.mode==="TRUE_OFI"?"最优盘口净变化 ":"成交量方向代理 ")+num(v.raw,2)+"　·　"+v.venue+"　·　"+v.source));
@@ -1002,6 +1003,9 @@ function openingUse(r,d){
      values.length!==Object.keys(starts).length||r.features?.prior_card_id!==f.prior_card_id||
      r.features?.feature_snapshot_id!==f.feature_snapshot_id||Date.parse(r.features?.slot_end)!==end)throw Error();
   const waiting=Object.keys(starts).filter(k=>starts[k]>i).sort(),warm=waiting.length>0;
+  if((warm&&f.cost?.direction!=="NONE")||(warm&&f.cost?.outcome==="COVERED"&&
+       (f.cost.restriction!=="WARMUP_DRIFT"||f.cost.opening_ref!==a.reference))||
+     (!warm&&f.cost?.opening_ref))throw Error();
   if(a.model_used!==(warm?"WARMUP_DRIFT":"VALIDATED")||
      waiting.length!==a.waiting.length||waiting.some((key,n)=>a.waiting[n]!==key)||
      values.some(row=>!Object.hasOwn(starts,row.factor_id)||(waiting.includes(row.factor_id)?
@@ -1025,7 +1029,7 @@ function verifiedIssue(r,d){
   const opening=openingUse(r,d);
   const z=(!r.current||f.cost.outcome==="UNKNOWN"||Date.parse(r.cost_proof?.valid_until)>Date.now())?
     f.cost:{outcome:"UNKNOWN",direction:"NONE"};
-  const cost=z.outcome==="UNKNOWN"?"成本未知，不提供方向建议":z.outcome==="BELOW_COST"?"未覆盖往返成本，不提供方向建议":"已覆盖估计成本 · 仅供本机影子观察";
+  const cost=z.outcome==="UNKNOWN"?"成本未知，不提供方向建议":z.outcome==="BELOW_COST"?"未覆盖往返成本，不提供方向建议":opening?.warm?"已覆盖估计成本 · 开盘漂移不提供方向建议":"已覆盖估计成本 · 仅供本机影子观察";
   const out=box("block",box("row",node("h4",r.symbol+"　"+r.day+"　"+hm(f.slot_end)+" – "+hm(f.horizon_end)+" ET"),
        pill("模型 "+short(d.model_digest))),stats([["六分钟预期",ret(f.r_hat_bps),num(f.r_hat_bps,5)+" bp"],
        ["上涨概率",pct(f.p_up,2),"正态分布估计"],["预测波动",bp(f.sigma_6min_bps),"六分钟尺度"],

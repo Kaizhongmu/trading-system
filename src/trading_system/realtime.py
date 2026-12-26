@@ -5,6 +5,7 @@ from datetime import timedelta
 from types import MappingProxyType
 
 from .core import canonical, check, digest, instant, validate
+from . import slot_opening
 from .costs import checked_cost, cost_display
 from .factor_delivery import (RULE, SampleGap, checked_values, delivery_hash, freeze_review,
                               inspect_minutes)
@@ -136,13 +137,16 @@ class Replay:
         self.model_digest = verified_digest
         self._review = None
         self._prior_expiry = None
-        self._first_factor_slot = 0
+        self._opening_refs = MappingProxyType({})
         if factor_review is not None:
             self._review = freeze_review(factor_review, inputs=inputs[:-1],
                                          required={k for k, _ in self.weights.entries})
             self._prior_expiry = instant(factor_review["prior_envelope"]["valid_until"])
             if "opening_plan" in factor_review:
-                self._first_factor_slot = factor_review["opening_plan"]["first_factor_slot"]
+                plan = factor_review["opening_plan"]
+                self._opening_refs = MappingProxyType({
+                    t: slot_opening.application(plan, prior, t)["reference"] for t in self.windows
+                    if (t - self.opening) // step(slot_minutes) <= plan["first_factor_slot"]})
         self._last = None
 
     def evaluate(self, signal, *, guard, health, halted, warm, features, cost, cost_ref,
@@ -214,7 +218,7 @@ class Replay:
                 values = _values(features["factors"], opening=self.opening, end=t,
                                  weights=self.weights, approved_refs=approved_refs)
             branch, g = self.gates[major]
-            if (t - self.opening) // step(signal.slot_minutes) <= self._first_factor_slot:
+            if t in self._opening_refs:
                 numbers = opening_values(self.windows[t], mu_id_bps=self.mu,
                                          r_sofar_bps=features["r_sofar_bps"], g=g)
             else:
@@ -228,7 +232,8 @@ class Replay:
                                      as_of=features["available_at"], method="historical_median")
             numbers.update(g_branch=branch, horizon_minutes=6, horizon_end=self.windows[t].horizon_end,
                            ofi_mode=features["ofi_mode"],
-                           cost=cost_display(numbers["r_hat_bps"], total, cost_ref))
+                           cost=slot_opening.cost(cost_display(numbers["r_hat_bps"], total, cost_ref),
+                                                  self._opening_refs.get(t)))
         except SampleGap as exc:
             return stopped(signal, at, str(exc)), None
         except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, IndexError):

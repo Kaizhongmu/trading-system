@@ -1025,9 +1025,13 @@ test("opening decisions show only the independently confirmed phase of that exac
   const link={slot_end:end,prior_card_id:"C",feature_snapshot_id:"B"};
   const x={factor_id:"x",value:{transform:"WINSOR_Z"}};
   const y={factor_id:"y",source_bar_end:end,effective_from:end,value:{transform:"MISSING",reason:"RT18_CLOCK_WARMUP"}};
-  const r={slot:0,features:{...link,factors:[x,y]},forecast:{...link,drift_bps:1,r_hat_bps:1,contributions:[]},
+  const r={slot:0,features:{...link,factors:[x,y]},forecast:{...link,drift_bps:1,r_hat_bps:1,contributions:[],cost:{outcome:"UNKNOWN",direction:"NONE"}},
     proof:{approved_refs:["first"]},application:{reference:"first",first_factor_slot:2,plan_digest:"model",waiting:["y"],model_used:"WARMUP_DRIFT"}};
   const shown=ctx.openingUse(r,d);
+  const known={outcome:"COVERED",direction:"NONE",opening_ref:"first",restriction:"WARMUP_DRIFT"};
+  const priced=cost=>ctx.openingUse({...r,forecast:{...r.forecast,cost}},d);
+  assert.equal(priced(known).warm,true);
+  for(const delta of [{direction:"UP"},{opening_ref:"older"},{restriction:null}])assert.throws(()=>priced({...known,...delta}));
   assert.equal(shown.warm,true);
   assert.match(shown.info.x[2],/13:36:00/);
   for(const changed of [{slot:2},{proof:{approved_refs:["later"]}},{forecast:{...r.forecast,r_hat_bps:2}},

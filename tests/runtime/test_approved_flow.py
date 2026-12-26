@@ -395,3 +395,69 @@ class Flow(TestCase):
         self.assertEqual((after["observations"], after["value"]), (0, None))
         self.assertEqual(len(list(self.b.rows(flow._topic(row, 2), noticed, labeled=True))), 1)
         self.b.verify()
+
+    def test_predeclared_model_uses_the_same_fit_and_comparison_window(self):
+        from trading_system import slot_opening
+        from trading_system.runtime.clock import et
+        from trading_system.trading_clock import calendar_rows
+        from datetime import date
+
+        plan = slot_opening.plan(("c6_body_ratio",))
+        root = dict(
+            opening_plan=plan,
+            controls=ROUTES,
+            settings=SETTINGS,
+            symbol="AA",
+            day=DAY,
+            feeds={"equity": dict(source_ref="sample")},
+            rule_version="test",
+        )
+        sessions = calendar_rows(
+            date(2025, 11, 1), date(2026, 3, 31), available_at="2025-09-14T00:00:00Z"
+        )
+        by_date = {s["session_date"]: s for s in sessions if s["session_type"] == "regular"}
+        friday = max(d for d, s in by_date.items() if instant(s["close_at"]).weekday() == 4)
+        dates = [d for d in by_date if d <= friday][-61:]
+        at = et(friday, "23:59").isoformat()
+        data = {}
+        for day in dates:
+            ready = instant(by_date[day]["close_at"])
+            data[day] = [
+                dict(
+                    day=day,
+                    slot=i,
+                    ready=ready,
+                    comparison_mode=flow.TRUE,
+                    comparison_ref=day + "/" + str(i),
+                    z={"ofi": 1, "c6_body_ratio": 0.1} if i >= 2 else {"ofi": 1},
+                    row=dict(
+                        features=dict(
+                            ofi_mode="MISSING", scope=["AA", "MB", "SC", 2], duration=390, quality={}
+                        ),
+                        prediction=dict(model_used="VALIDATED" if i >= 2 else "WARMUP_DRIFT"),
+                    ),
+                    y=2 if i >= 2 and day != friday else 1e6,
+                )
+                for i in range(192)
+            ]
+        with TemporaryDirectory() as directory:
+            b = Book(Path(directory).resolve() / "fixture", "fixture")
+            try:
+
+                def fit():
+                    return flow.refit(b, root, dates, data, parameters(SETTINGS), fit_at=at, target=DAY)
+
+                model = {}
+                b.once("fit", at, lambda: model.update(fit()))
+                self.assertEqual((model["train_days"], model["observations"]), (60, 11400))
+                self.assertAlmostEqual(model["beta"], 2 / 1.1)
+                self.assertEqual(flow.load_model(b, root, at), model)
+                changed = dict(root, opening_plan=slot_opening.plan(("c12_upper_long",)))
+                self.assertIsNone(flow.load_model(b, changed, at))
+                self.assertFalse(flow._applicable(root, 1))
+                self.assertTrue(flow._applicable(root, 2))
+                del data[dates[0]][2]["z"]["ofi"]
+                rejected = fit()
+                self.assertEqual((rejected["train_days"], rejected["reason"]), (59, "NO_OFI_MODEL"))
+            finally:
+                b.close()
