@@ -10,6 +10,7 @@ import re
 from types import MappingProxyType
 from typing import NamedTuple
 
+from . import slot_candles
 from .core import canonical, check, decode, digest, instant, validate
 from .desk_inputs import settings
 from .intraday import MinuteTape, _slot_position, raw_factors
@@ -34,14 +35,25 @@ def _sha(value):
 
 
 def series_ref(instrument, factor, feeds):
-    return digest(canonical([DECISION, instrument, factor, feeds, 2]))
+    parts = [DECISION, instrument, factor, feeds, 2]
+    if slot_candles.definition(factor):
+        parts.append(slot_candles.PROFILE)
+    return digest(canonical(parts))
+
+
+def _binary(key):
+    definition = slot_candles.definition(key)
+    return definition[1] if definition else key not in _RAW
 
 
 def freeze_review(review, *, inputs, required):
     """Pin review bytes, not a caller-owned mutable approval flag."""
     prior, session, model, table, as_of, width, threshold, gates, clock = inputs
     config, rules = settings(), overlay()
-    check(type(review) is dict and set(review) == {
+    check(type(review) is dict, "R02_REVIEW_KEYS")
+    extended = "feature_set" in review
+    check(not extended or review["feature_set"] == slot_candles.PROFILE, "R02_FEATURE_SET")
+    check(set(review) - {"feature_set"} == {
         "decision", "method_ref", "feeds", "roster", "evaluation", "family", "t22",
         "training_end", "fit_at", "reviewed_at", "input_hash", "history", "training_digest",
         "prior_envelope", "prior_route",
@@ -71,13 +83,16 @@ def freeze_review(review, *, inputs, required):
     _check_feeds(review, prior, gates)
     check(set(review["history"]) == required, "R02_FACTORS")
     for key, offsets in review["history"].items():
-        check(key in _RAW or key.startswith("candle_2m.") and key[10:].strip(),
-              "R02_UNSUPPORTED")
+        check(key in _RAW or key.startswith("candle_2m.") and key[10:].strip()
+              or extended and slot_candles.definition(key) is not None, "R02_UNSUPPORTED")
         check(type(offsets) is dict and set(offsets) <= {str(i) for i in range(0, 30, 2)},
               "R02_OFFSETS")
         for pin in offsets.values():
             _sha(pin)
     frozen = {k: review[k] for k in ("history", "fit_at", "feeds")}
+    if extended:
+        check(any(slot_candles.definition(k) for k in required), "R02_FEATURE_SET")
+        frozen["feature_set"] = slot_candles.PROFILE
     return canonical(dict(review=frozen, prior=prior, session=session, sessions=clock["sessions"],
                           as_of=as_of))
 
@@ -192,13 +207,37 @@ def inspect_minutes(frozen, minutes, *, health):
     return observed, (tapes, last_received)
 
 
+def snapshot(tapes, prior, review, slot_end, available_at):
+    """Only raw values. The producing and independent reading paths call this separately."""
+    profile = review.get("feature_set")
+    check(profile in (None, slot_candles.PROFILE), "R02_FEATURE_SET")
+    raw = raw_factors(*tapes, slot_end=slot_end, available_at=available_at, slot_minutes=2,
+                      previous_close=prior["previous_close"], sigma_day_bps=prior["sigma_day_bps"],
+                      position_basis="signed_price_sigma" if profile else None)
+    if profile:
+        raw["periods"] = slot_candles.calculate(tapes[0], raw["raw"], instant(slot_end))
+    return raw
+
+
+def observed_factor(raw, key):
+    """Keep the exact close of the latest fully observed bar for this feature."""
+    at = raw["slot_end"]
+    candle = slot_candles.definition(key)
+    if not candle:
+        value = raw["raw"][key] if key in _RAW else raw["candles"][2]["flags"].get(key[10:])
+        return value, at
+    period, _, interaction = candle
+    bar = raw["periods"][str(period)]
+    if bar["end"] is None:
+        raise SampleGap("R02_CANDLE_" + str(period) + "M_WARMUP")
+    return raw["raw"].get(key), at if interaction else bar["end"]
+
+
 def _current(context, source_data, features):
     tapes, last_received = source_data
     check(last_received <= instant(features["received_at"]), "R02_RECEIPT")
-    prior = context["prior"]
-    raw = raw_factors(*tapes, slot_end=features["slot_end"], available_at=features["available_at"],
-                      slot_minutes=2, previous_close=prior["previous_close"],
-                      sigma_day_bps=prior["sigma_day_bps"])
+    raw = snapshot(tapes, context["prior"], context["review"],
+                   features["slot_end"], features["available_at"])
     check(all(raw[k] == features[k] for k in ("realized_overnight_bps", "r_sofar_bps"))
           and features["ofi_mode"] == "MISSING", "R02_RETURNS")
     return raw
@@ -258,7 +297,7 @@ def _historical(frozen, end, raw):
         ref = series_ref(context["prior"]["instrument_id"], key, review["feeds"])
         _history(points, review, key, ref, offset, traces)
         result[key] = seasonal_fit(target, points, sessions=context["sessions"],
-                                   fit_at=review["fit_at"], series_ref=ref, binary=key not in _RAW)
+                                   fit_at=review["fit_at"], series_ref=ref, binary=_binary(key))
     return MappingProxyType(result)
 
 
@@ -306,8 +345,8 @@ def checked_values(frozen, delivery, *, features, tapes, approved_refs):
     raw = _current(context, tapes, features)
     values, traces = {}, {}
     for key, row in rows.items():
-        binary = key not in _RAW
-        observed = raw["candles"][2]["flags"].get(key[10:]) if binary else raw["raw"][key]
+        binary = _binary(key)
+        observed, bar_end = observed_factor(raw, key)
         ref = series_ref(raw["instrument_id"], key, review["feeds"])
         if prepared:
             fit = history[key]
@@ -324,7 +363,7 @@ def checked_values(frozen, delivery, *, features, tapes, approved_refs):
         if reason:
             raise SampleGap("R02_" + reason)
         value = row["value"]
-        check(instant(row["source_bar_end"]) == end == instant(row["effective_from"])
+        check(instant(row["source_bar_end"]) == instant(bar_end) <= end == instant(row["effective_from"])
               and value["transform"] == ("CENTER_BINARY" if binary else "WINSOR_Z")
               and value["reference_ref"] == ref and ref in approved_refs
               and (binary or value["r02_decision_ref"] == DECISION in approved_refs)

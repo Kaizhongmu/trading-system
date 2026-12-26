@@ -111,3 +111,16 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
 .brief-list>details{scroll-margin:16px 0}
 .sample-link{display:inline-block;color:var(--teal);text-underline-offset:.2em;font-weight:600;padding:.55rem 0}
 .sample-link:hover,.sample-link:focus-visible{text-decoration-thickness:2px}
+
+@media(max-width:680px){
+  .used-candles table,.used-candles tbody{display:block}
+  .used-candles thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .used-candles tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 4px;padding:11px 0;border-top:1px solid #dbe8e5}
+  .used-candles td{padding:0;border:0;min-width:0;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+  .used-candles td:nth-child(1){font-weight:650}
+  .used-candles td:nth-child(2)::after{content:" ET";font-size:11px;color:var(--dim)}
+  .used-candles td:nth-child(n+4)::before{display:block;color:var(--dim);font-size:12px}
+  .used-candles td:nth-child(4)::before{content:"原值"}
+  .used-candles td:nth-child(5)::before{content:"标准化值"}
+  .used-candles td:nth-child(6)::before{content:"贡献 bp"}
+}

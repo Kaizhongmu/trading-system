@@ -809,6 +809,11 @@ const shadowReasons={
   PRIOR_CONFIG:"日卡原件或保管目录配置不合格",PRIOR_PROFILE_MISSING:"缺少盘前授权输入配置",
   PRIOR_DATE_MISSING:"当日尚无盘前输入",PRIOR_V1_MISSING:"缺少当日 v1 的原件配置",PRIOR_CLOCK:"原件尚不可用或超过时限",
   PRIOR_INPUT_MISSING:"周包或日频增量原件未到",PRIOR_INPUT_PIN:"原件不匹配",PRIOR_VERSION:"版本不符或未到截止时间",
+  R02_CANDLE_2M_WARMUP:"等待第一根完整的 2 分钟 K 线，开盘连续时最早 09:32 ET。",
+  R02_CANDLE_6M_WARMUP:"等待第一根完整的 6 分钟 K 线，开盘连续时最早 09:36 ET。",
+  R02_CANDLE_12M_WARMUP:"等待第一根完整的 12 分钟 K 线，开盘连续时最早 09:42 ET。",
+  R02_FEATURE_SET:"形态版本与盘前批准不符，请重新核对模型与来源。",
+  R02_UNSUPPORTED:"该版未核准这些因子，需匹配的模型、历史及独立复核。",
   R02_MA10_WARMUP:"十格均线预热中。需从开盘或复牌起积满十根完整的两分钟柱，开盘连续时最早 09:50 ET 可计算。",
   R02_MISSING_CURRENT:"本格缺少模型要求的原始值，待下一格三路输入齐全后重算。",
   R02_MISSING_OR_WARMUP:"同位置历史未满，连续值需 252 个同长交易日，形态标记需 20 日。缺口不填零。",
@@ -873,6 +878,34 @@ function orderComparison(c){
   out.append(details("核对盘口时钟、来源与对照版本",view(c)));
   return out;
 }
+function candleReadings(r){
+  const f=r.forecast,x=r.features;
+  const bars=(x?.factors||[]).filter(a=>/^c(2|6|12)_/.test(a.factor_id));
+  if(!bars.length)return null;
+  const fail=()=>p("形态因子的来源时点或版本无法核对，请重新读取该格。","warn");
+  const used=new Map(f.contributions.map(v=>[v.factor_id,v.contribution_bps])),end=Date.parse(f.slot_end);
+  if(!Number.isInteger(r.slot)||r.slot<0||x.slot_minutes!==2||x.instrument_id!==r.symbol||x.target_session!==r.day||
+    !x.feature_snapshot_id||f.feature_snapshot_id!==x.feature_snapshot_id||x.prior_card_id!==f.prior_card_id||
+    !Number.isFinite(end)||end!==Date.parse(x.slot_end)||end!==Date.parse(r.end))return fail();
+  const elapsed=2*(r.slot+1),rows=[];
+  const labels={body_ratio:"实体占比",close_pos:"收盘位置",doji_body_ratio:"十字星",marubozu:"光头光脚",
+    upper_long:"长上影",lower_long:"长下影",spinning_top:"螺旋桨",harami:"孕线",body_z:"实体标准分"};
+  for(const item of bars){
+    const key=item.factor_id,[,minutes,field]=key.match(/^c(2|6|12)_(.*)$/),span=Number(minutes);
+    const close=end-(elapsed%span)*60000,intersection=field.includes("_x_");
+    const v=item.value,binary=v?.transform==="CENTER_BINARY",scaled=binary?v.centered:v?.z;
+    if(span>elapsed||Date.parse(item.source_bar_end)!==(intersection?end:close)||Date.parse(item.effective_from)!==end||
+      !Number.isFinite(used.get(key))||!Number.isFinite(scaled)||
+      (binary?typeof v.raw!=="boolean":v?.transform!=="WINSOR_Z"||!Number.isFinite(v?.raw)))return fail();
+    rows.push([span+" 分钟",hm(close),labels[field]||field,binary?(v.raw?"是":"否"):num(v.raw,5),
+      num(scaled,5),num(used.get(key),5)]);
+  }
+  rows.sort((a,b)=>parseInt(a[0],10)-parseInt(b[0],10));
+  const note=bars.some(a=>a.factor_id.includes("_x_"))?"位置交互另用本格截至 "+hm(end)+" ET 的距离。":"";
+  return box("used-candles",node("h4","本格使用的已闭合 K 线"),
+    table(["周期","收盘 ET","形态或数值","原值","标准化值","贡献 bp"],rows),
+    p("以开盘为起点，按最后一根完整 K 线计算。"+note,"note"));
+}
 function verifiedIssue(r,d){
   const f=r.forecast;
   if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
@@ -891,6 +924,8 @@ function verifiedIssue(r,d){
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
        view({输入截至:r.input_cutoff,分钟有效期:r.validity,特征:r.features,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+  const candles=candleReadings(r);
+  if(candles)out.append(candles);
   if(r.ofi_control)out.append(orderComparison(r.ofi_control));
   return out;
 }

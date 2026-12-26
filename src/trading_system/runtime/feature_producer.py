@@ -5,8 +5,8 @@ from datetime import timedelta
 import os
 
 from ..core import canonical, check, decode, digest, instant, validate
-from ..factor_delivery import DECISION, HistoryPanel, delivery_hash
-from ..intraday import MinuteTape, raw_factors
+from ..factor_delivery import DECISION, HistoryPanel, delivery_hash, observed_factor, snapshot
+from ..intraday import MinuteTape
 from ..market_feed import _directory
 from ..shadow_exchange import private_read, store_new
 from ..slots import MINUTE, HORIZON, next_slot
@@ -115,7 +115,7 @@ def _factors(ctx, raw, history, available):
     output = []
     for key, fit in fits.items():
         binary = fit.binary
-        v = raw["candles"][2]["flags"].get(key[10:]) if binary else raw["raw"][key]
+        v, bar_end = observed_factor(raw, key)
         score, reason = fit.apply(v, end, available)
         if reason:
             if key == "ma10_distance" and reason == "MISSING_CURRENT":
@@ -127,9 +127,7 @@ def _factors(ctx, raw, history, available):
         else:
             value.update(transform="WINSOR_Z", z=score, r02_decision_ref=DECISION)
         output.append(
-            dict(
-                factor_id=key, source_bar_end=raw["slot_end"], effective_from=raw["slot_end"], value=value
-            )
+            dict(factor_id=key, source_bar_end=bar_end, effective_from=raw["slot_end"], value=value)
         )
     return output
 
@@ -219,14 +217,7 @@ def produce(e, ctx, settings, index, end, at):
     check(not target.exists() and not (ctx.verifier / target.name).exists(), "FEATURE_ALREADY_DELIVERED")
     tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at)
     card = ctx.daily["prior"]
-    current = raw_factors(
-        *tapes,
-        slot_end=end.isoformat(),
-        available_at=at,
-        slot_minutes=2,
-        previous_close=card["previous_close"],
-        sigma_day_bps=card["sigma_day_bps"],
-    )
+    current = snapshot(tapes, card, ctx.model["factor_review"], end.isoformat(), at)
     offset = current["position"][1]
     history = panel(ctx, offset, end)
     history_ref = digest(history.raw)

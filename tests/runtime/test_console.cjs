@@ -938,3 +938,27 @@ test("after-hours observations require the same close, source, edition and as-of
     assert.match(draw(change),/暂不展示/);
   }
 });
+
+test("a reviewed multi-period candle has its own close and the current decision time",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>x,table:(_,rows)=>rows,node:(_,x)=>x,hm:t=>new Date(t).toISOString().slice(11,19),num:x=>x};
+  vm.runInNewContext(source.slice(source.indexOf("function candleReadings("),source.indexOf("function verifiedIssue(")),ctx);
+  const day="2026-03-31",end=day+"T13:44:00Z",last=day+"T13:42:00Z";
+  const factor_id="c12_upper_long";
+  const link={slot_end:end,feature_snapshot_id:"ref",prior_card_id:"fixed"};
+  const forecast={...link,contributions:[{factor_id,contribution_bps:0.12}]};
+  const bar={factor_id,source_bar_end:last,effective_from:end,value:{transform:"CENTER_BINARY",centered:-0.4,raw:false}};
+  const current={...link,slot_minutes:2,target_session:day,instrument_id:"AA"};
+  function read(delta={},changes={}){
+    const features={...current,factors:[{...bar,...delta}],...changes};
+    return ctx.candleReadings({forecast,day,symbol:"AA",slot:6,end,features});
+  }
+  const result=read();
+  assert.equal(result[0],"used-candles");
+  assert.deepEqual(Array.from(result[2][0]),["12 分钟","13:42:00","长上影","否",-0.4,0.12]);
+  for(const delta of [{source_bar_end:end},{effective_from:last},{value:{...bar.value,raw:null}}]){
+    assert.match(read(delta),/无法核对/);
+  }
+  assert.match(read({},{feature_snapshot_id:"old"}),/无法核对/);
+  assert.equal(read({factor_id:"spread_bps"}),null);
+});
