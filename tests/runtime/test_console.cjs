@@ -917,3 +917,24 @@ test("a local archive can be opened before choosing any live stock",()=>{
   show();
   assert.equal(reads,2);
 });
+
+test("after-hours observations require the same close, source, edition and as-of receipt",()=>{
+  const file=require("node:fs").readFileSync(require.resolve("../../web/research-evidence.js"),"utf8");
+  const ctx={box:(...v)=>v,p:v=>v,hm:v=>v,money:v=>v,num:v=>v,local:v=>v,ret:v=>v,node:(_,s)=>s,view:v=>v,details:(_,x)=>x};
+  vm.runInNewContext(file.slice(file.indexOf("function postPrice("),file.indexOf("function marketFacts(")),ctx);
+  const day="2026-11-27",at=hm=>day+"T"+hm+":00-05:00",symbol="AAA";
+  const bar={edition:"fixture-1",source:"fixture",close:70,available_at:at("13:01")};
+  const evidence={symbol,day,source:"fixture",venue_scope:"all",edition:bar.edition,currency:"USD",close:71,
+    start:at("13:00"),end:at("17:00"),received_at:at("17:00"),available_at:at("17:01"),
+    upstream_at:at("17:01"),transport_at:at("17:02"),sha256:"a".repeat(64)};
+  const extra={symbol,day,regular_close:70,regular_at:bar.available_at,available_at:at("17:02"),bps:10000*Math.log(71/70),evidence};
+  const draw=(changes={},asOf=at("17:02"))=>ctx.postPrice(symbol,day,bar,{...extra,...changes},asOf);
+  assert.equal(draw()[0],"post-observation");
+  assert.match(draw({reason:"POST_CONFLICT"}),/冲突/);
+  assert.match(draw({},at("17:01")),/暂不展示/);
+  for(const change of [{bps:null},{bps:0},{regular_close:69},{evidence:null},
+    ...[{day:"2026-11-28"},{symbol:"BBB"},{source:"elsewhere"},{edition:"other"},{currency:"EUR"},
+        {close:0},{end:at("17:04")},{start:at("17:00")},{sha256:""}].map(x=>({evidence:{...evidence,...x}}))]){
+    assert.match(draw(change),/暂不展示/);
+  }
+});

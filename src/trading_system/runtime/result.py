@@ -916,6 +916,7 @@ def _unissued_close(book, row, at):
     from .research_market import closing_observations
     from .research_policy import ResearchPolicy
     from .integrity import price_scope
+    from .after_hours import after_close
 
     symbol, day = row["symbol"], row["day"]
     feed, session = Feed(book), _session(day)
@@ -941,13 +942,16 @@ def _unissued_close(book, row, at):
     return dict(
         closing=closing_observations(
             feed, symbol, day, cutoff, price, prev, ResearchPolicy(), issued=False
-        )
+        ),
+        **after_close(feed, price, at),
     )
 
 
 def _daily(book, row, at, feed, base):
     label = book.recorded("daily", row["day"], at)
     values = defaultdict(list)
+    from .after_hours import after_close
+
     prices = closing = None
     from .restrictions import interrupted_day
 
@@ -1021,6 +1025,7 @@ def _daily(book, row, at, feed, base):
         source=label and label["source"],
         prices=prices,
         closing=closing,
+        **(after_close(feed, actual, at) if closing else {}),
         start=session["open_at"],
         end=session["close_at"],
         input_bars=source,

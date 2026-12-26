@@ -466,11 +466,16 @@ class Engine:
         # Historic list access only covers daily prices. Raw news can still veto
         # an issue through restrictions.blocked, but cannot supply a positive input.
         records = [] if self.price_study else self.feed.records("news", at)
+        from .after_hours import for_research
+
+        monitored = panel if self.price_study else for_research(self.feed, panel, at)
         findings = research.analyze(
-            **common,
+            **dict(common, panel=monitored),
             records=records,
             previous=old,
-            monitor=lambda symbols: self.feed.panel(settings, at, target, only=symbols),
+            monitor=lambda symbols: for_research(
+                self.feed, self.feed.panel(settings, at, target, only=symbols), at
+            ),
         )
         from .daily_diagnostics import supplement
 

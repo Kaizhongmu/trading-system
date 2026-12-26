@@ -103,6 +103,8 @@ python3.11 -m venv .venv
 `./trade import --file "$INPUT"` 或在运行目录 `inbox` 中原子交付 `.jsonl`，每行一个 UTF-8 JSON 对象，整件核对成功才入账。保留时区的 ISO 日期时间，外层 `available_at` 为真实可知时刻。本机新导入另保留来源时间，最早从实际接收开始用。相同文件按内容去重。仅测试环境可有 `fixture=true`。回放只接收有当时证据的真实历史文件，不得把今日整理时间回填到历史。
 
 - 价格行顶层有 `kind,symbol,source,day,available_at`。`daily`、`minute` 另需 `open,high,low,close,volume` 和适用的复权元数据。分钟还需 `start,end`，只接已闭的完整一分钟。指数无量必须明确按指数契约登记。`pre` 单列 `observed_at,pre_bps`，不混入开盘后值。
+- 在已允许本地研究的范围内，盘后单独送 `kind=post`，另含 `day,symbol,source,available_at` 及原件 `record`。原件遵循 `markets.bar`，`session=after_hours`，从该日实际收盘起累计至已结束的时点，最迟美东 20:00。只接受与正盘同标的、来源、场所、币种（USD）和复权版本的股票行情。正盘 `daily` 要带 `venue_scope,currency,adjustment_version` 及明确的复权口径。日线原价来源无法补出盘后价格。
+- 「每日跟踪」内「计算依据与收件时间」可查盘后原件。晚到的盘后价单列在「事后收盘观测」，在两段行情均到达后计算 `10000 × ln(盘后价 / 正盘收盘价)`。优先最长已闭窗口，再取来源最新修订。冲突或窗口内交易中断时不计盘后涨跌。重算不改已锁定日卡、正盘标签和历史误差。仅获准日线的回放不引入盘后原件。
 - 研究件用 `kind=news`，分析、复核和修订在 `record` 内分型。详见[研究收件](runtime-research.md)。`event_trade` 的 `record` 包含 `event_id,at,available_at,verified_ref,adjustment,adjustment_version,first_executable,interruptions,symbols,adjusted`，须三个不同对象、首个可成交点、同一调整口径、无中断。未提供独立可追溯的依据，禁止用收盘价代填。
 - 日频规则见[三阶段估计](runtime-daily.md)及[前向比较与日频影子](runtime-daily-shadow.md)。盘中 `flow_evidence,cost_evidence,execution,review_receipt` 分开交付，见[因子、训练和复核](runtime-signals.md)。`record.verified_ref` 是外部依据引用，无法单靠一个字符串证明来源真实。可执行行情的授权与独立复核仍由供数方负责。
 

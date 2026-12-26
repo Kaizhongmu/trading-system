@@ -235,6 +235,10 @@ def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
                 previous_at=pair[0]["available_at"] if prev else None,
                 post_at=result.get("post_at"),
             )
+            if after is not None and r.get("post_input"):
+                inputs["post"] = r["post_input"]
+            if r.get("post_gap"):
+                inputs["post_gap"] = r["post_gap"]
         result["missing_fields"] = sorted(k for k, v in result.items() if v is None)
     return result
 
@@ -263,7 +267,9 @@ def observation_inputs(feed, analysis):
     days = list(dates)[-(max(policy.sigma_days, 20) + 2) :]
     if not days:
         return {}
-    panel = feed.panel(None, cutoff, target, only=targets, since=days[0])
+    from .after_hours import for_research
+
+    panel = for_research(feed, feed.panel(None, cutoff, target, only=targets, since=days[0]), cutoff)
     evidence = {}
     for symbol, pair in targets.items():
         source = _rows(symbol, days, dates, panel, at, Counter())

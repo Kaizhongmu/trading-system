@@ -104,11 +104,15 @@ def preview(engine, settings, at):
     panel = engine.feed.panel(settings, at, target)
     previous = engine.previous_research(settings, at, preview=True)
     common = dict(settings=settings, target=target, at=at, calendar=engine.calendar, panel=panel)
+    from .after_hours import for_research
+
     result = analyze(
-        **common,
+        **dict(common, panel=for_research(engine.feed, panel, at)),
         records=engine.feed.records("news", at),
         previous=previous,
-        monitor=lambda symbols: engine.feed.panel(settings, at, target, only=symbols),
+        monitor=lambda symbols: for_research(
+            engine.feed, engine.feed.panel(settings, at, target, only=symbols), at
+        ),
     )
     book = engine.b
     preview_card = baseline = None

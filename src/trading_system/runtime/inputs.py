@@ -85,6 +85,7 @@ def validate_supplement(kind, row, ready):
 
 
 def validate_bar(row):
+    check(not {"post_input", "post_gap"}.intersection(row), "POST_FIELDS")
     symbol, source = ticker(row["symbol"]), row["source"]
     check(type(source) is str and source.strip() and len(source) <= 256, "SOURCE")
     day = date.fromisoformat(row["day"])
@@ -266,7 +267,11 @@ class Feed:
         sha = digest(raw)
         kind = row.get("kind")
         diagnostic = ("coefficient_prior", "diagnostic_review", "diagnostic_forecast")
-        if kind in BOOK_SUPPLEMENTS:
+        if kind == "post":
+            from .after_hours import validate_post
+
+            symbol, day, stop = validate_post(row)
+        elif kind in BOOK_SUPPLEMENTS:
             symbol, day, stop = validate_supplement(kind, row, ready)
         elif kind == "interruption":
             check(

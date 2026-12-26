@@ -365,7 +365,34 @@ function candleText(text){
     dragonfly_doji:"蜻蜓十字",gravestone_doji:"墓碑十字",morning_star:"启明星",evening_star:"黄昏星"};
   return text?.split("、").map(k=>names[k]||k).join("、");
 }
-function marketFacts(row,linked){
+function postPrice(symbol,day,bar,extra,asOf){
+  const reason={POST_SCOPE:"盘后原件与日线的来源、交易场所或复权口径不匹配，需同版行情。",
+    POST_CONFLICT:"盘后收件有冲突，等待同一来源的明确修订。",
+    POST_INTERRUPTED:"盘后窗口内有交易中断，本段不计涨跌。"};
+  if(extra?.reason)return p(day+" · "+(reason[extra.reason]||"无法核实盘后原件。"),"warn");
+  const x=extra?.evidence;
+  const ready=Date.parse(extra?.available_at);
+  const stamps=x?[x.start,x.end,x.received_at,x.available_at,x.upstream_at,x.transport_at].map(Date.parse):[];
+  if(!x||extra.symbol!==symbol||extra.day!==day||x.symbol!==symbol||x.day!==day||
+      x.edition!==bar.edition||x.source!==bar.source||!x.venue_scope||x.currency!=="USD"||
+      extra.regular_close!==bar.close||extra.regular_at!==bar.available_at||
+      ![bar.close,x.close].every(v=>Number.isFinite(v)&&v>0)||!Number.isFinite(extra.bps)||
+      Math.abs(10000*(Math.log(x.close)-Math.log(bar.close))-extra.bps)>1e-8||
+      !/^[a-f0-9]{64}$/.test(x.sha256)||!(stamps[0]<stamps[1]&&stamps.slice(1).every((v,i)=>stamps[i]<=v))||
+      !(ready===Math.max(stamps.at(-1),Date.parse(bar.available_at))&&ready<=Date.parse(asOf))){
+    return p("盘后原件与收盘价、版本或时间不符，暂不展示。","warn");
+  }
+  return box("post-observation",node("h4",day+"　盘后观测　"+hm(x.start)+" – "+hm(x.end)+" ET"),
+    p("收盘 "+money(bar.close)+" → 盘后 "+money(x.close)+"　·　"+ret(extra.bps)+"　("+num(extra.bps,4)+" bp)"),
+    p("可用 "+local(extra.available_at)+" ET　·　"+x.source+"　·　"+x.venue_scope+"　·　复权版 "+x.edition,"note"),
+    details("核对盘后收件与原件",view({
+      标的:x.symbol,交易日:x.day,盘后开始:x.start,盘后截止:x.end,盘后价:x.close,币种:x.currency,
+      来源:x.source,交易场所范围:x.venue_scope,复权版:x.edition,来源接收时间:x.received_at,
+      来源可用时间:x.available_at,上游交付时间:x.upstream_at,本机可用时间:x.transport_at,
+      正盘价可用时间:extra.regular_at,收件编号:x.sha256
+    })));
+}
+function marketFacts(row,linked,asOf){
   const pair=row.days.map(x=>({x,y:linked[x.day]?.snapshot_ref===x.snapshot_ref?linked[x.day]:null}));
   const label=d=>d.x.day;
   const columns=["交易观测",...pair.map(label)];
@@ -404,6 +431,11 @@ function marketFacts(row,linked){
       p("该日行情可用 "+local(y.available_at)+" ET"+(y.edition?"，价格版本 "+y.edition:"")+"。","note"),
       p(y.previous_day?"前收来自 "+y.previous_day+"，可用 "+local(y.previous_at)+" ET。":"缺可比前收，涨跌与跳空不计算。","note"),
       p("观测快照 "+short(x.snapshot_ref)+"。"+(y.post_at?"盘后行情可用 "+local(y.post_at)+" ET。":"未收到可用的盘后行情。"),"note"));
+    if(y.post||y.post_gap){
+      const extra={reason:y.post_gap,symbol:row.symbol,day:x.day,regular_close:y.close,regular_at:y.available_at,
+        available_at:y.field_at?.after_hours_bps,bps:x.after_hours_bps,evidence:y.post};
+      source.append(postPrice(row.symbol,x.day,y,extra,asOf));
+    }
     const timeNames={return_bps:"涨跌",gap_bps:"跳空",volume_ratio:"量比",ma_distance_sigma:"距均线",pattern_text:"形态",after_hours_bps:"盘后"};
     const later=new Map();
     for(const [k,t] of Object.entries(y.field_at||{}))if(timeNames[k]&&Date.parse(t)>=Date.parse(y.available_at)&&t!==y.available_at){
@@ -480,7 +512,7 @@ function checkPanel(row,r,card){
 }
 function marketObservation(row,r,card=null){
   const linked=r.observation_inputs?.[row.symbol]||{};
-  const {basis,source}=marketFacts(row,linked);
+  const {basis,source}=marketFacts(row,linked,r.at);
   const h=row.history;
   const why={NO_RECENT_DAY:"缺最近交易日行情",INCOMPLETE_FEATURES:"缺少完整量比、涨跌或跳空，无法匹配",
     ADJUSTMENT_UNVERIFIED:"缺同版复权序列",INSUFFICIENT_MATURED_RESIDUALS:"成熟的次日残差不足",ZERO_FEATURE_VARIANCE:"历史特征没有足够变化",NO_MATCH:"没有同时满足条件的样本"};

@@ -359,12 +359,16 @@ function closingFacts(r){
     show.append(p("收盘原件与当前标的或窗口不一致，暂不显示观测。","warn"));
     return show;
   }
-  const {basis,source}=marketFacts(c,c.inputs);
+  const {basis,source}=marketFacts(c,c.inputs,c.at);
   show.append(p((issued?"与结算使用同一份日线。":"当日没有签发日卡。这些行情仅供事后查阅，不计入预测成绩。")+
     "行情截至 "+local(c.at)+" ET，未回填当时的输入。","note"),
     p("跳空 "+bp(last.gap_bps)+"　·　前收到收盘 "+bp(last.return_bps)+"　·　收盘位置 "+pct(last.close_position)+
       "　·　成交量 "+count(bar.volume)),
     details("核对两日交易观测与原件",box("",basis,source)));
+  if(r.post_close){
+    show.append(postPrice(r.symbol,r.day,bar,r.post_close,r.as_of),
+      p("盘后观测单独更新，日卡仍按正盘收盘价结算。","note"));
+  }
   if(issued&&c.inferences?.length)show.append(marketInferences(c));
   return show;
 }
