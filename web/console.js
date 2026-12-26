@@ -973,8 +973,11 @@ function minuteText(d){
   if(reasons.includes("STREAM_SCOPE"))return line("证券代码与批准范围或文件名不符",stamp+"核对三路证券及其原文件。本格不补签。");
   if(row.status==="NO_APPROVED_MINUTE_SOURCE")return line("未找到可核准的分钟源",stamp+"核对当日配置、来源许可与盘前原件。");
   const restored=d.live?.day===d.day&&Date.parse(d.live.end)>=end?d.live.prediction?.gaps||[]:[];
-  if(row.status==="BLOCKED"&&reasons.includes("STREAM_CONFLICT")&&Date.parse(row.conflicting_end)===end-60000)
-    return line("前一分钟的重传与原件冲突",stamp+"受影响的行情截止 "+hm(row.conflicting_end)+" ET。相关时格暂停展示，已发预测可查历史。请核对来源和独立回执。");
+  if(row.status==="BLOCKED"&&reasons.some(k=>["STREAM_CONFLICT","STREAM_PREFIX_CHANGED","STREAM_TAIL_CHANGED"].includes(k))&&Date.parse(row.conflicting_end)===end-60000)
+    return line(reasons.includes("STREAM_PREFIX_CHANGED")?"前一分钟的封存行情已被改写":"前一分钟的重传与原件冲突",stamp+"受影响的行情截止 "+hm(row.conflicting_end)+" ET。相关时格暂停展示，已发预测可查历史。请核对来源和独立回执。");
+  const conflict=Date.parse(d.minute_conflict);
+  if(restored.includes("MARKET_MINUTE_CONFLICT")&&conflict<end&&new Date(conflict).toISOString().slice(0,10)===d.day)
+    return line("此前分钟行情存在冲突","争议行情截止 "+hm(d.minute_conflict)+" ET，最近收件格末 "+hm(row.end)+" ET。后续计算依赖这段行情，暂停发布。请核对来源和独立回执。");
   if(restored.includes("MARKET_MINUTE_CONFLICT")||reasons.some(k=>["STREAM_CONFLICT","STREAM_TAIL_CHANGED","STREAM_EXPORT_CONFLICT"].includes(k)))
     return line("同格分钟行情冲突",stamp+"本格停报，涉及的窗口不计分。请核对原件和独立回执。");
   if(restored.includes("MARKET_MINUTE_EVIDENCE"))return line("旧收件凭据无法核实",stamp+"保留原账，暂停使用。请核对当日许可和三路原件。");

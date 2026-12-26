@@ -78,14 +78,22 @@ def _tail(src, name, opening_pin, prior, *, sealed_only=False):
 def confirm_ranges(src, plan, layout, opening_pin, batches):
     """One descriptor per stream per release, one fresh read per original range."""
     by_name = {}
-    for batch in batches:
+    for stop, batch in batches:
         for _, name, cursor in streams(plan, layout, batch):
             check(cursor, "STREAM_CURSOR")
-            by_name.setdefault(name, []).append(cursor)
+            by_name.setdefault(name, []).append((stop, cursor))
     for name, ranges in by_name.items():
         with _stream_file(src, name, opening_pin) as (descriptor, info, identity):
-            for cursor in ranges:
-                _segment(descriptor, info, identity, cursor)
+            for stop, cursor in ranges:
+                try:
+                    _segment(descriptor, info, identity, cursor)
+                except ValueError as exc:
+                    if str(exc) == "STREAM_PREFIX_CHANGED":
+                        # Attribute the altered bytes to the original receipt,
+                        # even when it is older than the settlement window.
+                        return stop
+                    raise
+    return None
 
 
 def streams(plan, layout, prior):
@@ -194,6 +202,26 @@ def _publish(src, end, records):
         os.fsync(src)
 
 
+def _changed_retry(raw, previous, plan, owner, end):
+    """A changed pending tail need not implicate the preceding closed minute."""
+    if not previous:
+        return False
+    originals = set(previous.splitlines(keepends=True))
+    for line in raw.splitlines(keepends=True):
+        if not line.endswith(b"\n") or line in originals:
+            continue
+        try:
+            item = decode(line)
+            key = ticker(item["symbol"])
+            if key in plan["feeds"] and owner in (None, key) and instant(item["end"]) == end - MINUTE:
+                return True
+        except intake._ERRORS:
+            # Undecodable input still blocks this import. It cannot be assigned
+            # to the previous close without a symbol and an exact timestamp.
+            continue
+    return False
+
+
 def _conflict_time(result, end):
     # Distinguish a changed retry of the preceding close from two conflicting
     # copies of the *new* minute. Keep the external error code stable.
@@ -279,6 +307,13 @@ class Stream:
                 duplicates = 0
                 read_at = now
                 missing, partial = set(), set()
+
+                def changed_tail(raw, previous, owner):
+                    result = report("BLOCKED", "STREAM_TAIL_CHANGED")
+                    if _changed_retry(raw, previous, plan, owner, end):
+                        result["conflicting_end"] = (end - MINUTE).isoformat()
+                    return result
+
                 for owner, name, previous_cursor in streams(plan, layout, prior):
                     try:
                         identity, offset, previous, raw = _tail(src, name, opening_pin, previous_cursor)
@@ -287,18 +322,24 @@ class Stream:
                             return report("BLOCKED", "STREAM_LOST")
                         missing.add(owner)
                         continue
+                    except ValueError as exc:
+                        # Here the cursor covers the *previous* receipt. A
+                        # change at the final import check covers the new one.
+                        if previous_cursor and str(exc) == "STREAM_PREFIX_CHANGED":
+                            return dict(report("BLOCKED", str(exc)), conflicting_end=prev.isoformat())
+                        raise
                     observed = intake._now()
                     check(read_at <= observed < instant(plan["valid_until"]), "STREAM_CLOCK")
                     read_at = observed
                     if name in pending:
                         old = pending[name]
-                        check(
+                        if not (
                             old["identity"] == identity
                             and old["offset"] == offset
                             and len(raw) >= old["size"]
-                            and digest(raw[: old["size"]]) == old["digest"],
-                            "STREAM_TAIL_CHANGED",
-                        )
+                            and digest(raw[: old["size"]]) == old["digest"]
+                        ):
+                            return changed_tail(raw, previous, owner)
                     pending[name] = dict(
                         identity=identity, offset=offset, size=len(raw), digest=digest(raw)
                     )
@@ -309,10 +350,8 @@ class Stream:
                     if name in confirmed:
                         retry = confirmed[name]
                         skip = retry["size"]
-                        check(
-                            0 < skip <= complete and digest(raw[:skip]) == retry["digest"],
-                            "STREAM_TAIL_CHANGED",
-                        )
+                        if not (0 < skip <= complete and digest(raw[:skip]) == retry["digest"]):
+                            return changed_tail(raw, previous, owner)
                         duplicates += raw[:skip].count(b"\n")
                     batch, repeats = _group(
                         raw[skip:complete],

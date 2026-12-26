@@ -46,11 +46,22 @@ def window_veto(book, start, end, at):
     return next((reason for _, reason in known_vetoes(book, start, end, at)), None)
 
 
-def record_veto(book, end, at, reason):
-    """Record the affected close at discovery time in the caller's transaction."""
-    key = utc(end.isoformat())
-    if not book.read("minute_veto", key):
-        book.send("minute_veto", key, dict(end=end.astimezone(ET).isoformat(), at=at, reason=reason))
+def record_veto(book, end, at, reason, *, previous=False):
+    """Register the original close at discovery time, including between scheduled jobs."""
+    from ..slots import MINUTE
+
+    def record():
+        for moment in (end, end - MINUTE) if previous else (end,):
+            key = utc(moment.isoformat())
+            if not book.read("minute_veto", key):
+                book.send(
+                    "minute_veto", key, dict(end=moment.astimezone(ET).isoformat(), at=at, reason=reason)
+                )
+
+    if book.job:
+        record()
+    elif not book.read("minute_veto", utc(end.isoformat())):
+        book.once("minute_veto/" + utc(end.isoformat()), at, record)
 
 
 def prefix_veto(book, session, end, at, *, handoff=False):
@@ -133,21 +144,7 @@ def stream_veto(book, end, at, *, handoff=False):
         # Remember a failed close even if a later check sees just the old bytes.
         # The original receipt and previously published values remain intact.
         if book.job or handoff:
-            previous = str(exc) == "STREAM_PREVIOUS_CONFLICT"
-
-            def record():
-                record_veto(book, end, at, reason)
-                if previous:
-                    record_veto(book, end - MINUTE, at, reason)
-
-            if book.job:
-                record()
-            elif not book.read("minute_veto", utc(key)):
-                # The worker can notice a conflict while preparing an independent
-                # submission between two scheduled transactions. Read-only page
-                # checks never enter this branch. Preserve the first veto even
-                # if the conflicting line is truncated before the next poll.
-                book.once("minute_veto/" + utc(key), at, record)
+            record_veto(book, end, at, reason, previous=str(exc) == "STREAM_PREVIOUS_CONFLICT")
         return reason
 
 
@@ -211,8 +208,9 @@ def _unchanged(directory, name, length, expected):
 class RestoredMinutes:
     """Reopen receipts for each newly consumed minute, including a restored prefix."""
 
-    def __init__(self, feed, *, sealed=None):
+    def __init__(self, feed, *, sealed=None, observed_at=None):
         self.feed = feed
+        self.observed_at = observed_at
         self.checked = set()
         self._conversions = {}
         self._sealed = {} if sealed is None else sealed
@@ -351,12 +349,21 @@ class RestoredMinutes:
                         fd, instant(stop), pin, plan, sessions, ids, at, day, source, stop, rows
                     )
                     if batch:
-                        stream_batches.append(batch)
+                        stream_batches.append((stop, batch))
                 if stream_batches:
                     from .minute_stream import confirm_ranges
 
                     src, _, opening_pin, _, layout = source()
-                    confirm_ranges(src, plan, layout, opening_pin, stream_batches)
+                    changed = confirm_ranges(src, plan, layout, opening_pin, stream_batches)
+                    if changed:
+                        # Page reads and isolated inspections are never writers.
+                        # Only the worker can persist an observation. Keep an
+                        # earlier cutoff independent of a later file conflict.
+                        if self.observed_at is not None and (self.feed.book.job or preview):
+                            seen = self.observed_at(at)
+                            check(instant(seen) >= instant(at), "MINUTE_CLOCK")
+                            record_veto(self.feed.book, instant(changed), seen, "MARKET_MINUTE_EVIDENCE")
+                        return "MARKET_MINUTE_EVIDENCE"
                 if current is not None and len(batches) > 1:
                     check(connect()[2:] == current[2:], "PRODUCER_OPENING")
                     check(

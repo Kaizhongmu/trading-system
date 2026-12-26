@@ -411,6 +411,9 @@ class Handoff(TestCase):
                 at = state.now.isoformat()
                 self.assertEqual(book.verify()["imports"], 8)
                 self.assertEqual(book.latest("minute_veto", at)["reason"], "MARKET_MINUTE_CONFLICT")
+                snapshot = desk.project(book, at=at)
+                self.assertEqual(instant(snapshot["minute_conflict"]), et(DAY, "09:34"))
+                self.assertEqual(instant(snapshot["minute_pull"]["end"]), et(DAY, "09:38"))
                 for i in (1, 2, 3):
                     report = approved_view.project(book, at, day=DAY, symbol="AA", slot=i)
                     self.assertEqual((report["status"], report["uses"]), ("stopped", 1))

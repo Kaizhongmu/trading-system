@@ -264,6 +264,79 @@ class Stream(TestCase):
         self.assertEqual(row["reason_codes"], ["STREAM_CONFLICT"])
         self.assertEqual(self.c.book.verify()["inputs"], 0)
 
+    def _replace_while_polling(self, variant):
+        from trading_system.runtime.minute_resume import window_veto
+
+        self.deliver()
+        end = END + MINUTE
+        original = self.path.read_bytes()
+        line = self.lines(end if variant == "new" else END)[0]
+        changed = canonical(dict(decode(line), volume=101)) + b"\n"
+        self.assertEqual(len(line), len(changed))
+        self.assertNotEqual(line, changed)
+        if variant == "sealed":
+            self.path.write_bytes(original.replace(line, changed, 1))
+        else:
+            self.append(line)
+            self.assertIsNone(self.c.poll(end, 1))
+            self.reopen()
+            self.path.write_bytes(original + changed)
+        result = self.c.poll(end, 2)
+        self.assertEqual(result["status"], "BLOCKED")
+        reason = "STREAM_PREFIX_CHANGED" if variant == "sealed" else "STREAM_TAIL_CHANGED"
+        self.assertEqual(result["reason_codes"], [reason])
+        self.path.write_bytes(original)
+        self.reopen()
+        seen = instant(result["as_of"])
+        prior = window_veto(self.c.book, END, END, seen.isoformat())
+        if variant == "new":
+            self.assertIsNone(prior)
+            self.assertNotIn("conflicting_end", result)
+        else:
+            self.assertEqual(instant(result["conflicting_end"]), END)
+            self.assertEqual(prior, "MARKET_MINUTE_CONFLICT")
+            self.assertIsNone(window_veto(self.c.book, END, END, (seen - SECOND).isoformat()))
+        self.assertIsNone(window_veto(self.c.book, end, end, seen.isoformat()))
+        self.assertEqual(self.c.book.verify()["imports"], 1)
+
+    def test_sealed_previous_close_changed_in_place(self):
+        self._replace_while_polling("sealed")
+
+    def test_changed_previous_retry_after_wait_and_restart(self):
+        self._replace_while_polling("previous")
+
+    def test_changed_new_partial_does_not_retract_previous_close(self):
+        self._replace_while_polling("new")
+
+    def test_old_open_rewrite_blocks_dependent_learning_beyond_settlement_window(self):
+        from trading_system.runtime.minute_resume import window_veto
+
+        self._at_settlement(repeat=True)
+        c = self.c
+        for i in (8, 9):
+            end = END + i * MINUTE
+            for key, raw in zip(base.KEYS, self.lines(end)):
+                self.append(raw, path=self.files[key])
+            self.assertIsNone(c.poll(end))
+            c.observe(end)
+            self.assertEqual(c.poll(end, 3)["rows"], 3)
+        path = self.files["AAA"]
+        original = path.read_bytes()
+        first = self.lines()[0]
+        changed = canonical(dict(decode(first), volume=101)) + b"\n"
+        self.assertEqual(len(first), len(changed))
+        path.write_bytes(original.replace(first, changed, 1))
+        at = (end + 8 * SECOND).isoformat()
+        c.engine.run(through=at)
+        self.assertIn("MARKET_MINUTE_EVIDENCE", c.book.read("slot", DAY + "/4")["prediction"]["gaps"])
+        path.write_bytes(original)
+        self.reopen()
+        self.assertEqual(window_veto(c.book, END, END, at), "MARKET_MINUTE_EVIDENCE")
+        self.assertIsNone(window_veto(c.book, end, end, at))
+        self.assertEqual(c.engine._samples(SETTINGS, at), [])
+        self.assertEqual(list(c.engine._observed(SETTINGS, at)), [])
+        self.assertEqual(project(c.book, at, symbol="AAA", day=DAY, slot=0)["status"], "mature")
+
     def test_conflict_targets_only_the_original_minute_during_final_commit(self):
         from trading_system.runtime.minute_resume import window_veto
 

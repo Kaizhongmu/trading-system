@@ -51,7 +51,9 @@ class Engine:
         self.feed = Feed(book)
         from .minute_resume import RestoredMinutes
 
-        self.restored_minutes = RestoredMinutes(self.feed)
+        self.restored_minutes = RestoredMinutes(
+            self.feed, observed_at=lambda at: clock().isoformat() if clock else at
+        )
         self.first, self.last = first, last
         self.initialization = initialization or {}
         self.price_study = self.initialization.get("price_study")

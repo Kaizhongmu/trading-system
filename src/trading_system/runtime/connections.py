@@ -460,7 +460,8 @@ class MinutePoll:
                     affected = instant(result["conflicting_end"])
                     check(
                         result["status"] == "BLOCKED"
-                        and result["reason_codes"] == ["STREAM_CONFLICT"]
+                        and result["reason_codes"]
+                        in (["STREAM_CONFLICT"], ["STREAM_PREFIX_CHANGED"], ["STREAM_TAIL_CHANGED"])
                         and opening < affected == end - timedelta(minutes=1),
                         "STREAM_INTERVAL",
                     )
