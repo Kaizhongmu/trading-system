@@ -75,6 +75,7 @@ class StaticEvidence(TestCase):
         for v in (
             dict(story, url=url + "2"),
             dict(story, mainEntityOfPage=url + "2"),
+            dict(story, mainEntityOfPage={"@id": url, "url": url + "2"}),
             dict(story, datePublished=t[:10]),
             {"@graph": [story]},
             dict(story, **{"@type": "VideoObject"}),
@@ -110,6 +111,25 @@ class StaticEvidence(TestCase):
         self.assertEqual(read(body=micro + date), stamp)
         for other in (f'<meta itemprop="url" content="{url}2">', f'<link itemprop="url" href="{url}2">'):
             self.assertIsNone(read(body=micro + other + date))
+
+    def test_webpage_inside_article_and_related_elements_cannot_conflict_with_its_identity(self):
+        url = "https://example.org/item"
+        stamp = "2026-12-24T13:01:02-05:00"
+        doc = f'<html><head><link rel="canonical" href="{url}"></head><body>'
+        article = f'<article itemscope itemtype="https://schema.org/NewsArticle" itemid="{url}">story'
+        page = f'<div itemprop="mainEntityOfPage" itemscope itemtype="https://schema.org/WebPage" itemid="{url}">'
+        date = f'<meta itemprop="datePublished" content="{stamp}">'
+
+        def read(inner):
+            raw = (doc + article + inner + "</article></body></html>").encode()
+            return _public(raw, url, None)[2]
+
+        self.assertEqual(read(page + "</div>" + date), stamp)
+        self.assertIsNone(read(page.replace(url, url + "2") + "</div>" + date))
+        self.assertIsNone(read(page + f'<link itemprop="url" href="{url}2"></div>' + date))
+        for tag in ("aside", "nav", "iframe"):
+            self.assertIsNone(read(f"<{tag}>{date}</{tag}>"))
+            self.assertEqual(read(date + f"<{tag}>{date.replace('02-','03-')}</{tag}>"), stamp)
 
     def test_explicit_source_offsets_are_normalized_only_at_the_document_boundary(self):
         from trading_system.core import instant

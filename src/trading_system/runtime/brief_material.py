@@ -142,20 +142,33 @@ class TextProof(HTMLParser):
     def _publication(self, tag, attrs, params, invisible):
         # datePublished is a property of the enclosing item. A related story,
         # image, author, modification time or generic <time> is not the article clock.
-        if not self.hidden and not invisible and self.items and tag in ("meta", "link", "a"):
+        if tag in ("aside", "nav", "iframe") or any(
+            t in ("aside", "nav", "iframe") for t, _ in self.stack
+        ):
+            return
+        child = None
+        if not self.hidden and not invisible and self.items:
             item = self.items[max(self.items)]
             if item is not None:
-                prop = params.get("itemprop")
-                if prop in ("datePublished", "mainEntityOfPage", "url"):
+                props = set((params.get("itemprop") or "").split())
+                if props & {"datePublished", "mainEntityOfPage", "url"}:
                     check(len(params) == len(attrs), "PUBLICATION_CONFLICT")
-                if tag == "meta" and prop == "datePublished" and "itemscope" not in params:
+                if (
+                    "dates" in item
+                    and tag == "meta"
+                    and props == {"datePublished"}
+                    and "itemscope" not in params
+                ):
                     item["dates"].add(params.get("content"))
-                if prop in ("mainEntityOfPage", "url"):
+                if props & {"mainEntityOfPage", "url"}:
                     targets = {params[k] for k in ("itemid", "content", "href") if k in params}
-                    item["pages" if prop == "mainEntityOfPage" else "urls"].update(targets or {None})
+                    # A WebPage object can have its own nested URL. Keep checking
+                    # it against the article, but never inherit its dates.
+                    item["pages" if "mainEntityOfPage" in props else "urls"].update(targets or {None})
+                    child = dict(pages=item["pages"], urls=item["urls"])
         if tag in self.VOID or ("itemscope" not in params and tag != "article"):
             return
-        item = None
+        item = child
         if (
             tag == "article"
             and "itemscope" in params
@@ -191,8 +204,10 @@ class TextProof(HTMLParser):
             return
         link = row.get("mainEntityOfPage")
         if type(link) is dict:
+            if "url" in link and link["url"] != link.get("@id"):
+                return
             link = link.get("@id")
-        url = row.get("url") or link
+        url = row.get("url", link)
         if (
             type(url) is str
             and url
