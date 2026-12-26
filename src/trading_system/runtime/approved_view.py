@@ -269,7 +269,11 @@ def current(b, at, *, enabled):
         orders=False,
         day_credit=0,
     )
-    last = next(((d, i) for d in index for i in d["slots"] if i[2]), None)
+    today = next((d for d in index if d["day"] == day), None)
+    target = (today or b.latest("selection", at) or {}).get("symbol")
+    scoped = [d for d in index if target and d["symbol"] == target and d["issued"]]
+    result["last_daily"] = dict(symbol=target, day=scoped[0]["day"]) if scoped else None
+    last = next(((d, i) for d in scoped for i in d["slots"] if i[2]), None)
     if last:
         last_day, last_slot = last
         result["last_valid"] = dict(day=last_day["day"], symbol=last_day["symbol"], end=last_slot[1])
@@ -296,10 +300,9 @@ def current(b, at, *, enabled):
             return result
         src.private_read(delivery / "model.json", plan["model_pin"])
         check(not guard.outstanding(b, at, row["symbol"], "PART2"), "HOLD_PART2")
-        recent = next((d for d in index if d["day"] == day), None)
-        if not recent or not recent["slots"]:
+        if not today or not today["slots"]:
             return dict(result, gaps=["WAITING_FOR_SLOT"])
-        slot = recent["slots"][0][0]
+        slot = today["slots"][0][0]
         rec = _read(b, SLOT, day + "/" + str(slot), at)
         check(rec and rec["slot"] == slot, "SHADOW_SLOT")
         if not scoring.checked(row, rec):

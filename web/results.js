@@ -640,9 +640,9 @@ function shadowArea(d,intraday){
   if(intraday&&live)out.append(panel(title,verifiedIssue({...x.live,current:!fixture},x.daily)));
   else if(!intraday&&dayReady)out.append(panel(title,verifiedDay(x.daily)));
   else if(x.enabled){
-    const last=x.last_valid;
+    const last=intraday?x.last_valid:x.last_daily;
     out.append(panel(title+" · 当前无结果",shadowGaps(x.gaps.length?x.gaps:["SHADOW_EXPIRED"]),
-      p((last?"最近可核记录 "+last.symbol+" "+local(last.end)+" ET。":"尚无可核记录。")+
+      p((last?"同股最近签发 "+last.symbol+" "+(intraday?local(last.end)+" ET":last.day)+"。":"同股尚无已签发记录。")+
         "需有效日卡、同一版本模型、三路闭合行情和独立时格回执。缺失时格不补发。","note")));
   }else if(intraday)out.append(p("核准影子未启用。当前仅显示本机研究或注明日期的历史样本。","note"));
   const journal=journalPicker(x.history||[],intraday,true);

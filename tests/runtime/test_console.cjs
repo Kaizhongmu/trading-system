@@ -300,3 +300,16 @@ test("the default date displayed before reload follows a stock change when cover
   ctx.day="2026-11-16";choice.onchange();
   assert.deepEqual(received,["current","2026-11-30"]);
 });
+
+test("slot failures and missing deliveries do not fall back to the previous issue",()=>{
+  const ctx={};
+  vm.runInNewContext(code.slice(code.indexOf("function slotMessage"),code.indexOf("function slotNotice")),ctx);
+  for(const [state,label] of [["CLOSED","休市"],["BEFORE","盘前"],["FAULT","计算失败"],
+    ["FIRST_SLOT","预热"],["MISSED","错过签发时限"],["NO_RECEIPT","未收到时格结果"],["EXPIRED","已过期"]]){
+    assert.ok(ctx.slotMessage(state,[]).includes(label));
+  }
+  for(const [reason,label] of [["MARKET_NO_MINUTES","输入缺失"],["SYMBOL_MINUTE_LATE","输入过期"],
+    ["LATE_COMPUTE","计算超时"],["SECTOR_HALT_STATUS","交易中断"],["UNVERIFIED_LISTING","未获准"]]){
+    assert.ok(ctx.slotMessage("STOPPED",["HOLD_ALL",reason]).includes(label));
+  }
+});

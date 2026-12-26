@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import secrets
@@ -43,6 +44,79 @@ def _company_preview(archive, at, settings):
     return preview(archive, at=at, weights=settings["weights"])
 
 
+@lru_cache(maxsize=64)
+def _slot_plan(day, width):
+    """Use the scheduler's session and last full six-minute horizon."""
+    d = date.fromisoformat(day)
+    (session,) = calendar_rows(d, d, available_at=SCHEDULE_NOTICE)
+    jobs = tuple(j for j in day_tasks(day, {day: session}, width) if j.name == "slot")
+    return session["next_session"], session["open_at"], session["close_at"], jobs
+
+
+def _last_issue(book, symbol, at):
+    # No value or label is shown here. Detail remains in the dated history.
+    found = book.conn.execute(
+        """SELECT id,body FROM messages WHERE topic='slot' AND at<=?
+           AND json_extract(CAST(body AS TEXT),'$.symbol')=?
+           AND json_type(CAST(body AS TEXT),'$.prediction.mean_bps') IN ('integer','real')
+           ORDER BY at DESC,seq DESC LIMIT 1""",
+        (utc(at), symbol),
+    ).fetchone()
+    if found:
+        key, raw = found
+        row = decode(raw)
+        if key == row["day"] + "/" + str(row["slot"]) and instant(row["end"]) <= instant(
+            row["at"]
+        ) <= instant(at):
+            return dict(symbol=symbol, day=row["day"], slot=row["slot"], end=row["end"])
+
+
+def _slot_status(book, day, at, requested, settings, daily, current):
+    """Describe only what had arrived for the selected company at this cursor."""
+    if not settings:
+        return None
+    now = instant(at)
+    symbol = settings["symbol"]
+    following, opening, closing, jobs = _slot_plan(day, settings["minutes"])
+    result = dict(
+        day=day,
+        symbol=symbol,
+        next_day=following,
+        opening=opening,
+        closing=closing,
+        last=_last_issue(book, symbol, at),
+    )
+    if daily and not daily.get("minute_scheduled", True):
+        return dict(result, state="DAILY_ONLY")
+    if not opening:
+        return dict(result, state="CLOSED")
+    # A failed or late scheduler task leaves no slot envelope. Do not quietly
+    # fall back to a previous forecast in its place, even in a replay.
+    due = next(
+        (
+            task
+            for task in reversed(jobs)
+            if task.when <= now and (requested is None or str(requested) == task.part)
+        ),
+        None,
+    )
+    result["next_end"] = next(
+        ((j.when - timedelta(seconds=8)).isoformat() for j in jobs if j.when > now), None
+    )
+    if not due:
+        return dict(result, state="BEFORE" if now < instant(opening) else "FIRST_SLOT")
+    end = due.when - timedelta(seconds=8)
+    result.update(slot=int(due.part), end=end.isoformat(), due=due.when.isoformat())
+    if current and current["symbol"] == symbol and current["slot"] == result["slot"]:
+        return dict(
+            result, state="ISSUED" if current["prediction"].get("mean_bps") is not None else "STOPPED"
+        )
+    task = book.read("task", due.key)
+    if task and instant(task["at"]) <= now and task.get("status") in ("MISSED", "FAULT"):
+        return dict(result, state=task["status"], error=task.get("error"))
+    return dict(result, state="PROCESSING" if now <= due.when + timedelta(seconds=2) else "NO_RECEIPT")
+
+
 def project(book, *, at, day=None, slot=None, archive=None):
     wall = at
     # Navigation can list other dates. All detail panels share one strict cursor.
@@ -57,12 +131,11 @@ def project(book, *, at, day=None, slot=None, archive=None):
     if book.mode != "local":
         locked = book.read("daily", day)
         if locked and instant(locked["at"]) <= instant(wall) and locked.get("minute_scheduled", True):
-            d = date.fromisoformat(day)
-            (session,) = calendar_rows(d, d, available_at=SCHEDULE_NOTICE)
+            *_, jobs = _slot_plan(day, locked["settings"]["minutes"])
             navigation = {
                 int(job.part): job.when - timedelta(seconds=8)
-                for job in day_tasks(day, {day: session}, locked["settings"]["minutes"])
-                if job.name == "slot" and job.when <= instant(wall)
+                for job in jobs
+                if job.when <= instant(wall)
             }
     selected = book.read("slot", day + "/" + str(slot)) if slot is not None else None
     if slot is not None:
@@ -202,6 +275,14 @@ def project(book, *, at, day=None, slot=None, archive=None):
     )
     if current and instant(current["at"]) > instant(at):
         current = None
+    locked_settings = daily["settings"] if daily else settings
+    slot_status = _slot_status(book, day, at, slot, locked_settings, daily, current)
+    if (
+        current
+        and slot_status
+        and (current["slot"] != slot_status.get("slot") or current["symbol"] != slot_status["symbol"])
+    ):
+        current = None
     live = _brief(current)
     interruptions = []
     if (
@@ -265,6 +346,8 @@ def project(book, *, at, day=None, slot=None, archive=None):
     ticks = []
     for (raw,) in series:
         r = decode(raw)
+        if locked_settings and r["symbol"] != locked_settings["symbol"]:
+            continue
         p = r["prediction"]
         ticks.append([r["slot"], r["end"], p["mean_bps"], p["sigma_bps"], p["p_up"]])
     if settings and archive and book.mode == "local" and day == date_at(wall) and slot is None:
@@ -309,7 +392,6 @@ def project(book, *, at, day=None, slot=None, archive=None):
         )
     from . import daily_shadow
 
-    locked_settings = daily["settings"] if daily else settings
     study = daily_shadow.summary(book, locked_settings, at) if locked_settings else None
     from .briefs import queue
 
@@ -447,6 +529,7 @@ def project(book, *, at, day=None, slot=None, archive=None):
         card=card,
         baseline=baseline,
         live=live,
+        slot_status=slot_status,
         series=ticks,
         navigation=[[i, t.isoformat()] for i, t in navigation.items()],
         activated=active,
