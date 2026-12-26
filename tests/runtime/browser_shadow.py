@@ -87,7 +87,7 @@ def exercise(port, scenario):
             read = request.value.json()
             assert read["mode"] == "fixture" and read["status"] == "mature"
             f = read["issue"]["forecast"]
-            if scenario == "auto":
+            if scenario in ("auto", "cycle"):
                 assert read["issue"]["feature_delivery"]["payload"] == read["issue"]["proof"]["payload"]
             label = read["label"]
             price = 10000 * log(102.60 / 102)
@@ -157,6 +157,20 @@ def exercise(port, scenario):
             page.locator('nav a[href="#day"]').click()
             expect(out).to_contain_text(f["prior_card_id"][:12])
             expect(out).to_contain_text("同版先验实际进入 4 个预测")
+            usage = out.locator(".prior-usage")
+            expect(usage).to_contain_text(f["forecast_id"][:12])
+            expect(usage).to_contain_text(f["prior_card_id"][:12])
+            source = out.locator(".prior-lineage")
+            if scenario == "cycle":
+                origin = read["daily"]["draft_origin"]
+                expect(source).to_contain_text("采用本机草案 " + origin["draft_pin"][:12])
+                expect(source).to_contain_text(origin["input_pin"][:12])
+                expect(source).to_contain_text("08:45:00")
+                expect(source).to_contain_text("08:46:00")
+                expect(page.get_by_text("盘前日卡交接", exact=True)).to_have_count(0)
+            elif scenario == "auto":
+                assert read["daily"]["draft_origin"] is None
+                expect(source).to_contain_text("未关联到可核实的本机草案")
             out.locator("summary").filter(has_text="核对获准事件").click()
             baseline = read["daily"]["weekly"]["baseline"]
             for k in ("beta_market", "beta_sector"):
@@ -166,6 +180,26 @@ def exercise(port, scenario):
             event = read["daily"]["source"]["records"][0]
             expect(out).to_contain_text(event["event_id"])
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            if scenario == "cycle":
+                with page.expect_response(
+                    lambda r: "/api/shadow-result?" in r.url and "slot=0" in r.url
+                ) as joined:
+                    usage.get_by_role("button", name="查看首格预测与实际值").click()
+                assert joined.value.json()["issue"]["forecast"]["forecast_id"] == f["forecast_id"]
+                expect(out).to_contain_text(f"{price-mu:.5f}")
+                page.reload()
+                expect(out).to_contain_text(f"{price-mu:.5f}")
+                expect(page.get_by_label("核准影子时格时间", exact=True)).to_have_value("0")
+                print(
+                    w,
+                    origin["draft_pin"][:12],
+                    f["prior_card_id"][:12],
+                    f["forecast_id"][:12],
+                    mu,
+                    price,
+                    price - mu,
+                    flush=True,
+                )
             assert not failures, failures
             print(
                 w,
@@ -176,7 +210,7 @@ def exercise(port, scenario):
         browser.close()
 
 
-def serve(driver, auto, execution=False, flow=False):
+def serve(driver, auto, execution=False, flow=False, cycle=False):
     from approved_slot_fixture import Sample, DAY, et, propose
     from trading_system.runtime.feature_producer import PRODUCER
     from trading_system.runtime.prior_poll import PriorPoll
@@ -187,50 +221,57 @@ def serve(driver, auto, execution=False, flow=False):
 
     with TemporaryDirectory() as folder:
         root = Path(folder).resolve()
-        b = Book(root / "fixture", "fixture")
+        if cycle:
+            from test_service_handoff import exercise as run_session
+
+            state = run_session(root)
+            b = state.b
+        else:
+            b = Book(root / "fixture", "fixture")
         try:
-            if flow:
-                from test_approved_flow import ROUTES, trained, deliver
+            if not cycle:
+                if flow:
+                    from test_approved_flow import ROUTES, trained, deliver
 
-                app = Sample(b, alter=dict(controls=ROUTES))
-                trained(b, app)
-            elif execution:
-                from test_approved_execution import evidence, costs
+                    app = Sample(b, alter=dict(controls=ROUTES))
+                    trained(b, app)
+                elif execution:
+                    from test_approved_execution import evidence, costs
 
-                app = Sample(b, alter=dict(controls={"execution": ["A", "executable"]}))
-            else:
-                app = Sample(b, "current", alter={"producer": PRODUCER} if auto else None)
-            if auto:
-                settings, _, _ = prepare(root)
-                (draft,) = PriorPoll(root).tick(app.e, et(DAY, "08:45"), settings)
-                assert not draft["issued"] and draft["prior"] == app.daily["prior"]
-            row = app.activate()
-            assert row["slot_ready"], row["gaps"]
-            if execution:
-                evidence(app, costs(app, 0, spread=0.01))
-            if flow:
-                deliver(app, 1)
-                app.deliver(4)
-                app.slot(4)
-            for i in range(0 if execution or flow else 4):
-                if auto:
-                    propose(app, i)
+                    app = Sample(b, alter=dict(controls={"execution": ["A", "executable"]}))
                 else:
-                    app.deliver(i)
-                    task = app.jobs["slot", str(i)]
-                    from datetime import timedelta
+                    app = Sample(b, "current", alter={"producer": PRODUCER} if auto else None)
+                if auto:
+                    settings, _, _ = prepare(root)
+                    (draft,) = PriorPoll(root).tick(app.e, et(DAY, "08:45"), settings)
+                    assert not draft["issued"] and draft["prior"] == app.daily["prior"]
+                row = app.activate()
+                assert row["slot_ready"], row["gaps"]
+                if execution:
+                    evidence(app, costs(app, 0, spread=0.01))
+                if flow:
+                    deliver(app, 1)
+                    app.deliver(4)
+                    app.slot(4)
+                for i in range(0 if execution or flow else 4):
+                    if auto:
+                        propose(app, i)
+                    else:
+                        app.deliver(i)
+                        task = app.jobs["slot", str(i)]
+                        from datetime import timedelta
 
-                    app.e.shadow.prime(app.e, task.when - timedelta(seconds=5))
-                assert app.e.shadow.prepared and not b.read("approved_forecast", DAY + "/" + str(i))
-                issue = app.slot(i)
-                assert issue["forecast"]["kind"] == "PREDICTION", issue["forecast"]
-                if i == 1:
-                    b.close()
-                    b = Book(root / "fixture", "fixture")
-                    app.reopen(b)
-            if auto or execution or flow:
-                app.e.execute(app.jobs["review", ""])
-            app.e.execute(app.jobs["prepare", "v1"])
+                        app.e.shadow.prime(app.e, task.when - timedelta(seconds=5))
+                    assert app.e.shadow.prepared and not b.read("approved_forecast", DAY + "/" + str(i))
+                    issue = app.slot(i)
+                    assert issue["forecast"]["kind"] == "PREDICTION", issue["forecast"]
+                    if i == 1:
+                        b.close()
+                        b = Book(root / "fixture", "fixture")
+                        app.reopen(b)
+                if auto or execution or flow:
+                    app.e.execute(app.jobs["review", ""])
+                app.e.execute(app.jobs["prepare", "v1"])
             before = b.verify()
             now = instant(et(DAY, "09:38:09").isoformat())
             service = server(
@@ -241,7 +282,7 @@ def serve(driver, auto, execution=False, flow=False):
                 archive=None,
                 stopped=Event(),
                 notify=Event(),
-                runtime=dict(approved_shadow=True, status="ready"),
+                runtime=state.frames[state.now] if cycle else dict(approved_shadow=True, status="ready"),
             )
             Thread(target=service.serve_forever, daemon=True).start()
             try:
@@ -255,6 +296,8 @@ def serve(driver, auto, execution=False, flow=False):
                     if auto
                     else (("manual", "09:38:09"), ("no-review", "23:59:05"))
                 )
+                if cycle:
+                    scenarios = (("cycle", "09:38:08"),)
                 if execution:
                     scenarios = (("execution", "23:59:05"),)
                 if flow:
@@ -289,9 +332,10 @@ if __name__ == "__main__":
     parser.add_argument("--auto", action="store_true")
     parser.add_argument("--execution", action="store_true")
     parser.add_argument("--flow", action="store_true")
+    parser.add_argument("--cycle", action="store_true")
     parser.add_argument("--scenario", default="manual")
     args = parser.parse_args()
     if args.inspect:
         exercise(args.inspect, args.scenario)
     else:
-        serve(args.driver, args.auto, args.execution, args.flow)
+        serve(args.driver, args.auto, args.execution, args.flow, args.cycle)

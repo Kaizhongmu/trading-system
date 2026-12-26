@@ -264,7 +264,7 @@ class Stream(TestCase):
         self.assertEqual(row["reason_codes"], ["STREAM_CONFLICT"])
         self.assertEqual(self.c.book.verify()["inputs"], 0)
 
-    def _at_settlement(self, *, late=False, repeat=False):
+    def _at_settlement(self, *, late=False, repeat=False, conflict=False):
         self.separate()
         c = self.c
         c.book.select(et(DAY, "00:00").isoformat(), **SETTINGS)
@@ -282,7 +282,8 @@ class Stream(TestCase):
                 # One tick within the original high/low, after independent receipt.
                 value = decode(a)
                 value["close"] -= 0.001
-                self.append(a if repeat else canonical(value) + b"\n", path=self.files["AAA"])
+                tail = repeat if isinstance(repeat, bytes) else a if repeat else canonical(value) + b"\n"
+                self.append(tail, path=self.files["AAA"])
                 self.reopen()
                 if late:
                     from trading_system.runtime.outcomes import settle_minutes
@@ -296,12 +297,12 @@ class Stream(TestCase):
             c.engine.run(through=at)
         record = project(c.book, at, symbol="AAA", day=DAY, slot=0)
         fresh = project(c.book, at, symbol="AAA", day=DAY, slot=3)
-        if repeat:
+        if repeat and not conflict:
             self.assertEqual(fresh["status"], "pending")
         else:
             self.assertEqual(fresh["status"], "stopped")
             self.assertIn("MARKET_MINUTE_CONFLICT", fresh["gaps"])
-            self.files["AAA"].write_bytes(self.files["AAA"].read_bytes()[: -len(canonical(value)) - 1])
+            self.files["AAA"].write_bytes(self.files["AAA"].read_bytes()[: -len(tail)])
             self.reopen()
             later = (end + 3 * MINUTE).isoformat()
             c.engine.run(through=later)
@@ -326,6 +327,67 @@ class Stream(TestCase):
         row = self._at_settlement(repeat=True)
         self.assertEqual(row["status"], "mature")
         self.assertAlmostEqual(row["points"][0]["actual_bps"], 10000 * log(75.14 / 75.02), places=9)
+
+    def test_previous_close_retry_after_receipt_is_honored_through_next_minute(self):
+        previous = self.lines(END + 6 * MINUTE)[0]
+        result = self._at_settlement(repeat=previous)
+        self.assertEqual(result["status"], "mature")
+        self.assertAlmostEqual(result["points"][0]["actual_bps"], 10000 * log(75.14 / 75.02), places=9)
+        self.reopen()
+        end = END + 8 * MINUTE
+        for key, raw in zip(base.KEYS, self.lines(end)):
+            self.append(raw, path=self.files[key])
+        self.assertIsNone(self.c.poll(end))
+        self.c.observe(end)
+        next_row = self.c.poll(end, 3)
+        self.assertEqual((next_row["rows"], next_row["stream"]["duplicates"]), (3, 1))
+        self.assertEqual(self.c.book.verify()["imports"], 9)
+        # A fresh retry of that old minute, even with identical bytes, now falls
+        # outside the previous-minute policy and cannot use the old allowance.
+        self.append(previous, path=self.files["AAA"])
+        self.assertEqual(self.tick(end + MINUTE)["reason_codes"], ["STREAM_INTERVAL"])
+
+    def test_observed_retry_cannot_be_replaced_before_next_minute(self):
+        previous = self.lines(END + 6 * MINUTE)[0]
+        self._at_settlement(repeat=previous)
+        self.reopen()
+        self.files["AAA"].write_bytes(self.files["AAA"].read_bytes()[: -len(previous)])
+        self.assertEqual(self.tick(END + 8 * MINUTE)["reason_codes"], ["STREAM_TAIL_CHANGED"])
+        self.assertEqual(self.c.book.verify()["labels"], 1)
+
+    def test_previous_retry_during_final_import_skips_only_the_checked_bytes(self):
+        previous = self.lines()[1]
+        self.deliver()
+        end = END + MINUTE
+        self.append(*self.lines(end))
+        self.assertIsNone(self.c.poll(end))
+        self.c.observe(end)
+        put = self.c.engine.feed.put
+
+        def interleave(item, **kw):
+            put(item, **kw)
+            if item["symbol"] == "CCC":
+                self.append(previous)
+
+        with patch.object(self.c.engine.feed, "put", side_effect=interleave):
+            row = self.c.poll(end, 3)
+        self.assertEqual(row["rows"], 3)
+        self.reopen()
+        self.assertEqual(self.deliver(end + MINUTE)["stream"]["duplicates"], 1)
+
+    def test_newly_seen_old_minute_is_not_an_authorized_prefix(self):
+        previous = self.lines()[1]
+        self.deliver()
+        self.deliver(END + MINUTE)
+        self.append(previous, *self.lines(END + 2 * MINUTE))
+        self.assertEqual(self.tick(END + 2 * MINUTE)["reason_codes"], ["STREAM_INTERVAL"])
+
+    def test_changed_previous_close_after_receipt_vetoes_current_issue(self):
+        previous = decode(self.lines(END + 6 * MINUTE)[0])
+        previous["volume"] += 1
+        row = self._at_settlement(repeat=canonical(previous) + b"\n", conflict=True)
+        self.assertEqual(row["reason"], "MARKET_MINUTE_CONFLICT")
+        self.assertIsNone(row["points"][0]["actual_bps"])
 
     def test_wrong_file_never_fills_another_role(self):
         self.separate()

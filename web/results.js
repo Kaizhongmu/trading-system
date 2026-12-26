@@ -788,6 +788,16 @@ const shadowReasons={
 function shadowGaps(items){
   return p(items.map(k=>shadowReasons[k]||tr(k)).join(" · "),"warn");
 }
+function dailyOrigin(d){
+  const source=d.draft_origin,r=d.release;
+  const line=box("prior-lineage");
+  if(source){
+    if(source.prior_card_id!==d.prior.prior_card_id||source.version!==d.version||source.message_id!==r?.message_id)throw Error();
+    line.append(p("采用本机草案 "+short(source.draft_pin)+"　·　输入 "+short(source.input_pin)+"　·　登记 "+local(source.observed_at)+" ET"));
+  }else line.append(p("核准日卡未关联到可核实的本机草案。","note"));
+  if(r)line.append(p("交付 "+local(r.generated_at)+" ET　·　收件 "+local(r.received_at)+" ET　·　生效 "+local(r.effective_from)+" ET","note"));
+  return line;
+}
 function verifiedDay(d){
   if(!d.issued)return shadowGaps(d.gaps);
   const c=d.prior,b=d.weekly.baseline,regime=c.regime;
@@ -797,9 +807,9 @@ function verifiedDay(d){
     table(["趋势","震荡","事件","市场 β","板块 β","前收"],[[pct(regime.trend),pct(regime.range_bound),pct(regime.event),
         num(b.beta_market?.estimate??b.beta_market,4),num(b.beta_sector?.estimate??b.beta_sector,4),money(c.previous_close)]]),
     p("输入截止 "+local(c.cutoff_at)+" ET　·　启用 "+local(d.at)+" ET　·　"+(d.slot_ready?"盘中预载 "+short(d.model_digest):"盘中未就绪")),
-    details("同类估计、周基线和事件响应",view(d.weekly)),
+    dailyOrigin(d),details("同类估计、周基线和事件响应",view(d.weekly)),
     details("核对获准事件、原件和版本",view({时点与来源:d.source,日卡:c,周度回执:d.weekly_receipt,
-           版本:d.archive_digest,复核:d.reviewed_digest,盘前授权:d.opening_pin})));
+           版本:d.archive_digest,复核:d.reviewed_digest,盘前授权:d.opening_pin,日卡交付:d.release,采用草案:d.draft_origin})));
   return out;
 }
 function orderComparison(c){
@@ -898,6 +908,20 @@ function shadowReview(x){
   if(!x.training?.length)out.append(p("尚无本日之后的夜间训练结论。","note"));
   return out;
 }
+function firstUse(x){
+  const item=x.first_issue,c=x.daily.prior;
+  if(!c||item.prior_card_id!==c.prior_card_id||item.model_digest!==x.daily.model_digest||
+      item.end!==x.first||!x.uses||!Number.isInteger(item.slot)||item.slot<0||!item.forecast_id)throw Error();
+  const group=box("prior-usage",p("首个实际预测 "+short(item.forecast_id)+"　·　"+local(item.issued_at)+" ET　·　"+num(item.r_hat_bps,5)+" bp"),
+    p("读取日卡 "+short(item.prior_card_id)+"　·　特征 "+short(item.feature_snapshot_id)+"　·　模型 "+short(item.model_digest),"note"));
+  if(x.slot==null)group.append(button("查看首格预测与实际值",()=>{
+    const key="research.journal.核准影子时格",choice={id:x.day+"/"+x.symbol,slot:item.slot};
+    localChoices.set(key,choice);
+    try{sessionStorage.setItem(key,JSON.stringify(choice))}catch{}
+    switchView("live");
+  }));
+  return group;
+}
 function approvedResult({symbol,day,slot}){
   const out=box("shadow-result",p("正在核对原件和事后标签…","note"));
   reserveResultSpace(out,["approved",symbol,day,slot]);
@@ -931,6 +955,7 @@ function approvedResult({symbol,day,slot}){
             p("同窗市场实际 "+bp(z.realized.market)+"，板块实际 "+bp(z.realized.sector)+"。","note"));
       }
       out.append(p("同版先验实际进入 "+x.uses+" 个预测。"+(x.uses?"首末格 "+hm(x.first)+" 至 "+hm(x.last)+" ET。":"")));
+      if(x.first_issue)out.append(firstUse(x));
       if(x.executions)out.append(shadowExecution(x));
       out.append(shadowReview(x));
       const n=x.next;

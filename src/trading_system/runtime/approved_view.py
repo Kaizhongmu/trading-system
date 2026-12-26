@@ -25,7 +25,7 @@ def _read(b, topic, key, at):
         return row
 
 
-def _day_view(row):
+def _day_view(book, row):
     scoring.check_day(row)
     d = {
         k: row.get(k)
@@ -56,7 +56,16 @@ def _day_view(row):
         )
     }
     if row["issued"]:
+        from .prior_poll import released_draft
+
         s = row["sources"]
+        d["draft_origin"] = released_draft(book, row)
+        d["release"] = {
+            "message_id": row["prior_envelope"]["message_id"],
+            "generated_at": row["prior_envelope"]["generated_at"],
+            "effective_from": row["effective_from"],
+            "received_at": row["received_at"],
+        }
         d.update(
             weekly=row["weekly"],
             source={
@@ -125,7 +134,7 @@ def project(book, at, *, symbol, day, slot=None):
         symbol=symbol,
         slot=slot,
         as_of=at,
-        daily=_day_view(row),
+        daily=_day_view(book, row),
         mode=book.mode,
         production=False,
         orders=False,
@@ -173,6 +182,8 @@ def project(book, at, *, symbol, day, slot=None):
                         raise ValueError(reason)
                     scoring.minute_label(feed, row, rec, at)
                 else:
+                    if reason := scoring.endpoint_gap(book, _session(day), at):
+                        raise ValueError(reason)
                     scoring.daily_label(feed, row, _session(day), at)
             except src.ERRORS as exc:
                 status = "missing"
@@ -184,9 +195,26 @@ def project(book, at, *, symbol, day, slot=None):
         from .approved_execution import visible
 
         payload.update(visible(book, row, at, rec if slot is not None else None))
+    first_issue = None
     usage = []
     for key, r, _ in book.rows(SLOT, at, after=et(day, "00:00").isoformat()):
         if r["day"] == day and scoring.checked(row, r):
+            if first_issue is None:
+                check(
+                    key == day + "/" + str(r["slot"]) and _read(book, SLOT, key, at) == r,
+                    "SHADOW_ROW_CHANGED",
+                )
+                f = r["forecast"]
+                first_issue = dict(
+                    slot=r["slot"],
+                    end=r["end"],
+                    issued_at=f["issued_at"],
+                    forecast_id=f["forecast_id"],
+                    prior_card_id=r["features"]["prior_card_id"],
+                    feature_snapshot_id=f["feature_snapshot_id"],
+                    model_digest=row["model_digest"],
+                    r_hat_bps=f["r_hat_bps"],
+                )
             usage.append(r["end"])
     review = book.read("approved_review", day)
     if review and instant(review["at"]) <= instant(at):
@@ -231,6 +259,7 @@ def project(book, at, *, symbol, day, slot=None):
         status=status,
         label=label,
         uses=len(usage),
+        first_issue=first_issue,
         first=usage[0] if usage else None,
         last=usage[-1] if usage else None,
         next=nxt,
@@ -300,7 +329,7 @@ def current(b, at, *, enabled):
         feed = Feed(b)
         check(not restrictions.blocked(feed, row["settings"], at), "INACTIVE_TARGET")
         check(not guard.outstanding(b, at, row["symbol"], "PART1"), "HOLD_PART1")
-        result["daily"] = _day_view(row)
+        result["daily"] = _day_view(b, row)
         if not row["slot_ready"]:
             return result
         src.private_read(delivery / "model.json", plan["model_pin"])

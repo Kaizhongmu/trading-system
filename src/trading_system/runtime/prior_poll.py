@@ -168,6 +168,72 @@ class PriorPoll:
         return output
 
 
+def released_draft(book, row):
+    """Link an archived READY message to a locally observed proposal, never authorize one."""
+    env = row["prior_envelope"]
+    day, version = row["day"], row["version"]
+    identity = (day, version, bind(row["settings"]))
+    cutoff = instant(env["generated_at"])
+    if cutoff > instant(row["received_at"]) or cutoff > instant(row["at"]):
+        return None
+    start = et(day, "00:00").isoformat()
+    for key, rec, _ in book.rows(TOPIC, env["generated_at"], after=start, descending=True):
+        if (rec.get("day"), rec.get("version"), rec.get("selection")) != identity:
+            continue
+        # Only the last state known when the reviewer issued READY can match.
+        # Never fall through a withdrawal to an old, superficially identical card.
+        if (
+            rec["status"] != "REVIEW_REQUIRED"
+            or rec.get("draft_pin") not in env["input_snapshot_refs"]
+            or not source._pin(rec.get("draft_pin"))
+            or not source._pin(rec.get("input_pin"))
+            or key != bind([identity, rec])
+            or rec["issued"] is not False
+            or rec["production"] is not False
+            or rec["symbol"] != row["symbol"]
+            or rec["prior_card_id"] != row["prior"]["prior_card_id"]
+            or rec["prior"] != row["prior"]
+            or not instant(rec["at"])
+            <= instant(rec["observed_at"])
+            <= cutoff
+            < instant(rec["valid_until"])
+        ):
+            return None
+        t = instant(rec["observed_at"]).isoformat(timespec="microseconds")
+        if not book.conn.execute(
+            "SELECT 1 FROM messages WHERE topic=? AND id=? AND at=? AND version=?",
+            (TOPIC, key, t, bind([TOPIC, key, t, rec])),
+        ).fetchone():
+            return None
+        s = row["sources"]
+        if rec["sources"] != dict(
+            weekly_receipt=row["weekly_receipt"],
+            baseline_id=row["prior"]["baseline_id"],
+            cutoff_at=s["batch"]["as_of"],
+            page2_digest=s["delivery"]["page2"]["snapshot_hash"],
+            events_digest=s["delivery"]["events"]["snapshot_hash"],
+            coverage_digest=s["coverage_digest"],
+            event_count=len(s["records"]),
+            previous_close_digest=s["previous_close_digest"],
+            band_pin=s["band_pin"],
+            reviewed_digest=row["reviewed_digest"],
+            agent3_digest=s["review"]["snapshot_hash"],
+        ):
+            return None
+        return dict(
+            draft_pin=rec["draft_pin"],
+            input_pin=rec["input_pin"],
+            prior_card_id=rec["prior_card_id"],
+            version=version,
+            created_at=rec["at"],
+            observed_at=rec["observed_at"],
+            released_at=env["generated_at"],
+            message_id=env["message_id"],
+            received_at=row["received_at"],
+        )
+    return None
+
+
 def current(book, settings, day, at):
     if not settings or instant(at) >= et(day, "09:00"):
         return []

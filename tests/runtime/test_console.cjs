@@ -93,11 +93,16 @@ test("the current card and history render the shrunk beta estimates",()=>{
   const results=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
   let data;
   const stub=()=>null;
-  const context=vm.createContext({box:stub,node:stub,stats:stub,pill:stub,p:stub,table:(_,r)=>{data=r},
+  const context=vm.createContext({box:()=>({append:stub}),node:stub,stats:stub,pill:stub,p:stub,table:(_,r)=>{data=r},
     local:stub,details:stub,view:stub,short:stub,count:stub,ret:stub,bp:stub,pct:stub,money:stub});
-  vm.runInContext(code.match(/const num=.*;/)[0]+"\n"+results.slice(results.indexOf("function verifiedDay("),results.indexOf("function verifiedIssue(")),context);
+  vm.runInContext(code.match(/const num=.*;/)[0]+"\n"+results.slice(results.indexOf("function dailyOrigin("),results.indexOf("function verifiedIssue(")),context);
   context.verifiedDay({issued:true,prior:{regime:{}},weekly:{baseline:{beta_market:{estimate:2.155144},beta_sector:{estimate:-1.346061}}}});
   assert.equal(data[0][3],"2.1551");assert.equal(data[0][4],"-1.3461");
+  const row={prior:{prior_card_id:"A"},version:"v1",draft_origin:{prior_card_id:"A",version:"v1",message_id:"ready"},release:{message_id:"ready"}};
+  context.dailyOrigin(row);
+  assert.throws(()=>context.dailyOrigin({...row,version:"v2"}));
+  assert.throws(()=>context.dailyOrigin({...row,prior:{prior_card_id:"B"}}));
+  assert.throws(()=>context.dailyOrigin({...row,release:{message_id:"late"}}));
 });
 
 test("pending evidence requires exact source, time, current version and no final review",()=>{

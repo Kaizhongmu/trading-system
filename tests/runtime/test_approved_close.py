@@ -6,9 +6,12 @@ from math import log
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from trading_system.core import canonical, digest, instant
-from trading_system.runtime import approved_settlement, approved_view
+from trading_system.runtime import approved_settlement, approved_view, minute_resume
+from trading_system.runtime.inputs import utc
+from trading_system.slots import MINUTE
 from trading_system.runtime.book import Book
 from trading_system.runtime.clock import et
 
@@ -19,6 +22,46 @@ else:
 
 
 class ApprovedClose(unittest.TestCase):
+    def test_daily_label_checks_endpoints_even_without_an_intraday_issue(self):
+        scope = dict(symbol=SETTINGS["symbol"], day=DAY)
+        with TemporaryDirectory() as home:
+            path = Path(home).resolve() / "fixture"
+            with closing(Book(path, "fixture")) as book:
+                sample = Sample(book)
+                self.assertTrue(sample.activate()["issued"])
+                final = original(194, sample.event)[2]
+                stocks.deliver(sample.root, sample.pin, sample.e.feed, SETTINGS, final)
+                task = sample.jobs["settle", "194"]
+                session = sample.e.dates[DAY]
+                end = instant(session["close_at"])
+                called = []
+
+                def conflict(b, when, at):
+                    called.append(when)
+                    if when == end:
+                        reason = "MARKET_MINUTE_CONFLICT"
+                        b.send(
+                            "minute_veto",
+                            utc(session["close_at"]),
+                            dict(end=session["close_at"], at=at, reason=reason),
+                        )
+                        return reason
+
+                with patch.object(minute_resume, "stream_veto", side_effect=conflict):
+                    sample.e.execute(task)
+                self.assertEqual(called, [instant(session["open_at"]) + MINUTE, end])
+                self.assertEqual(book.verify()["labels"], 0)
+            with closing(Book(path, "fixture")) as book:
+                sample.reopen(book)
+                review = sample.jobs["review", ""]
+                sample.e.execute(review)
+                result = approved_view.project(book, review.when.isoformat(), **scope)
+                self.assertEqual(result["status"], "missing")
+                self.assertEqual(result["uses"], 0)
+                self.assertIsNone(result["label"])
+                self.assertEqual(result["settlement_gaps"], ["MARKET_MINUTE_CONFLICT"])
+                self.assertEqual(book.verify()["labels"], 0)
+
     def test_original_issue_event_and_both_labels_survive_restart_and_close(self):
         scope = dict(symbol=SETTINGS["symbol"], day=DAY)
         before_close = et(DAY, "15:59:59").isoformat()

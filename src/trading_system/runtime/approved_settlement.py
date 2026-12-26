@@ -310,6 +310,21 @@ def daily_label(feed, row, session, at):
     )
 
 
+def endpoint_gap(book, session, at, *, settling=False):
+    """The approved daily label uses two minute originals even on a day with no slot issues."""
+    from .minute_resume import stream_veto, window_veto
+
+    first = instant(session["open_at"]) + MINUTE
+    last = instant(session["close_at"])
+    for end in (first, last):
+        reason = window_veto(book, end, end, at)
+        if not reason and settling:
+            reason = stream_veto(book, end, at)
+        if reason:
+            return reason
+    return None
+
+
 def settle(e, at, day, job):
     b = e.b
     n = 0
@@ -344,7 +359,10 @@ def settle(e, at, day, job):
     ):
         try:
             label = daily_label(e.feed, row, e.dates[day], at)
-            b.label(DAY, day, label)
+            if reason := endpoint_gap(b, e.dates[day], at, settling=True):
+                gaps.add(reason)
+            else:
+                b.label(DAY, day, label)
         except source.ERRORS as exc:
             gaps.add(source.reason(exc))
     if job == "review":

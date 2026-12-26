@@ -78,22 +78,31 @@ def streams(plan, layout, prior):
         yield key, day + "." + ticker(key) + ".jsonl", files.get(key)
 
 
-def confirm(src, plan, layout, opening_pin, cursor, *, past_end=None):
+def confirm(src, plan, layout, opening_pin, cursor, end, *, later=False):
     """Reopen the current close. Extra copies are harmless, conflicting tails are a veto."""
-    sizes = {}
+    sizes, retries = {}, {}
     for _, name, sealed in streams(plan, layout, cursor):
         identity, offset, content, extra = _tail(src, name, opening_pin, sealed)
         if extra:
             check(extra.endswith(b"\n"), "STREAM_INCOMPLETE_LINE")
-            known = set(content.splitlines(keepends=True))
+            # A receipt can be followed by retries of this or the preceding
+            # close. A preceding retry must match a line in the sealed range
+            # we checked on intake, even if this minute contained no retries.
+            known = {
+                raw for raw in content.splitlines(keepends=True) if instant(decode(raw)["end"]) == end
+            }
+            previous = sealed.get("previous_lines", ())
+            preceding = False
             for line in extra.splitlines(keepends=True):
-                if line not in known:
-                    # A delayed settlement can see a subsequent close on disk.
-                    # Never apply its price to this window.
-                    check(
-                        past_end is not None and instant(decode(line)["end"]) > past_end,
-                        "STREAM_CONFLICT",
-                    )
+                if line in known:
+                    continue
+                if digest(line) in previous:
+                    preceding = True
+                    continue
+                # Later minutes can already exist on disk during catch-up.
+                check(later and instant(decode(line)["end"]) > end, "STREAM_CONFLICT")
+            if preceding and not later:
+                retries[name] = dict(size=len(extra), digest=digest(extra))
         sizes[name] = identity, offset + len(extra)
     # A writer on one channel can advance while another is being checked.
     for name, (identity, size) in sizes.items():
@@ -103,6 +112,7 @@ def confirm(src, plan, layout, opening_pin, cursor, *, past_end=None):
             "STREAM_REPLACED",
         )
         check(info.st_size == size, "STREAM_TAIL_CHANGED")
+    return retries
 
 
 def _group(tail, previous, plan, sessions, pin, fixture, end, read_at, *, owner=None):
@@ -197,6 +207,7 @@ class Stream:
             try:
                 check(latency_status(now - end) == "READY", "LATE_MINUTE")
                 prior = None
+                confirmed = {}
                 if end > opening + MINUTE:
                     bridge._guard_scope(plan, ids, start["guard"])
                     prev = end - MINUTE
@@ -210,6 +221,10 @@ class Stream:
                         "STREAM_GAP",
                     )
                     prior = checkpoint["stream"]
+                    confirmed = prior.get("retries", {})
+                    observed = engine.b.latest("minute_repeat", now.isoformat())
+                    if observed and instant(observed["end"]) == prev:
+                        confirmed = observed["files"]
                 saved = engine.b.latest("stream_progress", now.isoformat())
                 in_flight = saved and saved["end"] == end.isoformat()
                 pending = saved["files"] if in_flight else {}
@@ -247,8 +262,27 @@ class Stream:
                         identity=identity, offset=offset, size=len(raw), digest=digest(raw)
                     )
                     complete = raw.rfind(b"\n") + 1
+                    # Only skip the exact leading bytes witnessed before the
+                    # prior dispatch. A new two-minute-old line is out of scope.
+                    skip = 0
+                    if name in confirmed:
+                        retry = confirmed[name]
+                        skip = retry["size"]
+                        check(
+                            0 < skip <= complete and digest(raw[:skip]) == retry["digest"],
+                            "STREAM_TAIL_CHANGED",
+                        )
+                        duplicates += raw[:skip].count(b"\n")
                     batch, repeats = _group(
-                        raw[:complete], previous, plan, sessions, pin, fixture, end, read_at, owner=owner
+                        raw[skip:complete],
+                        previous,
+                        plan,
+                        sessions,
+                        pin,
+                        fixture,
+                        end,
+                        read_at,
+                        owner=owner,
                     )
                     if complete != len(raw):
                         partial.add(owner)
@@ -258,6 +292,13 @@ class Stream:
                         identity=identity,
                         start=offset,
                         stop=offset + len(raw),
+                        previous_lines=sorted(
+                            {
+                                digest(line)
+                                for line in previous.splitlines(keepends=True)
+                                if instant(decode(line)["end"]) == end - MINUTE
+                            }
+                        ),
                         digest=digest(raw),
                         last_read_at=read_at.isoformat(),
                     )

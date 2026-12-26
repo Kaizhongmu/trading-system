@@ -136,7 +136,10 @@ class Producer:
                     from .minute_stream import confirm
 
                     def final_check():
-                        confirm(src, plan, layout, opening_pin, stream_source[2])
+                        cursor = stream_source[2]
+                        retried = confirm(src, plan, layout, opening_pin, cursor, end)
+                        if retried:
+                            cursor["retries"] = retried
 
                     final_check()
                 name = bridge._name(end)

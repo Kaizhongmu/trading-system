@@ -67,7 +67,12 @@ def stream_veto(book, end, at):
             src, _, opening_pin, _, layout = channels(
                 home, day, pin, book.mode == "fixture", opening, stack, root
             )
-            confirm(src, plan, layout, opening_pin, job["stream"], past_end=end if later else None)
+            retried = confirm(src, plan, layout, opening_pin, job["stream"], end, later=later)
+            if retried and book.job:
+                payload = dict(end=utc(end.isoformat()), files=retried)
+                ref = digest(canonical(payload))
+                if not book.read("minute_repeat", ref):
+                    book.send("minute_repeat", ref, payload)
         return None
     except intake._ERRORS as exc:
         reason = (
