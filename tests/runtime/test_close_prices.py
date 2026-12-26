@@ -1,0 +1,207 @@
+"""Closed-session prices reach the outcome queue without changing earlier reviews."""
+from datetime import datetime, timedelta
+from math import log
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from trading_system import market_feed
+from trading_system.core import canonical, instant
+from trading_system.runtime import service, workspace, result
+from trading_system.runtime.book import Book
+from trading_system.runtime.engine import Engine
+from trading_system.runtime.clock import et, calendar
+from trading_system.runtime.daily_refresh import close_window, complete_refresh, request_close
+from trading_system.runtime.inputs import names
+import test_company_handoff as case
+from test_refresh import CFG
+
+
+class ReceivedClose(TestCase):
+    def test_day_and_event_appear_at_receipt_and_survive_resume(self):
+        day = case.day
+        arrived = et(day, "16:17:43.321")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            e = case.prepared(root, amplitude=True)
+            b = e.b
+            try:
+                b.select(case.lab.clock("17:00"), **case.new)
+                case.scheduled(e, case.new)
+                case.add_closes(e, available=arrived.isoformat())
+                prior = arrived - timedelta(microseconds=1)
+                e.run(through=prior.isoformat())
+                first = b.read("review", day)
+                self.assertEqual(first["intraday"]["model"]["n"], 0)
+
+                def shown(book, t):
+                    return result.project(book, t.isoformat(), symbol="UNIT", day=day)
+
+                self.assertEqual(shown(b, prior)["status"], "pending")
+                e.run(through=arrived.isoformat())
+                after = shown(b, arrived)
+                self.assertEqual(after["status"], "mature")
+                self.assertEqual(instant(after["label_at"]), arrived)
+                (event,) = after["event_results"]
+                self.assertEqual(instant(event["label_at"]), arrived)
+                v = next(p for p in after["points"] if p["target"] == "intraday")
+                self.assertAlmostEqual(v["actual_bps"], 10000 * log(110.9 / 110))
+                self.assertAlmostEqual(v["model"]["error_bps"], v["actual_bps"] - v["model"]["mean_bps"])
+                self.assertEqual(shown(b, prior)["status"], "pending")
+                self.assertEqual(b.read("review", day), first)
+                before = b.verify()
+            finally:
+                b.close()
+            b = Book(root / "fixture", "fixture")
+            try:
+                e = Engine(b, case.first, day)
+                e.run(through=arrived.isoformat())
+                self.assertEqual(b.verify(), before)
+                self.assertEqual(shown(b, arrived), after)
+                self.assertFalse(e.settle_received((arrived + timedelta(seconds=3)).isoformat()))
+                e.run(through=et(day, "23:59:02").isoformat())
+                later = shown(b, et(day, "23:59:02"))
+                self.assertTrue(later["training"]["label_known"])
+                self.assertEqual(later["training"]["errors_used"], 1)
+                self.assertEqual(later["label_at"], after["label_at"])
+            finally:
+                b.close()
+
+    def test_early_close_waits_for_the_feed_and_holiday_stays_idle(self):
+        dates = {s["session_date"]: s for s in calendar("2026-11-25", "2026-12-25")}
+        for d in ("2026-11-27", "2026-11-30"):
+            s = dates[d]
+            self.assertIsNone(close_window(s, et(d, "16:00:14.999999").isoformat()))
+            self.assertEqual(close_window(s, et(d, "16:00:15").isoformat()), et(d, "16:00:15"))
+            self.assertEqual(close_window(s, et(d, "16:15").isoformat()), et(d, "16:15"))
+            self.assertIsNone(close_window(s, et(d, "23:50").isoformat()))
+        for d in ("2026-11-26", "2026-11-28", "2026-12-25"):
+            self.assertIsNone(close_window(dates[d], et(d, "16:30").isoformat()))
+
+    def test_a_failed_batch_waits_for_the_single_retry(self):
+        d = "2026-11-27"
+        s = next(s for s in calendar(d, d) if s["session_date"] == d)
+        with TemporaryDirectory() as tmp:
+            b = Book(Path(tmp) / "local", "local")
+            try:
+                from trading_system.runtime.market_view import snapshot
+
+                market = snapshot(b, CFG, et(d, "13:10").isoformat())
+                self.assertEqual(instant(market["next_close_check"]), et(d, "16:00:15"))
+                self.assertEqual(market["complete"], 0)
+                loader = Mock(active=None)
+                at = et(d, "16:00:15").isoformat()
+                token = request_close(loader, b, CFG, s, at, None)
+                loader.request.assert_called_once_with(CFG, at)
+                b.once(
+                    "done",
+                    at,
+                    lambda: b.send(
+                        "daily_refresh",
+                        "done",
+                        dict(
+                            started=at,
+                            symbols=list(names(CFG)),
+                            interrupted=False,
+                            received=0,
+                            gaps=["network"],
+                        ),
+                    ),
+                )
+                request_close(loader, b, CFG, s, et(d, "16:04").isoformat(), token)
+                request_close(loader, b, CFG, s, et(d, "16:04").isoformat(), None)
+                self.assertEqual(loader.request.call_count, 1)
+                retry = request_close(loader, b, CFG, s, et(d, "16:16").isoformat(), token)
+                request_close(loader, b, CFG, s, et(d, "21:00").isoformat(), retry)
+                self.assertEqual(loader.request.call_count, 2)
+            finally:
+                b.close()
+
+    def test_running_service_fetches_early_close_once_then_reuses_verified_receipts(self):
+        # Only the HTTP response and wall clock are substituted. The service's
+        # real download worker, archive reader, writer and selection loop run.
+        day = "2026-11-27"
+        clock = et(day, "13:02")
+        calls = []
+
+        class ProbeClock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return clock.astimezone(tz)
+
+        def wire(symbol):
+            trade_day = "2026-11-25" if clock.hour < 16 else day
+            calls.append((symbol, trade_day))
+            return None, canonical(
+                dict(
+                    symbol=symbol,
+                    timestamp=et(trade_day, "00:00").isoformat(),
+                    open=99,
+                    close=100,
+                    high=102,
+                    low=98,
+                    volume=121,
+                    is_gap=False,
+                    gap_fill_method=0,
+                )
+            )
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            b = Book(root / "local", "local")
+            self.addCleanup(b.close)
+            b.select(clock.isoformat(), **CFG)
+            restarting = False
+
+            def endpoint(*args, stopped, notify, runtime, **kwargs):
+                turns = 0
+
+                def advance(_):
+                    nonlocal clock, turns
+                    turns += 1
+                    if turns > 100 or runtime.get("error"):
+                        stopped.set()
+                        return
+                    if not runtime.get("refreshing_daily"):
+                        if restarting or clock.hour >= 16:
+                            stopped.set()
+                            return
+                        clock = et(day, "16:00:15")
+                    else:
+                        Event().wait(0.01)
+
+                notify.wait = advance
+                return Mock()
+
+            with patch.object(market_feed, "datetime", ProbeClock), patch.object(
+                market_feed, "_request", wire
+            ), patch.object(service, "now", side_effect=lambda: clock), patch.object(
+                workspace, "now", side_effect=lambda: clock
+            ), patch.object(
+                service, "server", side_effect=endpoint
+            ), patch.object(
+                service.signal, "signal"
+            ), patch(
+                "trading_system.runtime.daily_refresh.configure_ca"
+            ):
+
+                def serve():
+                    service.serve(root, 0, root / "unused", fetch=True, reader=False)
+                    self.assertIsNone(b.latest("fault", clock.isoformat()))
+
+                serve()
+                self.assertEqual(
+                    calls, [(symbol, d) for d in ("2026-11-25", day) for symbol in names(CFG)]
+                )
+                self.assertTrue(complete_refresh(b, CFG, clock.isoformat()))
+                self.assertFalse(complete_refresh(b, dict(CFG, symbol="OTHER"), clock.isoformat()))
+                self.assertEqual(b.latest("daily_refresh", clock.isoformat())["received"], 4)
+                old = b.verify()
+                restarting = True
+                clock = et(day, "16:21")
+                serve()
+                self.assertEqual(len(calls), 8)
+                self.assertEqual(b.verify()["inputs"], old["inputs"])
+                self.assertEqual(len(list(b.rows("daily_refresh", clock.isoformat()))), 2)

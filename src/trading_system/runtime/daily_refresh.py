@@ -1,12 +1,14 @@
 """Background public daily requests. The service thread alone writes its journal."""
 from __future__ import annotations
 
+from datetime import timedelta
 from queue import Empty, SimpleQueue
 import re
 from threading import Event, Thread
 
 from .. import market_feed
-from ..core import digest, canonical, instant
+from ..core import decode, digest, canonical, instant
+from .clock import et
 from .inputs import names, utc
 from .workspace import configure_ca, private
 
@@ -66,6 +68,76 @@ def _receipt(feed, where, symbol, ref, acquired, requested, finished):
         )
     except (ValueError, OSError, TypeError, KeyError, OverflowError, IndexError):
         return None
+
+
+def complete_refresh(book, settings, at):
+    """A restart may reuse only a successful batch covering the last closed session."""
+    from .market_view import snapshot
+
+    last = book.latest("daily_refresh", at)
+    symbols = list(names(settings))
+    if (
+        not last
+        or last.get("interrupted") is not False
+        or last.get("symbols") != symbols
+        or last.get("received") != len(symbols)
+        or last.get("gaps")
+    ):
+        return False
+    market = snapshot(book, settings, at)
+    if not market or market["complete"] != len(symbols):
+        return False
+    received = {a["symbol"]: a for a in last.get("receipts", [])}
+    return all(
+        s in received
+        and received[s].get("through") == market["last_close"]
+        and _receipt_in_book(book, s, market["last_close"], received[s])
+        for s in symbols
+    )
+
+
+def _receipt_in_book(book, symbol, day, receipt):
+    raw = book.conn.execute(
+        "SELECT data FROM inputs WHERE kind='daily' AND day=? AND symbol=? AND ready=?",
+        (day, symbol, utc(receipt["available_at"])),
+    ).fetchone()
+    return bool(raw and decode(raw[0]).get("receipt") == receipt["ref"])
+
+
+def close_checks(session):
+    """Exchange close and the raw feed's valid-from time are separate boundaries."""
+    if not session["close_at"]:
+        return ()
+    day = session["session_date"]
+    gate = max(instant(session["close_at"]), market_feed.daily_gate(day))
+    return (gate + timedelta(seconds=15), gate + timedelta(minutes=15))
+
+
+def close_window(session, at):
+    now = instant(at)
+    if now >= et(session["session_date"], "23:50"):
+        return None
+    return max((t for t in close_checks(session) if t <= now), default=None)
+
+
+def request_close(prices, book, settings, session, at, previous):
+    # Call after draining any user-selected batch. It always takes priority.
+    window = close_window(session, at)
+    if window is None or prices.active is not None:
+        return previous
+    token = (window, tuple(names(settings)))
+    if previous == token:
+        return previous
+    latest = book.latest("daily_refresh", at)
+    attempted = (
+        latest
+        and latest.get("symbols") == list(token[1])
+        and not latest.get("interrupted")
+        and instant(latest["started"]) >= window
+    )
+    if not attempted and not complete_refresh(book, settings, at):
+        prices.request(settings, at)
+    return token
 
 
 class DailyRefresh:

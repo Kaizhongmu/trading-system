@@ -135,6 +135,18 @@ test("research refresh reacts to newly captured evidence and draft review",()=>{
   data.briefs.rows.push({status:"rejected"});assert.notEqual(received,ctx.frontVersion(data));
 });
 
+test("completion of a price refresh and an older date settling each refresh the open day",()=>{
+  const ctx=vm.createContext({page:"day"});
+  vm.runInContext(code.slice(code.indexOf("function dayVersion("),code.indexOf("function refreshTrial(")),ctx);
+  const data={day:"2026-11-30",local_history:[{day:"2026-11-30",labeled:false},{day:"2026-11-27",labeled:false}]};
+  const previous=ctx.dayVersion(data);
+  data.daily_refresh={finished:"2026-11-30T16:04:00-05:00"};
+  const received=ctx.dayVersion(data);
+  assert.notEqual(previous,received);
+  data.local_history[1].labeled=true;
+  assert.notEqual(received,ctx.dayVersion(data));
+});
+
 test("an unverified outcome is never the default when a verified slot is available",()=>{
   const results=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
   let selected=null,select=null,choices;

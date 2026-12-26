@@ -77,10 +77,65 @@ class Engine:
             self.b.initializing = day < self.first
             settings = self.b.latest("selection", et(day, "00:00").isoformat())
             check(settings, "NO_SELECTION")
+            arriving = iter(self._arrivals(day, end))
+            ready = next(arriving, None)
             for task in self.tasks(day, settings):
+                while ready is not None and ready <= task.when:
+                    if stop and stop():
+                        return
+                    self.settle_received(ready.isoformat())
+                    ready = next(arriving, None)
                 if task.when > instant(end) or (stop and stop()):
                     return
                 self.execute(task)
+            while ready is not None:
+                if stop and stop():
+                    return
+                self.settle_received(ready.isoformat())
+                ready = next(arriving, None)
+
+    def settle_received(self, at):
+        """Close only existing daily and event targets. Never issue, refit or backdate."""
+        cutoff = instant(at)
+        for topic in ("daily", "event_window"):
+            if any(
+                row.get("issued", True)
+                and row["day"] in self.dates
+                and instant(self.dates[row["day"]]["close_at"]) <= cutoff
+                for _, row, _ in self.b.rows(topic, at, labeled=False)
+            ):
+                break
+        else:
+            return False
+        marker = self.b.conn.execute(
+            "SELECT count(*),max(ready) FROM inputs WHERE kind IN ('daily','event_trade') AND ready<=?",
+            (utc(at),),
+        ).fetchone()
+        if not marker[0]:
+            return False
+        job = "received-close/" + bind(list(marker))
+        if self.b.has(job):
+            return False
+
+        def settle():
+            daily = outcomes.settle_daily(self.b, self.feed, self.dates, at)
+            events = outcomes.settle_events(self.b, self.feed, self.dates, at)
+            self.b.send("settlement", job, dict(at=at, daily=daily, events=events))
+
+        return self.b.once(job, at, settle)
+
+    def _arrivals(self, day, through):
+        """Advance the replay clock at real source times as well as scheduled ticks."""
+        start = et(day, "00:00")
+        until = min(start + timedelta(days=1), instant(through) + timedelta(microseconds=1))
+        return [
+            instant(t).astimezone(ET)
+            for t, in self.b.conn.execute(
+                "SELECT DISTINCT ready FROM inputs WHERE kind IN ('daily','event_trade') "
+                "AND ready>=? AND ready<? ORDER BY ready",
+                (utc(start.isoformat()), utc(until.isoformat())),
+            )
+        ]
 
     def execute(self, task):
         if self.b.has(task.key):

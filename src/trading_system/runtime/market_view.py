@@ -8,6 +8,7 @@ from ..trading_clock import calendar_rows
 from ..observations import log_bps
 from .clock import SCHEDULE_NOTICE, date_at, et
 from .inputs import utc, names, validate_bar
+from .daily_refresh import close_checks
 from .integrity import price_scope, scope_ok
 
 
@@ -108,6 +109,10 @@ def snapshot(book, settings, at):
     # activation. Retire that view on the real exchange clock, including DST.
     day = current["session_date"]
     times = [et(day, "23:59"), et((date.fromisoformat(day) + timedelta(days=1)).isoformat(), "00:00")]
+    checks = []
+    if phase == "after" and any(r["state"] != "current" for r in table):
+        checks = [t for t in (*close_checks(current), et(day, "23:50")) if t > now]
+        times.extend(checks)
     if opens:
         times.extend(
             [
@@ -122,6 +127,7 @@ def snapshot(book, settings, at):
         as_of=at,
         refresh_at=min(t for t in times if t > now).isoformat(),
         last_close=days[-1],
+        next_close_check=checks[0].isoformat() if checks else None,
         phase=phase,
         session_type=current["session_type"],
         next_market=current["session_date"] if phase == "before" else current["next_session"],

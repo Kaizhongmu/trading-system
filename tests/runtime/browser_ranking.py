@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 
-def exercise(port, width, output, settle, neutral):
+def exercise(port, width, output, settle, neutral, on_receipt):
     from playwright.sync_api import sync_playwright, expect
 
     with sync_playwright() as client:
@@ -46,11 +46,14 @@ def exercise(port, width, output, settle, neutral):
                 page.locator('nav a[href="#day"]').click()
             daily = response.value.json()
             assert (
-                daily["downstream"]["count"] == 4
+                daily["downstream"]["count"] == (5 if on_receipt else 4)
                 and daily["basis"]["coefficient_inputs"]["multiplier"] == 1.2
             )
             card = daily["card_version"]
             if settle:
+                if on_receipt:
+                    assert daily["downstream"]["stopped"] == 187, daily["downstream"]
+                    assert "09:40:00" in daily["downstream"]["last"]
                 assert daily["event_results"][0]["status"] == "mature" and daily["status"] == "mature"
                 assert abs(daily["event_results"][0]["id_bps"] - 23.7613985979) < 1e-8
             else:
@@ -70,7 +73,8 @@ def exercise(port, width, output, settle, neutral):
                     if context == "live" and body["slot"] != 0:
                         assert settle and body["slot"] == 1
                         assert body["status"] == "mature"
-                        assert body["label_cutoff"] != body["label_at"]
+                        if not on_receipt:
+                            assert body["label_cutoff"] != body["label_at"]
                         with page.expect_response(
                             lambda r: "/api/result?" in r.url and "slot=0" in r.url
                         ) as slot:
@@ -111,7 +115,11 @@ def exercise(port, width, output, settle, neutral):
                 for expected in expected_close if settle else ("尚未收盘",):
                     expect(area).to_contain_text(expected)
                 if settle and context == "day":
-                    expect(view).to_contain_text("398 毫秒后登记")
+                    if on_receipt:
+                        expect(view).to_contain_text("16:17:43")
+                        assert "16:17:43.321" in daily["label_at"] and daily["training"] is None
+                    else:
+                        expect(view).to_contain_text("398 毫秒后登记")
                 expect(view).to_contain_text(card[:12])
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 if output:
@@ -131,7 +139,7 @@ def exercise(port, width, output, settle, neutral):
             chrome.close()
 
 
-def serve(driver, output, settle, neutral):
+def serve(driver, output, settle, neutral, on_receipt):
     from test_company_handoff import prepared, scheduled, day, lab, et, desk, close_and_settle
 
     for width in (1360, 390):
@@ -165,6 +173,8 @@ def serve(driver, output, settle, neutral):
                 cmd += ["--settle"]
             if neutral:
                 cmd += ["--neutral"]
+            if on_receipt:
+                cmd += ["--on-receipt"]
             if output:
                 cmd += ["--output", str(output)]
             child = subprocess.Popen(cmd)
@@ -176,7 +186,15 @@ def serve(driver, output, settle, neutral):
                 settings = e.b.latest("selection", now.isoformat())
                 preview = scheduled(e, settings)
                 assert preview["research"]["rank"] == 1
-                now = close_and_settle(e, settings, delayed=True) if settle else et(day, "09:38:08")
+                if on_receipt:
+                    from test_company_handoff import add_closes
+
+                    cutoff = et(day, "16:17:43.321")
+                    add_closes(e, available=cutoff.isoformat())
+                    e.run(through=cutoff.isoformat())
+                    now = cutoff
+                else:
+                    now = close_and_settle(e, settings, delayed=True) if settle else et(day, "09:38:08")
                 status["refreshed_at"] = now.isoformat()
                 assert child.wait(timeout=100) == 0
                 e.b.verify()
@@ -195,10 +213,18 @@ if __name__ == "__main__":
     parser.add_argument("--width", type=int)
     parser.add_argument("--settle", action="store_true")
     parser.add_argument("--neutral", action="store_true")
+    parser.add_argument("--on-receipt", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--driver", default=sys.executable)
     args = parser.parse_args()
     if args.inspect:
-        exercise(args.inspect, args.width, args.output, args.settle, args.neutral)
+        exercise(
+            args.inspect,
+            args.width,
+            args.output,
+            args.settle or args.on_receipt,
+            args.neutral,
+            args.on_receipt,
+        )
     else:
-        serve(args.driver, args.output, args.settle, args.neutral)
+        serve(args.driver, args.output, args.settle or args.on_receipt, args.neutral, args.on_receipt)

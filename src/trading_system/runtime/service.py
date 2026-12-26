@@ -257,11 +257,11 @@ def serve(
         from .briefs import Courier
 
         courier = Courier()
-        from .daily_refresh import DailyRefresh
+        from .daily_refresh import DailyRefresh, complete_refresh, request_close
 
         prices = DailyRefresh(home, clock=stamp, stop=stop) if fetch else None
         startup, queue, rebuild = True, [], True
-        last_selection = None
+        last_selection = close_check = None
         try:
             while not stop.is_set():
                 executing = None
@@ -300,9 +300,10 @@ def serve(
                         observed = now()
                         shadow.prime(engine, observed)
                         poll(engine, observed, bool(added))
-                    if startup or requested or last_selection != settings:
+                    refreshing = startup or requested or last_selection != settings
+                    if refreshing:
                         runtime.update(status="refresh", error=None)
-                        if prices:
+                        if prices and (requested or not complete_refresh(book, settings, at)):
                             prices.request(settings, at)
                             runtime.update(refreshing_daily=True)
                         # Browser changes can request new symbols. Fetch prices off
@@ -317,17 +318,25 @@ def serve(
                             filings=filings and startup,
                             local_daily=fetch,
                         )
+                        engine.settle_received(stamp())
                         preview(engine, settings, stamp())
                         runtime.update(refreshed_at=at)
                         startup, rebuild = False, True
                         last_selection = settings
                     if prices:
                         fresh = prices.drain(engine.feed)
-                        if fresh and not fresh["interrupted"]:
-                            preview(engine, settings, stamp())
+                        if fresh:
+                            engine.settle_received(stamp())
+                            if not fresh["interrupted"]:
+                                preview(engine, settings, stamp())
+                        close_check = request_close(
+                            prices, book, settings, engine.dates[day.isoformat()], stamp(), close_check
+                        )
                         runtime.update(refreshing_daily=prices.active is not None)
                     if added is None:
                         added = inbox(engine.feed, home)
+                    if added:
+                        engine.settle_received(stamp())
                     session_open = bool(
                         engine.dates[day.isoformat()]["open_at"]
                         and instant(engine.dates[day.isoformat()]["open_at"])

@@ -313,11 +313,18 @@ function marketBlock(d,expanded=false){
   const active=d.activated&&d.card?.symbol===x.symbol&&d.card.target===d.day&&
     ["during","before"].includes(m.phase)&&JSON.stringify(d.active_settings)===JSON.stringify(d.selection)?d.card:null;
   const c=active||part;
-  const info=up?"最近 "+x.as_of+" · "+(x.basis==="raw"?"未复权":"按原价格口径"):x.as_of?"旧记录 "+x.as_of:priceStates[x.state];
-  group.append(stats([[x.symbol+" 收盘",money(x.close),info],["当日涨跌",ret(x.return_1),bp(x.return_1)],
-    ["成交量",count(x.volume),x.source||"无来源"],
-    c?[(active?"日卡":a.label)+" · 日内",ret(c.mu_id),c.target+" · 波动 "+bp(c.sigma_day)]:["20 日涨跌",ret(x.return_20),"仅同口径完整窗口"]]));
-  if(!up)group.append(p("未收到 "+m.last_close+" 的可用日线。旧记录仅供查阅。","warn"));
+  const info=up?"最近 "+x.as_of+" · "+(x.basis==="raw"?"未复权":"按原价格口径"):priceStates[x.state];
+  group.append(stats([[x.symbol+" 收盘",up?money(x.close):"—",info],["当日涨跌",up?ret(x.return_1):"—",up?bp(x.return_1):"待当日日线"],
+    ["成交量",up?count(x.volume):"—",up?x.source:"未收到可用日线"],
+    c?[(active?"日卡":a.label)+" · 日内",ret(c.mu_id),c.target+" · 波动 "+bp(c.sigma_day)]:["20 日涨跌",up?ret(x.return_20):"—","仅同口径完整窗口"]]));
+  const absent=m.instruments.filter(row=>row.state!=="current").map(row=>row.symbol);
+  if(absent.length){
+    const action=d.service?.refreshing_daily?"正在更新当前选择。":
+      d.service?.automatic_daily&&m.next_close_check?"下次自动核对 "+hm(m.next_close_check)+" ET。":
+      d.service?.automatic_daily?"可点击「更新行情」再取。":"请在本机接收合格日线。";
+    group.append(p(absent.join("、")+" 尚缺 "+m.last_close+" 的可用日线。"+action+
+      (!up&&x.as_of?" 最近有效交易日 "+x.as_of+"，见下方历史。":""),"warn"));
+  }
   const failed=d.daily_refresh?.symbols?.join(",")===m.instruments.map(x=>x.symbol).join(",")?d.daily_refresh.gaps:[];
   if(failed?.length)group.append(p("最近请求未收齐　"+failed.map(tr).join(" · "),"warn"));
   if(!expanded&&x.prices?.some(v=>v.close!=null)){
@@ -325,7 +332,8 @@ function marketBlock(d,expanded=false){
     group.append(graph,p("日线与成交量　绿色为收高，红色为收低。原价可能受拆股、分红影响，缺日保留空位。","note"));
     requestAnimationFrame(()=>candles(graph,x.prices));
   }
-  group.append(expanded?priceTable(m):details("比较关注股、同业和基准",priceTable(m)));
+  if(absent.length)group.append(details("各证券最近有效记录 · 按历史交易日查看",priceTable(m)));
+  else group.append(expanded?priceTable(m):details("比较关注股、同业和基准",priceTable(m)));
   if(d.daily_refresh?.archive_gaps?.length)group.append(details("以前的行情文件异常",gaps(d.daily_refresh.archive_gaps)));
   if(!expanded)group.append(box("row block",button("查看每日估计",()=>{location.hash="day"}),button("查看盘中与历史对照",()=>{location.hash="live"})));
   return group;
@@ -776,8 +784,8 @@ function dayFresh(d,now){
 function dayVersion(d){
   const a=d?.approved;
   return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
-    d?.prepared,d?.market,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.at,d?.research?.at,
-    d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.[0]?.labeled],
+    d?.prepared,d?.market,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
+    d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.map(x=>[x.day,x.labeled])],
     (k,v)=>k==="as_of"?undefined:v);
 }
 function frontVersion(d){
