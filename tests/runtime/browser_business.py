@@ -2,6 +2,7 @@
 import argparse
 import math
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright
 
 
@@ -47,7 +48,16 @@ def check_new_trial(page, data):
     print("independent trial, original Friday version and close probability verified", flush=True)
 
 
-def archived_day(page, symbol, report):
+def replay_result(response, run, symbol, day):
+    parsed = urlsplit(response.url)
+    return parsed.path == "/api/result" and parse_qs(parsed.query, keep_blank_values=True) == {
+        "day": [day],
+        "symbol": [symbol],
+        "run": [run],
+    }
+
+
+def archived_day(page, symbol, report, target):
     """The home page loads no old journals. Explicitly choose the sealed daily result."""
     trigger = page.get_by_role("button", name=f"按日期核对 {symbol} 的结果", exact=True)
     trigger.wait_for()
@@ -55,11 +65,6 @@ def archived_day(page, symbol, report):
     versions = page.get_by_label(f"{symbol} 的回放版本", exact=True)
     if versions.input_value() != report["run"]:
         versions.select_option(report["run"])
-    target = next(
-        d
-        for d in reversed(report["days"])
-        if d.get("symbol") == symbol and d.get("daily") and d.get("settled")
-    )
     page.get_by_label(f"{symbol} 的历史结果日期", exact=True).select_option(target["day"])
     expected = target["actual_id"] - target["mu_id"]
     assert f"{expected:.2f} bp" in page.locator(".company-days").inner_text()
@@ -87,15 +92,29 @@ def exercise(page, width, destination, port, archived=False):
     assert report and report["run"] in current["runs"]
     page.get_by_label("评估目标", exact=True).wait_for()
     print(width, "first page and sealed replay independent", flush=True)
-    with page.expect_response(lambda r: "/api/result?" in r.url) as pending:
+    # A local journal can return its own day first. Never accept it for this run.
+    symbol = current["selection"]["symbol"]
+    target = next(
+        d
+        for d in reversed(report["days"])
+        if d.get("symbol") == symbol and d.get("daily") and d.get("settled")
+    )
+    with page.expect_response(
+        lambda r: replay_result(r, report["run"], symbol, target["day"])
+    ) as pending:
         with page.expect_response(lambda r: "/api/desk?" in r.url) as today:
             page.locator('nav a[href="#day"]').click()
         if archived:
             check_new_trial(page, today.value.json())
-            archived_day(page, current["selection"]["symbol"], report)
+            archived_day(page, symbol, report, target)
     row = pending.value.json()
     assert pending.value.ok and row["run"] == report["run"] and row["status"] == "mature"
-    group = page.locator(".outcome").first
+    box = (
+        page.locator(".panel")
+        .filter(has=page.locator("p").filter(has_text="隔离回放 · " + report["run"] + "　·　单独查看事后结果"))
+        .last
+    )
+    group = box.locator(".outcome").first
     group.wait_for()
     point = next(p for p in row["points"] if p["target"] == "intraday")
     actual = 10000 * math.log(row["prices"]["session"]["close"] / row["prices"]["session"]["open"])
@@ -127,9 +146,10 @@ def exercise(page, width, destination, port, archived=False):
     if destination:
         panel.scroll_into_view_if_needed()
         page.screenshot(path=str(destination / ("basis" + str(width) + ".png")))
-    select = page.get_by_label("核对交易日", exact=True).first
+    select = box.get_by_label("核对交易日", exact=True).first
     if select.locator("option").count() > 1:
-        with page.expect_response(lambda r: "/api/result?" in r.url) as pending:
+        date = select.locator("option").nth(1).get_attribute("value")
+        with page.expect_response(lambda r: replay_result(r, report["run"], symbol, date)) as pending:
             select.select_option(index=1)
         previous = pending.value.json()
         assert previous["day"] != row["day"]
@@ -322,7 +342,6 @@ def exercise(page, width, destination, port, archived=False):
 
 
 def exercise_address(page, width, destination, port, unselected=False, archived=False):
-    from urllib.parse import urlsplit, parse_qs
     from playwright.sync_api import expect
 
     failures = []

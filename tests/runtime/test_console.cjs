@@ -1410,6 +1410,14 @@ test("a legacy Friday prior and an independent day forecast stay separate until 
   assert.equal(board.trial,draft);
   assert.equal(board.prediction,null);
   assert.equal(JSON.stringify(d),original);
+  for(const fields of [{at:day+"T06:00:01-05:00"},{at:card.at},{symbol:"BBB"},
+      {day_slot:{...draft.day_slot,through:target}},{day_slot:{...draft.day_slot,target:"2026-01-13"}}]){
+    const unsafe={...d,provisional:{...draft,...fields},provisional_basis:{id:"private"}};
+    const safe=ctx.pendingView(unsafe);
+    assert.equal(safe.provisional,null);
+    assert.equal(safe.provisional_basis,null);
+    assert.equal(ctx.study(safe).card,card);
+  }
   for(const patch of [{mode:"replay"},{mode:"fixture"},{run:"old"},{selection:{symbol:"BBB"}},
     {market:{...d.market,phase:"during"}},{provisional_holds:["PRIOR_INPUTS_UNAVAILABLE"]},
     {prepared:{...d.prepared,holds:["INACTIVE_MEMBER"]}},

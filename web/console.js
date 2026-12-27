@@ -528,6 +528,12 @@ function study(d){
 // A previous local process can still send a trial after the opening decision.
 function pendingView(d){
   const target=d.market?.next_market;
+  const t=d.provisional,x=t?.day_slot;
+  if(x&&(d.run||d.mode==="replay"||d.provisional_holds?.length||!t.version||t.symbol!==d.selection?.symbol||
+         x.target!==t.target||x.through!==t.window_end||!(x.through<x.target)||!x.parameters?.ref||
+         !(Date.parse(t.at)<=Date.parse(d.as_of)))){
+    d={...d,provisional:null,provisional_basis:null,provisional_missing:[]};
+  }
   if(!d.market&&d.provisional){
     const t=Date.parse(d.as_of),day=d.provisional.target;
     if(Number.isFinite(t)&&typeof day==="string"&&/^\d{4}-\d\d-\d\d$/.test(day)){
@@ -542,7 +548,8 @@ function pendingView(d){
   if(d.market?.phase==="during"||(d.active_settings&&(!target||target===d.day)))
     return {...d,prepared:null,provisional:null,provisional_basis:null,provisional_missing:[],provisional_holds:[]};
   if(target&&d.prepared&&d.prepared.target!==target)d={...d,prepared:null};
-  if(target&&d.provisional&&d.provisional.target!==target)
+  if(target&&d.provisional&&(d.provisional.target!==target||
+      (d.provisional.day_slot&&d.prepared?.card&&!(Date.parse(d.prepared.card.at)<Date.parse(d.provisional.at)))))
     return {...d,provisional:null,provisional_basis:null,provisional_missing:[],provisional_holds:[]};
   return d;
 }
@@ -552,11 +559,9 @@ function separateDayTrial(d,card){
   if(d.mode!=="local"||d.run||!card||card.day_slot||d.provisional_holds?.length)return null;
   const reviewed=pendingView(d),trial=reviewed.provisional,slot=trial?.day_slot;
   if(!slot||trial===card||reviewed.prepared?.card!==card||reviewed.prepared?.holds?.length||
-     !trial.version||trial.version===card.version||trial.symbol!==card.symbol||trial.symbol!==d.selection?.symbol||
-     trial.target!==card.target||trial.target!==d.market?.next_market||slot.target!==trial.target||
-     slot.through!==trial.window_end||!slot.parameters?.ref||slot.status==="lagged"||
-     !(slot.through<slot.target&&trial.sigma_day>0&&Number.isFinite(trial.mu_close))||
-     !(Date.parse(card.at)<Date.parse(trial.at)&&Date.parse(trial.at)<=Date.parse(d.as_of)))return null;
+     trial.version===card.version||trial.symbol!==card.symbol||trial.target!==card.target||
+     trial.target!==d.market?.next_market||slot.status==="lagged"||
+     !(trial.sigma_day>0&&Number.isFinite(trial.mu_close)))return null;
   return trial;
 }
 function marketBlock(d,expanded=false){
@@ -641,7 +646,8 @@ function studyPanel(d){
     trialInputs(c,trial.evidence||(c===d.provisional?d.provisional_basis:scheduled?.evidence)),
     scheduled?.fallback&&scheduled.card?details("盘前 v2 未采用 · 查看候选版依据",trialInputs(scheduled.card,scheduled.evidence)):box(""),
     volumeEffect(c.risk),details("估计使用的价格与缺项",gaps(c.gaps)),
-    c!==d.provisional&&d.provisional?.target===c.target&&d.provisional?.symbol===c.symbol&&d.provisional.sigma_day>0?
+    c!==d.provisional&&d.provisional?.target===c.target&&d.provisional?.symbol===c.symbol&&d.provisional.sigma_day>0&&
+      (!d.provisional.day_slot||(d.provisional.version!==c.version&&Date.parse(c.at)<Date.parse(d.provisional.at)))?
       details("比较最新非定时试算",box("",p("最近读取于 "+local(d.provisional.at)+" ET，未覆盖已登记的准备版本。"),studyVersions(d.provisional),
         table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]),
         dayCandleView(d.provisional.day_slot,d.provisional.implied_close,d.provisional.mu_close,d.provisional.version),
