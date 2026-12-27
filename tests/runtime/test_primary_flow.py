@@ -504,6 +504,35 @@ class PrimaryTrades(TestCase):
         self.assertFalse(rec.get("primary_flow") or rec.get("features"))
         self.assertEqual(self.b.verify()["pending"], 0)
 
+    def test_later_primary_dispute_excludes_review_without_rewriting_price_label(self):
+        s, m, p = self._active()
+        r = issue(s, m, p, 1)
+        last = issue(s, m, p, 4)
+        first = approved_view.project(self.b, last["at"], day=DAY, symbol="AA", slot=1)
+        self.assertEqual(first["status"], "mature")
+        minute = r["anchors"]["equity"]["bar_hash"]
+        s.e.feed.put(
+            dict(
+                fixture=True,
+                kind="flow_evidence",
+                minute_ref=minute,
+                available_at=sf.et(DAY, "12:30").isoformat(),
+                record=evidence(instant(r["end"]), quantity=-12),
+            )
+        )
+        s.e.execute(s.jobs["review", ""])
+        view = approved_view.project(
+            self.b, sf.et(DAY, "16:02").isoformat(), day=DAY, symbol="AA", slot=1
+        )
+        self.assertEqual(view["issue"], first["issue"])
+        self.assertEqual(view["label"], first["label"])
+        review = view["review"]
+        self.assertEqual(review["issued"], 2)
+        self.assertEqual(review["missing"]["R02_FLOW_CHANGED"], 1)
+        self.assertEqual(review["metrics"]["n"], 0)
+        self.assertTrue(all(pair["n"] == 0 for pair in review["pairs"].values()))
+        self.b.verify()
+
     def test_original_source_and_trade_sequence_are_required_in_historical_fit(self):
         from trading_system.factor_delivery import _history
 

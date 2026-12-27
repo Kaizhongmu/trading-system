@@ -327,6 +327,45 @@ class Flow(TestCase):
         self.assertEqual(self.b.read("approved_review", DAY)["pairs"]["ofi"]["n"], 1)
         self.b.verify()
 
+    def test_only_a_quote_conflict_known_by_review_loses_the_comparator(self):
+        from trading_system.runtime.clock import et
+
+        s = self.s
+        trained(self.b, s)
+        s.activate()
+        rec = deliver(s, 1)
+        _, sig, ev = original(1, s.event)
+        self.assertIsNotNone(rec["ofi_control"]["mean_bps"])
+        s.deliver(4)
+        last = s.slot(4)
+        first = approved_view.project(self.b, last["at"], symbol="AA", day=DAY, slot=1)
+        stamp = et(DAY, "16:01")
+        flow_packet(
+            s,
+            1,
+            sig,
+            ev,
+            delay=(stamp - instant(sig.slot_end)).total_seconds(),
+            proof=False,
+            source="changed",
+        )
+        # Moving only the review clock determines whether the correction is visible.
+        from trading_system.runtime.approved_feedback import review
+
+        row = self.b.read("approved_day", DAY)
+        early = review(s.e, row, (stamp - timedelta(milliseconds=1)).isoformat(), [])
+        self.assertEqual(early["pairs"]["ofi"]["n"], 1)
+        s.e.execute(s.jobs["review", ""])
+        view = approved_view.project(self.b, stamp.isoformat(), symbol="AA", day=DAY, slot=1)
+        self.assertEqual(view["issue"], first["issue"])
+        self.assertEqual(view["label"], first["label"])
+        now = view["review"]
+        self.assertEqual(now["disputed_quotes"], 1)
+        self.assertEqual(now["metrics"], early["metrics"])
+        self.assertEqual(now["pairs"]["market"], early["pairs"]["market"])
+        self.assertEqual(now["pairs"]["ofi"]["n"], 0)
+        self.b.verify()
+
     def test_withdrawal_between_computing_and_publication(self):
         from unittest.mock import patch
         from trading_system.runtime import approved_shadow

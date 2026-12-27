@@ -183,6 +183,7 @@ def capture(e, row, at):
             continue
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
+            src.check_review_flow(e.feed, rec, at)
             src.verify_cost(e.feed, row, rec, at)
             proof = _witness(b, row, slot, original, at)
             result = _unpack(row, rec, original, e.dates[day], ready, proof, limits)
@@ -250,6 +251,7 @@ def summarize(e, row, at, revision, errors):
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
             issues += 1
+            src.check_review_flow(e.feed, rec, at)
             if slot_opening.warming(rec):
                 if proof:
                     src.verify_cost(e.feed, row, rec, rec["input_cutoff"])

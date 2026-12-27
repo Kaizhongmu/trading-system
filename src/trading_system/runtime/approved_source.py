@@ -702,6 +702,23 @@ def next_supplement(feed, row, rec, after, deadline):
     return instant(clock) if clock else None
 
 
+def check_review_flow(feed, rec, at):
+    """Check the primary tape at review time, preserving the issue and original label."""
+    if "primary_flow" in rec:
+        check(
+            not feed.changed_supplement(
+                "flow_evidence",
+                rec["symbol"],
+                rec["day"],
+                rec["end"],
+                rec["at"],
+                at,
+                minute=rec["primary_flow"]["minute"],
+            ),
+            "R02_FLOW_CHANGED",
+        )
+
+
 def checked_trade(feed, row, rec, *, at=None, verifier=None):
     obs = rec["primary_flow"]
     cutoff = at or rec["input_cutoff"]

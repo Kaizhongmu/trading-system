@@ -102,6 +102,7 @@ def review(e, row, at, gaps):
     planned = slot_schedule(session, slot_minutes=2, as_of=at)
     pairs, points = [], []
     opening_samples = 0
+    disputed_quotes = 0
     missing = Counter()
     issued = 0
     frozen = _frozen(row, session)
@@ -122,9 +123,18 @@ def review(e, row, at, gaps):
                 outcome.minute_label(e.feed, row, rec, label["available_at"]) == label,
                 "SHADOW_LABEL_CHANGED",
             )
+            # A label always refers to the original issue. Only the score
+            # and the future fitting sample use this later information set.
+            src.check_review_flow(e.feed, rec, at)
             f = rec["forecast"]
             sigma = f["sigma_6min_bps"]
             controls = {k: (v["mean_bps"], sigma) for k, v in label["controls"].items()}
+            if "ofi" in controls:
+                from .approved_flow import changed
+
+                if changed(e.feed, rec["ofi_control"]["raw"], at):
+                    del controls["ofi"]
+                    disputed_quotes += 1
             if frozen and "market_control" in rec:
                 points.append(_point(row, rec, label, session, frozen))
             else:
@@ -193,6 +203,7 @@ def review(e, row, at, gaps):
         ),
         issued=issued,
         missing=dict(missing),
+        **(dict(disputed_quotes=disputed_quotes) if disputed_quotes else {}),
         pairs=table,
         metrics=paired["model"],
         model=row.get("model_digest"),

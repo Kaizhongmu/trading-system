@@ -1181,6 +1181,10 @@ function shadowReview(x){
   else out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
   if(review?.opening_samples!=null)out.append(p("已成熟的开盘漂移 "+review.opening_samples+" 格，完整因子 "+review.factor_samples+
       " 格。全日误差包含预热格，因子配对与训练排除预热格。","note"));
+  if(review?.missing?.R02_FLOW_CHANGED)out.append(p("收盘前收到冲突的主模型逐笔原件，"+
+    review.missing.R02_FLOW_CHANGED+" 格不计入收盘核对样本及配对。保留原预测和实际值。","warn"));
+  if(review?.disputed_quotes)out.append(p("收盘前收到冲突的盘口原件，排除 "+review.disputed_quotes+
+    " 格独立订单流对照。主预测和其他基准照常计分。","warn"));
   if(review?.pairs){
     out.append(p("计划 "+review.planned+" 格，发出 "+review.issued+" 格。"+
         (review.missing?.DISPUTED_MINUTE?"存在无法核实的分钟行情。保留当时记录，本日不参与训练。":
