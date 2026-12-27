@@ -26,7 +26,6 @@ def _variants(groups, probe):
     pairs = {}
     for group in probes:
         other = tuple(g for g in core if g != group)
-        check(other, "HORIZON_EMPTY_CONTROL")
         pairs[group] = (tuple(model._groups([*other, group])), other)
     return core, pairs
 
@@ -38,13 +37,14 @@ def _estimate(training, h, day, symbol, cutoff, core, pairs):
         # Fit once per group and training support. The cutoff stays fixed throughout assessment.
         key = (groups, required)
         if key not in cache:
-            usable = [
-                s
-                for s in training
-                if s["features"]["horizon"] == h and not model.missing_groups(s["features"], required)
-            ]
             cache[key] = model.fit(
-                usable, horizon=h, day=day, cutoff=cutoff, symbol=symbol, groups=groups
+                training,
+                horizon=h,
+                day=day,
+                cutoff=cutoff,
+                symbol=symbol,
+                groups=groups,
+                support=required,
             )
         return cache[key]
 
@@ -211,6 +211,8 @@ def _model_summary(fits):
                     "reason",
                     "version",
                     "training_ref",
+                    "available_n",
+                    "missing_counts",
                     "n",
                     "days",
                     "dates",
@@ -222,6 +224,8 @@ def _model_summary(fits):
                     with_version=a["version"],
                     without_version=b["version"],
                     n=a["n"],
+                    available_n=a["available_n"],
+                    missing_counts=a["missing_counts"],
                     days=a["days"],
                     status=a["status"],
                     reason=a["reason"],

@@ -234,10 +234,13 @@ def _verify(f):
     )
 
 
-def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS):
+def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS, support=None):
     """Freeze one symbol and horizon. Skip future, late, or flat observations."""
     _horizon(horizon)
-    groups = _groups(groups)
+    # An empty predictor is an intercept-only comparison on a named group's support.
+    groups = [] if groups == () and support is not None else _groups(groups)
+    required = groups if support is None else _groups(support)
+    check(set(groups) <= set(required), "HORIZON_SUPPORT")
     stamp = instant(cutoff)
     opening = et(day, "09:30")
     check(day == opening.date().isoformat() and stamp <= opening, "HORIZON_FIT_CLOCK")
@@ -258,8 +261,9 @@ def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS):
         item = (f, y, mature)
         check(unique.setdefault(key, item) == item, "HORIZON_CONFLICT")
     points = [unique[k] for k in sorted(unique) if unique[k][1] != 0]
-    missing = Counter(g for f, _, _ in points for g in missing_groups(f, groups))
-    points = [(f, y, t) for f, y, t in points if not missing_groups(f, groups)]
+    available_n = len(points)
+    missing = Counter(g for f, _, _ in points for g in missing_groups(f, required))
+    points = [(f, y, t) for f, y, t in points if not missing_groups(f, required)]
     selections = {f["selection"] for f, _, _ in points}
     check(len(selections) <= 1, "HORIZON_SCOPE")
     counts = Counter(f["day"] for f, _, _ in points)
@@ -281,7 +285,9 @@ def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS):
         cutoff=cutoff,
         selection=next(iter(selections), None),
         groups=groups,
-        missing=list(missing),
+        support=required,
+        available_n=available_n,
+        missing=sorted(missing),
         missing_counts=dict(missing),
         terms=["intercept", *(t for g in groups for t in TERMS[g])],
         ridge=RIDGE,
@@ -314,6 +320,6 @@ def predict(model, features):
     if model["status"] == "insufficient":
         return None
     check(model["selection"] == features["selection"], "HORIZON_SCOPE")
-    if missing_groups(features, model["groups"]):
+    if model["groups"] and missing_groups(features, model["groups"]):
         return None
     return _probability(model["weights"], _vector(features, model["groups"]))

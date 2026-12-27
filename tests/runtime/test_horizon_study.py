@@ -104,6 +104,20 @@ class HorizonStudy(TestCase):
             self.assertLess(revised["scores"]["common"]["probability_n"], 16)
             self.assertEqual(revised["scores"]["horizons"]["6"], scores["horizons"]["6"])
 
+    def test_missing_group_retains_the_true_denominator_and_single_group_has_a_control(self):
+        with TemporaryDirectory() as d:
+            folder = Path(d) / "run"
+            plan = create(folder)
+            missing = score(folder, plan, groups=["residual", "ofi"], probe=["ofi"])
+            base = missing["fits"][TARGET]["6"]
+            self.assertEqual((base["available_n"], base["n"]), (32, 0))
+            self.assertEqual((base["reason"], base["missing_counts"]), ("MISSING_GROUPS", {"ofi": 32}))
+            self.assertEqual(missing["gaps"]["6"]["MISSING_GROUPS"], 16)
+            self.assertEqual(missing["factors"]["ofi"]["6"]["probability_n"], 0)
+            single = score(folder, plan, groups=["residual"])
+            self.assertEqual(single["factors"]["residual"]["6"]["probability_n"], 16)
+            self.assertEqual(single["fits"][TARGET]["6"]["controls"]["residual"]["n"], 32)
+
     def test_no_live_or_unsealed_access_and_no_implicitly_chosen_windows(self):
         with TemporaryDirectory() as d:
             folder = Path(d) / "run"
