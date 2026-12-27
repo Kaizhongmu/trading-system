@@ -723,7 +723,9 @@ def _review_display(rows, drafts, active, closed, at, originals_matched):
                 row["earlier_topics"] = matches
 
 
-def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
+def queue(book, at, limit=100, *, lead_refs=(), show_readings=False, event_scope=None):
+    # Aggregate while visiting all drafts, before the general queue's display limit.
+    unfinished = {}
     states = {r["draft"]: r for _, r, _ in book.rows("research_status", at)}
     completed = {key: x for key, x, _ in book.rows("research_delivery", at)}
     rows = []
@@ -784,6 +786,26 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
             ):
                 info = dict(status="blocked", reason="DRAFT_SOURCE_CHANGED")
         counts[info["status"]] += 1
+        if event_scope and draft["kind"] == "event" and draft["role"] == "agent3":
+            symbol, start, cutoff = event_scope
+            changed_at = revisions.get(key, completed.get(key, state))["at"]
+            if (
+                draft["symbol"] == symbol
+                and draft["proposal"].get("symbol") == symbol
+                and instant(changed_at) >= start
+                and info["status"] != "superseded"
+            ):
+                stage = info["status"]
+                if stage == "awaiting_review" and info.get("stage") == "poll":
+                    stage = "final_review"
+                if stage != "delivered" or instant(changed_at) > cutoff:
+                    code = info.get("reason")
+                    disclosure = draft["proposal"].get("document_id", "").startswith("sec-2.02:")
+                    pair = ("refresh" if stage == "delivered" else stage, code, disclosure)
+                    progress = unfinished.setdefault(pair, dict(count=0, at=changed_at))
+                    progress["count"] += 1
+                    if instant(changed_at) > instant(progress["at"]):
+                        progress["at"] = changed_at
         if show_readings and len(rows) < limit:
             view_drafts[key] = draft
         # The page is bounded, but terminal decisions about visible articles
@@ -825,7 +847,13 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
         )
     papers = pending_papers(book, at, originals, latest, assigned, limit)
     paper_citations(book, papers, at)
-    return dict(counts=dict(counts), rows=rows, linked=linked, papers=papers)
+    result = dict(counts=dict(counts), rows=rows, linked=linked, papers=papers)
+    if event_scope:
+        result["event_work"] = [
+            dict(stage=stage, reason=code, disclosure=sec, **item)
+            for (stage, code, sec), item in unfinished.items()
+        ]
+    return result
 
 
 def advance(book, at):

@@ -737,7 +737,8 @@ let awaitingRefresh=null,postingRefresh=false;
 function trackRefresh(result,label){
   // A desk poll may have completed while the manual request was in flight.
   if(page==="live"){resetPast();forgetPoint();}
-  if(result.requested_at)awaitingRefresh={at:Date.parse(result.requested_at),began:Date.now(),label};
+  if(result.requested_at)awaitingRefresh={at:Date.parse(result.requested_at),began:Date.now(),label,
+    revision:result.selection_revision,attempts:0};
   reload();
 }
 function progressRefresh(d){
@@ -750,7 +751,11 @@ function progressRefresh(d){
   }
   if(passive)awaitingRefresh=null;
   const behind=awaitingRefresh&&!(Date.parse(service.refreshed_at)>=awaitingRefresh.at);
-  const busy=!passive&&(behind||service.refreshing_daily||service.status==="refresh");
+  // A ready worker can accompany a snapshot opened before the selection preview committed.
+  // Keep the old intraday lock independent from this request for the newly selected stock.
+  const currentEdit=awaitingRefresh?.revision&&d.mode==="local"&&d.selection_revision===awaitingRefresh.revision;
+  const missingPreview=currentEdit&&(!d.research?.at||d.research.symbol!==d.selection?.symbol);
+  const busy=!passive&&(behind||missingPreview||service.refreshing_daily||service.status==="refresh");
   const timed=awaitingRefresh&&Date.now()-awaitingRefresh.began>150000;
   $("refresh").disabled=Boolean(busy&&!timed&&!service.error);
   $("refresh").textContent=passive?"重新读取":$("refresh").disabled?"更新中…":service.automatic_daily?"更新行情":"重新读取";
@@ -758,7 +763,8 @@ function progressRefresh(d){
   const label=awaitingRefresh?.label||"";
   if(busy&&!timed&&!service.error){
     message(label+(service.refreshing_daily?"正在核对最新日线，先展示已入库价格。":"正在整理本机资料。"));
-    updateTimer=setTimeout(()=>{if(!$("settings").open)reload();else progressRefresh(d)},1800);
+    const delay=currentEdit&&(missingPreview||behind)?Math.min(1800,100*2**Math.min(5,awaitingRefresh.attempts++)):1800;
+    updateTimer=setTimeout(()=>{if(!$("settings").open)reload();else progressRefresh(d)},delay);
   }else if(awaitingRefresh){
     awaitingRefresh=null;
     const gaps=d.daily_refresh?.gaps||[];
@@ -937,16 +943,15 @@ function slotNotice(d,s,model){
   const line=info.end?d.day+" "+hm(info.end)+" ET"+(close||afterLast?"　"+current:""):d.day;
   region.append(p(line+(state==="FAULT"&&info.error?" · "+info.error:""),"note"));
   if(reasons.length){
-    const overview=reasons.filter(k=>!/^(SYMBOL|MARKET|SECTOR)_(NO_MINUTES|MISSING_OR_DUPLICATE_MINUTE)$/.test(k));
+    const legs=window.PriceBoard?.minuteLegs?.(d,s);
+    const overview=legs?reasons.filter(k=>!/^(SYMBOL|MARKET|SECTOR)_(NO_MINUTES|MISSING_OR_DUPLICATE_MINUTE|MINUTE_GAP)$/.test(k)):reasons;
     if(overview.length)region.append(gaps(overview));
-    const feeds=a?.quality?.feeds||{};
-    const legs=[["symbol","个股"],["market","市场"],["sector","板块"]].map(([k,name])=>{
-      const row=feeds[k];
-      const codes=reasons.filter(x=>x.startsWith(k.toUpperCase()+"_"));
-      const absent=codes.some(k=>k.endsWith("_NO_MINUTES"))?"未收到":codes.some(k=>k.endsWith("_MISSING_OR_DUPLICATE_MINUTE"))?"缺柱或重复":codes.length?"未通过":"未核实";
-      return [name+" · "+s[k],row?row.bars+" 根 · "+hm(row.end):absent,row?row.source:"—"];
-    });
-    region.append(table(["输入","已核闭合柱","来源"],legs));
+    if(legs){
+      region.append(table(["行情输入","本格核验","最后闭柱 · ET","已核来源"],legs.rows));
+      if(legs.hint)region.append(p("最后闭柱只说明该时刻有记录。"+legs.hint,"note"));
+    }
+    if(!legs?.hint&&reasons.some(k=>k.includes("MINUTE")||k.endsWith("_STALE")))
+      region.append(p("需个股、市场和板块三路分钟柱从开盘连续到格末，按同一口径在截止前送达。"));
   }
   if(state==="CLOSED"||close)region.append(p("下个交易日 "+(info.next_day||d.market?.next_market)+"，09:30 ET 开盘。"));
   if(["BEFORE","PROCESSING","FIRST_SLOT"].includes(state))region.append(p(info.next_end&&state!=="PROCESSING"?"首个时格在 "+hm(info.next_end)+" ET 闭合，收齐日卡和三路数据后才能计算。":"格末后十秒内核验，超时不再签发。"));
@@ -955,7 +960,6 @@ function slotNotice(d,s,model){
     p("检查运行记录中的计算任务与收件时钟。恢复后从下一合格时格继续，已过时格不补发。"),
     button("查看运行记录",()=>{location.hash="log"}));
   if(state==="FUTURE"||state==="EXPIRED")region.append(p(state==="FUTURE"?"核对设备与服务时钟后重新读取。":"等待下一格按时完成，旧值仅在标明日期的历史区查阅。"));
-  if(reasons.some(k=>k.includes("MINUTE")||k.endsWith("_STALE")))region.append(p("需个股、市场和板块三路分钟柱从开盘连续到格末，按同一口径在截止前送达。"));
   if(reasons.some(k=>k.startsWith("HOLD_")))region.append(p("停报范围须通过健康检查和独立复核，解除后才能恢复。","note"));
   if(reasons.includes("NO_USABLE_PRIOR"))region.append(p("当日缺有效先验，需在后续交易日重新制卡并启用。"));
   if(paused||reasons.includes("NO_USABLE_PRIOR"))region.append(button("查看每日估计",()=>{location.hash="day"}));
@@ -1327,7 +1331,7 @@ function dayFresh(d,now){
 function dayVersion(d){
   const a=d?.approved;
   return JSON.stringify([d?.day,d?.selection,d?.activated,d?.revision,d?.card?.version,d?.day_gaps,
-    d?.prepared,d?.lock_changed,d?.active_settings,d?.day_missing,d?.day_cutoff,d?.day_issued,d?.opening,d?.provisional_missing,d?.provisional?.version,d?.provisional_holds,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,
+    d?.prepared,d?.lock_changed,d?.active_settings,d?.day_missing,d?.day_cutoff,d?.day_issued,d?.opening,d?.provisional_missing,d?.provisional?.version,d?.provisional_holds,d?.market,d?.incidents,d?.clearances,d?.prior_drafts,d?.study_card,d?.studies,d?.daily_refresh?.finished,d?.research?.at,d?.research?.event_status?.coverage,
     d?.counts?.settlement,d?.research?.event_tracking?.windows,d?.research?.archive?.version,a?.daily?.prior_ref,a?.daily?.slot_ready,a?.gaps,d?.local_history?.map(x=>[x.day,x.labeled])],
     (k,v)=>k==="as_of"?undefined:v);
 }

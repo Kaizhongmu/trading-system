@@ -31,6 +31,11 @@ def inspect(ports, output):
                     elif part == 2:
                         for leg in ("AAA", "BBB", "CCC"):
                             expect(status).to_contain_text(leg)
+                        pair = page.locator("#modelPair")
+                        expect(pair).to_contain_text("各路最后闭柱")
+                        expect(pair).to_contain_text("缺柱或重复")
+                        expect(pair).to_contain_text("09:34:00")
+                        expect(status).to_contain_text("过格不补发")
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 if output and part in (2, 3):
                     page.screenshot(path=str(output / f"slot-{part}-{width}.png"))

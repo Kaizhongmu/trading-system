@@ -1500,3 +1500,48 @@ test("a legacy Friday prior and an independent day forecast stay separate until 
   assert.equal(only.card,draft);
   assert.equal(only.trial,null);
 });
+
+test("a ready service cannot acknowledge a pending preview or a different stock",()=>{
+  const calls=[],nodes={refresh:{},settings:{}},notes=[];
+  const ctx={page:"day",mode:"", $:k=>nodes[k],message:x=>notes.push(x),updateTimer:0,reload(){},
+    clearTimeout(){},setTimeout(fn,ms){calls.push(ms);return calls.length;}};
+  vm.runInNewContext(code.slice(code.indexOf("let awaitingRefresh="),code.indexOf("function priceStudyLine(")),ctx);
+  const at="2026-11-27T09:36:00-05:00",d={selection_revision:"r2",mode:"local",selection:{symbol:"BBB"},
+    service:{status:"ready",refreshed_at:at},research:{updates_pending:true}};
+  ctx.trackRefresh({requested_at:at,selection_revision:"r2"},"");
+  ctx.progressRefresh(d);
+  assert.equal(nodes.refresh.disabled,true);
+  ctx.progressRefresh({...d,research:{symbol:"AAA",at}});
+  assert.deepEqual(calls,[100,200]);
+  assert.equal(nodes.refresh.disabled,true);
+  ctx.progressRefresh({...d,research:{symbol:"BBB",at}});
+  assert.equal(nodes.refresh.disabled,false);
+  assert.match(notes.at(-1),/已读取/);
+  ctx.trackRefresh({requested_at:at,selection_revision:"r2"},"");
+  ctx.progressRefresh({...d,selection_revision:"r3",selection:{symbol:"CCC"}});
+  assert.equal(nodes.refresh.disabled,false);
+  assert.equal(calls.length,2);
+});
+
+test("the day view separates a covered event window from a missing receipt and rejects stale scope",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../../web/research-evidence.js"),"utf8");
+  const ctx={p:v=>v,local:v=>v,tr:v=>v},r={symbol:"AAA",version:"v1"};
+  vm.runInNewContext(src.slice(src.indexOf("function eventProgress("),src.indexOf("function eventLedger(")),ctx);
+  function lines(fields,patch={}){
+    const notes=[];
+    ctx.eventProgress({...r,...patch},{...r,state:"no_known",routes:[],work:[],reviewed:1,...fields},
+      {append:x=>notes.push(x)});
+    return notes.join(" ");
+  }
+  assert.match(lines({}),/无已知事件.*本窗已核/);
+  assert.equal(lines({symbol:"BBB"}),"");
+  assert.equal(lines({version:"old"}),"");
+  const gap=lines({state:"uncovered",reviewed:0,routes:[{stage:"source",channel:"Web Search",missing:2}],
+    work:[{disclosure:true,stage:"awaiting_source",count:1,reason:"SOURCE_MATERIAL_REQUIRED",at:"09:00"}]},
+    {quality:{failures:[{reason:"SOURCE_CONFIG_INVALID"}]}});
+  assert.match(gap,/覆盖不足.*Web Search 缺 2 个主题正文.*公告索引收件受阻.*尚未收到公告原件.*09:00/);
+  assert.doesNotMatch(gap,/无已知事件/);
+  const mixed=lines({state:"uncovered",routes:[{stage:"symbol",channel:"Web Search"}]});
+  assert.match(mixed,/覆盖不足.*Web Search 没有关联到本股的已核正文/);
+  assert.doesNotMatch(mixed,/无已知事件/);
+});
