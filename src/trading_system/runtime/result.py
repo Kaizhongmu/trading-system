@@ -1036,6 +1036,8 @@ def _next_comparison(book, row, sample, actual, history):
             )
         else:
             estimate = value["mu_close"], value["sigma_close"]
+            if "candidate_inputs" in value:
+                details["candidate_inputs"] = value["candidate_inputs"]
             details.update(
                 mu_on=value["mu_on"],
                 mu_id=value["mu_id"],

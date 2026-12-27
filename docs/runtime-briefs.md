@@ -104,6 +104,14 @@
 
 实绩在截止时已可用后，取其首次公布前已可用的最后一版管理层指引，按原公告时间排序。只返回一次比较，附来源和时刻。同一原件的时钟冲突时返回未知。`first_actual_available_at` 是实绩最早可用时刻，比较的 `available_at` 取所附证据中最晚的可用时刻。按 R9-02 报 `position` 和离最近端点的非负 `distance`，端点算区间内。缺件或冲突返回 `unknown` 和原因。此项不填写分析师共识 `surprise`，不计入日卡、命中率或训练。
 
+### 日频候选的区间外偏差
+
+仅隔离日频 `day-segments/1` 可接收上述已核比较。沿用回放的 `--file` JSONL 输入，单条 `kind=revenue_guidance`，外层 `available_at` 为实际收件时间。参见[合成用例](../tests/runtime/test_day_guidance.py)的 `envelope()`。实钟拒绝该类型，不接受用样例补历史收件。
+
+- `record.subject` 包括原摘录 `packet`、比较结果摘要 `comparison_ref`、选股设置摘要 `selection_ref`、目标交易日 `target`、提供者 `by` 及 `available_at`。摘要按 `daily_data.pin` 计算。
+- `record.review` 包含 `subject_kind=revenue_guidance`、对应 subject 的 `source_sha256`、独立复核人 `reviewer`、`review_ref`、`decision=approved` 及 `available_at`。完整比较、摘录截止、提交、复核和收件必须依次不晚于先验卡的输入截止。校验只核绑定和时序，原件和身份仍须独立核实。
+- 读取 `residual_comparison.alternative.candidate_inputs.revenue_gap.value`。低于区间用实绩减下界，高于用实绩减上界，均除以正的区间中点。区间内含端点为零。缺件、冲突、无效或迟到时省略该输入。暂不赋权，不改变预测值。
+
 ## 独立复核与盲评
 
 1. 系统冻结 `research-packets/<摘要>.json`，同时生成 `research-reviews/<摘要>.template`。摘要是规范内容的 SHA-256。包内仅含来源版本、短评、结构化提案与数据依据。核实全文、时点与分析依据后，独立保管人将已填写的同名 `.json` 置于复核目录。模板保持不动。`reviewer` 是独立身份，`reviewed_at` 为实际带时区时刻，`decision` 为 `approved` 或 `rejected`，`note` 是必要的复核理由。批准还要求 `complete_originals` 和 `evidence_matches` 均为真。

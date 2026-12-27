@@ -361,10 +361,13 @@ class Feed:
             "event_trade",
             "daily_cost",
             "daily_execution",
+            "revenue_guidance",
             *diagnostic,
         ):
             record = row.get("record")
             check(type(record) is dict and bool(record), "MISSING_RECORD")
+            if kind == "revenue_guidance":
+                check(self.book.mode in ("fixture", "replay"), "ISOLATED_DAILY_ONLY")
             if kind in ("news", "source_gap", *diagnostic):
                 check(instant(record.get("available_at")) <= instant(ready), "TRANSPORT_CLOCK")
                 if kind == "source_gap":
