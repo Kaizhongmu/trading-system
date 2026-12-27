@@ -56,6 +56,14 @@ def _day_view(book, row):
             "opening_pin",
         )
     }
+    if "flow_profile" in row:
+        profile = row["flow_profile"]
+        d["primary_series"] = dict(
+            profile=bind(profile),
+            method=profile["method"],
+            factor_id=profile["factor_id"],
+            series_ref=profile["series_ref"],
+        )
     if "reversal_profile" in row:
         d["reversal_profile"] = row["reversal_profile"]
     if "residual_basis" in row:

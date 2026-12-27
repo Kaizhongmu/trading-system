@@ -826,7 +826,7 @@ const shadowReasons={
   R02_MOMENTUM_CLOCK:"动量时间与已闭合的决策格不符，请检查分钟收件和日卡时段。",
   R02_FLOW_AUTHORITY:"主模型缺少独立核准的逐笔来源或训练版本。日卡仍可核对。",
   R02_FLOW_SOURCE:"逐笔来源、场所或对应的分钟原件不符，待同口径新格。",
-  R02_FLOW_MISSING:"未收到本格完整逐笔成交，待下一格同时收到成交与复核。",
+  R02_FLOW_MISSING:"未收到本格主因子所需的盘口或成交，待下一格原件与复核到齐。",
   R02_REVERSAL_PROFILE:"反转周期、形态或方向倍率未获本版核准。等待新版盘前原件。",
   R02_REVERSAL_SESSION:"本交易日不足以形成完整确认窗口，等待适用交易日。",
   R02_REVERSAL_WARMUP:"开盘或复牌后的完整 K 线不足，继续等待本周期收盘。",
@@ -837,14 +837,14 @@ const shadowReasons={
   R02_REVERSAL_BACKGROUND:"此前窗口的实体或波动不足，无法确认趋势背景。等待新的完整窗口。",
   R02_REVERSAL_REFERENCE:"缺少同一日卡和时格的反转形态复核件，等待下一格。",
   R02_REVERSAL_PRICES:"形态价格与已闭合的分钟原件不一致，已撤下本格。",
-  R02_FLOW_PENDING:"已收到成交核验件，但到采样结束时仍未核实生效。等待下一格。",
-  R02_FLOW_REVIEW:"缺少本格主模型成交回执，独立盘口回执不能代用。",
-  R02_FLOW_CONFLICT:"本格成交原件有冲突，待下一格核准的单一原件。",
-  R02_FLOW_CHANGED:"逐笔成交原件或回执已变更，当前格已撤下。",
-  R02_FLOW_PROOF:"主模型逐笔回执与所用原件不符，待重新核准。",
-  R02_FLOW_TAPE:"成交断序、缺锚点或首笔方向不明，待下一格完整成交。",
-  R02_FLOW_CLOCK:"逐笔成交与复核未在格末后七秒内到齐，不追发本格。",
-  R02_FLOW_HISTORY:"历史逐笔方向、成交量或来源无法核对，待重核历史。",
+  R02_FLOW_PENDING:"已收到订单流核验件，但采样结束时尚未生效。等待下一格。",
+  R02_FLOW_REVIEW:"缺少本格主模型订单流回执，独立对照回执不能代用。",
+  R02_FLOW_CONFLICT:"本格订单流原件有冲突，待下一格核准的单一原件。",
+  R02_FLOW_CHANGED:"订单流原件或回执已变更，当前格已撤下。",
+  R02_FLOW_PROOF:"主模型订单流回执与所用原件不符，待重新核准。",
+  R02_FLOW_TAPE:"盘口或成交断序、缺前档或方向不明，待下一格完整原件。",
+  R02_FLOW_CLOCK:"订单流与复核未在格末后七秒内到齐，不追发本格。",
+  R02_FLOW_HISTORY:"历史订单流数值或来源无法核对，待重核历史。",
   FLOW_NO_ANCHOR:"成交窗口之前缺少连续记录。开盘或复牌后需重新积累。",
   R02_RESIDUAL_REFERENCE:"三路残差缺本格独立回执，待核下一格。",
   R02_RESIDUAL_BASELINE:"所用周度系数与日卡基线不符或未获核准，待新版完整签件。",
@@ -934,18 +934,22 @@ function orderComparison(c){
   out.append(details("核对盘口时钟、来源与对照版本",view(c)));
   return out;
 }
-function tradeReadings(r){
-  const o=r.primary_flow,f=r.forecast,x=r.features,key="signed_volume";
-  const factors=(x?.factors||[]).filter(k=>k.factor_id===key);
-  if(!factors.length&&!o&&f?.ofi_mode!=="SIGNED_VOLUME_PROXY")return null;
-  const fail=()=>p("主模型的逐笔成交和本格回执不一致，已撤下该格结果。","warn");
-  const factor=factors[0],v=factor?.value,q=o?.proof,mode="SIGNED_VOLUME_PROXY";
+function tradeReadings(r,d){
+  const o=r.primary_flow,f=r.forecast,x=r.features,series=d?.primary_series;
+  const quotes=f?.ofi_mode==="TRUE_OFI",key=quotes?"primary_ofi":"signed_volume";
+  const mode=quotes?"TRUE_OFI":"SIGNED_VOLUME_PROXY",method=quotes?"reviewed-best-quotes/1":"reviewed-tick-rule/1";
+  const factors=(x?.factors||[]).filter(k=>["signed_volume","primary_ofi"].includes(k.factor_id));
+  if(!factors.length&&!o&&!series&&!["TRUE_OFI","SIGNED_VOLUME_PROXY"].includes(f?.ofi_mode))return null;
+  const fail=()=>p("主模型"+(quotes?"的最优盘口":"的逐笔成交")+"和本格回执不一致，已撤下该格结果。","warn");
+  const factor=factors[0],v=factor?.value,q=o?.proof;
   const t=Date.parse(r.end),start=Date.parse(o?.start),stamp=Date.parse(o?.sampled_at),
     from=Date.parse(o?.valid_from),last=Date.parse(o?.last_at),first=Date.parse(o?.anchor_at),
     posted=Date.parse(o?.provider_at),received=Date.parse(o?.received_at),approved=Date.parse(q?.verified_at);
   const terms=f?.contributions?.filter(c=>c.factor_id===key)||[],delta=terms[0]?.contribution_bps;
   if(!o||!q||!Number.isInteger(r.slot)||r.slot<1||r.slot!==o.slot||o.symbol!==r.symbol||o.day!==r.day||
-     o.method!=="reviewed-tick-rule/1"||o.mode!==mode||o.factor_id!==key||f.ofi_mode!==mode||x?.ofi_mode!==mode||
+     o.method!==method||o.mode!==mode||o.factor_id!==key||factor?.factor_id!==key||f.ofi_mode!==mode||x?.ofi_mode!==mode||
+     ((series||quotes)&&(!series||series.profile!==o.profile||series.method!==o.method||
+       series.series_ref!==o.series||series.factor_id!==key))||
      x.instrument_id!==r.symbol||x.target_session!==r.day||x.slot_minutes!==2||f.slot_end!==o.end||
      Date.parse(o.end)!==t||Date.parse(x.slot_end)!==t||start+120000!==t||Date.parse(factor?.source_bar_end)!==t||
      Date.parse(factor?.effective_from)!==t||!x.feature_snapshot_id||f.feature_snapshot_id!==x.feature_snapshot_id||
@@ -957,10 +961,21 @@ function tradeReadings(r){
      !(from<=first&&first<start&&start<=last&&last<t&&t<=posted&&posted<=received&&received<=stamp&&
        posted<=approved&&approved<=stamp&&stamp<=t+7000&&stamp===Date.parse(x.received_at)&&
        stamp<=Date.parse(x.available_at)&&Date.parse(x.available_at)<=Date.parse(f.issued_at))||
-     !Number.isInteger(o.count)||!Number.isInteger(o.trades)||o.trades<1||o.count<=o.trades||
-     !Number.isFinite(o.volume)||o.volume<=0||!Number.isFinite(o.raw)||Math.abs(o.raw)>o.volume||
+     !Number.isInteger(o.count)||!Number.isFinite(o.raw)||(quotes?
+        (!Number.isInteger(o.updates)||o.updates<1||o.count<=o.updates||!o.prior_quote||!o.last_quote||
+         !(first<=Date.parse(o.prior_at)&&Date.parse(o.prior_at)<start)||o.volume!=null||o.trades!=null):
+        (!Number.isInteger(o.trades)||o.trades<1||o.count<=o.trades||!Number.isFinite(o.volume)||
+         o.volume<=0||Math.abs(o.raw)>o.volume||o.updates!=null))||
      factors.length!==1||terms.length!==1||!Number.isFinite(delta)||v?.transform!=="WINSOR_Z"||
      v.reference_ref!==o.series||v.raw!==o.raw||!Number.isFinite(v.z))return {error:fail()};
+  if(quotes)return {body:box("block used-book",node("h4","最优盘口订单流　"+hm(o.start)+" – "+hm(o.end)+" ET"),
+    stats([["盘口净变化",num(o.raw,2),o.updates+" 次档位更新"],
+           ["时段标准化",num(v.z,5),"同源历史盘口"],
+           ["预测贡献",num(delta,5)+" bp","已计入主模型"]]),
+    p("按最优买卖价和挂量逐次计算净变化。窗口前最后一档用于计算首个变化，独立对照另行核准。","note"),
+    table(["场所","来源","前一档 ET","末次更新 ET"],[[o.venue,o.source,hm(o.prior_at),hm(o.last_at)]]),
+    p("收件 "+hm(o.received_at)+" ET　·　核准 "+hm(q.verified_at)+" ET　·　系列 "+short(o.series),"note"),
+    details("核对盘口原件摘要、历史和回执",view(o)))};
   return {body:box("block used-trades",node("h4","有符号成交量代理　"+hm(o.start)+" – "+hm(o.end)+" ET"),
     stats([["有符号成交量",num(o.raw,2),o.trades+" 笔成交，共 "+num(o.volume,2)],
            ["时段标准化",num(v.z,5),"逐笔成交同一时段"],
@@ -1185,7 +1200,7 @@ function verifiedIssue(r,d){
   const f=r.forecast;
   if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
   const opening=openingUse(r,d);
-  const trade=opening?.warm?null:tradeReadings(r);
+  const trade=opening?.warm?null:tradeReadings(r,d);
   if(trade?.error)return trade.error;
   const reversals=opening?.warm?null:reversalReadings(r,d);
   if(reversals?.error)return reversals.error;
@@ -1198,7 +1213,7 @@ function verifiedIssue(r,d){
        ["往返成本",bp(z.round_trip_cost_bps),z.outcome==="UNKNOWN"?"未核":"已核"]]),p(cost,"callout"),
     table(["主要贡献","对数基点"],[["先验漂移",num(f.drift_bps,5)],...f.contributions.slice().sort((a,b)=>
       Math.abs(b.contribution_bps)-Math.abs(a.contribution_bps)).map(c=>[c.factor_id,num(c.contribution_bps,5)])]),
-    p("签发 "+hm(f.issued_at)+" ET　·　日卡 "+short(f.prior_card_id)+"　·　模型版本 "+d.model_version+"　·　订单流 "+(f.ofi_mode==="MISSING"?"缺失":f.ofi_mode==="SIGNED_VOLUME_PROXY"?"逐笔成交量代理":tr(f.ofi_mode)),"note"),
+    p("签发 "+hm(f.issued_at)+" ET　·　日卡 "+short(f.prior_card_id)+"　·　模型版本 "+d.model_version+"　·　订单流 "+(f.ofi_mode==="MISSING"?"缺失":f.ofi_mode==="SIGNED_VOLUME_PROXY"?"逐笔成交量代理":f.ofi_mode==="TRUE_OFI"?"最优盘口 OFI":tr(f.ofi_mode)),"note"),
     r.market_control?p("签发时市场 β 基准 "+num(r.market_control.mean_bps,5)+" bp　·　已收盘两分钟市场变动 "+num(r.market_control.observed_bps,5)+" bp × β "+num(r.market_control.beta,5)+"。","note"):
       p("原格没有预存市场 β 基准。","note"),
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(

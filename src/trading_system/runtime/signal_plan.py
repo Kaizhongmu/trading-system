@@ -27,7 +27,7 @@ def first_slot(name, width, restart=0):
     if term := slot_reversal.definition(name):
         return term.first(width, restart)
     minimum = restart + width
-    if name == "ofi":
+    if name in ("ofi", "primary_ofi"):
         # The prior quote must precede the slot start but not the last restart.
         minimum += 1
     for period in (2, 6, 12):

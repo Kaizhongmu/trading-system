@@ -1,9 +1,10 @@
-"""D289. A tick-rule primary series separately approved from the D244 comparator."""
+"""D289. Individually reviewed primary series, separate from the D244 comparator."""
 from __future__ import annotations
 
 from datetime import timedelta
 from math import fsum, isfinite
 import re
+from typing import NamedTuple
 
 from .core import canonical, check, decode, digest, instant
 from .flow import choose_flow
@@ -16,6 +17,43 @@ PURPOSE = "M3_FACTOR"
 KIND = "trade"
 REVIEW = "reviewed-flow-factor/1"
 LIMIT = timedelta(seconds=7)
+OFI = "primary_ofi"
+QUOTE_METHOD = "reviewed-best-quotes/1"
+QUOTES = "best_quotes"
+TRUE = "TRUE_OFI"
+FACTORS = (NAME, OFI)
+
+
+class Route(NamedTuple):
+    factor: str
+    method: str
+    kind: str
+    field: str
+    mode: str
+    series_key: str
+
+
+TICKS = Route(NAME, METHOD, KIND, "trades", MODE, "trade_series")
+BOOK = Route(OFI, QUOTE_METHOD, QUOTES, "quotes", TRUE, "primary_ofi_series")
+
+
+def route(profile):
+    check(type(profile) is dict, "R02_FLOW_AUTHORITY")
+    for selected in (TICKS, BOOK):
+        if (profile.get("method"), profile.get("factor_id")) == (selected.method, selected.factor):
+            return selected
+    raise ValueError("R02_FLOW_AUTHORITY")
+
+
+def panel_identity(row):
+    profile = row.get("flow_profile")
+    if profile is None:
+        return {}
+    return {route(profile).series_key: profile["series_ref"]}
+
+
+def matches_panel(row, panel):
+    return panel_identity(row) == {k: panel[k] for k in (TICKS.series_key, BOOK.series_key) if k in panel}
 
 
 def pin(x):
@@ -33,11 +71,12 @@ def _hash(x):
 def series(profile, feeds):
     # The weekly fit and daily approval may change. Never mix feed identities
     # or an event series with a minute approximation or a quote series.
+    selected = route(profile)
     return pin(
         [
-            METHOD,
-            NAME,
-            KIND,
+            selected.method,
+            selected.factor,
+            selected.kind,
             profile["instrument_id"],
             profile["venue_scope"],
             profile["source_ref"],
@@ -67,14 +106,13 @@ def validate(review, authority):
             "training_ref",
         }
         and p["purpose"] == PURPOSE
-        and p["method"] == METHOD
-        and p["factor_id"] == NAME
+        and route(p).factor == p["factor_id"]
         and p["instrument_id"] == review["feeds"]["equity"]["instrument_id"]
         and _id(p["source_ref"])
         and _id(p["venue_scope"])
         and _hash(p["permission"])
         and p["series_ref"] == series(p, review["feeds"])
-        and p["training_ref"] == pin([METHOD, p["series_ref"], review["training_digest"]])
+        and p["training_ref"] == pin([p["method"], p["series_ref"], review["training_digest"]])
         and pin(p) == authority,
         "R02_FLOW_AUTHORITY",
     )
@@ -85,11 +123,12 @@ def needed(profile, index):
 
 
 def _total(profile, evidence, end, origin, minute, cutoff):
-    trades = evidence.get("trades")
-    manifest = evidence["manifests"].get(KIND)
+    selected = route(profile)
+    events = evidence.get(selected.field)
+    manifest = evidence["manifests"].get(selected.kind)
     check(
-        type(trades) is list
-        and trades
+        type(events) is list
+        and events
         and type(manifest) is list
         and len(manifest) == 3
         and manifest[:2] == [profile["venue_scope"], profile["source_ref"]]
@@ -104,20 +143,26 @@ def _total(profile, evidence, end, origin, minute, cutoff):
     received = instant(evidence["transport_at"])
     check(end <= posted <= received <= cutoff <= end + LIMIT, "R02_FLOW_CLOCK")
     check(origin < end - 2 * MINUTE, "FLOW_NO_ANCHOR")
-    # The quote side, even if present, belongs to the independent control.
+    # Supply only the independently authorized stream to the calculator.
     # Use the provider publication as the freeze. No event made available
     # after that time can have been included in the original packet.
+    raw = [r.encode() for r in events]
     result = choose_flow(
         instrument_id=profile["instrument_id"],
         slot_end=end.isoformat(),
         slot_minutes=2,
         valid_from=origin.isoformat(),
         frozen_at=evidence["available_at"],
-        manifests={KIND: manifest},
-        quotes=[],
-        trades=[r.encode() for r in trades],
+        manifests={selected.kind: manifest},
+        quotes=raw if selected is BOOK else [],
+        trades=raw if selected is TICKS else [],
     )
-    check(result["ofi_mode"] == MODE and isfinite(result["value"]), "R02_FLOW_TAPE")
+    check(result["ofi_mode"] == selected.mode and isfinite(result["value"]), "R02_FLOW_TAPE")
+    if selected is BOOK:
+        # Also check earlier pre-window quotes, even if they do not enter a delta.
+        for line in raw:
+            q = decode(line)
+            check(q["bid_price"] <= q["ask_price"], "R02_FLOW_TAPE")
     return result["value"]
 
 
@@ -136,7 +181,7 @@ def historical(point, profile, opening):
     )
     q = prior["evidence"]
     check(
-        prior["review"] == pin([METHOD, profile["series_ref"], prior["valid_from"], q]),
+        prior["review"] == pin([profile["method"], profile["series_ref"], prior["valid_from"], q]),
         "R02_FLOW_HISTORY",
     )
     value = _total(
@@ -206,15 +251,26 @@ def observation(profile, packet, *, day, index, end, opening, reset, minute, cut
     verified = instant(proof["verified_at"])
     check(verified <= end + LIMIT, "R02_FLOW_CLOCK")
     check(verified <= cutoff, "R02_FLOW_PENDING")
-    manifest = evidence["manifests"][KIND][2]
-    ticks = [decode(q.encode()) for q in evidence["trades"]]
+    selected = route(profile)
+    manifest = evidence["manifests"][selected.kind][2]
+    ticks = [decode(q.encode()) for q in evidence[selected.field]]
     window = [q for q in ticks if instant(q["exchange_at"]) >= end - 2 * MINUTE]
-    volume = fsum(q["size"] for q in window)
-    check(isfinite(volume) and abs(value) <= volume, "R02_FLOW_TAPE")
+    if selected is TICKS:
+        volume = fsum(q["size"] for q in window)
+        check(isfinite(volume) and abs(value) <= volume, "R02_FLOW_TAPE")
+        details = dict(trades=len(window), volume=volume)
+    else:
+        anchor = ticks[-len(window) - 1]
+        details = dict(
+            updates=len(window),
+            prior_at=anchor["exchange_at"],
+            prior_quote=manifest[-len(window) - 1],
+            last_quote=manifest[-1],
+        )
     item = dict(
-        method=METHOD,
-        mode=MODE,
-        factor_id=NAME,
+        method=selected.method,
+        mode=selected.mode,
+        factor_id=selected.factor,
         day=day,
         slot=index,
         profile=pin(profile),
@@ -232,8 +288,7 @@ def observation(profile, packet, *, day, index, end, opening, reset, minute, cut
         anchor=manifest[0],
         anchor_at=ticks[0]["exchange_at"],
         last_at=window[-1]["exchange_at"],
-        trades=len(window),
-        volume=volume,
+        **details,
         raw=value,
         provider_at=evidence["available_at"],
         received_at=evidence["transport_at"],
@@ -256,7 +311,7 @@ def from_tapes(review, prior, equity, end, at, packet):
         reset=equity._reset,
         minute=equity._refs[-1][1],
         cutoff=instant(at),
-        panel=review["history"][NAME].get(str(2 * index % 30)),
+        panel=review["history"][review["flow_profile"]["factor_id"]].get(str(2 * index % 30)),
     )
 
 
@@ -267,19 +322,21 @@ def checked(row, rec):
     profile = row.get("flow_profile")
     if profile is None:
         check(
-            NAME not in factors
+            not set(FACTORS).intersection(factors)
             and "primary_flow" not in rec
             and f["ofi_mode"] == forecast["ofi_mode"] == "MISSING",
             "R02_FLOW_AUTHORITY",
         )
         return
-    item = factors[NAME]
+    selected = route(profile)
+    check(set(FACTORS).intersection(factors) == {selected.factor}, "R02_FLOW_AUTHORITY")
+    item = factors[selected.factor]
     check(profile["series_ref"] == series(profile, row["feeds"]), "R02_FLOW_SOURCE")
     if not needed(profile, rec["slot"]):
         check(
             f["ofi_mode"] == forecast["ofi_mode"] == "MISSING"
             and "primary_flow" not in rec
-            and NAME in rec["application"]["waiting"]
+            and selected.factor in rec["application"]["waiting"]
             and item["transform"] == "MISSING",
             "FLOW_NO_ANCHOR",
         )
@@ -298,8 +355,8 @@ def checked(row, rec):
         and obs["minute"] == rec["anchors"]["equity"]["bar_hash"]
         and obs["panel"] == row["flow_panels"][str(2 * rec["slot"] % 30)]
         and obs["profile"] == pin(profile)
-        and obs["method"] == METHOD
-        and obs["factor_id"] == NAME
+        and obs["method"] == selected.method
+        and obs["factor_id"] == selected.factor
         and obs["venue"] == profile["venue_scope"]
         and obs["source"] == profile["source_ref"]
         and proof["reviewer"] == row["reviewer"]
@@ -308,7 +365,7 @@ def checked(row, rec):
         and obs["series"] == profile["series_ref"] == item["reference_ref"]
         and obs["raw"] == item["raw"]
         and item["transform"] == "WINSOR_Z"
-        and forecast["ofi_mode"] == f["ofi_mode"] == obs["mode"] == MODE
+        and forecast["ofi_mode"] == f["ofi_mode"] == obs["mode"] == selected.mode
         and instant(obs["sampled_at"])
         == instant(f["received_at"])
         <= instant(f["available_at"])

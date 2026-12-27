@@ -339,7 +339,13 @@ class Opening:
         )
         if required:
             material = trade_material(
-                tape[settings["symbol"]][-1], self.verifier, index, mode, self.pin, self.plan["reviewer"]
+                tape[settings["symbol"]][-1],
+                self.verifier,
+                index,
+                mode,
+                self.pin,
+                self.plan["reviewer"],
+                self.plan["primary_flow"],
             )
             check(canonical(material) == canonical(inputs["delivery"]["flow"]), "R02_FLOW_CHANGED")
         points, anchors, expiries = {}, {}, {}
@@ -692,11 +698,11 @@ def trade_proof(verifier, index, mode):
     return proof
 
 
-def trade_material(stock, verifier, index, mode, opening_pin, reviewer):
+def trade_material(stock, verifier, index, mode, opening_pin, reviewer, profile):
     """The comparison receipt is never used to grant the primary model access."""
     check("flow_evidence" not in stock.get("supplement_conflicts", []), "R02_FLOW_CONFLICT")
     evidence = stock.get("flow_evidence")
-    check(evidence and evidence.get("trades"), "R02_FLOW_MISSING")
+    check(evidence and evidence.get(slot_flow.route(profile).field), "R02_FLOW_MISSING")
     proof = trade_proof(verifier, index, mode)
     check(proof["opening_pin"] == opening_pin and proof["reviewer"] == reviewer, "R02_FLOW_PROOF")
     return dict(evidence=evidence, proof=proof)

@@ -1082,7 +1082,7 @@ test("residual breakdown requires the signed weekly estimate and each original p
 test("the trade column requires the primary tape and never substitutes the quote control",()=>{
   const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
   const ctx={p:x=>x,box:(...x)=>x,table:(_,rows)=>rows,node:(_,x)=>x,hm:t=>new Date(t).toISOString().slice(11,19),
-    num:x=>x,details:(_,v)=>v,stats:x=>x,view:v=>v};
+    num:x=>x,short:x=>x,details:(_,v)=>v,stats:x=>x,view:v=>v};
   vm.runInNewContext(source.slice(source.indexOf("function tradeReadings("),source.indexOf("function candleReadings(")),ctx);
   const day="2026-03-31",symbol="AA",slot=1,factor_id="signed_volume",mode="SIGNED_VOLUME_PROXY";
   const at=x=>day+"T13:"+x+"Z",end=at("34:00"),sampled_at=at("34:05");
@@ -1103,6 +1103,21 @@ test("the trade column requires the primary tape and never substitutes the quote
     assert.ok(ctx.tradeReadings({...r,primary_flow:{...o,...delta}}).error);
   }
   assert.ok(ctx.tradeReadings({...r,primary_flow:null,ofi_control:o}).error);
+  const oq={...o,method:"reviewed-best-quotes/1",mode:"TRUE_OFI",factor_id:"primary_ofi",
+    updates:2,prior_quote:"p",last_quote:"l",prior_at:o.anchor_at};
+  delete oq.trades;
+  delete oq.volume;
+  const quoteDay={primary_series:{profile:oq.profile,method:oq.method,factor_id:oq.factor_id,series_ref:oq.series}};
+  const book={...r,primary_flow:oq,features:{...features,ofi_mode:oq.mode,
+    factors:[{...features.factors[0],factor_id:oq.factor_id}]},
+    forecast:{...r.forecast,ofi_mode:oq.mode,contributions:[{factor_id:oq.factor_id,contribution_bps:-.2}]}};
+  assert.ok(ctx.tradeReadings(book,quoteDay).body);
+  assert.ok(ctx.tradeReadings(book).error);
+  for(const delta of [{prior_at:at("32:00")},{updates:3},{trades:2},{prior_quote:null},{series:"independent"},
+     {proof:{...q,purpose:"CONTROL"}},{factor_id:"ofi"},{mode:"SIGNED_VOLUME_PROXY"},{method:"reviewed-tick-rule/1"}]){
+    assert.ok(ctx.tradeReadings({...book,primary_flow:{...oq,...delta}},quoteDay).error);
+  }
+  assert.ok(ctx.tradeReadings({...book,primary_flow:null,ofi_control:oq},quoteDay).error);
 });
 
 test("a reversal is bound to the formation, next close, current use and signed evidence",()=>{

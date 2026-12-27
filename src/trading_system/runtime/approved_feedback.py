@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .. import kernel, realtime, slot_opening, slot_reversal
+from .. import kernel, realtime, slot_opening, slot_reversal, slot_flow
 from ..core import check, instant
 from ..slots import slot_schedule, variance_table
 from . import approved_settlement as outcome, approved_source as src, restrictions
@@ -190,7 +190,7 @@ def review(e, row, at, gaps):
             rule=row["rule_version"],
             feeds=bind(row["feeds"]),
             **(dict(reversal_profile=row["reversal_profile"]) if "reversal_profile" in row else {}),
-            **(dict(trade_series=row["flow_profile"]["series_ref"]) if "flow_profile" in row else {}),
+            **slot_flow.panel_identity(row),
             points=pts,
         )
         version = bind(panel)

@@ -224,13 +224,21 @@ def produce(e, ctx, settings, index, end, at):
         probe = e.feed.price(settings["symbol"], day, at, end=end.isoformat())
         if probe:
             e.feed._supplement(probe, at)
-            src.trade_material(probe, ctx.verifier, index, e.b.mode, ctx.pin, ctx.plan["reviewer"])
+            src.trade_material(
+                probe,
+                ctx.verifier,
+                index,
+                e.b.mode,
+                ctx.pin,
+                ctx.plan["reviewer"],
+                ctx.plan["primary_flow"],
+            )
     tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at)
     card = ctx.daily["prior"]
     extra = {}
     if slot_flow.needed(ctx.plan.get("primary_flow"), index):
         extra["flow"] = src.trade_material(
-            stock, ctx.verifier, index, e.b.mode, ctx.pin, ctx.plan["reviewer"]
+            stock, ctx.verifier, index, e.b.mode, ctx.pin, ctx.plan["reviewer"], ctx.plan["primary_flow"]
         )
         check(observed() <= end + slot_flow.LIMIT, "R02_FLOW_CLOCK")
     current = snapshot(tapes, card, ctx.model["factor_review"], end.isoformat(), at, **extra)

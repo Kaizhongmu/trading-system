@@ -135,3 +135,11 @@ PYTHONPATH=src:tests/runtime .venv/bin/python -B tests/runtime/full_shadow_day.p
 - 复盘用原有六分钟窗口和已保存贡献，训练按同一方向与倍率读取标准化值。遇到报价撤回或原件冲突，按既有规则撤下受影响结果。回查旧格时仍使用当时的卡和证据。
 
 隔离验证可运行 `PYTHONPATH=.:src:tests/runtime .venv/bin/python -B -m unittest test_reversal_delivery`。
+
+### 最优盘口作为主模型输入
+
+按 D289，独立核准的最优档模型可以用 `primary_ofi`。先在 `primary_flow` 中锁定 `reviewed-best-quotes/1`、标的、场所、来源和复核版本，同日 `factor_review.flow_profile` 必须相符。每个模型都要有自己的历史与系数，以及 `opening_plan`。不能把 `controls` 的许可用于主模型，也不能把 `primary_ofi` 当作独立评估列 `ofi`。
+
+使用 `--feature-producer` 时，首格按获准开盘方案只看漂移。下一格起，需有同日或复牌后、严格早于窗口的前一档和窗口内连续更新。原件与主因子回执在第七秒前或恰好第七秒核收，未获准、缺前档、未连续或迟到会停报。只有单个主模型获准时，不自动替用另一路。
+
+「盘中预测」的「最优盘口订单流」展示两分钟净变化、更新数、时段标准化值、预测贡献、前一档和末次更新时间、收件与核准时间。独立对照另列，缺独立模型、凭据或适用历史的格不参与对照评分。标签与训练分别使用已发预测的主因子和独立对照关联。匿名联验见 `test_primary_quotes`。

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ..core import check, instant
 from ..slots import Window, MINUTE, HORIZON
-from .. import slot_opening
+from .. import slot_opening, slot_flow
 from . import approved_source as src, signal_training as train
 from .approved_feedback import REVIEW, PANEL
 from .approved_settlement import check_day
@@ -46,8 +46,14 @@ def _batch(day, panel, session, cutoff):
         == (slot_reversal.profile(reversals) if reversals else None),
         "SHADOW_TRAIN_SCOPE",
     )
-    series = day.get("flow_profile", {}).get("series_ref")
-    check(series == panel.get("trade_series"), "SHADOW_TRAIN_SCOPE")
+    profile = day.get("flow_profile")
+    selected = slot_flow.route(profile) if profile else None
+    check(
+        slot_flow.matches_panel(day, panel)
+        and set(panel["factors"]).intersection(slot_flow.FACTORS)
+        == ({selected.factor} if selected else set()),
+        "SHADOW_TRAIN_SCOPE",
+    )
     points = []
     for i, row in enumerate(panel["points"]):
         refs = row.get("reversal_refs", {})
@@ -60,13 +66,12 @@ def _batch(day, panel, session, cutoff):
             ),
             "SHADOW_TRAIN_REVERSAL",
         )
-        if series:
+        if selected:
             check(
-                row["ofi_mode"] == ("SIGNED_VOLUME_PROXY" if i else "MISSING")
-                and (
-                    (i > 0 and len(row["primary_flow_ref"]) == 64 and "signed_volume" in row["z"])
-                    or (i == 0 and "primary_flow_ref" not in row and "signed_volume" not in row["z"])
-                ),
+                row["ofi_mode"] == (selected.mode if i else "MISSING")
+                and set(row["z"]).intersection((*slot_flow.FACTORS, "ofi"))
+                == ({selected.factor} if i else set())
+                and (slot_flow._hash(row["primary_flow_ref"]) if i else "primary_flow_ref" not in row),
                 "SHADOW_TRAIN_FLOW",
             )
         end, issued, ready = (instant(row[k]) for k in ("end", "issued", "ready"))
@@ -207,7 +212,7 @@ def _panels(b, settings, dates, through, cutoff, root):
                 and doc["rule"] == row["rule_version"] == root["rule_version"]
                 and doc.get("opening_plan") == root.get("opening_plan")
                 and doc.get("reversal_profile") == root.get("reversal_profile")
-                and doc.get("trade_series") == root.get("flow_profile", {}).get("series_ref")
+                and slot_flow.matches_panel(root, doc)
                 and doc["factors"]
                 == sorted(x["factor_id"] for x in root["frozen_model"]["coefficients"]["trend"])
                 and len(doc["points"]) == r["issued"] == r["planned"] == r["metrics"]["n"]

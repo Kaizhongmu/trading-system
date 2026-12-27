@@ -31,7 +31,11 @@ PLAN = dict(method="reviewed-opening-drift/1", starts={NAME: 1}, first_factor_sl
 STEP = timedelta(minutes=2)
 
 
-def evidence(end, *, quantity=12, dual=True, skip=False):
+OFI = "primary_ofi"
+BOOK = "reviewed-best-quotes/1"
+
+
+def evidence(end, *, quantity=12, dual=True, skip=False, quotes=False):
     def row(kind, seq, **fields):
         stamp = (end - STEP + timedelta(seconds=(-1, 11, 41)[seq])).isoformat()
         venue, src = ROUTES[kind]
@@ -60,7 +64,22 @@ def evidence(end, *, quantity=12, dual=True, skip=False):
         records[field] = [q.decode() for q in rows]
         records["manifests"][kind] = [*ROUTES[kind], list(map(digest, rows))]
 
-    if dual:
+    if quotes:
+        # Independent expected value. With unchanged prices bid depth
+        # grows by 8, then ask depth moves by 8-quantity.
+        add(
+            "best_quotes",
+            "quotes",
+            [
+                row("best_quotes", 0, bid_price=101, bid_size=40, ask_price=103, ask_size=50),
+                row("best_quotes", 1, bid_price=101, bid_size=48, ask_price=103, ask_size=50),
+                row("best_quotes", 2, bid_price=101, bid_size=48, ask_price=103, ask_size=58 - quantity),
+            ],
+        )
+        if not dual:
+            return records
+        quantity = -12
+    elif dual:
         add(
             "best_quotes",
             "quotes",
@@ -90,29 +109,30 @@ def evidence(end, *, quantity=12, dual=True, skip=False):
     return records
 
 
-@lru_cache(maxsize=1)
-def fixture(indices=(0, 1, 4)):
-    model, panels = exercise_model((NAME,), None, indices)
+@lru_cache(maxsize=2)
+def fixture(indices=(0, 1, 4), *, quotes=False):
+    key, kind, method = (OFI, "best_quotes", BOOK) if quotes else (NAME, "trade", METHOD)
+    model, panels = exercise_model((key,), None, indices)
     d = sf.daily("current")[1]
     r = model["factor_review"]
     feeds = r["feeds"]
-    venue, src = ROUTES["trade"]
-    series = bind([METHOD, NAME, "trade", "AA", venue, src, feeds, 2])
+    venue, src = ROUTES[kind]
+    series = bind([method, key, kind, "AA", venue, src, feeds, 2])
     r["flow_profile"] = dict(
-        method=METHOD,
+        method=method,
         purpose="M3_FACTOR",
-        factor_id=NAME,
+        factor_id=key,
         instrument_id="AA",
         venue_scope=venue,
         source_ref=src,
         permission=bind(["research", src]),
         series_ref=series,
-        training_ref=bind([METHOD, series, r["training_digest"]]),
+        training_ref=bind([method, series, r["training_digest"]]),
     )
-    r["opening_plan"] = PLAN.copy()
+    r["opening_plan"] = dict(PLAN, starts={key: 1})
     clocks = {s["session_date"]: s["open_at"] for s in d["clock"]["sessions"]}
     for offset, group in panels.items():
-        for j, p in enumerate(group[NAME]):
+        for j, p in enumerate(group[key]):
             end = instant(p["slot_end"])
             start = clocks[p["session_date"]]
             p.update(flow=None, value=None, series_ref=series)
@@ -120,13 +140,13 @@ def fixture(indices=(0, 1, 4)):
                 continue
             v = (1 if j % 2 else -1) * (j % 16 + 1)
             raw = dict(
-                evidence(end, quantity=v, dual=False),
+                evidence(end, quantity=v, dual=False, quotes=quotes),
                 minute_ref=p["sources"]["equity"]["sha256"],
                 transport_at=p["available_at"],
             )
-            prior = dict(evidence=raw, valid_from=start, review=bind([METHOD, series, start, raw]))
+            prior = dict(evidence=raw, valid_from=start, review=bind([method, series, start, raw]))
             p.update(flow=prior, value=v)
-        r["history"][NAME][str(offset)] = bind(group[NAME])
+        r["history"][key][str(offset)] = bind(group[key])
     signed(model, r, d)
     return model, panels
 
@@ -142,7 +162,9 @@ def opened(book, model, *, authority=True, primary=None, controls=ROUTES):
 def source(
     s, i, end, ev, *, delay=3, approval=True, skip=False, dual=True, quantity=12, review_delay=None
 ):
-    record = evidence(end, skip=skip, dual=dual, quantity=quantity)
+    record = evidence(
+        end, skip=skip, dual=dual, quantity=quantity, quotes=s.plan["primary_flow"]["factor_id"] == OFI
+    )
     minute = ev["delivery"]["minutes"]["equity"][-1]["sha256"]
     payload = dict(record=record, minute_ref=minute)
     at = (end + timedelta(seconds=delay)).isoformat()
@@ -202,13 +224,15 @@ def issue(
     # A poll before the trade tape must not permanently disable this slot.
     s.e.shadow.prime(s.e, end + timedelta(seconds=2))
     series = m["factor_review"]["flow_profile"]["series_ref"]
+    key = m["factor_review"]["flow_profile"]["factor_id"]
+    plan = dict(PLAN, starts={key: 1})
     refs = ev["approved_refs"]
     refs.discard(f["transform_audit_ref"])
     state = dict(
         model_used="VALIDATED" if i else "WARMUP_DRIFT",
-        waiting=[] if i else [NAME],
+        waiting=[] if i else [key],
         first_factor_slot=1,
-        plan_digest=bind(PLAN),
+        plan_digest=bind(plan),
     )
     refs.update([bind([PLAN["method"], f["prior_card_id"], end.isoformat(), state]), series])
     value = dict(transform="MISSING", reason="RT18_CLOCK_WARMUP")
@@ -243,7 +267,7 @@ def issue(
         )
         z = normalize_seasonal(
             target,
-            history[NAME],
+            history[key],
             sessions=d["clock"]["sessions"],
             fit_at=m["factor_review"]["fit_at"],
             series_ref=series,
@@ -260,7 +284,7 @@ def issue(
     f["transform_audit_ref"] = bind(ev["delivery"])
     refs.add(f["transform_audit_ref"])
     f["factors"] = [
-        dict(factor_id=NAME, value=value, source_bar_end=sig.slot_end, effective_from=sig.slot_end)
+        dict(factor_id=key, value=value, source_bar_end=sig.slot_end, effective_from=sig.slot_end)
     ]
     assert s.e.shadow.delivery[1]["status"] == "AWAITING_REVIEW", s.e.shadow.delivery
     sf.witness_proposal(s, i, m, ev, time=max(delay, 5))
@@ -271,8 +295,8 @@ def issue(
     return s.slot(i)
 
 
-def run_sample(b):
-    m, panels = fixture()
+def run_sample(b, *, quotes=False):
+    m, panels = fixture(quotes=quotes)
     s = opened(b, m)
     row = s.activate()
     assert row["slot_ready"], row.get("gaps")

@@ -52,7 +52,7 @@ def series_ref(instrument, factor, feeds):
 
 
 def _reference(symbol, key, review):
-    if key == slot_flow.NAME:
+    if key in slot_flow.FACTORS:
         return review["flow_profile"]["series_ref"]
     return series_ref(symbol, key, review["feeds"])
 
@@ -60,7 +60,7 @@ def _reference(symbol, key, review):
 def _binary(key):
     if slot_reversal.definition(key):
         return True
-    if key in (slot_volume.NAME, slot_residual.NAME, slot_flow.NAME) or key in slot_momentum.PERIODS:
+    if key in (slot_volume.NAME, slot_residual.NAME, *slot_flow.FACTORS) or key in slot_momentum.PERIODS:
         return False
     definition = slot_candles.definition(key)
     return definition[1] if definition else key not in _RAW
@@ -79,8 +79,9 @@ def freeze_review(review, *, inputs, required, residual_ref=None, flow_ref=None)
     residual = "residual_profile" in review
     check(residual == (slot_residual.NAME in required), "R02_RESIDUAL_BASELINE")
     primary = "flow_profile" in review
-    check(primary == (slot_flow.NAME in required), "R02_FLOW_AUTHORITY")
     slot_flow.validate(review, flow_ref)
+    primary_keys = {review["flow_profile"]["factor_id"]} if primary else set()
+    check(set(slot_flow.FACTORS).intersection(required) == primary_keys, "R02_FLOW_AUTHORITY")
     reversals = slot_reversal.validate(review, required, session)
     extras = {"feature_set", "volume_profile", "opening_plan", "residual_profile", "flow_profile",
               "reversal_profile"}
@@ -118,7 +119,7 @@ def freeze_review(review, *, inputs, required, residual_ref=None, flow_ref=None)
               or extended and slot_candles.definition(key) is not None
               or reversals and slot_reversal.definition(key) is not None
               or motion and key in slot_momentum.PERIODS
-              or key in (slot_residual.NAME, slot_flow.NAME)
+              or key in (slot_residual.NAME, *slot_flow.FACTORS)
               or volume and key == slot_volume.NAME, "R02_UNSUPPORTED")
         check(type(offsets) is dict and set(offsets) <= {str(i) for i in range(0, 30, 2)},
               "R02_OFFSETS")
@@ -293,13 +294,13 @@ def snapshot(tapes, prior, review, slot_end, available_at, *, flow=None, receive
                 if type(value) not in (int, float) or not isfinite(value):
                     raise SampleGap("R02_OPENING_OPERAND")
         raw["application"] = state
-    if "flow_profile" in review and not (state and slot_flow.NAME in state["waiting"]):
+    if "flow_profile" in review and not (state and review["flow_profile"]["factor_id"] in state["waiting"]):
         if not flow:
             raise SampleGap("R02_FLOW_MISSING")
         obs = slot_flow.from_tapes(review, prior, tapes[0], instant(slot_end),
                                    received_at or available_at, flow)
         raw["primary_flow"] = obs
-        raw["raw"][slot_flow.NAME] = obs["raw"]
+        raw["raw"][obs["factor_id"]] = obs["raw"]
     else:
         check(flow is None, "R02_FLOW_AUTHORITY")
     if exposure:
@@ -324,7 +325,7 @@ def observed_factor(raw, key):
     if slot_reversal.definition(key):
         obs = raw["reversals"][key]
         return obs["active"], obs["source_bar_end"]
-    if key in (slot_volume.NAME, slot_residual.NAME, slot_flow.NAME):
+    if key in (slot_volume.NAME, slot_residual.NAME, *slot_flow.FACTORS):
         return raw["raw"][key], at
     if key in slot_momentum.PERIODS:
         n = slot_momentum.PERIODS[key]
@@ -368,7 +369,7 @@ def _history(points, review, key, ref, offset, traces, sessions):
     amounts = slot_volume.quantities(review, sessions, offset) if key == slot_volume.NAME else {}
     fields = {"session_date", "slot_minutes", "slot_end", "available_at", "value", "series_ref", "sources"}
     reversal = slot_reversal.definition(key)
-    if key in (slot_residual.NAME, slot_flow.NAME) or reversal:
+    if key in (slot_residual.NAME, *slot_flow.FACTORS) or reversal:
         fields.add("reversal" if reversal else ("residual" if key == slot_residual.NAME else "flow"))
         opens = {s["session_date"]: instant(s["open_at"]) for s in sessions if s["open_at"]}
     seen = set()
@@ -377,11 +378,11 @@ def _history(points, review, key, ref, offset, traces, sessions):
               and p["slot_minutes"] == 2 and set(p["sources"]) == set(_FEEDS), "R02_POINT")
         if reversal:
             slot_reversal.historical(p, key, opens[p["session_date"]], traces)
-        if key == slot_flow.NAME:
+        if key in slot_flow.FACTORS:
             slot_flow.historical(p, review["flow_profile"], opens[p["session_date"]])
         if key == slot_residual.NAME:
             slot_residual.historical(p, review, opens[p["session_date"]], traces)
-        if p["value"] is not None and "reversal_profile" in review and key in (slot_residual.NAME, slot_flow.NAME):
+        if p["value"] is not None and key in (slot_residual.NAME, *slot_flow.FACTORS):
             opening = opens[p["session_date"]]
             reset = (p["residual"]["reset"] if key == slot_residual.NAME else
                      (instant(p["flow"]["valid_from"]) - opening) // MINUTE)

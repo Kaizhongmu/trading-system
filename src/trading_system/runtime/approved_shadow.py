@@ -237,7 +237,7 @@ class Session:
                 }
             if "flow_profile" in params["factor_review"]:
                 row["flow_profile"] = params["factor_review"]["flow_profile"]
-                row["flow_panels"] = params["factor_review"]["history"][slot_flow.NAME]
+                row["flow_panels"] = params["factor_review"]["history"][row["flow_profile"]["factor_id"]]
             if "residual_profile" in params["factor_review"]:
                 row["residual_basis"] = params["factor_review"]["residual_profile"]["basis"]
                 row["residual_panels"] = params["factor_review"]["history"][slot_residual.NAME]
