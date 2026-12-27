@@ -83,6 +83,16 @@
 | `EXPORT_SCOPE`、`EXPORT_CLOCK`、`UNVERIFIED_PACKET` | 口径、时间或外部摘要异常。停止交付，须由相应来源核实 |
 | `LATE_MINUTE`、`MINUTE_GAP`、`MINUTE_VERIFICATION_LOST` | 不补计，不跨断口拼接。保留已核前缀，下一完整交易日按独立批准和故障状态恢复 |
 
+## 候选分钟源的单日验收
+
+**Massive 待核实。** [指数分钟流](https://massive.com/docs/websocket/indices/aggregates-per-minute)与[股票分钟流](https://massive.com/docs/websocket/stocks/aggregates-per-minute)的 `s`、`e` 标记聚合区间。公开字段未给出逐版实际发布时间或终稿标志。指数整分钟无更新可能不发柱，须记缺口，禁止沿用前值。[美股补报说明](https://massive.com/knowledge-base/article/why-am-i-receiving-a-late-aggregate-bar-through-massives-websockets)允许因迟报重发股票分钟柱，不能据此推断指数的修订规则。实时档位、首包或静默等待都不足以证明 `is_final`。须由获准来源提供可独立核对的逐版 `published_at`、终稿及非回填依据，缺证据时不进入预测。
+
+用获准来源的一个完整交易日，在隔离环境按以下步骤核对，不补签、不计影子日。
+
+1. 固定同一只股票、市场指数和对应板块指数。按证券和 UTC 分钟边界逐路保留行情接收端的首收时间和后续每次收件的时间、原件摘要。相同原件只计一次，变更版本与迟到另记，保留首版和原预测。未遇到的情形标待验。冲突按[现有流规则](runtime-minute-stream.md#到达断点与拒收)处理。
+2. 逐版核对上游发布和行情端实收。对送入生产端的终稿，串联 `.source` 的 `published_at`、`.capture` 中逐路读取的 `received`、独立回执 `.verified` 的 `verified_at` 和工作台入账的 `available_at`。本路径的 `upstream_at` 来自本机转换生成时间。它和本机实收均不能代填源发布时间。
+3. 按日历列全日应收分钟数，各路在分钟末 **+8 秒** 内首收的分钟数，以及同一时限内三路共同核验并入账的分钟数。另报默认两分钟预测格的共同覆盖率。分母为当日全部计划预测格，含缺件和停报。分子仅计截至格末 +8 秒三路连续前缀完整、已独立核验且最晚 `available_at` 不晚于该截止的格。+8 秒后至 +10 秒才齐、超时及缺柱分列。与实际预测输入截止和发出数分开记录，单日覆盖不改变正式准入。
+
 ## 本机复验
 
 ```sh
