@@ -51,6 +51,37 @@ class Accuracy(TestCase):
         self.assertEqual(residual["probability"]["paired"], 0)
         self.assertEqual(residual["gated"], 0)
         self.assertNotIn("gated", daily_residual)
+        window = minute["window_comparison"]
+        self.assertEqual(window["version"], "SV136-W6")
+        self.assertEqual(
+            [
+                window[k]
+                for k in (
+                    "planned",
+                    "original_issued",
+                    "previous_issued",
+                    "issued",
+                    "labeled",
+                    "votes",
+                    "probability_n",
+                    "gated",
+                )
+            ],
+            [294, 6, 6, 4, 1, 1, 1, 0],
+        )
+        self.assertEqual(window["days"][0]["gaps"], {"SHORT_WINDOW": 2})
+        self.assertEqual(window["days"][1]["planned"], 192)
+        self.assertIsNone(window["days"][1]["brier"]["alternative"])
+        self.assertEqual(window["probability_days"], 1)
+        y = book.recorded("slot", FIRST + "/2", at)["actual_bps"]
+        slot = book.read("slot", FIRST + "/2")
+        for name, field in (("residual", "residual_comparison"), ("alternative", "window_comparison")):
+            saved = slot[field]
+            self.assertAlmostEqual(window["brier"][name], (saved["p_up"] - int(y > 0)) ** 2)
+            self.assertEqual(window["hits"][name], int((saved["mean_bps"] > 0) == (y > 0)))
+        segment = result["close"]["segment_comparison"]
+        self.assertEqual([segment[k] for k in ("issued", "labeled", "probability_n")], [2, 2, 2])
+        self.assertEqual([r["day"] for r in segment["days"]], [FIRST, LAST])
         self.assertEqual(trial["paired"], 0)
         self.assertIsNone(trial["direction_stats"]["se"])
         self.assertEqual(minute["pairs"]["zero"]["n"], 3)
@@ -103,6 +134,9 @@ class Accuracy(TestCase):
         self.assertIn("SV133-R1 | 294 | 6 | 3", text)
         self.assertIn("day-residual/1 | 2 | 2 | 2", text)
         self.assertIn("启用门控格数", text)
+        self.assertIn("SV136-W6 同时点对照", text)
+        self.assertIn("day-segments/1 同时点对照", text)
+        self.assertIn("合计 | 294 | 6 / 6 / 4", text)
 
     def test_sealed_replay_readers_exclude_only_the_wrong_anchor(self):
         from math import sin
@@ -266,6 +300,11 @@ class Accuracy(TestCase):
                 realized = 1e4 * log(actual["close"] / actual["open"])
                 self.assertAlmostEqual(points["intraday"]["actual_bps"], realized)
                 self.assertAlmostEqual(errors["id"][0]["error"], points["intraday"]["model"]["error_bps"])
+                segments = report["close"]["segment_comparison"]
+                self.assertEqual(segments["labeled"], int(not revised))
+                self.assertEqual(segments["probability_n"], int(not revised))
+                next_trial = view["residual_comparison"]["alternative"]["forecast"]
+                self.assertEqual(next_trial["error_bps"] is None, revised)
                 candidate = view["residual_comparison"]["forecast"]
                 self.assertEqual(candidate["mean_bps"], trial["forecast"]["mean_bps"])
                 if revised:
@@ -320,6 +359,12 @@ class Accuracy(TestCase):
         corrupt["days"][0]["residual_issued"] = 3
         with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
             evaluation.audit(book, corrupt)
+
+        for key in ("window_gated", "window_issued", "window_gaps"):
+            corrupt = deepcopy(report)
+            corrupt["days"][0][key] = 42
+            with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+                evaluation.audit(book, corrupt)
 
         for field in report["counts"]:
             with self.subTest(field=field):
@@ -376,9 +421,47 @@ class Accuracy(TestCase):
                 self.assertEqual(result[key]["labeled"], 0)
                 self.assertIsNone(result[key]["model"]["brier"])
             self.assertEqual(result["six_minutes"]["labeled"], 3)
-            return digest(canonical(book.read("slot", FIRST + "/0")["prediction"])), result
+            self.assertEqual(result["six_minutes"]["window_comparison"]["labeled"], 1)
+            return (
+                digest(
+                    canonical(
+                        [
+                            book.read("slot", FIRST + "/0")["prediction"],
+                            book.read("slot", FIRST + "/2")["window_comparison"],
+                            book.read("daily", FIRST)["segment_comparison"],
+                        ]
+                    )
+                ),
+                result,
+            )
 
         self.assertEqual(prefix(False), prefix(True))
+
+    def test_only_same_issue_direction_votes_and_equal_day_brier(self):
+        def packet(y, mu):
+            return FIRST, y, dict(model=(1, 2), residual=(-1, 2), alternative=(mu, 2))
+
+        points = [packet(0, 1), packet(1, 0), packet(-1, -1), (LAST, 1, packet(1, 1)[2])]
+        lines = [
+            dict(day=day, session="regular", planned=n, issued=n, window_issued=n, residual_issued=n)
+            for day, n in [(FIRST, 3), (LAST, 1)]
+        ]
+        x = metrics._three_way(points, lines, version="SV136-W6")
+        self.assertEqual([x[k] for k in ("flat", "neutral", "votes", "probability_n")], [1, 1, 2, 3])
+        self.assertEqual(x["hits"], dict(model=1, residual=1, alternative=2))
+        self.assertEqual(x["always_down"], 1)
+        self.assertAlmostEqual(
+            x["brier"]["alternative"], sum(r["brier"]["alternative"] for r in x["days"]) / 2
+        )
+        daily = metrics._three_way(
+            [points[0]],
+            [dict(lines[0], daily=True)],
+            version="day-segments/1",
+            activations={FIRST: (1, 1, {})},
+            daily_up=[(FIRST, False, dict(model=0.6, residual=0.3, alternative=0.25))],
+        )
+        self.assertEqual((daily["votes"], daily["probability_n"]), (0, 1))
+        self.assertEqual(daily["brier"]["alternative"], 0.25**2)
 
     def test_overlapping_slots_and_flow_proxy(self):
         def point(day, y, mode):

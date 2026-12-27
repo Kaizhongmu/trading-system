@@ -67,6 +67,15 @@ class ResidualHandoff(TestCase):
             candle = card["day_slot"]["contribution_bps"]
             self.assertNotEqual(candle, 0)
             self.assertEqual(trial["candle_contribution_bps"], candle)
+            from trading_system.runtime import day_segments
+
+            segment = day_segments.recorded("fixture", row)
+            self.assertEqual(segment["status"], "research")
+            self.assertEqual(segment["previous"], trial["version"])
+            self.assertEqual(segment["event_status"], trial["event_status"])
+            self.assertEqual(segment["candle_contribution_bps"], candle)
+            self.assertEqual(segment["unpriced_events"], bool(research["events"]))
+            self.assertFalse(segment["published"])
             delta = (trial["reversal_bps"] - card["weak"]["components"]["reversal"]) / 2
             self.assertNotAlmostEqual(delta, 0)
             self.assertAlmostEqual(trial["mu_close"], card["mu_close"] + delta)

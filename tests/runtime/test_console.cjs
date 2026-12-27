@@ -1296,6 +1296,13 @@ test("four independent denominators and missing controls stay visible",()=>{
   assert.match(changed,/六分钟 SV133-R1 10 3 2 1 \/ 2 2 0.24 0/);
   assert.match(changed,/次日 day-residual\/1 10 3 2 1 \/ 2 2 0.24/);
   assert.match(changed,/次日 原模型 2 2 0.01 0.002/);
+  const paired={planned:10,original_issued:4,previous_issued:4,issued:2,labeled:1,votes:1,
+    hits:{model:1,residual:0,alternative:1},always_down:0,probability_n:1,brier:{model:.2,residual:.3,alternative:.1}};
+  minute.window_comparison={...paired,version:"SV136-W6",gated:0,flat:0,neutral:0,probability_days:1,
+    days:[{...paired,day:"2026-11-27",gaps:{SHORT_WINDOW:2}}]};
+  const joined=cx.accuracyPanel({accuracy:data}).flat(Infinity).join(" ");
+  assert.match(joined,/SV136-W6.*4 \/ 4 \/ 2.*1 \/ 0 \/ 1.*0\.2 \/ 0\.3 \/ 0\.1/);
+  assert.match(joined,/闭合历史不足六分钟 2/);
   data.daily=[{day:"2026-11-27",gap:"CLOSE_ANCHOR_MISMATCH",actual_price:678.90}];
   const revised=cx.accuracyPanel({accuracy:data}).flat(Infinity).join(" ");
   assert.match(revised,/前收不一致，未计分/);
@@ -1323,6 +1330,32 @@ test("residual receipts are scoped to the prior, decision time, horizon and rese
   const mismatch=text({...mature,close_gap:"CLOSE_ANCHOR_MISMATCH"});
   assert.match(mismatch,/候选收盘价 12.*前收不一致.*原预测.*残差候选/);
   assert.doesNotMatch(mismatch,/789|678|命中|345/);
+});
+test("new trials need the same activation, time, six closed minutes and label scope",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const same=value=>value??"—",list=(...args)=>args;
+  const cx={box:list,p:list,details:list,table:list,local:same,hm:same,pct:same,num:same,bp:same,money:same};
+  vm.runInNewContext(src,cx);
+  const start="2026-11-27T09:36:00-05:00",end="2026-11-27T09:42:00-05:00";
+  const point={available:true,mean_bps:2,p_up:.62,sigma_bps:5,hit:true,error_bps:987};
+  const alt={forecast:{...point,method:"window",p_up:.611},version:"SV136-W6",issued_at:"tick",card_version:"A",
+    window_start:"2026-11-27T09:30:00-05:00",window_end:start,horizon_end:end,window_bps:4,slots:3};
+  const r={slot:2,mode:"fixture",issued_at:"tick",start,end,card_version:"A",
+    points:[{target:"six_minutes",actual_bps:null,model:point}]};
+  const x={forecast:point,issued_at:"tick",card_version:"A",version:"SV133-R1",phase:"open",risk:"unknown"};
+  const text=(a,info=r,prior=x)=>cx.residualComparison({...info,residual_comparison:{...prior,alternative:a}}).flat(Infinity).join(" ");
+  assert.match(text(alt),/SV136-W6.*六分钟均值.*0\.611/);
+  assert.doesNotMatch(text(alt),/987|命中/);
+  for(const change of [{card_version:"B"},{issued_at:"late"},{window_start:start},{horizon_end:start},{window_end:end}])
+    assert.doesNotMatch(text({...alt,...change}),/SV136-W6|0\.611/);
+  assert.match(text({...alt,gap:"SHORT_WINDOW",forecast:null}),/闭合历史不足六分钟/);
+  const daily={...r,slot:null,activated_at:"tick",points:[{target:"close",actual_bps:1,model:point}]};
+  const next={...alt,version:"day-segments/1",event:"missing_or_partial",forecast:{...alt.forecast,method:"segments"}};
+  const first={...x,version:"day-residual/1",event:next.event};
+  assert.match(text(next,daily,first),/事件材料不完整.*分时段收缩.*0\.611.*987/);
+  assert.doesNotMatch(text(next,{...daily,close_gap:"CLOSE_ANCHOR_MISMATCH"},first),/987|命中/);
+  assert.doesNotMatch(text(next,{...daily,activated_at:"later"},first),/0\.611/);
+  assert.doesNotMatch(text(next,{...daily,mode:"local"},first),/0\.611/);
 });
 test("a day poll refreshes the active issue and withdraws it or its cost at the actual deadline",()=>{
   for(const edge of ["prediction","cost"]){

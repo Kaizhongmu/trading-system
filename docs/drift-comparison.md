@@ -36,3 +36,27 @@
 本轮开发对照中，次日没有改善，事件交互仅在隔离样例验通。六分钟相对原版的概率误差下降，但未胜过零收益与 D1。所有分位均未知，原门控系数为 1，无法说明高低波动交互有效。保持现行模型。历史试验的时格以已闭柱价格为锚，签发晚于该时刻，不能当作签发后可交易的收益。
 
 单次核对可运行 `PYTHONPATH=.:src:tests/runtime .venv/bin/python -B -m unittest test_residual_handoff test_day_residual test_minute_residual test_accuracy`。
+
+## 同一时点的三版对照
+
+在「每日跟踪」或「盘中预测」展开该条记录的「隔离研究」。同一张卡、同一时点、原版与上次残差候选都可核对时，再列本次候选。原交易时格不补签。旧回放沿用旧表。「回放评估 → 按预测目标核对 → 隔离研究 · 残差候选」可查看逐日实发、可评分数、命中票和 Brier。全部为研究结果，不能计入真实影子日。
+
+### 次日分时段收缩
+
+开发段的原日卡和上一候选方向全相同。逐卡复算发现，盘中市场均值和个股截距合计持续偏负。即使把反转项推到允许的正上限，也无法抵消这部分贡献。上一候选改变了概率，缺完整事件材料时无法检验事件交互。
+
+[day-segments/1](../src/trading_system/runtime/day_segments.py) 只改变历史均值的保留比例。隔夜与日内回报可以有不同的统计特征。分开建模的动机来自 [Lou、Polk 与 Skouras，表 1](https://personal.lse.ac.uk/polk/research/TugOfWar.pdf#page=6)。收缩的动机来自 [Ashley，定理 1](https://www.ashleyr.econ.vt.edu/working_papers/beyond_optimal_shrinkage.pdf#page=7)。把估计值代入权重是本项目的假设，论文没有给出本模型的次日效果。
+
+记 M、S 为用日卡的市场及板块 β 乘对应历史均值。按原卡的二分之一混合，隔夜 H 为 α_on/2 + M_on + S_on/2，盘中 H 为 (α_id + M_id)/2。有当时可用盘前观测的隔夜项从 H 中剔除，原观测贡献全额保留。历史取同一张卡的 22 根已收盘柱，共 21 个隔夜缺口和 21 段开盘至收盘变化。不得使用目标日开盘或未到件的修订。
+
+每段的不确定性 U 包括截距后验标准差的一半，以及各历史项按上式权重累计的 |β| × 样本标准差 / √21 + |历史均值| × β 后验标准差。相加只是一阶估计，未假定各项独立。仅已固定的系数允许无估计方差。两段分别取 w = H²/(H²+U²)，H 为零时修正为零。隔夜在原估计上加 Δ_on = (w_on−1)H_on，盘中在上一候选上加 (w_id−1)H_id − φΔ_on/2。沿用原 φ 限制、蜡烛图、已知时点的事件衰减、价格锚及风险尺度。缺失事件保留缺项，已知但缺幅度的事件另行标明。
+
+### 六分钟闭合窗口
+
+[SV136-W6](../src/trading_system/runtime/minute_window.py) 只把 SV133-R1 的最后一格残差换成过去六分钟内连续签发的三路已闭残差的算术平均。过去与未来以同一格末为界。窗口沿用每格签发时的版本。如果中间柱事后修订，下一格可能已采用新起点，因此不能把这些残差等同于用最新价格重算的整段首尾收益。使用 1、2、3、6 分钟档时分别需要 6、3、2、1 格。六分钟档与单格版相同。缺格、跨重置、数据源或估计版本不同则停发本候选。原签发及标签保持不变。均值可能抑制单格噪声，无法排除买卖报价跳动。[Heston 等，图 3](https://arxiv.org/pdf/1005.3535#page=10)
+
+各版各报实发数。方向比较要求三版在同一时格均投票，实际平盘或任何一版中性均不算方向票。次日平盘按未涨计概率，分钟平盘不计概率。先逐日计算共同 Brier，再按有样本的交易日等权。没有配对时保留空值。恒跌命中只作类别比例参照。
+
+这批已见开发样本中，次日概率和价格误差均未改善。六分钟同窗概率误差小幅下降，方向仍未超过恒跌，且开盘少发。两项均保留原模型，后续独立复核仅使用未触碰的新日期。
+
+定向复验可运行 `PYTHONPATH=.:src:tests/runtime .venv/bin/python -B -m unittest test_day_segments test_minute_window test_accuracy test_residual_handoff`。安装了 Chrome 和 Playwright 的环境可运行 `.venv/bin/python -B tests/runtime/browser_journal.py --driver /path/to/python-with-playwright`，沿用相同的 PYTHONPATH。

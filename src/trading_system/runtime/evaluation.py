@@ -304,7 +304,7 @@ def _denominators(book, result):
     rebuilt = report(book, result["first"], result["last"], result["as_of"])
     fields = (
         "day session initialization symbol minute_scheduled planned checked issued labeled residual_issued "
-        "residual_gated daily settled clock_warmup clock_warmup_labeled comparison_planned missing_sources "
+        "residual_gated window_issued window_gated window_gaps daily settled clock_warmup clock_warmup_labeled comparison_planned missing_sources "
         "halted_warmup observed_slots observed_complete paired_complete minute_modes "
         "minute_controls reasons"
     ).split()
@@ -566,6 +566,36 @@ def _accuracy_tables(data):
                 ],
             ),
             "仅比较同一时点保存的候选。次日平盘计未涨，六分钟平盘不计概率。启用门控格数只计签发时具备波动分位且原模型 g ≠ 1 的实发格。候选不替换已生效模型。",
+        ]
+    for block in (data["close"].get("segment_comparison"), data["six_minutes"].get("window_comparison")):
+        if not block:
+            continue
+        keys = ("model", "residual", "alternative")
+        parts += [
+            "### " + block["version"] + " 同时点对照",
+            "三版依次为原模型、上一残差候选、本次候选。方向票须三版均非中性且实际非平盘。"
+            "概率按共同样本结算，次日平盘计未涨，六分钟平盘不计。合计 Brier 按有样本的交易日等权，越低越好。",
+            table(
+                ["交易日", "应发", "三版实发", "新发出率", "有标签", "共同票", "三版命中", "恒跌命中", "概率数", "三版 Brier"],
+                [
+                    [
+                        row.get("day", "合计"),
+                        row["planned"],
+                        " / ".join(str(row[k]) for k in ("original_issued", "previous_issued", "issued")),
+                        percent(row["issued"] / row["planned"]) if row["planned"] else "—",
+                        row["labeled"],
+                        row["votes"],
+                        " / ".join(str(row["hits"][k]) for k in keys) if row["votes"] else "—",
+                        row["always_down"] if row["votes"] else "—",
+                        row["probability_n"],
+                        " / ".join(number(row["brier"][k], 6) for k in keys),
+                    ]
+                    for row in [*block["days"], block]
+                ],
+            ),
+            f"实际平盘 {block['flat']}，至少一版中性且实际非平盘 {block['neutral']}，"
+            f"概率覆盖 {block['probability_days']} 日。"
+            + (f"新窗启用门控 {block['gated']} 格。" if "gated" in block else ""),
         ]
     for name, block in [
         ("次日收盘", data["close"]),
