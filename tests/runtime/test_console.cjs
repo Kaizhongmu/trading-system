@@ -1149,6 +1149,24 @@ test("a reversal is bound to the formation, next close, current use and signed e
   assert.match(ctx.reversalReadings(r,{}).error,/无法对应/);
 });
 
+test("approved night separates a frozen proposal, unused days and the incumbent",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>({x,append(...y){this.x.push(...y)}}),node:(_,x)=>x,num:(x,n)=>x.toFixed(n),
+    short:x=>x,local:x=>x,view:x=>x,details:x=>x};
+  vm.runInNewContext(source.slice(source.indexOf("function candidatePanel("),source.indexOf("function shadowReview(")),ctx);
+  const card={candidate_id:"gate_lookup",rule_key:"key",source:{verified_ref:"seen",work:"work",year:2025,chapter_or_page:"1"}};
+  const state={status:"PENDING",registered_at:"now",series:"A",registered_model:"old",after_day:"2025-12-24",
+    parameters:{gate_pseudocount:4},origin:{card_ref:"a",card},fresh_sessions:30,required:60,reasons:[]};
+  const render=x=>ctx.candidatePanel({conditional_candidate:x},x=>x.join(","));
+  assert.match(render(state).x.join("/"),/待检验.*30 \/ 60/);
+  assert.match(render({...state,status:"REVIEW_REQUIRED"}),/无法核对/);
+  const ready={...state,status:"REVIEW_REQUIRED",last_test:{common:60,sessions:60,through:state.after_day},
+    submission:"id",comparison_ref:"approved-gate/1/id",table_ref:"t",fitted:252,valid_from:"2026-01-05"};
+  assert.match(render(ready).x.join("/"),/待独立复核.*送审包 id/);
+  assert.match(render({...ready,comparison_ref:"trial"}),/无法核对/);
+  assert.match(render({...ready,status:"REJECTED"}).x.join("/"),/未通过/);
+});
+
 test("the conditional gate shows the approved multiplier and rejects inconsistent priors",()=>{
   const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
   const ctx={p:x=>x,box:(...x)=>x.join("|"),node:(_,x)=>x,num:(x,n)=>x.toFixed(n),

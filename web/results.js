@@ -1376,6 +1376,42 @@ function shadowExecution(x){
      details("日汇总及排除原因",view(r)));
   return out;
 }
+function candidatePanel(note,why){
+  const x=note.conditional_candidate;
+  if(!x)return null;
+  const card=x.origin?.card,trial=x.last_test;
+  const state={PENDING:"待检验",WAITING:"等待全新样本",REJECTED:"未通过",REVIEW_REQUIRED:"待独立复核",
+    EXCLUDED:"不适用",WITHDRAWN:"材料已撤回"}[x.status];
+  if(!state||card?.candidate_id!=="gate_lookup"||!card.rule_key||!x.origin?.card_ref||
+    !x.registered_model||!x.series||!x.after_day||!Number.isFinite(x.parameters?.gate_pseudocount)||
+    !Array.isArray(x.reasons)||!card.source?.verified_ref||
+    (trial&&!(Number.isInteger(trial.common)&&trial.common>=0&&trial.common<=trial.sessions&&trial.through===x.after_day))||
+    (x.status==="REVIEW_REQUIRED"&&(!x.submission||x.comparison_ref!=="approved-gate/1/"+x.submission||
+        !x.table_ref||!trial||trial.common<60||!x.valid_from))){
+    return p("候选提案或交接版本无法核对，请查看最近一份完整的夜间记录。","warn");
+  }
+  const box1=box("block gate-candidate",node("h4","状态门控候选 · "+state),
+    p("登记 "+local(x.registered_at)+" ET　·　提案 "+short(x.origin.card_ref)+"　·　原模型 "+short(x.registered_model),"note"),
+    p("依据 "+card.source.work+"（"+card.source.year+"） · "+card.source.chapter_or_page+
+      "　·　向 1 收缩的权重 "+num(x.parameters.gate_pseudocount,2)));
+  if(trial)box1.append(p("上次检验 "+(trial.first||"—")+" 至 "+(trial.last||trial.through)+
+      "　·　共同有效 "+trial.common+" / "+trial.sessions+" 日"));
+  if(x.status==="PENDING"||x.status==="WAITING")box1.append(p("仅用 "+x.after_day+
+      " 之后的新样本。完整检验窗口中已有 "+x.fresh_sessions+" / "+x.required+" 日可供核对。"));
+  if(x.status==="REVIEW_REQUIRED")box1.append(p("送审包 "+short(x.submission)+"　·　门控表 "+short(x.table_ref)+
+      "　·　"+x.fitted+" 条配对拟合观测。最早适用日 "+x.valid_from+"，须另获开盘许可。"));
+  if(x.reasons.length)box1.append(p(why(x.reasons),"note"));
+  const checks=note.trials?.gate_lookup?.comparisons;
+  if(checks&&trial?.cutoff===note.cutoff){
+    const controls={market:"市场 β",zero:"零收益",ofi:"独立盘口",without:"移除候选",unit_gate:"门控固定为 1",
+      net_increment:"净增益",net:"净额",stress:"压力成本净额"};
+    box1.append(table(["对照","日数","均值","t 值","结果"],Object.entries(checks).map(([k,v])=>[
+      controls[k]||k,v.paired_sessions,num(v.mean,5),num(v.t,3),v.passed?"通过":"未通过"])),
+      p("前三项、移除候选及固定倍率列为平均对数得分差。净额和净增益的单位为基点。","note"));
+  }
+  box1.append(details("核对原提案、规则和已用检验期",view(x)));
+  return box1;
+}
 function shadowReview(x){
   const review=x.review,out=box("block",node("h4","收盘复盘与训练"));
   if(!review)out.append(p("尚无当日收盘复盘，保留已签发的逐格记录。","note"));
@@ -1419,8 +1455,12 @@ function shadowReview(x){
     const names={R09_MIXED_FLOW_DAY:"两路各自未覆盖全部适用时格，不合并拟合",NO_COMPLETE_SESSION:"上个交易日没有完整样本",S31_S34_WARMUP:"训练或样本外交易日不足",
       NO_ELIGIBLE_NEW_EVIDENCE:"本期没有新候选",NO_APPROVED_CHANGE:"本期没有获准变更",
       ALREADY_ACTIVE:"本版已使用",NO_SIGNED_FACTOR_HISTORY:"没有同窗核准特征",AWAIT_FRESH_OOS:"等待新样本外交易日",
-      REQUIRES_INDEPENDENT_REVIEW:"需独立复核"};
-    const why=items=>items.map(x=>names[x]||tr(x)).join("，");
+      REQUIRES_INDEPENDENT_REVIEW:"需独立复核",GATE_ORIGIN:"未核实提案原件",GATE_RULE_CHANGED:"规则或文献依据已变更",
+      GATE_SOURCE_RETIRED:"文献已撤回",GATE_PANEL_WITHDRAWN:"原检验日材料已撤回",
+      GATE_ALREADY_APPLIED:"现用版本已有门控，当前比较不适用",GATE_REFIT_COVERAGE:"最近训练窗的配对日不足",
+      FRESH_OOS_REQUIRED:"等待新的完整检验窗口",WAIT_WEEKLY_REFIT:"等待周五复估",
+      UNIT_GATE_DID_NOT_PASS:"未胜过固定为 1 的门控",WITHOUT_DID_NOT_PASS:"未胜过移除候选的版本"};
+    const why=items=>items.map(x=>names[x]||decisionReason(x)).join("，");
     const line=note.revision==="friday"?"周五复估":"夜间审核";
     out.append(node("h4",line+" · "+local(note.cutoff)+" ET"),
         p((note.decision==="RETAIN"?"保留原模型 ":"未完成训练，保留原模型 ")+short(note.fit_model||note.model)+"。"+why(note.reasons)+"。"));
@@ -1440,7 +1480,10 @@ function shadowReview(x){
           Object.entries(note.trials).map(([name,t])=>[name,t.sessions,t.common_sessions,t.folds.at(-1)?.ofi_train_days])));
       }
       if(note.study_id)out.append(p("研究拟合 "+short(note.study_id)+"，尚未启用。"));
-      if(note.decisions.length)out.append(table(["候选","本期处理"],note.decisions.map(c=>[c.candidate,why(c.reasons)])));
+      const candidate=candidatePanel(note,why);
+      if(candidate)out.append(candidate);
+      const others=note.decisions.filter(c=>!candidate||c.candidate!=="gate_lookup");
+      if(others.length)out.append(table(["候选","本期处理"],others.map(c=>[c.candidate,why(c.reasons)])));
       if(note.watch.length)out.append(table(["现用因子","观测日","原版减移除后得分"],note.watch.map(v=>[v.factor,v.day_count,v.day_count?num(v.gain_nats,5):"待观察"])));
     }
     out.append(details("核对版本、样本和训练依据 "+short(note.version),view(note)));

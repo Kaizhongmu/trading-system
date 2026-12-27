@@ -4,7 +4,7 @@ from __future__ import annotations
 from ..core import check, instant
 from ..slots import Window, MINUTE, HORIZON
 from .. import slot_opening, slot_flow
-from . import approved_source as src, signal_training as train
+from . import approved_source as src, approved_candidates as candidate_gate, signal_training as train
 from .approved_feedback import REVIEW, PANEL
 from .approved_settlement import check_day
 from .approved_shadow import DAY
@@ -271,7 +271,7 @@ def _panels(b, settings, dates, through, cutoff, root):
     return {d: panel.get(d, []) for d in dates}, versions, excluded
 
 
-def _learn(rows, days, names, settings, at, weekly):
+def _learn(rows, days, names, settings, at, weekly, *, registered=False, forward=None):
     dates = list(days)
     params = train.parameters(settings)
     fitted = None
@@ -288,15 +288,22 @@ def _learn(rows, days, names, settings, at, weekly):
         + x: dict(before=[k for k in names if k != x], after=names, gate=False, base_gate=False)
         for x in names
     }
-    specs["gate_lookup"] = dict(before=names, after=names, gate=True, base_gate=False)
+    if forward or not registered:
+        specs["gate_lookup"] = dict(
+            before=names,
+            after=names,
+            gate=True,
+            base_gate=False,
+            after_day=forward["after_day"] if forward else None,
+        )
     # The anchor precedes a two-minute quote interval. The first slot is still
     # required in each primary ledger, but never has a same-session anchor.
     common_plan = comparison_plan(names, 2, policy="reviewed-ofi/1")
     for spec in specs.values():
         spec["comparison_plan"] = common_plan
-    reports = {}
+    family, reports = None, {}
     if weekly and names and len(dates) >= train.TRAIN + train.EMBARGO + train.TEST:
-        _, reports = validate_trials(specs, days, rows, params, at)
+        family, reports = validate_trials(specs, days, rows, params, at)
     return dict(
         train_days=count,
         train_observations=len(eligible),
@@ -320,6 +327,7 @@ def _learn(rows, days, names, settings, at, weekly):
         study_id=bind(fitted) if fitted else None,
         watch=watch,
         trials=reports,
+        **(dict(family=family) if forward else {}),
     )
 
 
@@ -381,13 +389,31 @@ def prepare(e, task):
                     note["fit_model"] = last["model_digest"]
         names = sorted(x["factor_id"] for x in last["frozen_model"]["coefficients"]["trend"])
         panel, versions, excluded = _panels(e.b, settings, days, previous, task.when, last)
-        stats = _learn(panel, days, names, settings, task.when, weekly)
+        state = None
+        unavailable = None
+        try:
+            state = candidate_gate.register(e, last, names, cutoff, days)
+        except src.ERRORS as exc:
+            unavailable = src.reason(exc)
+        forward = candidate_gate.scope_trial(state, days, versions, weekly and previous in versions)
+        stats = _learn(
+            panel,
+            days,
+            names,
+            settings,
+            task.when,
+            weekly,
+            registered=bool(state or unavailable),
+            forward=forward,
+        )
         if weekly and "best_quotes" in last.get("controls", {}):
             from .approved_flow import refit
 
             stats["ofi_fit"] = refit(
                 e.b, last, days, panel, stats["parameters"], fit_at=cutoff, target=task.target
             )
+        note["factors"] = names
+        candidate_gate.finish(e.b, state, note, stats, days, panel, versions, forward)
         reasons = []
         if previous not in versions:
             reasons.append(
@@ -397,21 +423,25 @@ def prepare(e, task):
             )
         if len(versions) < train.TRAIN + train.EMBARGO + train.OOS:
             reasons.append("S31_S34_WARMUP")
-        if not proposals:
+        if not proposals and not state:
             reasons.append("NO_ELIGIBLE_NEW_EVIDENCE")
+        if unavailable:
+            reasons.append(unavailable)
         decisions = []
         for candidate in proposals:
             why = "ALREADY_ACTIVE" if candidate in names else "NO_SIGNED_FACTOR_HISTORY"
-            if candidate == "gate_lookup":
-                trial = stats["trials"].get(candidate)
-                messages = (
-                    ["AWAIT_FRESH_OOS"]
-                    if not trial
-                    else trial["reasons"] or ["REQUIRES_INDEPENDENT_REVIEW"]
+            if candidate != candidate_gate.NAME:
+                decisions.append(dict(candidate=candidate, status="RETAIN", reasons=[why]))
+        if state:
+            decisions.append(
+                dict(candidate=candidate_gate.NAME, status=state["status"], reasons=state["reasons"])
+            )
+        elif candidate_gate.NAME in proposals:
+            decisions.append(
+                dict(
+                    candidate=candidate_gate.NAME, status="RETAIN", reasons=[unavailable or "GATE_ORIGIN"]
                 )
-            else:
-                messages = [why]
-            decisions.append(dict(candidate=candidate, status="RETAIN", reasons=messages))
+            )
         if not reasons:
             reasons.append("NO_APPROVED_CHANGE")
         note.update(
