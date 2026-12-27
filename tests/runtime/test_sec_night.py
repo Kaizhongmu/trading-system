@@ -7,10 +7,11 @@ from unittest.mock import call, patch
 from test_briefs import readings, report, write
 from test_research_runtime import clock, SETTINGS
 from test_sec_disclosures import CONFIG, DOC, discovery
-from trading_system.runtime import brief_material, briefs, research_sources, workspace
+from trading_system.runtime import brief_material, briefs, research_sources, workspace, connections
+from trading_system.core import instant
 from trading_system.runtime.book import Book
 from trading_system.runtime.inputs import Feed
-from trading_system.runtime.research_evidence import ref
+from trading_system.runtime.research_evidence import ref, register
 
 RELEASE = (
     b'<meta property="article:published_time" content="2026-12-24T13:01:00-05:00"><body>Sample</body>'
@@ -91,6 +92,75 @@ class Night(TestCase):
                 call(IR, "LocalResearch/1"),
                 call(self.url, CONFIG["agent"]),
             ],
+        )
+
+    def test_no_index_never_relabels_exhibit_as_generic_guidance(self):
+        self.draft(self.exhibit, kind="guidance")
+        self.tick("20:00")
+
+        def status(when):
+            (row,) = briefs.advance(self.book, clock(when))["rows"]
+            return row
+
+        self.assertEqual(status("20:01")["reason"], "SEC_FILING_REQUIRED")
+        self.put(self.index, "20:02")
+        self.assertEqual(status("20:03")["reason"], "SEC_MATERIAL_REQUIRED")
+        self.assertEqual(self.tick("20:04")["purpose"], "filing_link")
+        self.assertEqual(status("20:05")["status"], "awaiting_review")
+
+    def test_incomplete_legacy_index_upgraded_once_with_new_receipt(self):
+        old = dict(self.index)
+        for field in ("form", "cik", "item_202", "items", "sec_tickers"):
+            old.pop(field)
+        self.put(old)
+        self.draft(self.exhibit)
+        self.tick("20:00")
+        self.assertEqual(
+            briefs.advance(self.book, clock("20:01"))["rows"][0]["reason"], "SEC_FILING_REQUIRED"
+        )
+        feed = Feed(self.book)
+        upgraded = dict(self.index, available_at=clock("20:02"), first_seen_at=clock("20:02"))
+        with patch.object(connections, "public_filings", return_value=[upgraded]), patch.object(
+            connections, "stamp", side_effect=[clock("20:03"), clock("20:04")]
+        ):
+            connections.receive_public(feed, self.home, clock("20:02"))
+            self.assertEqual(connections.receive_public(feed, self.home, clock("20:04"))["rows"], 0)
+
+        def index(when):
+            return [
+                r for _, r in feed.envelopes("news", clock(when)) if r.get("method") == "sec_submissions"
+            ]
+
+        self.assertEqual(index("20:02"), [old])
+        self.assertEqual(index("20:04"), [old, dict(upgraded, revision=2)])
+        checked = register(
+            feed.records("news", clock("20:04")), at=clock("20:04"), start=instant(clock("13:00"))
+        )
+        self.assertFalse(checked[-1])
+        self.assertEqual(self.tick("20:05")["purpose"], "filing_link")
+        self.assertEqual(
+            briefs.advance(self.book, clock("20:06"))["rows"][0]["status"], "awaiting_review"
+        )
+
+    def test_old_or_absent_index_does_not_clear_archive_primary(self):
+        self.get.side_effect = lambda url, agent: RELEASE  # Even a web copy with a publication timestamp.
+        self.draft(self.url)
+        self.tick("20:00")
+        self.assertEqual(
+            briefs.advance(self.book, clock("20:01"))["rows"][0]["reason"], "SEC_FILING_REQUIRED"
+        )
+        self.put(self.index, "20:02")
+        self.assertEqual(
+            briefs.advance(self.book, clock("20:03"))["rows"][0]["reason"], "SEC_RELEASE_REQUIRED"
+        )
+
+    def test_ordinary_indexed_quarterly_report_preserves_existing_path(self):
+        self.get.side_effect = lambda url, agent: RELEASE
+        self.put(discovery(form="10-Q", items=None))
+        self.draft(self.url)
+        self.tick("20:00")
+        self.assertEqual(
+            briefs.advance(self.book, clock("20:01"))["rows"][0]["status"], "awaiting_review"
         )
 
     def test_named_guidance_waits_for_index_and_explicit_permission(self):

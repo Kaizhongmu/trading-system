@@ -504,9 +504,10 @@ class Feed:
                 return 0
             start = self.db.total_changes
             for rec in records:
-                self.put(
-                    dict(available_at=rec["available_at"], kind="news", record=rec), received=received
-                )
+                # The SEC adapter timestamps a response before the rest of the
+                # public batch finishes. Its index is visible only on delivery.
+                delivered = received if rec.get("method") == "sec_submissions" else rec["available_at"]
+                self.put(dict(available_at=delivered, kind="news", record=rec), received=received)
             inserted = self.db.total_changes - start
             self.db.execute("INSERT INTO imports VALUES (?,?,?,?)", (ref, "research", inserted, None))
         return inserted

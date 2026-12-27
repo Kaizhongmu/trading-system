@@ -208,6 +208,17 @@ class DisclosureHandoff(TestCase):
         self.assertEqual(result.project(b, STAMP, symbol="UNIT", day=DAY), result_at)
         self.assertEqual(day_segments.recorded("fixture", b.read("daily", DAY)), trial)
 
+    def test_mirrored_layout_refresh_keeps_original_review_and_bridge(self):
+        p = proposal(self.root, mirrored=True)
+        self.addCleanup(p.b.close)
+        initial = p.row(p.key, "13:13")
+        changed = BODY.replace(b"<body>", b'<body class="updated"><!-- layout -->')
+        p.source.material(p.release, changed, "13:14", PUBLISHED)
+        current = p.row(p.key, "13:15")
+        self.assertEqual(current["packet"], initial["packet"])
+        p.review(initial["packet"], "13:16")
+        self.assertEqual(p.row(p.key, "13:17")["status"], "awaiting_blind_votes")
+
     def test_disclosed_outlook_reaches_research_only_after_both_reviews(self):
         p = proposal(self.root, kind="guidance")
         self.addCleanup(p.b.close)

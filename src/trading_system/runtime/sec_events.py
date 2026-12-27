@@ -6,7 +6,7 @@ import re
 from ..core import check, instant
 from ..news_routes import WEB
 from .research_evidence import ref
-from .sec_disclosures import bind
+from .sec_disclosures import bind, indexed
 
 PREFIX = "sec-2.02:"
 
@@ -46,6 +46,13 @@ def attach(book, at, job, filings, evidence, lookup, head):
         return
     document = job["document_id"]
     explicit = document.startswith(PREFIX)
+    # An archive exhibit stays pending even if the proposal used a generic
+    # web document id. Check every source, including mixed IR / archive packets.
+    filings = [lead for lead in filings if indexed(lead)]
+    for key in job["article_refs"]:
+        url = evidence[key]["source_url"]
+        if re.match(r"https://(?:[a-z0-9.-]+\.)?sec\.gov/archives(?:/|$)", url, re.I):
+            check(any(candidate(row, {url}, "") for row in filings), "SEC_FILING_REQUIRED")
     matches = {}
     for lead in filings:
         primary = ref(lead)
@@ -98,7 +105,11 @@ def attach(book, at, job, filings, evidence, lookup, head):
             "SEC_RELEASE_EDITION",
         )
         if bridge := proof["bridge_material_ref"]:
-            dependencies[bridge] = _support(next(v for v in head.values() if v["id"] == bridge))
+            # bind verifies the edition against head. A layout-only refresh
+            # can leave the original byte witness exclusively in lookup.
+            witness = next((v for v in lookup.values() if v["id"] == bridge), None)
+            check(witness, "SEC_MATERIAL_REQUIRED")
+            dependencies[bridge] = _support(witness)
         releases.append(dict(proof, article_ref=key))
     # Same accession, stable parent for independent earnings and guidance claims.
     main = releases[0]

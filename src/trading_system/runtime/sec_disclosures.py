@@ -26,6 +26,26 @@ _ITEM = re.compile(r"\bitem\s+([0-9]{1,2}\.[0-9]{2})\b", re.I)
 _NUMBER = re.compile(r"\b99\.[0-9]+\b")
 
 
+_DESCRIBES_RELEASE = re.compile(
+    r"^(?:exhibit\s+)?(?:99\.[0-9]+\s*[-:–—.]?\s*)?(?:press|news|earnings)\s+release\b", re.I
+)
+_SUPPLEMENT = re.compile(
+    r"\b(?:slides?|presentations?|supplements?|transcripts?|webcasts?|decks?)\b", re.I
+)
+
+
+def _attachment(href, folder, primary):
+    if not href:
+        return None
+    if href.startswith("/Archives/"):
+        url = "https://www.sec.gov" + href
+    elif re.fullmatch(r"[a-zA-Z0-9._-]+", href):
+        url = folder + href
+    else:
+        url = href
+    return url if url != primary and _document(url, folder) else None
+
+
 class FilingProof(TextProof):
     """Use the same static visibility rules as the material proof. Never execute HTML."""
 
@@ -85,44 +105,52 @@ class FilingProof(TextProof):
         if self.has_base or not self.ended:
             return []
         item = None
-        cited, files, issuer = set(), {}, set()
+        cited, files, issuer, descriptions = set(), {}, set(), set()
         for text, links in self.blocks:
             match = _ITEM.match(text)
             if match:
                 item = match[1]
-            if not _RELEASE.search(text):
+            if item not in ("2.02", "9.01"):
                 continue
             numbers = set(_NUMBER.findall(text))
-            if item == "2.02" and len(numbers) == 1 and re.search(r"\bexhibit\s+99\.", text, re.I):
-                cited.update(numbers)
-            if len(links) != 1:
-                continue
-            href, label = links[0]
-            if not href or not (_RELEASE.search(label) or _NUMBER.search(label)):
-                continue
+            number = next(iter(numbers)) if len(numbers) == 1 else None
             if (
                 item == "2.02"
-                and _RELEASE.search(label)
+                and number
+                and _RELEASE.search(text)
+                and not _SUPPLEMENT.search(text)
+                and re.search(r"\bexhibit\s+99\.", text, re.I)
+            ):
+                cited.add(number)
+            # Look for conflicting targets before filtering by caption. A
+            # second link called "slides" can still invalidate exhibit 99.1.
+            if links and numbers:
+                for href, _ in links:
+                    url = _attachment(href, folder, lead["source_url"])
+                    if item == "9.01" or url:
+                        for n in numbers:
+                            files.setdefault(n, set()).add(url)
+            if len(links) != 1 or _SUPPLEMENT.search(text):
+                continue
+            href, label = links[0]
+            label = " ".join(label.split())
+            named = _DESCRIBES_RELEASE.match(label)
+            if (
+                item == "2.02"
+                and named
                 and (link := reference(href))
                 and link["host"] != "sec.gov"
                 and not link["host"].endswith(".sec.gov")
             ):
                 # Gate the host again against the actual issuer configuration at use time.
                 issuer.add(ref(href))
-            if item not in ("2.02", "9.01") or len(numbers) != 1:
-                continue
-            if href.startswith("/Archives/"):
-                url = "https://www.sec.gov" + href
-            elif re.fullmatch(r"[a-zA-Z0-9._-]+", href):
-                url = folder + href
-            else:
-                url = href
-            if url != lead["source_url"] and _document(url, folder):
-                files.setdefault(next(iter(numbers)), set()).add(url)
+            if number and (named or (_NUMBER.fullmatch(label) and _DESCRIBES_RELEASE.match(text))):
+                if target := _attachment(href, folder, lead["source_url"]):
+                    descriptions.add((number, target))
         result = [
             dict(number=n, url=next(iter(urls)))
             for n, urls in sorted(files.items())
-            if n in cited and len(urls) == 1
+            if n in cited and len(urls) == 1 and (n, next(iter(urls))) in descriptions
         ]
         result.extend(dict(issuer_url_ref=value) for value in sorted(issuer))
         return result
@@ -141,6 +169,46 @@ def _directory(lead):
 def _document(url, folder):
     return (
         reference(url) and url.startswith(folder) and re.fullmatch(r"[a-zA-Z0-9._-]+", url[len(folder) :])
+    )
+
+
+def indexed(lead):
+    """Metadata sufficient to identify an archive folder, not permission to use the event."""
+    form = lead.get("form")
+    if not (
+        lead.get("method") == "sec_submissions"
+        and lead.get("publisher") == "SEC"
+        and lead.get("channel") == WEB
+        and lead.get("admission") == "lead"
+        and not any(
+            lead.get(k)
+            for k in ("is_backfill", "archive_only", "observation_only", "missing_original_clock")
+        )
+        and type(form) is str
+        and form == form.strip().upper()
+        and form
+        and lead.get("source_url") == lead.get("locator")
+        and type(lead.get("request_sha256")) is str
+        and re.fullmatch("[0-9a-f]{64}", lead["request_sha256"])
+    ):
+        return False
+    try:
+        if not _document(lead.get("source_url"), _directory(lead)):
+            return False
+    except (TypeError, ValueError):
+        return False
+    if form not in ("8-K", "8-K/A"):
+        # A known non-current report can follow the ordinary original-review path.
+        return bool(re.fullmatch(r"(?:10-K|10-Q|20-F|40-F|6-K)(?:/A)?", form))
+    items = lead.get("items")
+    return (
+        type(items) is list
+        and bool(items)
+        and all(type(v) is str for v in items)
+        and lead.get("item_202") in ("original", "amendment", "absent")
+        and filing_items(form, ",".join(items)) == (items, lead["item_202"])
+        and type(lead.get("sec_tickers")) is list
+        and bool(lead["sec_tickers"])
     )
 
 

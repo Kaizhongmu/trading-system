@@ -87,7 +87,7 @@
 [SEC 8-K 第 2.02 项](https://www.sec.gov/about/form8-k.pdf#page=14)涉及已结束季度或年度的业绩披露。[附件目录规则](https://www.ecfr.gov/current/title-17/chapter-II/part-229/subpart-229.600/section-229.601)允许 99 类附件包含其他材料。主文须明确引用可定位的公告。[SEC 索引](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)的受理时间单列。没有明确时区或晚于首次观察时显示未知。它不能代替公告首发或本机收件。
 
 1. 公司与 CIK 须已在获准配置中。Agent 3 的 `event` 使用 `earnings` 或 `guidance`，确认关联时将 `document_id` 写为 `sec-2.02:` 后紧接带短横线的完整申报号。`sources` 引用已读的业绩公告附件或获准公司原文。可用 `./trade brief-schema --role agent3` 查看当前任务要求。
-2. 启用原有公开申报和原文收件后，美东 20 至 23 时优先取当天待审草稿列出的获准原件。再按唯一申报号或 SEC 同一申报目录补取主文。独立核对公司代码、授权范围、8-K 和条款号。未获准的链接、无精确公告首发、旧索引缺字段及 8-K/A 留待核。公司公告须由主文直接指向，或与已收到且明确关联的附件正文一致。查看页面不会启动采集。
+2. 启用原有公开申报和原文收件后，美东 20 至 23 时优先取当天待审草稿列出的获准原件。再按唯一申报号或 SEC 同一申报目录补取主文。独立核对公司代码、授权范围、8-K 和条款号。未获准的链接、无精确公告首发、旧索引缺字段及 8-K/A 留待核。SEC 归档附件即使通过网页搜索发现，也须等到可核对的索引。旧索引在后续获准收件补齐字段后沿用线索编号追加修订，保留首版和本次收件时刻。公司公告须由主文直接指向，或与已收到且明确关联的附件正文一致。查看页面不会启动采集。
 3. 申报与主体绑定为同一母事件。同一公告及公司镜像只给该类事件一次贡献，保留各自回执。实际业绩与指引分别评审。指引还需在两次复核中确认原文所述公司展望，填写 `issuer_guidance_confirmed`。方向和强度来自独立评审。主文改链、附件撤回或稿面修订后撤销受影响的支持，重新送审。旧时点的结果不变。
 
 匿名复验见 `test_sec_event_handoff`。早收日公告按时收齐和复核后，次日隔夜、日内两项均发生变化。同一公告到次日 08:45 才收到时，盘前 v1 和 v2 均不得使用它。运行 `PYTHONPATH=.:src:tests/runtime .venv/bin/python -B tests/runtime/browser_journal.py --evidence --driver /path/to/python-with-playwright` 可检查两种屏宽下的合并事件和六分钟结果。测试不访问真实供应商。

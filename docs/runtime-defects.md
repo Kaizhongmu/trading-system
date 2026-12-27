@@ -313,3 +313,4 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT94 | 原件实收、SEC 受理与申报附件可混淆，改链后旧关联可能沿用 | 分开时钟，核主体和明确引用。主文与公司镜像的关联撤回后重开复核，不回写已发日卡。见 test_sec_disclosures、test_sec_night、test_sec_event_handoff |
 | RT95 | 新收缩研究原型接受了评分以后、下次拟合以前收到停牌更正的旧标签 | 在每次冻结前查三路输入中断、个股目标窗口和已知否决。保留原评分。早期短窗受影响时单独剔除该窗。见 test_minute_shrink |
 | RT96 | 每份引用重复打开同批线索，工作台重复解析重叠日线 | 一次请求按键取件。只读快照内复制可变字段，只复用同一主体与截止的中断结果。见 test_brief_lookup、test_observation_inputs、test_price_board |
+| RT97 | 旧索引或无索引时，SEC 附件可按普通网页交接。数字链接、重号附件可能误认公告。同文换版可中断整批审核 | 对归档逐件核索引。后补字段按新实收追加一版。只认描述和目标均明确的公告，桥接按同版首份回执取件。见 test_sec_night、test_sec_disclosures、test_sec_event_handoff |

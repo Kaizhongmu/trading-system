@@ -189,8 +189,10 @@ def receive_public(feed, home, at, *, scheduled=False):
             return "SEC", row["accession"], row["source_url"]
         return row.get("channel"), row["article_id"], row["revision"]
 
+    from .sec_disclosures import indexed
+
     seen = {
-        identity(r)
+        identity(r): r
         for _, r in feed.envelopes("news", finished)
         if r.get("method") in ("issuer_feed", "sec_submissions", "sec_companyfacts")
         and r.get("article_id")
@@ -204,8 +206,18 @@ def receive_public(feed, home, at, *, scheduled=False):
         else:
             key = identity(r)
             if key in seen:
-                continue
-            seen.add(key)
+                previous = seen[key]
+                # Upgrade a pre-Item-2.02 lead exactly once, never at its old
+                # intake time. Retain the original article id and revision chain.
+                if not (
+                    previous.get("method") == "sec_submissions"
+                    and not indexed(previous)
+                    and indexed(r)
+                    and instant(previous["available_at"]) < instant(r["available_at"])
+                ):
+                    continue
+                r = dict(r, article_id=previous["article_id"], revision=previous["revision"] + 1)
+            seen[key] = r
         fresh.append(r)
     ref = digest(canonical(rows))
     n = feed.news(fresh, ref=ref, received=finished) if fresh else 0

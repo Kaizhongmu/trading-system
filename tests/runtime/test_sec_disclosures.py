@@ -166,6 +166,25 @@ class Disclosures(TestCase):
             with self.assertRaisesRegex(ValueError, "SEC_EXHIBIT_UNLINKED"):
                 self.bind(wrong)
 
+    def test_numeric_anchor_must_identify_release_and_number_must_have_one_target(self):
+        row = b'<tr><td>99.1</td><td><a href="release.htm">Press release</a></td></tr>'
+        numeric = b'<tr><td><a href="release.htm">99.1</a></td><td>Press release dated today</td></tr>'
+        for new, ok in [
+            (numeric, True),
+            (numeric.replace(b"Press release", b"Presentation supplementing the press release"), False),
+            (row.replace(b"Press release", b"Press release slides"), False),
+            (row.replace(b"release.htm", b"other.htm").replace(b"Press release", b"Slides") + row, False),
+            (row + numeric.replace(b"release.htm", b"unsafeweb.htm"), False),
+            (row + row, True),
+        ]:
+            with self.subTest(new=new):
+                parser = sec.FilingProof()
+                brief_material._public(
+                    DOC.replace(row, new), self.primary["source_url"], None, parser=parser
+                )
+                target = [dict(number="99.1", url=self.folder + "release.htm")] if ok else []
+                self.assertEqual(parser.exhibits(self.primary), target)
+
     def test_no_inferred_foreign_or_hidden_links(self):
         for doc in [
             DOC.replace(b"release.htm", b"https://elsewhere.org/x.htm"),
@@ -215,6 +234,16 @@ class Disclosures(TestCase):
         with self.assertRaisesRegex(ValueError, "SEC_ISSUER_UNLINKED"):
             self.bind(issuer)
         self.assertEqual(self.bind(issuer, "13:16"), a)
+
+    def test_issuer_caption_cannot_authorize_a_different_exhibit(self):
+        doc = DOC.replace(
+            b"Press release attached", b'<a href="https://example.org/results">Press release</a> attached'
+        )
+        doc = doc.replace(b">Press release</a></td>", b">Slides</a></td>")
+        parsed = self.filing(doc)
+        self.assertEqual(
+            parsed["sec_exhibits"], [dict(issuer_url_ref=ref("https://example.org/results"))]
+        )
 
     def test_ir_direct_link_needs_an_approved_host(self):
         url = "https://example.org/results"
