@@ -43,7 +43,11 @@ class NightRoles(TestCase):
         book.select(clock("21:14"), **selected)
         calls = []
 
-        def invoke(prompt, entry, stop):
+        def invoke(prompt, entry, stop, *, launch):
+            with launch():
+                return provider(prompt, entry, stop)
+
+        def provider(prompt, entry, stop):
             role = entry["role"]
             calls.append(role)
             self.assertNotIn("private-topic", prompt)

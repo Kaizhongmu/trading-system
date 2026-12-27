@@ -299,7 +299,7 @@ test("completed interrupted day is distinguished from an outstanding outcome",as
 test("the default date displayed before reload follows a stock change when covered",async()=>{
   let received;
   const choice={},entries=[{run:"current",symbol:"B",last:"2026-11-30"}];
-  const ctx=vm.createContext({$:()=>choice,URLSearchParams,AbortSignal,selectOptions(){},
+  const ctx=vm.createContext({$:()=>choice,URLSearchParams,AbortSignal,selectOptions(){},screen(){},empty:v=>v,
     mode:"earlier",day:"",slot:"",epoch:0,openingStudy:null,state:null,archivedPoint:null,pastPanel:null,
     refreshTrial(){},message(){},render(){},syncStudyAddress(){},location:{hash:"#day"},page:"day",
     fetch:async()=>({ok:true,json:async()=>({mode:"replay",run:"earlier",day:"2026-11-27",studies:entries})}),
@@ -1309,4 +1309,28 @@ test("a day poll refreshes the active issue and withdraws it or its cost at the 
     assert.equal(ctx.checkClock(),true);
     assert.deepEqual([cleared,reloaded],[1,1]);
   }
+});
+test("sealed reports preserve the simulated clock when selected automatically and switching targets",async()=>{
+  const model={n:3,bins:[]},group={model,paired:{}};
+  const bar={sources:[{symbol:"AAA",kind:"minute",digest:"v",received:"later"}]};
+  const report={run:"only",initialization:{bar_study:bar},counts:{sessions:1,planned:102,issued:6,labeled:3},days:[],intraday:group,close:group,six_minutes:group};
+  const body={rows:[],replaceChildren(...r){this.rows=r},prepend(x){this.rows.unshift(x)}};
+  let selector;
+  const pass=x=>x, empty=()=>{}, join=(...x)=>x.flat(10).join(" ");
+  const ctx={body,URLSearchParams,AbortSignal,fetch:async()=>({ok:true,json:async()=>({report})}),
+    screen:x=>body.replaceChildren(x),selectOptions:empty,node:()=>selector={setAttribute:empty},empty:pass,
+    tr:pass,metric:"six_minutes",num:pass,pct:pass,bp:pass,ret:pass,short:pass,local:pass,
+    button:pass,box:join,p:pass,stats:join,details:join,title:join,table:join,view:empty,panel:join,gaps:empty,accuracyPanel:empty};
+  vm.runInNewContext(code.slice(code.indexOf("function assessment("),code.indexOf("function forwardView("))+
+    code.slice(code.indexOf("async function soleStudy("),code.indexOf("async function reload(")),ctx);
+  for(const d of [{runs:["only"]},{report}]){
+    await ctx.soleStudy(d);ctx.assessment(d);
+    assert.match(body.rows.join(""),/闭合后 1 秒模拟可见，实际收件较晚/);
+    selector.value="close";selector.onchange();
+    assert.match(body.rows.join(""),/闭合后 1 秒模拟可见，实际收件较晚/);
+  }
+  const wrong={runs:["only","two"],archived_default:true};
+  await ctx.soleStudy(wrong);
+  assert.equal(wrong.report_error,"REPORT_UNVERIFIED");
+  assert.equal(wrong.report,undefined);
 });

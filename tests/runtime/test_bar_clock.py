@@ -178,6 +178,13 @@ class ArchivedClock(TestCase):
         )
         with self.assertRaisesRegex(ValueError, "BAR_MODE"):
             workspace.read_report(self.home)
+        for bad in ("", None, False, 0, [], "not-a-digest"):
+            workspace.save(
+                self.home / "latest.json", canonical(dict(run="catalog", sha=bad)), replace=True
+            )
+            with self.assertRaisesRegex(ValueError, "REPORT_CHANGED"):
+                workspace.read_report(self.home)
+        self.assertEqual(workspace.read_report(self.home, "catalog"), result)
 
     def test_legacy_untagged_study_is_rejected_on_verify_and_resume(self):
         # Build an old input via the private writer, without the mandatory plan binding.

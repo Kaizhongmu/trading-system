@@ -371,6 +371,9 @@ def replay(
     if not resume:
         directory.mkdir(mode=0o700)
     check(directory.is_dir() and not directory.is_symlink(), "RUN_NOT_FOUND")
+    from .archived_replay import marked
+
+    check(not marked(directory), "ARCHIVE_READ_ONLY")
     with lock(private(directory), "run"):
         book = Book(directory, "replay")
         try:
@@ -501,14 +504,20 @@ def _report_witness(folder, fingerprint):
         book.close()
 
 
-def read_report(home, run=None):
+def read_report(home, run=None, *, defer_archive=False):
+    from . import archived_replay
+
     expected = None
-    if not run:
+    default = not run
+    if default:
         index = home / "latest.json"
+        check(not index.is_symlink(), "LINK")
         if not index.exists():
             return None
         current = decode(index.read_bytes())
-        run, expected = current["run"], current["sha"]
+        expected = current.get("sha")
+        check(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{64}", expected), "REPORT_CHANGED")
+        run = current["run"]
     folder = child(home / "replays", run)
 
     def identity(name):
@@ -519,20 +528,28 @@ def read_report(home, run=None):
             return meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
 
     db = identity("journal.sqlite3")
-    check(db, "MISSING_JOURNAL")
-    witness = _report_witness(folder, (db, identity("journal.sqlite3-wal")))
+    if archived_replay.marked(folder):
+        ref = archived_replay.reference(folder)
+        check(not default or expected == ref[0], "REPORT_CHANGED")
+        if default and defer_archive:
+            raise ValueError("ARCHIVE_DEFERRED")
+        witness = _report_witness(folder, ref)
+        check(ref == archived_replay.reference(folder), "ARCHIVE_CHANGED")
+    else:
+        check(db, "MISSING_JOURNAL")
+        witness = _report_witness(folder, (db, identity("journal.sqlite3-wal")))
     check(identity("report.json") and identity("plan.json"), "REPORT_MISSING")
     raw = (folder / "report.json").read_bytes()
     check(
         witness["run"] == run
         and digest(raw) == witness["report"]
-        and (not expected or witness["report"] == expected)
+        and (not default or witness["report"] == expected)
         and digest((folder / "plan.json").read_bytes()) == witness["plan"],
         "REPORT_CHANGED",
     )
     report = decode(raw)
     check(report["run"] == run, "REPORT_CHANGED")
-    if expected:
+    if default:
         check(not (report.get("initialization") or {}).get("bar_study"), "BAR_MODE")
     return report
 

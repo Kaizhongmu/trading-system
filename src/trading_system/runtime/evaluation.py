@@ -173,11 +173,16 @@ def _daily(feed, book, row, label, session, values):
 def _minute(feed, book, row, label, values):
     """Whole-book evaluation additionally requires the trial to share the issue clock."""
     p = row["prediction"]
-    check(
-        not p.get("shadow")
-        or instant(p["shadow"].get("issued_at", p["issued_at"])) == instant(row["at"]),
-        "AUDIT_SLOT_CLOCK",
-    )
+    trial = p.get("shadow")
+    if trial is not None:
+        check(type(trial) is dict and trial, "AUDIT_SLOT_CLOCK")
+        if "issued_at" not in trial:
+            # Only pre-plan archives lacked a separate issue timestamp.
+            daily = book.read("daily", row["day"])
+            model = book.read("model", daily["checkpoint"]["model"])
+            check(model and not (model.get("shadow") or {}).get("comparison_plan"), "AUDIT_SLOT_CLOCK")
+        else:
+            check(instant(trial["issued_at"]) == instant(row["at"]), "AUDIT_SLOT_CLOCK")
     return _primary_minute(feed, book, row, label, values)
 
 

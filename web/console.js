@@ -1154,6 +1154,14 @@ function assessment(d){
     panel("逐日核对",p("点选交易日可查看当时版本与输入缺口。"),table(["日期","日历","先验卡",...(key?["实际收益","预测收益"]:["检查格","缺源格"]),"六分钟发出 / 应有","已核格","说明"],lines)),
     panel("跨日版本",table(["日期","日线截至","校准反馈数","先验卡","基线","盘中模型","标签收件"],r.days.filter(y=>y.card).map(y=>[y.day,y.window_end,y.errors_used,short(y.card),short(y.baseline),short(y.model),local(y.observed)])),
     details("复核与后续工作",view(r.part1_review?.tasks||[])))));
+  barNotice(r.initialization?.bar_study);
+}
+function barNotice(study){
+  if(!study)return;
+  const note=box("panel",p("按历史 K 线闭合后 1 秒模拟可见，实际收件较晚。日线为原价，分钟线仅作拆股调整。不计实钟影子日。","note"),
+    details("来源与实际收件时间",table(["标的","频率","收件 ET","原件版本"],study.sources.map(v=>[
+      v.symbol,v.kind==="daily"?"日线":"分钟",local(v.received),short(v.digest)]))));
+  body.prepend(note);
 }
 function forwardView(d){
   const a=d.forward;
@@ -1374,12 +1382,13 @@ function sameStudyGroup(f,s){
   return code("market")===s.market&&code("sector")===s.sector&&f.elements.category.value.trim()===(s.category||"")&&
     JSON.stringify([code("symbol"),...peers].sort())===JSON.stringify([s.symbol,...s.peers].sort());
 }
+function editRevision(){return state.selection_revision??state.edit_revision;}
 function setup(company=null){
   if(refreshTrial())company=null;
   if(mode||!state)return;
   const f=$("setup"),s=state.selection||{weights:state.weights};
   // Bind this edit to the state the user actually saw. Polls must not rebase an old form.
-  f.editBase={owner:state.token,revision:state.selection_revision,selection:JSON.stringify(state.selection)};
+  f.editBase={owner:state.token,revision:editRevision(),selection:JSON.stringify(state.selection)};
   editGroup(f,s,company);
   const fields={
     minutes:s.minutes||2,weeks:s.weeks||3,cohort:s.daily?.cohort_days||21};
@@ -1424,14 +1433,14 @@ function saveSelection(data){
   const form=$("setup"),base=form.editBase,intent=++selectionIntent;
   const write=selectionTail.then(async()=>{
     if(intent!==selectionIntent||form.editBase!==base)return null;
-    if(!base||mode||state?.token!==base.owner||state.selection_revision!==base.revision||
+    if(!base||mode||state?.token!==base.owner||editRevision()!==base.revision||
         JSON.stringify(state.selection)!==base.selection)throw Error("SELECTION_CHANGED");
     const headers=base.revision?{"X-Selection-Revision":base.revision}:{};
     const reply=await post("/api/selection",data,headers,base.owner);
     if(form.editBase!==base||state?.token!==base.owner||mode)return null;
     // Only this same dialog's acknowledged write may advance its own pending second edit.
-    if(reply.selection_revision&&state.selection_revision===base.revision){
-      base.revision=state.selection_revision=reply.selection_revision;
+    if(reply.selection_revision&&editRevision()===base.revision){
+      base.revision=state["selection_revision" in state?"selection_revision":"edit_revision"]=reply.selection_revision;
       base.selection=JSON.stringify(reply.settings);
       state.selection=reply.settings;
     }
@@ -1580,7 +1589,8 @@ function boardContext(d){
     stopped?"本格停报 · "+([...new Set(issueReasons)].slice(0,3).map(tr).join(" · ")||"尚无合格预测。"):
     issue&&!eligible?"上一格已失效，等待下一次合格签发。":
     issueReasons.length?"本格停报 · "+[...new Set(issueReasons)].slice(0,3).map(tr).join(" · "):
-    d.chart?.phase==="closed"?"今日休市。":d.chart?.phase==="after"?"已收盘，过往时格请在历史区查看。":"等待日卡和已闭合行情。";
+    phase==="closed"?"今日休市。":phase==="after"?"已收盘，过往时格请在历史区查看。":
+    active&&card?"日卡已锁定，等待合格的闭合分钟行情。":"等待日卡和已闭合行情。";
   return {symbol,card,label,prediction,issue:issue?.end,modelAt:issue?.at,page,reason,
     authority:archived?"历史模拟":d.mode==="fixture"?"隔离测试":"本机研究"};
 }
@@ -1597,7 +1607,7 @@ function render(poll=false){
   progressRefresh(d);
   document.querySelectorAll("nav a").forEach(a=>{if(a.hash==="#"+page)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
   $("health").textContent=tr(d.service.status)||"已连接";
-  $("mode").textContent=d.bar_study?"历史 K 线模拟":page==="report"?"隔离回放":tr(d.mode);
+  $("mode").textContent=(d.bar_study||page==="report"&&d.report?.initialization?.bar_study)?"历史 K 线模拟":page==="report"?"隔离回放":tr(d.mode);
   $("time").textContent=local(page==="report"&&d.report?d.report.as_of:d.as_of)+" ET";
   studySelect(d);
   const titles=new Map((d.studies||[]).map(x=>[x.run,x.symbol+(x.daily_only?" · 仅日线":x.bar_study?" · 分钟模拟":"")+" · "+x.last+" · "+x.run.slice(-6)]));
@@ -1627,13 +1637,7 @@ function render(poll=false){
   }else if(page==="live")live(d,poll);
   else ({research,day:daily,report:assessment,log:logPage})[page](d);
   showBoard(d);
-  const study=mode&&(d.bar_study||d.report?.initialization?.bar_study);
-  if(study){
-    const note=box("panel",p("按历史 K 线闭合后 1 秒模拟可见，实际收件较晚。日线为原价，分钟线仅作拆股调整。不计实钟影子日。","note"),
-      details("来源与实际收件时间",table(["标的","频率","收件 ET","原件版本"],study.sources.map(v=>[
-        v.symbol,v.kind==="daily"?"日线":"分钟",local(v.received),short(v.digest)]))));
-    body.prepend(note);
-  }
+  if(page!=="report"&&mode)barNotice(d.bar_study||d.report?.initialization?.bar_study);
   clearTimeout(expiryTimer);
   const deadlines=[["day","research","live"].includes(page)&&!mode?d.market?.refresh_at:null,["live","day"].includes(page)&&d.live?.valid?d.live.prediction.expires_at:null,
     ...(d.prior_drafts||[]).map(x=>x.valid_until),
@@ -1655,15 +1659,15 @@ function retryDay(id,delay){
   },delay);
 }
 async function soleStudy(d){
-  if(d.report||d.report_error||d.runs?.length!==1)return;
+  if(d.report||d.report_error||!d.archived_default&&d.runs?.length!==1)return;
   // The report page may have one verified study with no default pointer.
   // Resolve it by name only for this view and keep the home page unchanged.
-  const run=d.runs[0];
+  const run=d.archived_default?null:d.runs[0];
   try{
-    const response=await fetch("/api/desk?"+new URLSearchParams({run}),{cache:"no-store",signal:AbortSignal.timeout(20000)});
+    const response=await fetch("/api/desk?"+new URLSearchParams(run?{run}:{view:"report"}),{cache:"no-store",signal:AbortSignal.timeout(145000)});
     if(!response.ok)throw Error();
     const study=(await response.json()).report;
-    if(study?.run!==run)throw Error();
+    if(!study||(run?study.run!==run:!d.runs.includes(study.run)||study.initialization?.bar_study))throw Error();
     d.report=study;
   }catch{ d.report_error="REPORT_UNVERIFIED"; }
 }
@@ -1703,7 +1707,11 @@ async function reload(quietDay=false){
         ("current_view" in endpoint&&endpoint.current_view!==true))throw Error("service");
       if(endpoint.current_view===true)params.set("view","current");
     }
-    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(endpoint?.current_view?10000:25000)});
+    if((mode||opening)&&!quietDay){
+      $("health").textContent="读取回放…";
+      screen(empty("正在核对所选回放。已归档的账本会从私有存档临时取回。"));
+    }
+    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(mode||opening?145000:endpoint?.current_view?10000:25000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
     if(current){
       if(d.mode!==endpoint.mode||d.token!==endpoint.token||d.service?.workspace!==endpoint.workspace||
@@ -1758,7 +1766,7 @@ async function reload(quietDay=false){
       button(mode||openingStudy?"重读此回放":"重新读取",()=>reload()),
       button("回到本机研究",()=>{openingStudy=null;mode="";day="";slot="";switchView("log")})));
     console.warn("desk",err.name);
-    if(!openingStudy)retryDay(id,5000);
+    if(!openingStudy&&!mode)retryDay(id,5000);
   }finally{if(id===reading)reading=0;}
 }
 window.addEventListener("popstate",e=>{

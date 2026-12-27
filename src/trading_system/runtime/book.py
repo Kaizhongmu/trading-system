@@ -200,8 +200,14 @@ class Book:
         )
         self.job = self.at = None
         self.mode = mode
-        source = path.absolute().as_uri() + "?mode=ro" if readonly else path
-        self.conn = sqlite3.connect(source, uri=readonly, isolation_level=None, timeout=15)
+        from . import archived_replay
+
+        if mode == "replay" and archived_replay.marked(self.root):
+            check(readonly, "ARCHIVE_READ_ONLY")
+            self.conn = archived_replay.connect(self.root)
+        else:
+            source = path.absolute().as_uri() + "?mode=ro" if readonly else path
+            self.conn = sqlite3.connect(source, uri=readonly, isolation_level=None, timeout=15)
         self.conn.execute("PRAGMA trusted_schema=OFF")
         self.conn.execute("PRAGMA foreign_keys=ON")
         if readonly:

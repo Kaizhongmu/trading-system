@@ -870,9 +870,13 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
     # Research, intraday and log pages need the current journal and the menu,
     # not a second verification of the last historical simulation at startup.
-    current = "view" in params
-    if current:
-        check(mode in ("local", "fixture") and params == {"view": ["current"]}, "DESK_QUERY")
+    requested_report = params == {"view": ["report"]}
+    current = "view" in params and not requested_report
+    if "view" in params:
+        check(
+            mode in ("local", "fixture") and (requested_report or params == {"view": ["current"]}),
+            "DESK_QUERY",
+        )
     inventory, studies = _run_inventory(home)
     if "study" in params:
         key = params["study"][0]
@@ -881,12 +885,14 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
         check(len(matches) == 1, "UNKNOWN_REPLAY")
         run = matches[0]
     report_error = None
+    archived_default = False
     try:
-        summary = None if current else read_report(home, run)
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
+        summary = None if current else read_report(home, run, defer_archive=not requested_report)
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         if run:
             raise
-        summary, report_error = None, "REPORT_UNVERIFIED"
+        archived_default = str(exc) == "ARCHIVE_DEFERRED"
+        summary, report_error = None, None if archived_default else "REPORT_UNVERIFIED"
     if run:
         check(summary and run == summary["run"], "UNKNOWN_REPLAY")
         check(not day or summary["first"] <= day <= summary["last"], "RUN_DATES")
@@ -898,11 +904,14 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
     if slot is not None:
         check(re.fullmatch(r"[0-9]{1,3}", slot), "SLOT")
         slot = int(slot)
-    check((folder / "journal.sqlite3").is_file(), "MISSING_WORKSPACE")
+    if not run:
+        check((folder / "journal.sqlite3").is_file(), "MISSING_WORKSPACE")
     book = Book(folder, mode, readonly=True)
     try:
         book.conn.execute("PRAGMA query_only=ON")
         book.conn.execute("BEGIN")
+        if run:
+            check(book.read("result", "final")["report"] == digest(canonical(summary)), "REPORT_CHANGED")
         # A running fixture uses its supplied wall clock, including days off.
         # A mounted historical replay still opens on its saved session.
         cursor_day = day
@@ -938,6 +947,8 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
         if current:
             value["view"] = "current"
         value["report_error"] = report_error
+        if archived_default:
+            value["archived_default"] = True
         if value["selection"]:
             from . import price_board
 
@@ -954,7 +965,8 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
                 value["chart"] = dict(symbol=value["selection"]["symbol"], error="CHART_UNAVAILABLE")
         if mode != "replay":
             # An edit opened on a past day must never borrow the newest selection revision.
-            value["selection_revision"] = book.selection_revision(value["as_of"])
+            field = "selection_revision" if not day and slot is None else "edit_revision"
+            value[field] = book.selection_revision(value["as_of"])
         if mode != "replay" and not day and slot is None:
             from .result import navigation
             from .prior_poll import current as draft_current

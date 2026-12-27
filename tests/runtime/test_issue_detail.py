@@ -80,6 +80,13 @@ class IssueDetails(TestCase):
                 label = book.recorded("slot", day + "/1", settled)
                 with self.assertRaisesRegex(ValueError, "AUDIT_SLOT_CLOCK"):
                     evaluation._minute(e.feed, book, rec, label, defaultdict(list))
+                missing = deepcopy(rec)
+                del missing["prediction"]["shadow"]["issued_at"]
+                seal(missing["prediction"]["shadow"])
+                seal(missing["prediction"])
+                with self.assertRaisesRegex(ValueError, "AUDIT_SLOT_CLOCK"):
+                    evaluation._minute(e.feed, book, missing, label, defaultdict(list))
+                evaluation._primary_minute(e.feed, book, missing, label, defaultdict(list))
                 # The whole report still rejects a stale binding on the separate drift comparison.
                 with self.assertRaisesRegex(ValueError, "AUDIT_DRIFT_BINDING"):
                     evaluation._audit_drift(book, rec)

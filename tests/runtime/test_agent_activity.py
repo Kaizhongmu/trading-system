@@ -61,6 +61,15 @@ class Activity(TestCase):
                 b, SETTINGS, role, runtime=self.runtime, selection_revision=self.revision
             )
 
+    def provider(self, reply):
+        def prepared(prompt, entry, stop, *, launch):
+            with launch():
+                if isinstance(reply, BaseException):
+                    raise reply
+                return reply(prompt, entry, stop)
+
+        return patch.object(subscription, "_invoke", side_effect=prepared)
+
     @contextmanager
     def invoking(self):
         arrived, release = Event(), Event()
@@ -84,7 +93,7 @@ class Activity(TestCase):
                 ],
             )
 
-        with patch.object(subscription, "_invoke", side_effect=fake), ThreadPoolExecutor(1) as worker:
+        with self.provider(fake), ThreadPoolExecutor(1) as worker:
             future = worker.submit(self.run_once)
             try:
                 self.assertTrue(arrived.wait(5))
@@ -139,13 +148,13 @@ class Activity(TestCase):
         self.assertIsNone(node(self.read())["ended_at"])
 
     def test_failure_and_unexpected_exit_do_not_leave_running_activity(self):
-        with patch.object(subscription, "_invoke", side_effect=ValueError("/private/private_text")):
+        with self.provider(ValueError("/private/private_text")):
             self.assertEqual(self.run_once()["status"], "failed")
         failed = node(self.read())
         self.assertEqual(failed["state"], "blocked")
         self.assertEqual(failed["duration_ms"], 0)
         self.runtime.update(job="learning")
-        with patch.object(subscription, "_invoke", side_effect=RuntimeError("crash")):
+        with self.provider(RuntimeError("crash")):
             with self.assertRaisesRegex(RuntimeError, "crash"):
                 self.run_once("learning")
         self.assertNotIn("_agent_activity", self.runtime)
@@ -274,6 +283,38 @@ class Activity(TestCase):
         self.assertTrue(self.book.has("request/" + DAY + "/" + ROLE))
         self.book.verify()
 
+    def test_second_login_cannot_start_after_the_window(self):
+        self.clock = et(DAY, "22:59:58")
+
+        def login():
+            self.clock = et(DAY, "23:00:01")
+            return "/fake/local", {}
+
+        with patch.object(subscription, "client", side_effect=login), patch.object(
+            subscription.subprocess, "Popen"
+        ) as spawn:
+            result = self.run_once()
+            self.assertEqual(result["reason"], "DISPATCH_CHANGED")
+            self.assertNotIn("invoked_at", result)
+            spawn.assert_not_called()
+        self.book.verify()
+
+    def test_manual_login_rechecks_selection_before_start(self):
+        def login():
+            self.book.select_if_current(
+                self.clock.isoformat(), selection("NEW", "MKT", "SECT"), self.revision
+            )
+            return "/fake/local", {}
+
+        with patch.object(subscription, "client", side_effect=login), patch.object(
+            subscription.subprocess, "Popen"
+        ) as spawn:
+            result = subscription.run(self.book, SETTINGS, ROLE, selection_revision=self.revision)
+            self.assertEqual(result["reason"], "DISPATCH_CHANGED")
+            self.assertNotIn("invoked_at", result)
+            spawn.assert_not_called()
+        self.book.verify()
+
     def test_service_dispatch_owns_the_live_invocation(self):
         from unittest.mock import Mock
         from trading_system.runtime import service, workspace
@@ -293,8 +334,8 @@ class Activity(TestCase):
             workspace, "now", return_value=NOW
         ), patch.object(service.signal, "signal"), patch.object(
             service, "server", side_effect=server
-        ), patch.object(
-            subscription, "_invoke", side_effect=provider
+        ), self.provider(
+            provider
         ):
             service.serve(
                 self.home, 0, self.home / "unused", reader=False, fetch=False, subscription=True

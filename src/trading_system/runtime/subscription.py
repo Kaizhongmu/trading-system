@@ -5,6 +5,7 @@ does not read credential files, export logs, or expose account details.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import os
 from pathlib import Path
@@ -287,7 +288,7 @@ def _response(raw, entry):
     return result
 
 
-def _invoke(prompt, entry, stop):
+def _invoke(prompt, entry, stop, *, launch=nullcontext):
     binary, env = client()
     with TemporaryDirectory() as tmp:
         schema = Path(tmp) / "result.schema.json"
@@ -316,7 +317,7 @@ def _invoke(prompt, entry, stop):
             "--json",
             "-",
         ]
-        with subprocess.Popen(
+        with launch(), subprocess.Popen(
             cmd,
             cwd=tmp,
             env=env,
@@ -454,7 +455,19 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
         at = _now() if selection_revision is not None else start
         if selection_revision is not None:
             check(current(at), "DISPATCH_CHANGED")
-        with track(book, runtime, request, entry, lambda: at):
+
+        @contextmanager
+        def launch():
+            # client() and schema preparation can block. Recheck after both,
+            # at the process boundary, before announcing an active call.
+            moment = _now()
+            check(current(moment), "DISPATCH_CHANGED")
+            with track(book, runtime, request, entry, lambda: moment):
+                yield
+
+        if selection_revision is not None:
+            output = _invoke(prompt, entry, stop, launch=launch)
+        else:
             output = _invoke(prompt, entry, stop)
         entry["status"] = "leads" if output["items"] else "no_evidence"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:

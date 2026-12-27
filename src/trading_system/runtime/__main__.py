@@ -150,51 +150,16 @@ def _managed_workspace(home, action):
     if home.resolve() != HOME.resolve():
         return
     required = os.environ.get("TRADING_MANAGED_HOME") == "1"
-    if not (REPO / ".git").exists():
-        check(not required, "RESTORE_CONFIG")
+    from .archived_replay import helper
+
+    tool = helper(REPO, required=required)
+    if tool is None:
         return
-    config = subprocess.run(
-        ["git", "config", "--local", "--get", "trading.recoveryDigest"],
-        cwd=REPO,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
-    if config.returncode == 1:
-        check(not required, "RESTORE_CONFIG")
-        return
-    check(
-        config.returncode == 0 and re.fullmatch(r"[a-f0-9]{64}", config.stdout.strip()), "RESTORE_CONFIG"
-    )
     if action in ("start", "restart"):
-        tool = REPO.with_name(REPO.name + "-data")
-        check(
-            tool.resolve() == tool
-            and tool.is_dir()
-            and tool.stat().st_uid == os.getuid()
-            and not tool.stat().st_mode & 0o077,
-            "RESTORE_CONFIG",
-        )
-        files = [tool / n for n in ("restore_workspace.py", "delivery.py", "snapshot.py")]
-        check(
-            all(
-                f.resolve() == f
-                and f.is_file()
-                and f.stat().st_uid == os.getuid()
-                and not f.stat().st_mode & 0o022
-                for f in files
-            ),
-            "RESTORE_CONFIG",
-        )
-        check(
-            digest(b"".join(bytes.fromhex(digest(f.read_bytes())) for f in files))
-            == config.stdout.strip(),
-            "RESTORE_CONFIG",
-        )
         # The helper validates any interrupted install first. No shell command,
         # account, data location, or executable name comes from Git config.
         result = subprocess.run(
-            [sys.executable, "-B", "-E", "-s", str(files[0])], stdout=sys.stderr, cwd=tool
+            [sys.executable, "-B", "-E", "-s", str(tool)], stdout=sys.stderr, cwd=tool.parent
         )
         check(result.returncode == 0, "WORKSPACE_RESTORE")
     check(
@@ -460,7 +425,10 @@ def main():
             book.close()
     mode = "replay" if action == "verify" and args.run else "local"
     folder = child(home / "replays", args.run) if mode == "replay" else home / mode
-    check(mode == "local" or (folder / "journal.sqlite3").exists(), "UNKNOWN_RUN")
+    if mode == "replay":
+        from .archived_replay import marked
+
+        check((folder / "journal.sqlite3").exists() or marked(folder), "UNKNOWN_RUN")
     book = Book(private(folder), mode, readonly=action == "verify")
     try:
         feed = Feed(book)
