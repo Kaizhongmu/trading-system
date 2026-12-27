@@ -21,18 +21,23 @@ with sync_playwright() as p:
             "console", lambda msg: failed.append(msg.type) if msg.type in ("warning", "error") else None
         )
         page.goto("http://127.0.0.1:" + str(args.port) + "/")
-        page.locator("#body .stats").first.wait_for(timeout=8000)
+        page.locator("nav [aria-current]").wait_for(timeout=8000)
+        if page.url.endswith("#live"):
+            page.locator("#modelPair").wait_for()
         for key in ("research", "day", "live", "report", "log"):
             page.locator('nav a[href="#' + key + '"]').click()
             page.wait_for_function(
                 "() => document.querySelector('nav [aria-current]')?.hash===location.hash"
             )
+            if key == "research":
+                page.locator("#body .stats").first.wait_for(timeout=8000)
             if key == "research" and page.evaluate("!!state.market?.instruments[0].close"):
                 chart = page.locator("canvas.ohlc")
                 chart.wait_for()
                 page.wait_for_function("() => document.querySelector('canvas.ohlc').width>0")
                 assert page.evaluate("state.market.last_close<=state.day")
             if key == "live" and args.historical:
+                page.locator("details[data-studies]>summary").click()
                 page.get_by_text("既有盘中研究 · 匿名历史样本", exact=True).wait_for(timeout=22000)
                 page.get_by_text("原个股模型", exact=True).first.wait_for()
                 page.locator("summary").filter(has_text="分钟线、中间价和盘口深度").click()

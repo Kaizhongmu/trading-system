@@ -45,7 +45,7 @@ window.PriceBoard=(()=>{
     const ix=a=>dayMode?items.indexOf(a):(Date.parse(a.start)-Date.parse(chart.opening))/60000;
     const count=dayMode?items.length:Math.max(ix(last)+1,Math.min(30,(Date.parse(chart.closing)-Date.parse(chart.opening))/60000));
     const step=width/count,x=b=>left+(ix(b)+.5)*step;
-    const up="#007760",down="#bd443e",ink="#27494d",line="#e2e9e7",dim="#657d7e";
+    const up="#60dab3",down="#fa817b",ink="#e4ebf0",line="#33383f",dim="#9aa6b4";
     function stroke(a,b,c,d,color,dash=[]){
       ctx.strokeStyle=color;ctx.beginPath();ctx.setLineDash(dash);
       ctx.moveTo(a,b);ctx.lineTo(c,d);ctx.stroke();ctx.setLineDash([]);
@@ -63,7 +63,7 @@ window.PriceBoard=(()=>{
     ctx.fillStyle=dim;ctx.fillText("成交量",left,bottom+16);
     const bw=Math.max(.6,Math.min(18,step*.68));
     for(const a of all){
-      const X=x(a),col=a.forming?"#9a650c":a.close>a.open?up:a.close<a.open?down:ink;
+      const X=x(a),col=a.forming?"#eeb966":a.close>a.open?up:a.close<a.open?down:ink;
       stroke(X,y(a.low),X,y(a.high),col);
       ctx.fillStyle=col;
       const Y=Math.min(y(a.open),y(a.close)),H=Math.max(1,Math.abs(y(a.close)-y(a.open)));
@@ -74,9 +74,9 @@ window.PriceBoard=(()=>{
         ctx.globalAlpha=.43;ctx.fillRect(X-bw/2,vb-vh,bw,vh);ctx.globalAlpha=1;
       }
     }
-    const mark=y(last.close),col=last.forming?"#9a650c":last.close>=last.open?up:down;
+    const mark=y(last.close),col=last.forming?"#eeb966":last.close>=last.open?up:down;
     stroke(left,mark,right,mark,col,[4,4]);
-    ctx.fillStyle=col;ctx.fillRect(right,mark-10,65,20);ctx.fillStyle="white";
+    ctx.fillStyle=col;ctx.fillRect(right,mark-10,65,20);ctx.fillStyle="#101416";
     ctx.fillText(price(last.close),right+4,mark);
     ctx.fillStyle=dim;ctx.textAlign="center";
     const n=w>550?5:3;
@@ -219,6 +219,51 @@ window.PriceBoard=(()=>{
     const hint=failed?"个股、市场指数和板块指数须从开盘连续到格末，按时送达并核验。"+(hold?"停报须独立复核解除。":"")+"过格不补发。":"";
     return {rows,hint};
   }
+  function drivers(m){
+    // Use only additive terms in the signed prediction. A raw feature is not a reason.
+    const values=Object.entries(m.contributions||{}).map(([id,value])=>({
+      name:typeof candidateName==="function"?candidateName(id):tr(id),value,
+    }));
+    values.push({name:"日卡漂移",value:m.drift},{name:"分钟蜡烛",value:m.candle_bps});
+    return values.filter(x=>Number.isFinite(x.value)&&x.value!==0)
+      .sort((a,b)=>Math.abs(b.value)-Math.abs(a.value)).slice(0,2);
+  }
+  function probability(first,m){
+    const p=m.p_up,known=Number.isFinite(p)&&p>=0&&p<=1;
+    const side=known&&p!==.5?(p>.5?"rise":"fall"):"";
+    const hero=add(first,"div",undefined,"forecastHero");
+    const direction=add(hero,"div",undefined,"forecastSide "+side);
+    add(direction,"small","模型方向");
+    add(direction,"strong",!known?"未提供":side==="rise"?"偏涨":side==="fall"?"偏跌":"中性");
+    const chance=add(hero,"div",undefined,"forecastChance");
+    const row=add(chance,"div");
+    add(row,"small","上涨概率");
+    const percent=known?pct(p):"—";
+    const nearHalf=side&&percent===pct(.5);
+    add(row,"strong",nearHalf?(p>.5?">":"<")+percent:percent);
+    if(known){
+      const meter=add(chance,"div",undefined,"chanceTrack");
+      meter.setAttribute("aria-hidden","true");
+      const fill=add(meter,"i",undefined,side);
+      fill.style.width=(100*p)+"%";
+      add(meter,"span");
+    }
+  }
+  function evidence(first,m){
+    const main=drivers(m);
+    if(!main.length){
+      add(first,"p","本格没有可核对的非零贡献。","pairSources");
+      return;
+    }
+    const list=add(first,"div",undefined,"drivers");
+    add(list,"small","主要贡献");
+    for(const item of main){
+      const row=add(list,"div",undefined,"driver");
+      add(row,"span",item.name);
+      const value=Math.abs(item.value)<.005?item.value.toExponential(1)+" bp":bp(item.value);
+      add(row,"b",value,item.value>0?"rise":"fall");
+    }
+  }
   function modelPair(d,context){
     const {card,label,prediction:m,symbol,issue,modelAt,reason,authority}=context;
     const first=el("article"),second=el("article");
@@ -227,24 +272,40 @@ window.PriceBoard=(()=>{
       add(line,"h2",title);add(line,"small",stamp);
     };
     head(first,"未来 6 分钟",authority);
+    const back=add(first.firstElementChild,"button","看 K 线 ↑","mobileJump");
+    back.type="button";back.setAttribute("aria-controls","tape");
+    back.onclick=()=>left.scrollIntoView({block:"start"});
     if(Number.isFinite(m?.mean_bps)){
       first.dataset.model=m.model_version||"";
       first.dataset.prior=m.card_version||"";
-      add(first,"p",time(modelAt)+" 发出　"+time(issue)+" – "+time(m.horizon_end)+" ET","pairStamp");
-      const strip=add(first,"div",undefined,"modelMetrics");
+      add(first,"p",time(issue)+" – "+time(m.horizon_end)+" ET　·　"+time(modelAt)+" 发出","pairStamp");
+      probability(first,m);
+      const strip=add(first,"div",undefined,"modelMetrics minuteFigures");
       metric(strip,"预期收益",bp(m.mean_bps),m.mean_bps===0?undefined:m.mean_bps<0);
-      metric(strip,"上涨概率",pct(m.p_up));metric(strip,"波动 σ",bp(m.sigma_bps).replace(/^\+/,""));
-      const contributions=Object.entries(m.contributions||{}).filter(x=>Number.isFinite(x[1]));
-      if(Number.isFinite(m.candle_bps))contributions.push(["分钟蜡烛",m.candle_bps]);
-      contributions.sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]));
-      const main=contributions.slice(0,2).map(([k,v])=>tr(k)+" "+bp(v));
-      if(Number.isFinite(m.drift))main.unshift("漂移 "+bp(m.drift));
-      if(main.length)add(first,"p",main.join("　"),"pairSources");
+      metric(strip,"波动 σ",bp(m.sigma_bps).replace(/^\+/,""));
+      metric(strip,"数据截止",time(m.input_cutoff));
+      evidence(first,m);
+      const source=by("issueEvidence");
+      if(context.page==="live"&&source&&m.digest&&source.dataset.forecast===m.digest){
+        const inspect=add(first,"button","查看时格依据 ↓","evidenceLink");
+        inspect.type="button";inspect.setAttribute("aria-controls",source.id);
+        inspect.onclick=()=>{
+          if(!source.isConnected||source.dataset.forecast!==m.digest||!first.isConnected)return;
+          source.open=true;
+          source.querySelector("summary").focus({preventScroll:true});
+          source.scrollIntoView({block:"start"});
+        };
+      }
       const costs=!Number.isFinite(m.cost_bps)?"成本未知，不给方向建议":Math.abs(m.mean_bps)<=m.cost_bps?"未覆盖往返成本，不给方向建议":"估计往返成本 "+bp(m.cost_bps)+" · 仅供研究";
       add(first,"p",costs,"pairWarning");
-      add(first,"p","模型 "+short(m.model_version)+"　先验 "+short(m.card_version),"pairSources");
+      add(first,"p","模型 "+short(m.model_version)+"　先验 "+short(m.card_version),"pairSources pairId");
     }else {
+      add(first,"strong","暂无盘中预测","noIssue");
       add(first,"p",reason||"等待有效日卡和已核验的三路行情。","pairMissing");
+      add(first,"p","核对时间 "+dateTime(d.as_of),"pairStamp");
+      const next=d.slot_status?.next_day||d.market?.next_market;
+      if(["closed","after"].includes(d.chart?.phase)&&next)
+        add(first,"p","下个交易日 "+next+" · 09:30 ET 开盘","pairSources");
       const legs=d.slot_status?.state==="STOPPED"&&symbol===d.selection?.symbol&&minuteLegs(d,d.selection);
       if(legs?.hint){
         const section=add(first,"div",undefined,"pairSources");
@@ -312,6 +373,9 @@ window.PriceBoard=(()=>{
         const b=add(choices,"button",text);b.type="button";b.dataset.cadence=key;
         b.onclick=()=>{explicit=true;frame=key;viewIndex=null;renderPlot();};
       }
+      const jump=add(head,"button","看预测 ↓","mobileJump");
+      jump.type="button";jump.setAttribute("aria-controls","modelPair");
+      jump.onclick=()=>right.scrollIntoView({block:"start"});
       const row=add(left,"div",undefined,"lastTrade");
       add(row,"strong").id="lastPrice";add(row,"small").id="barTag";add(row,"small","美东 "+chart.day).id="tapeDay";
       add(left,"div").id="plotFrame";add(left,"div").id="tapeMeta";
@@ -325,7 +389,7 @@ window.PriceBoard=(()=>{
       const a=add(actions,"a","在 Fidelity 看盘 ↗");
       a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";
       a.href="https://www.fidelity.com/trading/trader-desktop-user-guide/introduction/";
-      add(left,"p","打开 Fidelity 官方桌面版指南。请在独立应用粘贴代码，本工作台不连接账户。","boardHint");
+      add(left,"p","链接打开官方桌面版指南。请在 Fidelity 独立应用粘贴代码。","boardHint");
     }
     by("tapeDay").textContent="美东 "+chart.day;
     if(!before||before.chart.cutoff!==chart.cutoff||before.d.run!==d.run||before.chart.symbol!==chart.symbol||before.chart.preview?.state!==chart.preview.state||before.d.mode!==d.mode||context.page!==before.page)renderPlot();

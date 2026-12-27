@@ -59,3 +59,11 @@ test("closed, preopen, first slot and a pending selection cannot reuse old obser
   assert.equal(minuteLegs(d,settings),null);
   assert.equal(minuteLegs(d,d.selection),null);
 });
+test("only the two largest signed issued terms appear, never a feature or a missing value",()=>{
+  const read=vm.runInNewContext(source.slice(source.indexOf("  function drivers("),
+    source.indexOf("  function probability("))+"\ndrivers",{candidateName:key=>key});
+  const raw={drift:.5,candle_bps:-1,contributions:{x:.25,y:2,z:null},features:{a:1000}};
+  assert.deepEqual(Array.from(read(raw),item=>[item.name,item.value]),[["y",2],["分钟蜡烛",-1]]);
+  assert.deepEqual(Array.from(read({drift:0,candle_bps:NaN,contributions:{a:Infinity,b:"1"}})),[]);
+  assert.equal(read({drift:-.1})[0].name,"日卡漂移");
+});

@@ -273,6 +273,8 @@ function eventProgress(r,coverage,section){
   const failures=new Set((r.quality?.failures||[]).map(f=>f.reason));
   if(failures.has("SOURCE_CONFIG_INVALID")||failures.has("SEC_CONTACT_REQUIRED")||failures.has("FINANCIAL_CONFIG"))
     section.append(p("本窗公告索引收件受阻，请核对获准的公司、SEC 联系标识和来源配置。","warn"));
+  else if(failures.has("SEC_TLS"))
+    section.append(p("SEC 证书未通过系统校验。本次未收件，不能据此断定没有公告。","warn"));
   else if(c.routes.some(x=>x.stage==="failure"))
     section.append(p("本窗有来源读取失败，请在研究交接中核对收件记录。","note"));
   if(!c.reviewed&&c.state!=="no_known")section.append(p("本窗没有已核正文关联到本股。","note"));
