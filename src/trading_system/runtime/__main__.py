@@ -65,6 +65,7 @@ def _options():
             "filings",
             "streak",
             "daily-evidence",
+            "revenue-guidance",
             "evaluate",
         ),
     )
@@ -189,6 +190,15 @@ def main():
             ),
             "BAR_MODE",
         )
+    if args.action == "revenue-guidance":
+        # Offline only, before workspace recovery, selection and service startup.
+        from .connections import private_config
+        from .revenue_guidance import compare
+
+        check(len(args.file) == 1 and not args.download, "ONE_RESEARCH_FILE")
+        path = args.file[0].expanduser()
+        check(REPO not in path.resolve().parents, "REPOSITORY_IS_PUBLIC")
+        return show(compare(private_config(path.parent, path.name)))
     if args.action == "brief-schema":
         from .brief_schema import report_schema, instructions
 
