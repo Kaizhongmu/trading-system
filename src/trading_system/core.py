@@ -34,7 +34,21 @@ def check(condition, reason: str) -> None:
 
 def instant(value: str) -> datetime:
     """Compare UTC instants, accepting UTC and actual ET offsets including both folds."""
-    check(isinstance(value, str) and _TIMESTAMP.fullmatch(value), "TIMESTAMP")
+    check(isinstance(value, str), "TIMESTAMP")
+    if type(value) is str and len(value) <= 40:
+        return _parsed_timestamp(value)
+    return _read_timestamp(value)
+
+
+# A session repeats a few thousand ISO literals for every stock and model.
+# Cache only their immutable UTC translation, never a cutoff or permissions.
+@lru_cache(maxsize=4096)
+def _parsed_timestamp(value: str) -> datetime:
+    return _read_timestamp(value)
+
+
+def _read_timestamp(value: str) -> datetime:
+    check(_TIMESTAMP.fullmatch(value), "TIMESTAMP")
     check(not value.endswith("-00:00"), "UNKNOWN_OFFSET")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))

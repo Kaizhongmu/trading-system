@@ -198,10 +198,58 @@ class Producer(TestCase):
         issued = s.slot(0)["forecast"]
         self.assertIn("MARKET_MINUTE_EVIDENCE", issued["reason_codes"])
 
-    def test_checked_earlier_bar_is_reopened_in_the_next_prefix(self):
+    def _previous_bars(self):
+        if __package__:
+            from .approved_slot_fixture import deliver_panel
+        else:
+            from approved_slot_fixture import deliver_panel
         s = self.s
         propose(s, 0)
         first = s.slot(0)
+        deliver_panel(s, original(1, s.event)[2], 1)
+        s.e.shadow.prepare_history(s.e, s.jobs["slot", "1"], et(DAY, "09:32:22"))
+        ref, _, warm = s.e.shadow._bar_phase
+        self.assertEqual((ref, warm[0]), (DAY + "/1", 2))
+        self.assertFalse((s.delivery / "1.json").exists())
+        return first, warm
+
+    def test_saved_tape_is_only_a_closed_prefix_and_does_not_advance(self):
+        from unittest.mock import patch
+        from trading_system.intraday import MinuteTape
+        from trading_system.core import decode
+
+        s = self.s
+        first, warm = self._previous_bars()
+        observed = []
+
+        def save(tape, raw, **kw):
+            observed.append((tape.kind, tape.cursor))
+            return append(tape, raw, **kw)
+
+        if __package__:
+            from .approved_slot_fixture import stocks
+        else:
+            from approved_slot_fixture import stocks
+        evaluation = original(1, s.event)[2]
+        stocks.deliver(s.root, s.pin, s.e.feed, SETTINGS, evaluation)
+        append = MinuteTape.append
+        with patch.object(MinuteTape, "append", new=save):
+            s.e.shadow.prime(s.e, s.jobs["slot", "1"].when - timedelta(seconds=6))
+        self.assertEqual(s.e.shadow.delivery[1]["status"], "AWAITING_REVIEW")
+        self.assertEqual(len(observed), 6)
+        self.assertTrue(
+            all(cursor >= instant(original(0, s.event)[1].slot_end) for _, cursor in observed)
+        )
+        self.assertEqual([len(v) for v in warm[-1].values()], [2, 2, 2])
+        self.assertTrue(all(t.cursor == instant(original(0, s.event)[1].slot_end) for t in warm[2]))
+        inputs = decode(private_read(s.delivery / "1.json"))["inputs"]
+        self.assertEqual(inputs["delivery"]["minutes"], evaluation["delivery"]["minutes"])
+        self.assertEqual(self.b.read("approved_forecast", DAY + "/0"), first)
+        self.assertIsNone(self.b.read("approved_forecast", DAY + "/1"))
+
+    def test_checked_earlier_bar_is_reopened_in_the_next_prefix(self):
+        s = self.s
+        first, _ = self._previous_bars()
         path = next(s.root.glob("*.bar"))
         hidden = path.with_suffix(".held")
         # Deliver the new pair before removing the old shared input.

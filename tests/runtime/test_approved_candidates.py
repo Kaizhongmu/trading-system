@@ -131,6 +131,41 @@ class Continuity(TestCase):
                     b.once("quiet", later, recover)
                 self.assertEqual(b.verify()["pending"], 0)
 
+    def test_return_to_unit_gate_starts_fresh_after_last_exclusion(self):
+        with TemporaryDirectory() as temp, closing(
+            Book(Path(temp).resolve() / "fixture", "fixture")
+        ) as b:
+            s, day, job = source_run(b)
+            previous = b.read(candidates.TRAINING, job.key)
+            active = dict(
+                day,
+                model_digest=bind("conditional"),
+                frozen_model=dict(day["frozen_model"], normal=["range_bound", 0.8]),
+            )
+            resumed = None
+            for i, now in enumerate((active, day, day), 1):
+                at = (job.when + timedelta(days=i)).isoformat()
+                days, _ = signal_training.schedule(s.e.calendar, at)
+
+                def update():
+                    state = candidates.register(s.e, now, ["spread_bps"], at, days)
+                    self.assertEqual(state["status"], "EXCLUDED" if i == 1 else "PENDING")
+                    self.assertIsNone(candidates.scope_trial(state, days, {}, True))
+                    note = dict(conditional_candidate=state)
+                    b.send(candidates.TRAINING, b.job, dict(note, version=bind(note)))
+
+                b.once("return/" + str(i), at, update)
+                new = b.read(candidates.TRAINING, "return/" + str(i))["conditional_candidate"]
+                self.assertEqual(new["origin"], previous["conditional_candidate"]["origin"])
+                if i == 2:
+                    resumed = new
+                    self.assertEqual(new["registered_model"], day["model_digest"])
+                    self.assertEqual(new["after_day"], next(reversed(days)))
+                    self.assertNotIn("submission", new)
+                if i == 3:
+                    self.assertEqual(new, resumed)
+            self.assertEqual(b.verify()["pending"], 0)
+
     def test_retired_paper_removes_only_future_eligibility(self):
         with TemporaryDirectory() as temp, closing(
             Book(Path(temp).resolve() / "fixture", "fixture")
@@ -179,6 +214,119 @@ class Continuity(TestCase):
             self.assertFalse(draft["orders"] or draft["production"])
             self.assertIsNone(candidates.scope_trial(state, days, versions, True))
             self.assertEqual(b.verify()["pending"], 0)
+
+    def test_withdrawn_supplements_cannot_keep_a_submission_alive_or_reopen_the_test(self):
+        from copy import deepcopy
+
+        with TemporaryDirectory() as temp, closing(
+            Book(Path(temp).resolve() / "fixture", "fixture")
+        ) as b:
+            state, _, _, days, versions = numerical(b)
+            key = state["submission"]
+            draft = b.read(candidates.DRAFT, key)
+            _, base, now = panel_data()
+            last = next(reversed(days))
+            for i, kind in enumerate(("intact", "cost", "ofi", "execution", "replacement", "panel"), 1):
+                with self.subTest(kind=kind):
+                    panel = deepcopy(base)
+                    active = versions.copy()
+                    point = panel[last][1]
+                    if kind == "cost":
+                        point["cost"] = point["row"]["features"]["quality"]["cost_receipt"] = None
+                        point["row"].pop("execution")
+                    if kind == "ofi":
+                        point["z"].pop("ofi")
+                        point.pop("comparison_ref")
+                    if kind == "execution":
+                        point["row"].pop("execution")
+                    if kind == "replacement":
+                        point["row"]["execution"]["verified_ref"] = "new"
+                    if kind == "panel":
+                        active.pop(last)
+                        panel[last] = []
+                    note = dict(at=(now + timedelta(days=i)).isoformat())
+                    current = deepcopy(state)
+                    b.once(
+                        "later/" + kind,
+                        note["at"],
+                        lambda: candidates.finish(b, current, note, {}, days, panel, active, None),
+                    )
+                    self.assertEqual(
+                        current["status"], "REVIEW_REQUIRED" if kind == "intact" else "WITHDRAWN"
+                    )
+                    self.assertEqual(current["after_day"], last)
+                    self.assertIsNone(candidates.scope_trial(current, days, active, True))
+            self.assertEqual(b.read(candidates.DRAFT, key), draft)
+            self.assertEqual(b.verify()["pending"], 0)
+
+    def test_changing_execution_venue_keeps_prices_but_never_combines_thirty_plus_thirty(self):
+        a, b = ["A", "first"], ["B", "second"]
+        settings = selection("TEST", "MKT", "SEC")
+
+        def scope(source):
+            row = dict(settings=settings, rule_version="r", feeds={}, controls={"execution": source})
+            return candidates.series(row, ["x"])
+
+        self.assertNotEqual(scope(a), scope(b))
+        days, panel, now = panel_data()
+        for j, d in enumerate(days):
+            p = panel[d][1]
+            tape = p["row"]["execution"]
+            f = p["row"]["features"]
+            venue, source = a if j < 283 else b
+            tape.update(
+                issued_at=f["available_at"],
+                forecast_id=bind(d),
+                opening_pin=bind(["grant", venue, d]),
+                minute_ref=bind(["m", d]),
+                venue_scope=venue,
+                source_ref=source,
+            )
+            f["quality"]["approved_execution"] = bind(tape)
+        plan = dict(after_day=list(days)[252], through=next(reversed(days)), execution_scope=b)
+        stats = train._learn(panel, days, ["x"], settings, now, True, registered=True, forward=plan)
+        trial = stats["trials"][candidates.NAME]
+        self.assertEqual(trial["common_sessions"], 30)
+        self.assertEqual(trial["sessions"], 60)
+        self.assertEqual(stats["train_days"], 252)
+        self.assertIn("INSUFFICIENT_COMMON_OOS_DAYS", trial["reasons"])
+        self.assertTrue(all("execution" in v[1]["row"] for v in panel.values()))
+
+    def test_gate_recheck_uses_the_unit_comparison_but_cannot_relax_a_new_factor(self):
+        from math import exp
+        from trading_system.runtime import signal_checks
+
+        days, panel, now = panel_data()
+        settings = selection("TEST", "MKT", "SEC")
+        names = ["x", "a", "b", "c"]
+        for j, d in enumerate(days):
+            p = panel[d][1]
+            if 253 <= j < 263 and j % 3:
+                p["y"] = -5.15 if j % 2 else 5.15
+                p["row"]["execution"]["points"][1]["adjusted_price"] = 100 * exp(p["y"] / 10000)
+            for k, factor in enumerate(names[1:]):
+                panel[d][0]["z"][factor] = 0
+                p["z"][factor] = 0.000001 * ((j + k) % 5 - 2)
+        plan = dict(after_day=list(days)[252], through=next(reversed(days)))
+        stats = train._learn(panel, days, names, settings, now, True, registered=True, forward=plan)
+        tested = stats["trials"][candidates.NAME]
+        check = tested["comparisons"]["without"]
+        self.assertGreater(check["t"], 2)
+        self.assertLess(check["t"], 3)
+        self.assertGreaterEqual(check["q_adjusted"], 0.1)
+        self.assertEqual(check, tested["comparisons"]["unit_gate"])
+        self.assertEqual(tested["reasons"], [])
+        reports = candidates._family("test", stats["trials"], stats["family"])["reports"]
+        # A name alone can never turn forward selection into a g-only review.
+        detail = dict(
+            daily={d: {k: 1 for k in signal_checks.GAINS} for d in list(days)[-60:]},
+            gated=True,
+            observed={},
+            folds=[],
+        )
+        new = dict(before=names[:-1], after=names, base_gate=False, gate=True)
+        strict = signal_checks._classify(candidates.NAME, reports, stats["family"], detail, new)
+        self.assertIn("WITHOUT_DID_NOT_PASS", strict["reasons"])
 
     def test_bad_forward_results_are_rejected_and_the_same_holdout_is_not_reused(self):
         with TemporaryDirectory() as temp, closing(

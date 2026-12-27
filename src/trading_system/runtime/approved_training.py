@@ -260,7 +260,8 @@ def _panels(b, settings, dates, through, cutoff, root):
             _current_inputs(feed, row, doc, points, cutoff.isoformat(), reference)
             from .approved_execution import attach_training
 
-            attach_training(b, row, points, cutoff.isoformat())
+            if root.get("controls", {}).get("execution") == row.get("controls", {}).get("execution"):
+                attach_training(b, row, points, cutoff.isoformat())
             if latest is None:
                 latest = doc
             check(doc["factors"] == latest["factors"], "SHADOW_TRAIN_SCOPE")
@@ -271,7 +272,29 @@ def _panels(b, settings, dates, through, cutoff, root):
     return {d: panel.get(d, []) for d in dates}, versions, excluded
 
 
+def _paired_scope(rows, scope):
+    """Keep price and factor inputs. Only the declared venue and feed can price a trade."""
+
+    def matching(p):
+        row = p["row"]
+        tape = row.get("execution")
+        if not tape:
+            return p
+        origin = [tape.get("venue_scope"), tape.get("source_ref")]
+        if origin == scope or (
+            origin == [None, None]
+            and scope is None
+            and not row["features"]["quality"].get("approved_execution")
+        ):
+            return p
+        return dict(p, row={k: v for k, v in row.items() if k != "execution"})
+
+    return {d: [matching(p) for p in batch] for d, batch in rows.items()}
+
+
 def _learn(rows, days, names, settings, at, weekly, *, registered=False, forward=None):
+    if forward:
+        rows = _paired_scope(rows, forward.get("execution_scope"))
     dates = list(days)
     params = train.parameters(settings)
     fitted = None

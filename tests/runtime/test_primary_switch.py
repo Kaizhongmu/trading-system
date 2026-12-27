@@ -199,6 +199,7 @@ class DualModel(TestCase):
             if not e.shadow._bar_phase:
                 e.shadow.prepare_history(e, task, task.when - 48 * SEC)
                 self.assertEqual(e.shadow._bar_phase[0], DAY + "/1")
+                self.assertEqual(e.shadow._bar_phase[2][0], 3)
             ordinary(e, current)
 
         def withdraw(path, raw):

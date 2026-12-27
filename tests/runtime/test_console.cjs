@@ -1165,6 +1165,18 @@ test("approved night separates a frozen proposal, unused days and the incumbent"
   assert.match(render(ready).x.join("/"),/待独立复核.*送审包 id/);
   assert.match(render({...ready,comparison_ref:"trial"}),/无法核对/);
   assert.match(render({...ready,status:"REJECTED"}).x.join("/"),/未通过/);
+  ctx.table=(_,rows)=>rows.map(r=>r.join("|")).join("/");
+  const comparison=(x,checks)=>ctx.candidatePanel({conditional_candidate:x,trials:{gate_lookup:{comparisons:checks}}},r=>r.join(",")).x.join("/");
+  const ok={paired_sessions:60,status:"MEASURED",mean:6.3,t:3,passed:true};
+  const result=comparison(ready,{net:ok,net_increment:ok,ofi:{...ok,t:1,passed:false},zero:ok});
+  assert.match(result,/净额\|60\|6\.30000\|基点/);
+  assert.match(result,/独立盘口\|60\|6\.30000\|对数得分差\|1\.000\|未通过/);
+  const waiting={...ready,status:"WAITING",last_test:{...ready.last_test,common:0},reasons:["ZERO_S34_SHORT"]};
+  const none=comparison(waiting,{net:{...ok,paired_sessions:59},zero:{status:"UNAVAILABLE",mean:null,paired_sessions:0}});
+  assert.match(none,/零收益样本不足/);
+  assert.match(none,/零收益\|0\|—\|对数得分差\|—\|未测/);
+  assert.doesNotMatch(none,/未通过|S34_SHORT/);
+  assert.match(render({...ready,status:"WITHDRAWN"}).x.join("/"),/仅历史/);
 });
 
 test("the conditional gate shows the approved multiplier and rejects inconsistent priors",()=>{

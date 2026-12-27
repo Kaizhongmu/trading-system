@@ -1394,20 +1394,34 @@ function candidatePanel(note,why){
     p("登记 "+local(x.registered_at)+" ET　·　提案 "+short(x.origin.card_ref)+"　·　原模型 "+short(x.registered_model),"note"),
     p("依据 "+card.source.work+"（"+card.source.year+"） · "+card.source.chapter_or_page+
       "　·　向 1 收缩的权重 "+num(x.parameters.gate_pseudocount,2)));
-  if(trial)box1.append(p("上次检验 "+(trial.first||"—")+" 至 "+(trial.last||trial.through)+
+  if(trial)box1.append(p((x.status==="WITHDRAWN"?"撤回前的原检验（仅历史） ":"上次检验 ")+(trial.first||"—")+" 至 "+(trial.last||trial.through)+
       "　·　共同有效 "+trial.common+" / "+trial.sessions+" 日"));
   if(x.status==="PENDING"||x.status==="WAITING")box1.append(p("仅用 "+x.after_day+
       " 之后的新样本。完整检验窗口中已有 "+x.fresh_sessions+" / "+x.required+" 日可供核对。"));
   if(x.status==="REVIEW_REQUIRED")box1.append(p("送审包 "+short(x.submission)+"　·　门控表 "+short(x.table_ref)+
       "　·　"+x.fitted+" 条配对拟合观测。最早适用日 "+x.valid_from+"，须另获开盘许可。"));
-  if(x.reasons.length)box1.append(p(why(x.reasons),"note"));
+  const controls={market:"市场 β",zero:"零收益",ofi:"独立盘口",without:"移除候选",unit_gate:"门控固定为 1",
+    net_increment:"净增益",net:"净额",stress:"压力成本净额"};
+  if(x.reasons.length){
+    const reasons=x.reasons.map(r=>{
+      const tag=r.match(/^(.+)_(S34_SHORT|DID_NOT_PASS)$/);
+      const label=tag&&controls[tag[1].toLowerCase()];
+      if(!label)return why([r]);
+      return label+(tag[2]==="S34_SHORT"?"样本不足":"未达门槛");
+    });
+    box1.append(p(reasons.join("，"),"note"));
+  }
   const checks=note.trials?.gate_lookup?.comparisons;
   if(checks&&trial?.cutoff===note.cutoff){
-    const controls={market:"市场 β",zero:"零收益",ofi:"独立盘口",without:"移除候选",unit_gate:"门控固定为 1",
-      net_increment:"净增益",net:"净额",stress:"压力成本净额"};
-    box1.append(table(["对照","日数","均值","t 值","结果"],Object.entries(checks).map(([k,v])=>[
-      controls[k]||k,v.paired_sessions,num(v.mean,5),num(v.t,3),v.passed?"通过":"未通过"])),
-      p("前三项、移除候选及固定倍率列为平均对数得分差。净额和净增益的单位为基点。","note"));
+    const scores=Object.keys(controls).filter(k=>checks[k]).map(k=>{
+      const v=checks[k],n=v.paired_sessions;
+      const measured=v.status==="MEASURED"&&Number.isFinite(v.mean)&&Number.isFinite(v.t);
+      const status=!measured?"未测":n<60?"样本不足":v.passed?"通过":"未通过";
+      const unit=["net","net_increment","stress"].includes(k)?"基点":"对数得分差";
+      return [controls[k],n,measured?num(v.mean,5):"—",unit,measured?num(v.t,3):"—",status];
+    });
+    box1.append(table(["对照","日数","均值","单位","t 值","结果"],scores),
+      p("先在同一交易日内计算均值，再对共同有效日等权平均。净额、压力成本净额和净增益为模拟值。","note"));
   }
   box1.append(details("核对原提案、规则和已用检验期",view(x)));
   return box1;
@@ -1456,7 +1470,7 @@ function shadowReview(x){
       NO_ELIGIBLE_NEW_EVIDENCE:"本期没有新候选",NO_APPROVED_CHANGE:"本期没有获准变更",
       ALREADY_ACTIVE:"本版已使用",NO_SIGNED_FACTOR_HISTORY:"没有同窗核准特征",AWAIT_FRESH_OOS:"等待新样本外交易日",
       REQUIRES_INDEPENDENT_REVIEW:"需独立复核",GATE_ORIGIN:"未核实提案原件",GATE_RULE_CHANGED:"规则或文献依据已变更",
-      GATE_SOURCE_RETIRED:"文献已撤回",GATE_PANEL_WITHDRAWN:"原检验日材料已撤回",
+      GATE_SOURCE_RETIRED:"文献已撤回",GATE_PANEL_WITHDRAWN:"检验日行情、独立盘口、成本或成交证据已失效",
       GATE_ALREADY_APPLIED:"现用版本已有门控，当前比较不适用",GATE_REFIT_COVERAGE:"最近训练窗的配对日不足",
       FRESH_OOS_REQUIRED:"等待新的完整检验窗口",WAIT_WEEKLY_REFIT:"等待周五复估",
       UNIT_GATE_DID_NOT_PASS:"未胜过固定为 1 的门控",WITHOUT_DID_NOT_PASS:"未胜过移除候选的版本"};

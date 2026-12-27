@@ -1,6 +1,7 @@
 """Build an unsigned M3 payload from admitted live receipts. No approval authority."""
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import timedelta
 import os
 
@@ -21,26 +22,42 @@ ROLES = ("equity", "market", "sector")
 
 
 def idle_bars(e, ctx, settings, end, now):
-    """Warm exact bar schemas only. The actual producer rereads every original and receipt."""
-    day = ctx.plan["day"]
+    """Build only a closed prefix for arithmetic. Never grant permission from an idle scan."""
     opened = instant(ctx.daily["session"]["open_at"])
     until = min(end - MINUTE, instant(now.isoformat()).replace(second=0, microsecond=0))
-    if until <= opened:
-        return
-    root, pin = src.connections.minute_source(e.b.root.parent, day)
-    check(pin == ctx.plan["minute_pin"], "SHADOW_MINUTE_PIN")
-    ids = names(settings)[:3]
-    with _directory(root) as fd:
-        for i in range((until - opened) // MINUTE):
-            moment = opened + (i + 1) * MINUTE
-            _, _, packets = minute_bridge._proof(
-                fd, moment, pin, e.b.mode == "fixture", instant(now.isoformat())
-            )
-            for ticker in ids:
-                validate("markets.bar", decode(packets[ticker][1].encode()))
+    if until - opened < 2 * MINUTE:
+        return None
+    return _prefix(e, ctx, settings, until, now.isoformat(), warming=True)
 
 
-def _prefix(e, ctx, settings, end, at, shared=None):
+def _identity(ctx, pin, root, ids, settings, stamps, count):
+    """Match all three observed prices. A closed prefix cannot supply the current supplements."""
+    from .inputs import BOOK_SUPPLEMENTS
+
+    rows = [stamps[k][:count] for k in ids]
+    # Feed.minutes attaches optional order flow and costs to the final bar of
+    # a query. The prefix will have a different tail at issue. Only the new
+    # tail from the actual query may supply such an input.
+    rows[0][-1] = {
+        k: v for k, v in rows[0][-1].items() if k not in BOOK_SUPPLEMENTS and k != "supplement_conflicts"
+    }
+    return bind(
+        [
+            ctx.pin,
+            pin,
+            str(root),
+            ids,
+            settings,
+            ctx.daily["session"],
+            ctx.model["as_of"],
+            ctx.model["factor_review"]["feeds"],
+            count,
+            rows,
+        ]
+    )
+
+
+def _prefix(e, ctx, settings, end, at, shared=None, *, idle=None, warming=False):
     gap = e.restored_minutes.gap(settings, at, ctx.plan["day"], end, preview=True, arithmetic=True)
     if gap:
         raise ValueError(gap)
@@ -73,20 +90,26 @@ def _prefix(e, ctx, settings, end, at, shared=None):
         if identity in shared:
             tapes, data, health, quality = shared[identity]
             return tapes, data, health, stamps[ids[0]][-1], quality
-    data = {k: [] for k in ROLES}
-    tapes = [
-        MinuteTape(
-            ctx.daily["session"],
-            instrument_id=key,
-            kind=kind,
-            approved_sources=[feeds[role]["source_ref"]],
-            as_of=ctx.model["as_of"],
-        )
-        for key, role, kind in zip(ids, ROLES, ("equity", "market_index", "sector_index"))
-    ]
+    start = 0
+    if idle and 0 < idle[0] < n and _identity(ctx, pin, root, ids, settings, stamps, idle[0]) == idle[1]:
+        # Copies cannot advance or contaminate either sibling's saved cursor.
+        start = idle[0]
+        tapes, data = deepcopy(idle[2:])
+    else:
+        data = {k: [] for k in ROLES}
+        tapes = [
+            MinuteTape(
+                ctx.daily["session"],
+                instrument_id=key,
+                kind=kind,
+                approved_sources=[feeds[role]["source_ref"]],
+                as_of=ctx.model["as_of"],
+            )
+            for key, role, kind in zip(ids, ROLES, ("equity", "market_index", "sector_index"))
+        ]
     with _directory(root) as fd:
         plan = sessions = None
-        for i in range(n):
+        for i in range(start, n):
             moment = opened + (i + 1) * MINUTE
             proof, stored, packets = minute_bridge._proof(fd, moment, pin, fixture, instant(at))
             allowed = proof["allowed"]
@@ -130,6 +153,8 @@ def _prefix(e, ctx, settings, end, at, shared=None):
                 check(all(bar[k] == v for k, v in feeds[role].items()), "R02_SOURCE")
                 tape.append(raw.encode(), expected_hash=row["bar_hash"], frozen_at=stored.isoformat())
                 data[role].append(dict(raw=raw, sha256=row["bar_hash"], frozen_at=stored.isoformat()))
+    if warming:
+        return n, _identity(ctx, pin, root, ids, settings, stamps, n), tapes, data
     health = {k: t.snapshot_health(2) for k, t in zip(ROLES, tapes)}
     check(all(h["status"] == "READY" and instant(h["end"]) == end for h in health.values()), "R02_HEALTH")
     stock = stamps[ids[0]][-1]
@@ -224,7 +249,7 @@ def _write(path, raw):
     check(private_read(path) == raw, "FEATURE_WRITE")
 
 
-def produce(e, ctx, settings, index, end, at, *, shared=None):
+def produce(e, ctx, settings, index, end, at, *, shared=None, idle=None):
     """One closed slot, in the authorized delivery directory only. Never write the verifier."""
     real = e.b.mode == "local"
     check(
@@ -281,7 +306,7 @@ def produce(e, ctx, settings, index, end, at, *, shared=None):
                 ctx.primary,
                 ctx.prefix,
             )
-    tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at, shared)
+    tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at, shared, idle=idle)
     card = ctx.daily["prior"]
     extra = {}
     if slot_flow.needed(ctx.primary, index):

@@ -303,7 +303,7 @@ class Session:
                 self.loaded = None
 
     def prepare_history(self, e, task, now):
-        """Use idle time before a close to fit only premarket history. No issue or receipt."""
+        """Precompute premarket fits and closed bars for arithmetic only. No issue or receipt."""
         local = now.astimezone(ET)
         if (
             not self.produce
@@ -334,8 +334,8 @@ class Session:
             key = task.target + "/" + task.part
             phase = e.restored_minutes.validation_phase(key)
             with phase(key):
-                idle_bars(e, ctx, row["settings"], end, now)
-            self._bar_phase = (key, phase)
+                idle = idle_bars(e, ctx, row["settings"], end, now)
+            self._bar_phase = (key, phase, idle)
         except source.ERRORS:
             # A missing or late delivery is retried and classified at the real
             # close. Preparation alone cannot qualify or disqualify a slot.
@@ -503,6 +503,9 @@ class Session:
                                         end,
                                         now.isoformat(),
                                         shared=shared,
+                                        idle=self._bar_phase[2]
+                                        if self._bar_phase and self._bar_phase[0] == key
+                                        else None,
                                     )
                                 except source.ERRORS as exc:
                                     # Missing supplemental ticks should not consume the idle

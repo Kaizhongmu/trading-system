@@ -251,7 +251,18 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
     return dict(daily=daily, folds=trace, gated=spec["gate"])
 
 
-def _classify(name, reports, family, trial):
+def _classify(name, reports, family, trial, spec):
+    # A pure g recheck estimates the same coefficients twice. Both controls
+    # must actually agree. A new feature still needs the stricter factor screen.
+    gate_only = (
+        name == "gate_lookup"
+        and trial["gated"] is True
+        and spec["gate"] is True
+        and spec["base_gate"] is False
+        and bool(spec["before"])
+        and spec["before"] == spec["after"]
+        and reports[name + "/without"] == reports[name + "/unit_gate"]
+    )
     reasons, result = [], {}
     for key in GAINS:
         tag = name + "/" + key
@@ -259,7 +270,7 @@ def _classify(name, reports, family, trial):
         q = family["q_adjusted"].get(tag)
         n = row["paired_sessions"]
         ok = row["status"] == "MEASURED" and n >= OOS
-        if key == "without":
+        if key == "without" and not gate_only:
             ok = ok and training.factor_screen(n, row["t"], q)
         elif key == "net":
             ok = ok and (row["mean"] >= 0 or 1 - row["p_raw"] >= 0.05)
@@ -306,5 +317,7 @@ def validate_trials(specs, days, panel, params, at):
                 clusters, aggregation="mean", alternative="greater"
             )
     family = training.family_tests(hypotheses, reports)
-    results = {name: _classify(name, reports, family, trial) for name, trial in trials.items()}
+    results = {
+        name: _classify(name, reports, family, trial, specs[name]) for name, trial in trials.items()
+    }
     return family, results

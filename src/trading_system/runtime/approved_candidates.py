@@ -27,6 +27,7 @@ def series(row, names):
             row.get("reversal_profile"),
             row.get("opening_plan"),
             (row.get("controls") or {}).get("best_quotes"),
+            *([row["controls"]["execution"]] if "execution" in (row.get("controls") or {}) else []),
         ]
     )
 
@@ -121,6 +122,9 @@ def register(e, last, names, cutoff, days):
     if not (source or prior):
         return None
     through = next(reversed(days))
+    applied = bool(last["frozen_model"].get("conditional")) or any(
+        last["frozen_model"][k][0] != "validated_unit_fallback" for k in ("normal", "news")
+    )
     if prior:
         old = prior["origin"]
         origin = _proposal(
@@ -151,6 +155,10 @@ def register(e, last, names, cutoff, days):
                 )
             except ValueError:
                 source = None
+        elif prior["status"] == "EXCLUDED" and not applied:
+            # Reverting to the unit gate permits a new trial only. The previous
+            # packet cannot silently come back after its original fit expired.
+            source = source or origin
         elif prior["status"] != "WITHDRAWN":
             source = None
     if source:
@@ -160,6 +168,7 @@ def register(e, last, names, cutoff, days):
             status="PENDING",
             registered_at=b.at,
             registered_model=last["model_digest"],
+            execution_scope=(last.get("controls") or {}).get("execution"),
             after_day=max(through, source["card"]["session"], (prior or {}).get("after_day", "")),
             reasons=["FRESH_OOS_REQUIRED"],
             parameters=train.parameters(last["settings"]),
@@ -168,9 +177,7 @@ def register(e, last, names, cutoff, days):
         return dict(prior, status="WITHDRAWN", reasons=["GATE_SOURCE_RETIRED"])
     if prior["status"] in ("WITHDRAWN", "REJECTED"):
         return prior
-    if last["frozen_model"].get("conditional") or any(
-        last["frozen_model"][k][0] != "validated_unit_fallback" for k in ("normal", "news")
-    ):
+    if applied:
         return dict(prior, status="EXCLUDED", reasons=["GATE_ALREADY_APPLIED"])
     return prior
 
@@ -196,7 +203,9 @@ def scope_trial(state, days, versions, weekly):
             else (["S31_S34_WARMUP"] if len(versions) < start + train.OOS else ["WAIT_WEEKLY_REFIT"]),
         )
         return None
-    return dict(after_day=state["after_day"], through=blocks[-1][-1])
+    return dict(
+        after_day=state["after_day"], through=blocks[-1][-1], execution_scope=state.get("execution_scope")
+    )
 
 
 def _family(key, trials, totals):
@@ -216,6 +225,45 @@ def _family(key, trials, totals):
         reports=reports,
         comparison_ids={k: NAME + "/" + v for k, v in names.items()},
     )
+
+
+def evidence(panel, versions, first_slot):
+    """Bind the additional inputs accepted for each fold, not just the issued forecasts.
+
+    The panel already pins the card, features and outcome. An independent OFI
+    column can later be withdrawn without changing that panel, as can the cost
+    receipt and its associated execution evidence.
+    """
+    refs = {}
+    for day, version in versions.items():
+        rows = []
+        for p in panel[day]:
+            if p["slot"] < first_slot:
+                continue
+            row = p["row"]
+            q = row["features"]["quality"]
+            rows.append(
+                [
+                    p["slot"],
+                    p.get("comparison_mode"),
+                    p.get("comparison_ref"),
+                    p["z"].get("ofi"),
+                    p["cost"],
+                    q.get("cost_receipt"),
+                    q.get("approved_execution"),
+                    row.get("execution"),
+                ]
+            )
+        check(rows, "GATE_EVIDENCE_CHANGED")
+        refs[day] = bind([version, rows])
+    return refs
+
+
+def supported(submission, panel, versions):
+    previous = submission["panels"]
+    if not previous or any(versions.get(d) != v for d, v in previous.items()):
+        return False
+    return submission.get("evidence") == evidence(panel, previous, submission["plan"]["first_slot"])
 
 
 def _draft(b, state, note, stats, days, panel, versions):
@@ -249,11 +297,13 @@ def _draft(b, state, note, stats, days, panel, versions):
         origin=state["origin"],
         series=state["series"],
         base=note.get("fit_model", note["model"]),
+        execution_scope=state.get("execution_scope"),
         after_day=tested["after_day"],
         method=gate.VERSION,
         parameters=state["parameters"],
         plan=stats["comparison_plan"],
         panels=versions,
+        evidence=evidence(panel, versions, stats["comparison_plan"]["first_slot"]),
         fit=fit,
         fit_days=[g[0]["day"] for g in batches],
         family=family,
@@ -313,6 +363,6 @@ def finish(b, state, note, stats, days, panel, versions, plan):
     elif state["status"] == "REVIEW_REQUIRED":
         old = _verified(b, DRAFT, state["submission"], note["at"])[0]
         check(bind(old) == state["submission"], "GATE_ORIGIN")
-        if any(versions.get(d) != v for d, v in old["panels"].items()):
+        if not supported(old, panel, versions):
             state.update(status="WITHDRAWN", reasons=["GATE_PANEL_WITHDRAWN"])
     note["conditional_candidate"] = state
