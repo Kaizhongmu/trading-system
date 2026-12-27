@@ -38,6 +38,17 @@ class Accuracy(TestCase):
         self.assertEqual(trial["version"], "SV120-D1")
         self.assertEqual(trial["pairs"]["original"]["n"], 3)
         self.assertEqual(trial["pairs"]["original"]["days"], 1)
+        daily_residual = result["close"]["residual_comparison"]
+        self.assertEqual(daily_residual["issued"], 2)
+        self.assertEqual(daily_residual["labeled"], 2)
+        self.assertEqual(daily_residual["probability"]["pairs"]["original"]["n"], 2)
+        residual = minute["residual_comparison"]
+        self.assertEqual([residual[k] for k in ("planned", "issued", "labeled")], [294, 6, 3])
+        self.assertEqual(residual["probability"]["pairs"]["original"]["n"], 3)
+        self.assertEqual(residual["probability"]["pairs"]["d1"]["n"], 3)
+        self.assertEqual(residual["probability"]["paired"], 0)
+        self.assertEqual(residual["gated"], 0)
+        self.assertNotIn("gated", daily_residual)
         self.assertEqual(trial["paired"], 0)
         self.assertIsNone(trial["direction_stats"]["se"])
         self.assertEqual(minute["pairs"]["zero"]["n"], 3)
@@ -87,6 +98,16 @@ class Accuracy(TestCase):
         text = "\n".join(evaluation._accuracy_tables(result))
         self.assertIn("未来六分钟 | 294 | 6 | 3 | 3 | 0", text)
         self.assertIn(first["version"][:12], text)
+        self.assertIn("SV133-R1 | 294 | 6 | 3", text)
+        self.assertIn("day-residual/1 | 2 | 2 | 2", text)
+        self.assertIn("启用门控格数", text)
+
+    def test_gate_count_requires_a_rank_and_an_active_coefficient(self):
+        on = dict(gate_branch="trend_weak", gate=1.2, mean_bps=0, g_equal_one=0)
+        self.assertTrue(metrics._gate_active(on, dict(q_sigma=0)))
+        self.assertFalse(metrics._gate_active(on, dict(q_sigma=None)))
+        for off in (dict(gate=1), dict(gate_branch="unclassified"), dict(gate_branch="no_quantile")):
+            self.assertFalse(metrics._gate_active(dict(on, **off), dict(q_sigma=0.3)))
 
     def test_audit_recounts_pending_issues_and_each_day_from_the_book(self):
         book, engine = self.fixture()
@@ -102,6 +123,15 @@ class Accuracy(TestCase):
             evaluation.audit(book, corrupt)
         corrupt["counts"]["no_prediction"] = 4
         del corrupt["accuracy"]
+        with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+            evaluation.audit(book, corrupt)
+
+        corrupt = deepcopy(report)
+        corrupt["days"][0]["residual_gated"] = 1
+        with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+            evaluation.audit(book, corrupt)
+        corrupt = deepcopy(report)
+        corrupt["days"][0]["residual_issued"] = 3
         with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
             evaluation.audit(book, corrupt)
 

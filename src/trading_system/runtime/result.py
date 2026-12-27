@@ -951,6 +951,53 @@ def _unissued_close(book, row, at):
     )
 
 
+def _residual(book, row, label, *, sample=None):
+    """No retroactive trials on old or real-time journal entries."""
+    if book.mode not in ("fixture", "replay"):
+        return {}
+    from . import day_residual, minute_residual
+
+    if sample is None:
+        trial = day_residual.recorded(row)
+        if trial is None:
+            return {}
+        mean, risk = trial["mu_close"], trial["sigma_close"]
+        extra = dict(
+            version=trial["candidate"],
+            event=trial["event_status"],
+            beta_method=trial["beta_method"],
+            price=trial["implied_close"],
+            damping=trial["damping"],
+            issued_at=row["at"],
+        )
+    else:
+        if sample.get("residual_gap") == "RESIDUAL_SPEC_UNAVAILABLE":
+            return dict(residual_gap="RESIDUAL_SPEC_UNAVAILABLE")
+        try:
+            trial = minute_residual.recorded(book.mode, sample, row["card"])
+        except minute_residual.MissingSpecification:
+            return dict(residual_gap="RESIDUAL_SPEC_UNAVAILABLE")
+        if trial is None:
+            return {}
+        mean, risk = trial["mean_bps"], trial["sigma_bps"]
+        extra = dict(
+            version=trial["version"],
+            phase=trial["phase"],
+            risk=trial["risk_state"],
+            fraction=trial["reversal_fraction"],
+            issued_at=sample["at"],
+        )
+    actual = label.get("close" if sample is None else "actual_bps") if label else None
+    return dict(
+        residual_comparison=dict(
+            **extra,
+            residual_bps=trial["residual_bps"],
+            forecast=_line("residual", (mean, risk), actual),
+            card_version=row["card"]["version"],
+        )
+    )
+
+
 def _daily(book, row, at, feed, base):
     label = book.recorded("daily", row["day"], at)
     values = defaultdict(list)
@@ -1037,6 +1084,7 @@ def _daily(book, row, at, feed, base):
         implied_close=row["card"].get("implied_close"),
         day_slot=row["card"].get("day_slot"),
         day_outcome=label.get("day_slot") if label else None,
+        **_residual(book, row, label),
         downstream=_usage(book, row, at, base),
         **_post(book, row, label, at),
     )
@@ -1254,6 +1302,7 @@ def _minute(book, row, at, feed, base, slot):
         cost_coverage=cost,
         prediction_ref=p["digest"],
         candidate=candidate,
+        **_residual(book, row, label, sample=sample),
         contributions=p["contributions"],
         candle=features.get("candle"),
         candle_bps=p.get("candle_bps"),

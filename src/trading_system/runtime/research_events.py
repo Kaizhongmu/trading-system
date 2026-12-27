@@ -294,8 +294,49 @@ def _consolidate(rows, timeline, errors):
     return versions, live if versions else False
 
 
+def _known_revision(first, item, timeline):
+    # A source may issue a correction that reverts to a former body. Keep its
+    # explicit edition sequence and apply the ordinary vote and retirement checks.
+    older = {
+        (timeline[r]["channel"], timeline[r]["article_id"]): timeline[r]["revision"]
+        for r in first["article_refs"]
+    }
+    return any(
+        (v := older.get((row["channel"], row["article_id"]))) is not None and row["revision"] > v
+        for row in (timeline[r] for r in item["article_refs"])
+    )
+
+
+def _unconfirmed_reprint(original, followup):
+    """An exact text match removes independence, not the need to verify identity."""
+    if (
+        instant(followup["first_published_at"]) < instant(original["first_published_at"])
+        or instant(followup["first_known_at"]) < instant(original["first_known_at"])
+        or original["window_ref"] != followup["window_ref"]
+    ):
+        return "origin_clock_conflict"
+    if original["relation"] != followup["relation"]:
+        return "direct_transmission_conflict"
+    if any(
+        original[k] != followup[k]
+        for k in (
+            "direction",
+            "intensity",
+            "surprise",
+            "major",
+            "expiration",
+            "is_backfill",
+            "transmission",
+            "review_reasons",
+        )
+    ):
+        return "reprint_conflict"
+    return None
+
+
 def events(jobs, timeline, companies, dates, target, previous, errors):
     groups, invalid, origins = defaultdict(list), set(), {}
+    seen_text, reprints, concerns = {}, defaultdict(list), defaultdict(set)
     members = {r["symbol"]: r for r in companies if r["symbol"]}
     for job in jobs:
         try:
@@ -308,6 +349,32 @@ def events(jobs, timeline, companies, dates, target, previous, errors):
             if origin != event["event_id"]:
                 invalid.update([origin, event["event_id"]])
                 errors["EVENT_WINDOW_CONFLICT"] += 1
+            # register() orders reviews by their actual arrival. A new URL,
+            # channel or proposed document ID must not create another event
+            # from the very same evidence, or restart the ten-minute flag.
+            # Do not infer equivalence from a title, opinion or shared topic.
+            bodies = frozenset(timeline[r]["body_sha256"] for r in event["article_refs"])
+            original = seen_text.setdefault((symbol, event["type"], bodies), event)
+            if original["event_id"] != event["event_id"] or (
+                original["article_refs"] != event["article_refs"]
+                and not _known_revision(original, event, timeline)
+            ):
+                owner = original["event_id"]
+                reason = _unconfirmed_reprint(original, event)
+                if reason:
+                    concerns[owner].add(reason)
+                    errors["EVENT_REPRINT_CONFLICT"] += 1
+                reprints[owner].append(
+                    dict(
+                        assessment=event["assessment_ref"],
+                        proposed_event=event["event_id"],
+                        article_refs=event["article_refs"],
+                        available_at=event["available_at"],
+                        source_tier=event["source_tier"],
+                        conflict=reason,
+                    )
+                )
+                continue
             groups[event["event_id"]].append(event)
         except ERRORS:
             errors["EVENT_INVALID"] += 1
@@ -331,7 +398,7 @@ def events(jobs, timeline, companies, dates, target, previous, errors):
             merged += len(sources) - 1
             backfilled += int(current["is_backfill"])
             row = members[current["symbols"][0]]
-            reasons = list(current["review_reasons"])
+            reasons = list(current["review_reasons"]) + sorted(concerns[key])
             if row["start"] or row["status"] != "active":
                 reasons.append("inactive_or_start")
             if not live:
@@ -367,6 +434,7 @@ def events(jobs, timeline, companies, dates, target, previous, errors):
         event_versions=versions,
         merged=merged,
         backfilled=backfilled,
+        **(dict(event_reprints=dict(reprints)) if reprints else {}),
     )
 
 

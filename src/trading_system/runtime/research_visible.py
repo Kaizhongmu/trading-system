@@ -575,6 +575,16 @@ def event_status(research, card=None):
                         )
                     },
                     changed=key in changed,
+                    reprints=[
+                        dict(
+                            available_at=duplicate["available_at"],
+                            article_refs=list(duplicate["article_refs"]),
+                            source_tier=duplicate["source_tier"],
+                            conflict=duplicate["conflict"],
+                        )
+                        for duplicate in research.get("event_reprints", {}).get(row["event_id"], ())
+                        if instant(duplicate["available_at"]) <= at
+                    ],
                     status=status,
                     exclusions=reasons,
                     receipt=receipt,

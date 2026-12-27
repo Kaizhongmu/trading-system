@@ -746,6 +746,12 @@ class Engine:
             observed = panel.get(card["window_end"], {}).get(settings["symbol"])
             if observed:
                 row["price_scope"] = price_scope(observed)
+            if self.b.mode in ("replay", "fixture"):
+                from .day_residual import comparison
+
+                trial = comparison(self, row, panel)
+                if trial is not None:
+                    row["residual_comparison"] = trial
         if self.price_study and not choice and not list_gap:
             # The list may have become usable after the last scheduled cutoff.
             # Preserve the actual reason without manufacturing a late v1 or v2.
@@ -893,6 +899,17 @@ class Engine:
             trial = drift_comparison(self.b.mode, prediction, row["card"], at=completed)
             if trial is not None:
                 rec["drift_comparison"] = trial
+            from .minute_residual import MissingSpecification, residual_comparison
+
+            try:
+                residual = residual_comparison(
+                    self.b.mode, prediction, row["card"], features, at=completed
+                )
+            except MissingSpecification:
+                rec["residual_gap"] = "RESIDUAL_SPEC_UNAVAILABLE"
+            else:
+                if residual is not None:
+                    rec["residual_comparison"] = residual
         self.b.send("slot", key, rec)
         if prediction.get("mean_bps") is not None and not features["gaps"] and features.get("close"):
             due = utc((end + HORIZON).isoformat())

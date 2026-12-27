@@ -1287,6 +1287,31 @@ test("four independent denominators and missing controls stay visible",()=>{
   assert.match(text,/真实订单流 0 0 — —/);
   assert.doesNotMatch(cx.accuracyPanel({accuracy:data,initialization:{price_study:{}}}).flat(Infinity).join(" "),/未来六分钟 194/);
   assert.doesNotMatch(cx.accuracyPanel({}).join(" "),/次日收盘/);
+  assert.doesNotMatch(text,/残差候选/);
+  day.residual_comparison={planned:10,issued:3,labeled:2,model:{hits:1,votes:2},version:"day-residual/1",
+    probability:{model:{n:2,brier:.24},pairs:{original:{n:2,days:2,delta:.01,se:.002}}}};
+  minute.residual_comparison={...day.residual_comparison,version:"SV133-R1",gated:0};
+  const changed=cx.accuracyPanel({accuracy:data}).flat(Infinity).join(" ");
+  assert.match(changed,/启用门控格数/);
+  assert.match(changed,/六分钟 SV133-R1 10 3 2 1 \/ 2 2 0.24 0/);
+  assert.match(changed,/次日 day-residual\/1 10 3 2 1 \/ 2 2 0.24/);
+  assert.match(changed,/次日 原模型 2 2 0.01 0.002/);
+});
+test("residual receipts are scoped to the prior, decision time, horizon and research mode",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const same=value=>value??"—",list=(...args)=>args;
+  const cx={box:list,p:list,details:list,table:list,local:same,pct:same,num:same,bp:same,money:same};
+  vm.runInNewContext(src,cx);
+  const point={available:true,mean_bps:2,p_up:.62,sigma_bps:5};
+  const row={card_version:"A",mode:"replay",slot:0,issued_at:"tick",points:[{target:"six_minutes",actual_bps:null,model:point}],
+    residual_comparison:{forecast:point,issued_at:"tick",risk:"unknown",phase:"open",fraction:.0625,card_version:"A",version:"SV133-R1"}};
+  const text=r=>cx.residualComparison(r).flat(Infinity).join(" ");
+  assert.match(text(row),/未来六分钟残差候选.*SV133-R1.*波动分位未知/);
+  for(const change of [{mode:"local"},{slot:null},{issued_at:"late"},{card_version:"B"}])
+    assert.doesNotMatch(text({...row,...change}),/SV133/);
+  const day={...row,slot:null,points:[{target:"close",actual_bps:3,model:point}],
+    residual_comparison:{...row.residual_comparison,version:"day-residual\/1",event:"missing_or_partial",price:12,damping:1}};
+  assert.match(text(day),/次日收盘残差候选.*事件材料不完整.*候选收盘价 12/);
 });
 test("a day poll refreshes the active issue and withdraws it or its cost at the actual deadline",()=>{
   for(const edge of ["prediction","cost"]){

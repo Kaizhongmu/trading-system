@@ -143,3 +143,45 @@ class Charts(TestCase):
         with self.assertRaisesRegex(ValueError, "SELECTION_CHANGED"):
             self.book.select_if_current(t, other, original)
         self.assertEqual(self.book.selection_revision(), again)
+
+    def test_current_projection_reuses_only_flat_inputs_and_rechecks_clock(self):
+        from unittest.mock import call, patch
+        from trading_system.core import decode
+        from trading_system.runtime import inputs
+
+        feed = inputs.Feed(self.book)
+        at = self.now.isoformat()
+        later = (self.now + timedelta(seconds=10)).isoformat()
+        day = "2026-11-25"
+        bar = feed.panel(app.SETTINGS, at, app.FIRST)[day]["AAA"]
+        revision = dict(bar, available_at=later, volume=bar["volume"] + 1)
+        feed.put(revision)
+        flat = dict(kind="article", title="fixture", available_at=at)
+        nested = dict(flat, versions=[{"text": "original"}])
+        packet = dict(kind="news", available_at=at, fixture=True, record=flat)
+        feed.put(packet)
+        feed.put(dict(packet, record=nested))
+        with closing(Book(self.home / "fixture", "fixture", readonly=True)) as book:
+            book.conn.execute("BEGIN")
+            with patch.object(inputs, "decode", wraps=decode) as parse:
+
+                def panel(t):
+                    prices = inputs.Feed(book).panel(app.SETTINGS, t, app.FIRST, only=["AAA"], since=day)
+                    return prices[day]["AAA"]
+
+                def news():
+                    return [r for _, r in inputs.Feed(book).envelopes("news", at)]
+
+                with inputs.desk_reads(book):
+                    self.assertEqual(panel(later), revision)
+                    panel(at)["volume"] = 0
+                    self.assertEqual(panel(at), bar)
+                    for article in news():
+                        article["title"] = "changed"
+                        if "versions" in article:
+                            article["versions"][0]["text"] = "changed"
+                    self.assertCountEqual(news(), [flat, nested])
+                self.assertEqual(parse.call_args_list.count(call(canonical(bar))), 1)
+                self.assertEqual(parse.call_args_list.count(call(canonical(packet))), 1)
+                self.assertEqual(panel(at), bar)
+                self.assertEqual(parse.call_args_list.count(call(canonical(bar))), 2)

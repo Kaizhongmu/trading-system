@@ -304,3 +304,5 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT89-D | 仅有具名回放时，选中公司仍可能看不到归档日期入口 | 每日跟踪按当前公司查询可读版本，无需另一份默认报告。异股不显示，未点击不请求。test_console.cjs |
 | RT90 | 早期准备卡没有日线概率，右栏遮住同目标日已算好的新模型结果 | 并列显示同一标的和目标日的后续独立试算，分别保留版本、时刻和数据不足提示。拒绝过期、跨股、跨日、回放借用与被停用记录。试算不替换盘前选版。test_console.cjs、browser_business.py 的归档读取 |
 | RT90-B | 异常未来试算或目标日不一致时，右栏撤下而日频详情仍有比较值。归档验收还可能误读本机日卡 | 两处共用时点、目标、标的和输入窗口检查。复验按运行、日期和标的读取，并对准该报告的实际值。test_console.cjs、browser_business.py |
+| RT91-A | 同文更换来源或文档号可充当独立预期证据或再次刷新事件时限 | 保留转载与可用时刻，缺独立基线时不推定预期。意见或出处冲突交复核，保留正式修订的版本历史。test_briefs、test_event_sources、test_research_runtime |
+| RT91-B | 隔离研究参数缺件可能连带阻断本格原模型入账 | 只停对应比较，单笔提示缺件，原预测与成熟结果继续可查。test_minute_residual |

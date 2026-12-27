@@ -39,6 +39,12 @@ def exercise(port):
             )
             expect(out).to_contain_text(f"{result['points'][0]['model']['error_bps']:.2f} bp")
             expect(out).to_contain_text(result["card_version"][:12])
+            out.locator("summary").filter(has_text="未来六分钟残差候选").click()
+            research = out.locator(".residual")
+            expect(research).to_contain_text("SV133-R1")
+            expected = result["residual_comparison"]["forecast"]
+            expect(research).to_contain_text(f"{expected['error_bps']:.2f} bp")
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             expect(out).to_contain_text("102")
             page.reload()
             expect(date).to_have_value("2026-11-27/AAA")
@@ -48,7 +54,15 @@ def exercise(port):
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.locator('nav a[href="#day"]').click()
             d = page.get_by_label("本机研究日卡交易日", exact=True)
-            d.select_option("2026-11-27/AAA")
+            with page.expect_response(
+                lambda r: "/api/result?" in r.url and "2026-11-27" in r.url and "slot=" not in r.url
+            ) as day_reply:
+                d.select_option("2026-11-27/AAA")
+            daily = day_reply.value.json()["residual_comparison"]
+            out.locator("summary").filter(has_text="次日收盘残差候选").click()
+            expect(research).to_contain_text("day-residual/1")
+            expect(research).to_contain_text(f"{daily['forecast']['error_bps']:.2f} bp")
+            expect(research).to_contain_text("事件材料不完整")
             expect(out).to_contain_text("已核实际值")
             expect(out).to_contain_text("2026-11-30")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

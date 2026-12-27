@@ -5,8 +5,9 @@ from collections import Counter, defaultdict
 from math import erfc, fsum, hypot, sqrt
 from statistics import mean, stdev
 
+from .. import conditional_gate
 from ..calibration import log_score
-from ..core import instant
+from ..core import check, instant
 from . import daily_coverage
 from .clock import calendar, et
 from .daily_data import pin
@@ -145,6 +146,8 @@ def minute_point(row, y, mu, sigma, controls):
         available.pop("ofi", None)
     if trial := row.get("drift_comparison"):
         available["d1"] = (trial["mean_bps"], sigma)
+    if trial := row.get("residual_comparison"):
+        available["residual"] = (trial["mean_bps"], sigma)
     return row.get("slot"), (row["day"], y, dict(available, model=(mu, sigma)))
 
 
@@ -191,6 +194,51 @@ def _alternative(points):
     return dict(info, version="SV120-D1", direction_stats=_direction(trial))
 
 
+def _gate_active(prediction, card):
+    """A real rank and a classified, non-unit incumbent gate at issuance."""
+    key, g = prediction.get("gate_branch"), prediction.get("gate")
+    return (
+        card.get("q_sigma") is not None
+        and key in conditional_gate.KEYS
+        and key not in conditional_gate.UNIT
+        and type(g) in (int, float)
+        and 0.5 <= g <= 2
+        and g != 1
+    )
+
+
+def _residual(points, *, version, planned, issued, daily_up=None):
+    """Only pairs actually issued at the same cutoff enter a comparison."""
+
+    def trial(rows):
+        for day, actual, f in rows:
+            if f.get("residual") is not None:
+                yield day, actual, dict(f, original=f["model"], model=f["residual"])
+
+    pairs = list(trial(points))
+    if daily_up is not None:
+        probability = list(trial(daily_up))
+        controls = ("original", "zero", "market", "frozen", "yesterday")
+    else:
+        # Like scores(), exclude flat minute labels from the binary sample.
+        probability = [
+            (day, actual > 0, {k: erfc(-v[0] / (sqrt(2) * v[1])) / 2 for k, v in f.items() if v})
+            for day, actual, f in pairs
+            if actual
+        ]
+        controls = ("original", "zero", "market", "frozen", "d1", "ofi")
+    matched = _comparison(probability, controls, binary=True)
+    return dict(
+        version=version,
+        planned=planned,
+        issued=issued,
+        labeled=len(pairs),
+        model=scores([(y, *f["model"]) for _, y, f in pairs]),
+        direction_stats=_direction(pairs),
+        probability=matched,
+    )
+
+
 def _slices(lines, records, minutes):
     """Descriptive splits based only on the opening risk rank and scheduled slot clock."""
     planned, available, risks = Counter(), defaultdict(list), {}
@@ -226,6 +274,8 @@ def _slices(lines, records, minutes):
 
 def accuracy(feed, counts, sessions, records, labels, minutes, lines):
     """Read-only supplemental statistics. Never enter a model, guard, or live-day ledger."""
+    from . import day_residual
+
     issued = Counter()
     points = defaultdict(list)
     daily = []
@@ -265,6 +315,9 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
             ratio=outcome.get("ratio"),
             hot=outcome.get("hot"),
         )
+        trial = day_residual.recorded(row)
+        if trial is not None:
+            issued["residual"] += 1
         daily.append(trace)
         if h is not None and "hot" in outcome:
             points["heat"].append((day, outcome["hot"], dict(model=h, pooled=trace["pooled"])))
@@ -293,6 +346,8 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
             yesterday=(0.0, yesterday) if yesterday else None,
             frozen=_point(frozen, "close") if same else None,
         )
+        if trial is not None:
+            forecasts["residual"] = (trial["mu_close"], trial["sigma_close"])
         if price is not None:
             points["close"].append((day, label["close"], forecasts))
             trace["price_error"] = bar["close"] - price
@@ -326,6 +381,18 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
         warmup=counts.get("clock_warmup", 0),
         warmup_labeled=counts.get("clock_warmup_labeled", 0),
     )
+    if issued["residual"]:
+        result["close"]["residual_comparison"] = _residual(
+            points["close"],
+            version=day_residual.VERSION,
+            planned=counts["sessions"],
+            issued=issued["residual"],
+            daily_up=points["up"],
+        )
+    if n := sum(x.get("residual_issued", 0) for x in lines):
+        trial = _residual(scored, version="SV133-R1", planned=counts["planned"], issued=n)
+        trial["gated"] = sum(x.get("residual_gated", 0) for x in lines)
+        result["six_minutes"]["residual_comparison"] = trial
     return result
 
 
@@ -561,6 +628,13 @@ def report(book, first, last, at):
                 line["reasons"].update(pred["gaps"])
                 continue
             line["issued"] += 1
+            if supplement and r.get("residual_comparison") is not None:
+                from .minute_residual import recorded
+
+                card = daily_records[r["day"]]["card"]
+                check(recorded(book.mode, r, card) is not None, "RESIDUAL_RECEIPT")
+                line["residual_issued"] = line.get("residual_issued", 0) + 1
+                line["residual_gated"] = line.get("residual_gated", 0) + int(_gate_active(pred, card))
             if pred.get("model_used") == "WARMUP_DRIFT":
                 line["clock_warmup"] += 1
             if label is None:

@@ -39,6 +39,57 @@ def flag(data, time):
 
 
 class Attribution(TestCase):
+    def test_reprints_cannot_make_two_earnings_or_restart_an_expired_major_flag(self):
+        from trading_system.runtime.research_visible import event_status
+
+        src = article(symbols=["UNIT"], **timed(1))
+        copy = article(APPLE, symbols=["UNIT"], body_sha256=src["body_sha256"], **timed(24))
+        firm = article(article_id="status", symbols=["UNIT"], body_sha256=ref("status"), **timed(0))
+        base = (
+            checked(src)
+            + checked(firm)
+            + checked(company([firm], quarters=[], basis={}, available_at=clock("12:07")))
+        )
+        first = voted([src], "12:08", "12:09")
+        base += checked(first)
+        saved = run(base, at=clock("12:10"))
+        self.assertTrue(flag(base, "12:10")["major"])
+        self.assertFalse(flag(base, "12:32")["major"])
+        for refs, edits in (
+            ([copy], dict(document_id="second-document")),
+            ([copy], {}),
+            ([src, copy], {}),
+            ([copy], dict(replaces_assessment=ref(first))),
+            ([src], dict(document_id="alternate-handle")),
+        ):
+            with self.subTest(edits=edits, sources=len(refs)):
+                later = voted(refs, "12:29", "12:30", **edits)
+                data = base + checked(copy) + checked(later)
+                self.assertEqual(run(data, at=clock("12:10")), saved)
+                self.assertFalse(flag(data, "12:32")["major"])
+                after = run(list(reversed(data)), at=clock("12:32"), previous=saved)
+                self.assertEqual(after["events"], saved["events"])
+                self.assertEqual(after["event_ledger"], saved["event_ledger"])
+                self.assertEqual(after["event_delta"], [])
+                (state,) = event_status(after)["rows"]
+                self.assertEqual(state["status"], "eligible")
+                (receipt,) = state["reprints"]
+                self.assertEqual(set(receipt["article_refs"]), {ref(r) for r in refs})
+                self.assertEqual(receipt["available_at"], clock("12:30"))
+        # New event type from a shared release remains a distinct child.
+        guide = voted([src], "12:29", "12:30", type="guidance")
+        issued = run(base + checked(guide))["events"]
+        self.assertEqual({e["type"] for e in issued}, {"earnings", "guidance"})
+        self.assertEqual(len({e["parent_event_id"] for e in issued}), 1)
+        changed = voted([copy], "12:29", "12:30", document_id="second-document")
+        for ballot in changed["ballots"]:
+            ballot["direction"] = -0.3
+        data = base + checked(copy) + checked(changed)
+        hold = run(data, previous=saved)
+        self.assertFalse(hold["events"] or flag(data, "12:32")["major"])
+        self.assertIn("reprint_conflict", hold["event_ledger"][0]["exclusions"])
+        self.assertIn("EVENT_REPRINT_CONFLICT", hold["gaps"])
+
     def test_direct_and_indirect_never_borrow_tier_or_clock_in_either_order(self):
         for direct_route in (APPLE, "Web Search"):
             other = "Web Search" if direct_route == APPLE else APPLE

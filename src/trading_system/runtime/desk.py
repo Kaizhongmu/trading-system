@@ -1,6 +1,7 @@
 """Loopback-only research UI. The browser never receives raw archive or order APIs."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import date, timedelta
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +18,7 @@ from .book import Book, WEIGHTS, selection
 from .approved_view import current as shadow_current, historical as shadow_outcome
 from .clock import date_at, day_tasks, et, SCHEDULE_NOTICE
 from ..trading_clock import calendar_rows
-from .inputs import utc
+from .inputs import desk_reads, utc
 from .workspace import REPO, STUDY_NAME, child, check_study, read_report
 
 WEB = REPO / "web"
@@ -922,15 +923,16 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
                 last = book.latest("daily", at)
                 if not last or not summary["first"] <= last["day"] <= summary["last"]:
                     cursor_day = summary["last"]
-        value = project(
-            book,
-            at=at,
-            day=cursor_day,
-            slot=slot,
-            archive=archive,
-            first=summary["first"] if run else None,
-            with_basis=not current,
-        )
+        with desk_reads(book) if current else nullcontext():
+            value = project(
+                book,
+                at=at,
+                day=cursor_day,
+                slot=slot,
+                archive=archive,
+                first=summary["first"] if run else None,
+                with_basis=not current,
+            )
         value["report"] = None if day or slot is not None else summary
         if run:
             value["price_study"] = (summary.get("initialization") or {}).get("price_study")

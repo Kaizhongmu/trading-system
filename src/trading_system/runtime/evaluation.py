@@ -288,8 +288,8 @@ def _denominators(book, result):
     """Replay coverage from the book, including withheld slots and pending labels."""
     rebuilt = report(book, result["first"], result["last"], result["as_of"])
     fields = (
-        "day session initialization symbol minute_scheduled planned checked issued labeled "
-        "daily settled clock_warmup clock_warmup_labeled comparison_planned missing_sources "
+        "day session initialization symbol minute_scheduled planned checked issued labeled residual_issued "
+        "residual_gated daily settled clock_warmup clock_warmup_labeled comparison_planned missing_sources "
         "halted_warmup observed_slots observed_complete paired_complete minute_modes "
         "minute_controls reasons"
     ).split()
@@ -521,7 +521,41 @@ def _accuracy_tables(data):
         ]
     target_rows = []
     comparison = data["six_minutes"].get("drift_comparison")
-    for name, block in [("次日收盘", data["close"]), ("未来六分钟", data["six_minutes"]), ("六分钟漂移候选", comparison)]:
+    candidates = [
+        (x["version"], x)
+        for name in ("close", "six_minutes")
+        if (x := data[name].get("residual_comparison"))
+    ]
+    if candidates:
+        parts += [
+            "### 隔离残差候选",
+            table(
+                ["候选", "应发", "实发", "有标签", "概率数", "Brier", "对原版配对", "日均 Brier 改善", "日数", "启用门控格数"],
+                [
+                    [
+                        name,
+                        block["planned"],
+                        block["issued"],
+                        block["labeled"],
+                        block["probability"]["model"]["n"],
+                        number(block["probability"]["model"]["brier"], 6),
+                        pair["n"],
+                        number(pair["delta"], 6),
+                        pair["days"],
+                        block.get("gated", "—"),
+                    ]
+                    for name, block in candidates
+                    for pair in (block["probability"]["pairs"]["original"],)
+                ],
+            ),
+            "仅比较同一时点保存的候选。次日平盘计未涨，六分钟平盘不计概率。启用门控格数只计签发时具备波动分位且原模型 g ≠ 1 的实发格。候选不替换已生效模型。",
+        ]
+    for name, block in [
+        ("次日收盘", data["close"]),
+        ("未来六分钟", data["six_minutes"]),
+        ("六分钟漂移候选", comparison),
+        *candidates,
+    ]:
         if not block or "direction_stats" not in block:
             continue
         group, stats = block["direction_stats"], block["model"]
