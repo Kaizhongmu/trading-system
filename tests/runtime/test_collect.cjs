@@ -57,3 +57,21 @@ test("a malformed result header cannot reject the other seven topics",async ()=>
   assert.deepEqual(result.replies[0].hits,[]);
   assert.ok(result.replies.slice(1).every(t=>t.status==="index"&&t.hits.length===1));
 });
+test("news headers and ordinary results can share a topic without storing snippets",async ()=>{
+  const query=topics.filter(([name])=>name==="Breaking");
+  const news="Bulletin (https://example.org/bulletin)\n【turn33news2】 [wordlim: 200] Published: yesterday; Source query: public\nBody text";
+  const article="Related (https://example.org/body)\n";
+  const decoys=["【turn33news3】Section","【turn33news3】","【turn33news3】 [wordlim: unknown]","【turn33video3】 [wordlim: 200]"];
+  const text=[news,...decoys.map(line=>article+line),sample].join("\n");
+  const batch=await collect(async ()=>response(text),query);
+  const [part]=batch.replies;
+  assert.equal(part.status,"index");
+  assert.deepEqual(part.hits,[
+    {title:"Bulletin",url:"https://example.org/bulletin"},
+    {title:"Public headline",url:"https://example.org/item"}
+  ]);
+  assert.doesNotMatch(JSON.stringify(batch),/Body text|turn33|Published:|Source query:|Not a headline/);
+  const broken=await collect(async ()=>response("No URL\n【turn33news0】 [wordlim: 200]\n"+sample),query);
+  assert.equal(broken.replies[0].status,"unreadable");
+  assert.deepEqual(broken.replies[0].hits,[]);
+});
