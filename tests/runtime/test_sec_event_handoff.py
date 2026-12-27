@@ -219,6 +219,33 @@ class DisclosureHandoff(TestCase):
         p.review(initial["packet"], "13:16")
         self.assertEqual(p.row(p.key, "13:17")["status"], "awaiting_blind_votes")
 
+    def test_same_edition_rediscovered_by_second_route_keeps_blind_poll(self):
+        from trading_system.runtime.subscription import web_lead
+
+        p = proposal(self.root, mirrored=True)
+        self.addCleanup(p.b.close)
+        step = p.row(p.key, "13:13")
+        p.review(step["packet"], "13:14")
+        before = p.row(p.key, "13:15")
+        self.assertEqual(before["status"], "awaiting_blind_votes")
+        original, _ = brief_material.source(p.b, p.release, lab.clock("13:15"))
+        lead = web_lead(
+            dict(publisher=original["publisher"], title=original["title"], url=original["source_url"]),
+            "agent3",
+            lab.clock("13:15"),
+            lab.clock("13:16"),
+        )
+        p.f.put(dict(kind="news", record=lead, fixture=True, available_at=lab.clock("13:16")))
+        p.source.material(ref(lead), BODY, "13:17", PUBLISHED)
+        after = p.row(p.key, "13:18")
+        self.assertEqual(after["status"], "awaiting_blind_votes")
+        self.assertEqual(after["poll"], before["poll"])
+        p.source.material(ref(lead), BODY.replace(b"12 units", b"18 units"), "13:20", PUBLISHED)
+        corrected = p.row(p.key, "13:21")
+        self.assertEqual(corrected["status"], "superseded")
+        self.assertNotEqual(corrected["replacement"], p.key)
+        self.assertIsNone(p.b.read("research_delivery", p.key))
+
     def test_disclosed_outlook_reaches_research_only_after_both_reviews(self):
         p = proposal(self.root, kind="guidance")
         self.addCleanup(p.b.close)

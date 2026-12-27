@@ -180,6 +180,7 @@ def indexed(lead):
         and lead.get("publisher") == "SEC"
         and lead.get("channel") == WEB
         and lead.get("admission") == "lead"
+        and lead.get("kind", "article") == "article"
         and not any(
             lead.get(k)
             for k in ("is_backfill", "archive_only", "observation_only", "missing_original_clock")
@@ -209,6 +210,7 @@ def indexed(lead):
         and filing_items(form, ",".join(items)) == (items, lead["item_202"])
         and type(lead.get("sec_tickers")) is list
         and bool(lead["sec_tickers"])
+        and all(type(t) is str and t.strip() for t in lead["sec_tickers"])
     )
 
 
@@ -240,6 +242,29 @@ def _material(book, at, key, lookup, head):
         "SEC_RECEIPT_CLOCK",
     )
     return lead, material
+
+
+_RELEASE_METHODS = ("web_search", "subscription_web", "issuer_feed")
+
+
+def _bridge(book, at, current, lookup, head):
+    """A rediscovery by another authorized route cannot move the first same-edition witness."""
+    choices = [
+        row
+        for row in lookup.values()
+        if row["channel"] == WEB
+        and row["source_url"] == current["source_url"]
+        and row.get("edition", row["id"]) == current["edition"]
+    ]
+    choices.sort(key=lambda r: (instant(r["at"]), r["id"] != current["edition"], r["id"]))
+    for row in choices:
+        try:
+            lead, material = _material(book, at, row["lead"], lookup, head)
+        except ValueError:
+            continue
+        if lead.get("method") in _RELEASE_METHODS:
+            return material
+    raise ValueError("SEC_MATERIAL_REQUIRED")
 
 
 def bind(book, at, *, symbol, filing_ref, release_ref, config):
@@ -280,9 +305,7 @@ def bind(book, at, *, symbol, filing_ref, release_ref, config):
     url = release["source_url"]
     link = reference(url)
     check(
-        link
-        and url != filing["source_url"]
-        and release_lead.get("method") in ("web_search", "subscription_web", "issuer_feed"),
+        link and url != filing["source_url"] and release_lead.get("method") in _RELEASE_METHODS,
         "SEC_RELEASE_SOURCE",
     )
     published = release.get("published_at")
@@ -312,7 +335,7 @@ def bind(book, at, *, symbol, filing_ref, release_ref, config):
                     matches.append((entry["number"], current))
             check(len(matches) == 1, "SEC_ISSUER_UNLINKED")
             number, current = matches[0]
-            _, bridge = _material(book, at, current["lead"], lookup, head)
+            bridge = _bridge(book, at, current, lookup, head)
     # Optional SEC transport metadata is not a publication or intake clock.
     try:
         stamp = instant(lead.get("acceptance_text"))

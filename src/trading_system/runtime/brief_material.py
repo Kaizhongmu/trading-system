@@ -802,7 +802,7 @@ class NightIntake:
             return
 
         from .connections import private_config, _check_filings
-        from .sec_disclosures import _directory, _document
+        from .sec_disclosures import indexed
         from .sec_events import candidate
         from .sec_facts import _cik
 
@@ -823,7 +823,7 @@ class NightIntake:
             and r.get("form") == "8-K"
             and r.get("item_202") == "original"
             and r.get("cik") == cik
-            and type(r.get("source_url")) is str
+            and indexed(r)
         }
         for key, draft in pending:
             urls = {
@@ -847,29 +847,10 @@ class NightIntake:
             if (
                 lead in material
                 or book.has("material/try/" + lead)
-                or row.get("publisher") != "SEC"
-                or row.get("channel") != WEB
-                or row.get("kind", "article") != "article"
-                or row.get("locator") != row["source_url"]
-                or type(row.get("request_sha256")) is not str
-                or not re.fullmatch("[0-9a-f]{64}", row["request_sha256"])
-                or row.get("admission") != "lead"
-                or row.get("archive_only")
-                or row.get("is_backfill")
-                or row.get("missing_original_clock")
-                or row.get("observation_only")
-                or type(row.get("items")) is not list
-                or "2.02" not in row["items"]
-                or type(row.get("sec_tickers")) is not list
-                or symbol.replace(".", "-")
-                not in {t.replace(".", "-") for t in row["sec_tickers"] if type(t) is str}
+                or symbol.replace(".", "-") not in {t.replace(".", "-") for t in row["sec_tickers"]}
             ):
                 continue
-            try:
-                folder = _directory(row)
-            except ValueError:
-                continue
-            if _document(row.get("source_url"), folder) and row["source_url"] not in urls:
+            if row["source_url"] not in urls:
                 yield key, draft, lead, True
 
     def tick(self, book, settings, *, clock):

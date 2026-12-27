@@ -112,6 +112,15 @@ class Night(TestCase):
         old = dict(self.index)
         for field in ("form", "cik", "item_202", "items", "sec_tickers"):
             old.pop(field)
+        self._upgrade(old)
+
+    def test_new_ticker_metadata_recovers_one_usable_primary(self):
+        self._upgrade(dict(self.index, sec_tickers=None))
+
+    def test_new_item_metadata_recovers_one_usable_primary(self):
+        self._upgrade(dict(self.index, items=None, item_202="unknown"))
+
+    def _upgrade(self, old):
         self.put(old)
         self.draft(self.exhibit)
         self.tick("20:00")
