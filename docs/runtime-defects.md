@@ -314,3 +314,6 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT95 | 新收缩研究原型接受了评分以后、下次拟合以前收到停牌更正的旧标签 | 在每次冻结前查三路输入中断、个股目标窗口和已知否决。保留原评分。早期短窗受影响时单独剔除该窗。见 test_minute_shrink |
 | RT96 | 每份引用重复打开同批线索，工作台重复解析重叠日线 | 一次请求按键取件。只读快照内复制可变字段，只复用同一主体与截止的中断结果。见 test_brief_lookup、test_observation_inputs、test_price_board |
 | RT97 | 旧索引或无索引时，SEC 附件可按普通网页交接。数字链接、重号附件可能误认公告。同文换版可中断整批审核 | 对归档逐件核索引。后补字段按新实收追加一版，夜间抓取和审核都先排除缺字段的旧稿再判唯一。只认描述和目标均明确的公告，镜像经其他路径再次发现时保留同一版首份合格回执。见 test_sec_night、test_sec_disclosures、test_sec_event_handoff |
+| RT98 | 换股时读取了新预览提交前的快照，却回传了完成后的服务状态，页面提前停止刷新 | 先读取服务进度，按选择版本等待匹配的预览。见 test_application、test_console |
+| RT99 | 空事件库可能掩盖来件缺口，拆成数个链接的同一公告标题也会漏认 | 按本股、窗口、版本核来源和草稿。仅合并目标相同且无夹文的相邻链接。见 test_event_coverage、test_sec_disclosures |
+| RT100 | 六分钟停报时无法辨别哪路行情迟到 | 在时格截止内分列已核状态和最后闭柱，隔离迟到修订和换股。见 test_minute_legs、browser_status |

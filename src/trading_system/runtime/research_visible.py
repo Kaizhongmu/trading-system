@@ -493,6 +493,54 @@ def daily(research, *, symbol):
         )
 
 
+def event_coverage(research, work):
+    """Bound the absence claim to the selected symbol, reviewed window and visible queue."""
+    from ..news_routes import APPLE, WEB
+
+    try:
+        symbol, at = research["symbol"], research["at"]
+        ledger, daily, quality = research["event_status"], research["daily_news"], research["quality"]
+        check(
+            ledger["version"] == research["version"] == daily["version"]
+            and daily["symbol"] == symbol
+            and quality["session_end"] == at == ledger["at"] == daily["at"]
+            and quality["session_start"] == daily["start"]
+            and instant(daily["start"]) <= instant(at)
+            and not ledger.get("gap")
+            and not {"DAILY_EVIDENCE_GAP", "RESEARCH_NOT_AVAILABLE"}.intersection(daily["gaps"]),
+            "EVENT_COVERAGE",
+        )
+        gaps = []
+        for channel in (APPLE, WEB):
+            route = quality["routes"][channel]
+            if route["without_body"] or not route["bodies"]:
+                gaps.append(dict(channel=channel, stage="source", missing=len(route["without_body"])))
+            elif route["usable"] < route["bodies"]:
+                gaps.append(dict(channel=channel, stage="review"))
+            if route["failures"]:
+                gaps.append(dict(channel=channel, stage="failure"))
+        active = [e for e in ledger["rows"] if symbol in e["symbols"]]
+        if active:
+            state = "recorded"
+        elif gaps or not daily["items"]:
+            state = "uncovered"
+        elif work or daily["pending"] or daily["late"] or quality["errors"]:
+            state = "unresolved"
+        else:
+            state = "no_known"
+        return dict(
+            state=state,
+            symbol=symbol,
+            version=research["version"],
+            routes=gaps,
+            reviewed=len(daily["items"]),
+            events=len(active),
+            work=work,
+        )
+    except ERRORS:
+        return None
+
+
 def event_status(research, card=None):
     """Current assessment per event at the research cutoff. Never infer use from past admission."""
     from .research_evidence import ref

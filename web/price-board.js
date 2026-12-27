@@ -185,6 +185,40 @@ window.PriceBoard=(()=>{
     if(slot.status==="lagged")add(group,"p","缺上一交易日行情，暂不计算上涨和放量概率。","pairWarning");
     else if(slot.heat?.status!=="ready")add(group,"p","可比成交量不足，暂不计算放量概率。","pairWarning");
   }
+  // Model inputs only. Never borrow a chart candle or a later polling receipt.
+  function minuteLegs(d,s){
+    const a=d.live,slot=d.slot_status,locked=d.active_settings||d.selection;
+    const keys=["symbol","market","sector"],end=Date.parse(a?.end);
+    const phase=d.chart?.phase??d.market?.phase;
+    if(!a||!s||!["ISSUED","STOPPED"].includes(slot?.state)||a.symbol!==s.symbol||
+       slot.symbol!==s.symbol||a.day!==d.day||slot.day!==d.day||a.slot!==slot.slot||
+       end!==Date.parse(slot.end)||!(end<=Date.parse(a.at)&&Date.parse(a.at)<=Date.parse(d.as_of))||
+       (d.mode!=="replay"&&phase&&phase!=="during")||
+       keys.some(k=>!s[k]||s[k]!==locked?.[k]||s[k]!==d.selection?.[k]))return null;
+    const reasons=a.prediction?.gaps||[],feeds=a.quality?.feeds||{};
+    const labels={NO_MINUTES:"未收到",MINUTE_LATE:"含迟到柱",STALE:"行情过期",
+      MISSING_OR_DUPLICATE_MINUTE:"缺柱或重复",MINUTE_GAP:"分钟断档",MINUTE_ORDER:"时序异常",
+      MINUTE_BASIS:"来源或口径不符",MINUTE_NOT_KNOWN:"截止时不可知",HALT_STATUS:"交易中断",
+      HALTED_OR_WARMUP:"停牌或复牌预热",OPEN_UNAVAILABLE:"开盘价缺失"};
+    const rows=keys.map((k,i)=>{
+      const prefix=k.toUpperCase()+"_",code=reasons.find(x=>x.startsWith(prefix))?.slice(prefix.length);
+      const feed=feeds[k],seen=a.minute_observations?.[k];
+      const passed=!code&&feed&&Date.parse(feed.end)===end&&end<=Date.parse(feed.available_at)&&
+        Date.parse(feed.available_at)<=Date.parse(a.at)&&Number.isInteger(feed.bars)&&feed.bars>0;
+      const observed=code&&code!=="NO_MINUTES"&&seen?.symbol===s[k]&&
+        Date.parse(seen.end)<=end&&Date.parse(seen.end)<=Date.parse(seen.known)&&
+        Date.parse(seen.known)<=Date.parse(a.at)&&Date.parse(slot.opening)<Date.parse(seen.end);
+      const stamp=passed?feed.end:observed?seen.end:null;
+      const index=passed?feed.basis?.[1]==="index_points"&&feed.basis?.[4]===k+"_index":observed&&seen.index;
+      const role=["个股","市场","板块"][i]+(i&&index?"指数":"");
+      const status=passed?"已核 "+feed.bars+" 根":code?(labels[code]||"未通过"):"未核实";
+      return [role+" · "+s[k],status,stamp?time(stamp):"—",passed?feed.source:"—"];
+    });
+    const failed=reasons.some(k=>/^(SYMBOL|MARKET|SECTOR)_(NO_MINUTES|MINUTE_|STALE|MISSING_OR_DUPLICATE_MINUTE)/.test(k));
+    const hold=reasons.some(k=>k.startsWith("HOLD_"));
+    const hint=failed?"个股、市场指数和板块指数须从开盘连续到格末，按时送达并核验。"+(hold?"停报须独立复核解除。":"")+"过格不补发。":"";
+    return {rows,hint};
+  }
   function modelPair(d,context){
     const {card,label,prediction:m,symbol,issue,modelAt,reason,authority}=context;
     const first=el("article"),second=el("article");
@@ -209,7 +243,16 @@ window.PriceBoard=(()=>{
       const costs=!Number.isFinite(m.cost_bps)?"成本未知，不给方向建议":Math.abs(m.mean_bps)<=m.cost_bps?"未覆盖往返成本，不给方向建议":"估计往返成本 "+bp(m.cost_bps)+" · 仅供研究";
       add(first,"p",costs,"pairWarning");
       add(first,"p","模型 "+short(m.model_version)+"　先验 "+short(m.card_version),"pairSources");
-    }else add(first,"p",reason||"等待有效日卡和已核验的三路行情。","pairMissing");
+    }else {
+      add(first,"p",reason||"等待有效日卡和已核验的三路行情。","pairMissing");
+      const legs=d.slot_status?.state==="STOPPED"&&symbol===d.selection?.symbol&&minuteLegs(d,d.selection);
+      if(legs?.hint){
+        const section=add(first,"div",undefined,"pairSources");
+        add(section,"strong",time(d.live.end)+" ET 时格 · 各路最后闭柱");
+        for(const [name,status,stamp] of legs.rows)add(section,"div",name+"　"+status+"　"+stamp);
+        add(section,"div",legs.hint);
+      }
+    }
     head(second,card?.target>d.day?"下一交易日预测":"交易日预测",label);
     if(card&&card.symbol===symbol&&card.target&&Number.isFinite(card.mu_close)){
       second.dataset.prior=card.version;
@@ -289,5 +332,5 @@ window.PriceBoard=(()=>{
     active.page=context.page;
     modelPair(d,context);
   }
-  return {show,hide};
+  return {show,hide,minuteLegs};
 })();

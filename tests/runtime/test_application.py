@@ -120,6 +120,21 @@ class Integration(unittest.TestCase):
         self.addCleanup(self.web.server_close)
         self.addCleanup(self.web.shutdown)
 
+    def test_refresh_finishing_after_read_does_not_acknowledge_that_snapshot(self):
+        from unittest.mock import patch
+
+        self.select()
+        actual = desk.display
+
+        def concurrent(*args, **kwargs):
+            result = actual(*args, **kwargs)
+            kwargs["runtime"].update(status="ready", refreshed_at=self.now.isoformat())
+            return result
+
+        with patch.object(desk, "display", side_effect=concurrent):
+            self.assertNotIn("refreshed_at", self.request("/api/desk")["service"])
+        self.assertEqual(self.request("/api/desk")["service"]["refreshed_at"], self.now.isoformat())
+
     def request(self, path, body=None, headers=None, status=200):
         conn = HTTPConnection("127.0.0.1", self.web.server_port, timeout=15)
         conn.request(

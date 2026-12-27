@@ -166,6 +166,22 @@ class Disclosures(TestCase):
             with self.assertRaisesRegex(ValueError, "SEC_EXHIBIT_UNLINKED"):
                 self.bind(wrong)
 
+    def test_split_caption_resolves_only_one_identical_target(self):
+        caption = b'>Press release issued on January 1, 202</a><a href="release.htm">6</a><a href="release.htm">.</a>'
+        for label, valid in [
+            (caption, True),
+            (caption.replace(b'release.htm">6', b'other.htm">6'), False),
+            (caption.replace(b"issued", b"slides issued"), False),
+            (b'>Press</a> unrelated <a href="release.htm">release</a>', False),
+            (b'>Press </a><a href="release.htm">release</a>', True),
+        ]:
+            with self.subTest(label=label):
+                parser = sec.FilingProof()
+                doc = DOC.replace(b">Press release</a>", label)
+                brief_material._public(doc, self.primary["source_url"], None, parser=parser)
+                expected = [dict(number="99.1", url=self.folder + "release.htm")] if valid else []
+                self.assertEqual(parser.exhibits(self.primary), expected)
+
     def test_numeric_anchor_must_identify_release_and_number_must_have_one_target(self):
         row = b'<tr><td>99.1</td><td><a href="release.htm">Press release</a></td></tr>'
         numeric = b'<tr><td><a href="release.htm">99.1</a></td><td>Press release dated today</td></tr>'

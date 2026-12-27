@@ -4,19 +4,81 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 import re
+import sqlite3
 
-from ..core import ET, check, decode, instant
+from ..core import ET, check, decode, digest, instant
 from ..shadow_exchange import private_dir, private_read
 from ..slots import MINUTE
 from .book import ticker
 from .clock import date_at
-from .inputs import Feed
+from .inputs import Feed, is_index_bar, utc
 from .integrity import adjustment_kind, price_scope, scope_ok
 from .market_view import _sessions, snapshot
 from .restrictions import interrupted
 
 FIELDS = ("open", "high", "low", "close")
 FRESH = timedelta(seconds=15)
+
+
+def stopped_minutes(book, current, settings):
+    """Last observed closes for rejected legs only. Never reconstruct a decision or use display quotes."""
+    from .outcomes import bind
+
+    try:
+        if (
+            not settings
+            or current.get("selection") != bind(settings)
+            or current["symbol"] != settings["symbol"]
+            or current["prediction"]["status"] != "NO_PREDICTION"
+        ):
+            return {}
+        cutoff, end = current["input_cutoff"], current["end"]
+        if not instant(end) <= instant(cutoff) <= instant(current["at"]):
+            return {}
+        day = current["day"]
+        gaps = set(current["prediction"]["gaps"])
+        result = {}
+        for role in ("symbol", "market", "sector"):
+            prefix = role.upper() + "_"
+            if not any(
+                prefix + code in gaps
+                for code in ("STALE", "MINUTE_LATE", "MISSING_OR_DUPLICATE_MINUTE", "MINUTE_GAP")
+            ):
+                continue
+            symbol = settings[role]
+            # The existing unique input index is ordered by symbol, day, stop and receipt.
+            # An ambiguous last minute cannot establish which source/clock was used.
+            rows = book.conn.execute(
+                """SELECT stop,ready,sha,data FROM inputs WHERE kind='minute' AND symbol=?
+                AND day=? AND stop<=? AND ready<=? ORDER BY stop DESC,ready DESC LIMIT 2""",
+                (symbol, day, utc(end), utc(cutoff)),
+            ).fetchall()
+            if not rows or len(rows) == 2 and rows[0][0] == rows[1][0]:
+                continue
+            stop, ready, sha, raw = rows[0]
+            item = decode(raw)
+            if (
+                digest(raw) == sha
+                and item["kind"] == "minute"
+                and item["symbol"] == symbol
+                and item["day"] == day == date_at(stop)
+                and utc(item["end"]) == stop
+                and utc(item["available_at"]) == ready
+                and stop <= ready
+                and instant(stop) - instant(item["start"]) == MINUTE
+                and scope_ok(item, symbol, day)
+                and not interrupted(item)
+                and not item.get("is_gap")
+            ):
+                result[role] = dict(
+                    symbol=symbol,
+                    end=item["end"],
+                    known=item["available_at"],
+                    index=is_index_bar(item) and item["instrument_kind"] == role + "_index",
+                )
+        return result
+    except (ValueError, TypeError, KeyError, OverflowError, sqlite3.Error):
+        return {}
 
 
 def _ohlc(item):

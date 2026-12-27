@@ -260,6 +260,31 @@ function disclosureEvidence(proof){
       proof.releases.map(x=>[kind(x),local(x.published_at),local(x.release_received_at),short(x.article_ref)])),
     p("材料齐备 "+local(proof.ready_at)+" ET。"+(proof.releases.length>1?"同次公告合并计入一次。":"")+"复核完成后才可用于日卡。","note"));
 }
+function eventProgress(r,coverage,section){
+  if(!coverage||coverage.version!==r.version||coverage.symbol!==r.symbol)return;
+  const c=coverage,routeNames={source:"缺正文",review:"正文待核",failure:"有读取失败记录"};
+  if(c.state==="no_known")section.append(p("本股无已知事件 · 仅限本窗已核材料。","note"));
+  else if(c.state==="uncovered")section.append(p("本股来源覆盖不足，暂时无法判断有无新事件。","warn"));
+  else if(c.state==="unresolved")section.append(p("本股材料尚未核清，事件结论待定。","warn"));
+  else if(c.routes.length)section.append(p("已登记本股事件，其他来源仍有缺口。","note"));
+  const paths=c.routes.filter(x=>x.stage!=="failure").map(x=>x.channel+" "+
+    (x.stage==="source"&&x.missing?"缺 "+x.missing+(x.channel==="Apple News"?" 家刊物正文":" 个主题正文"):routeNames[x.stage]));
+  if(paths.length)section.append(p(paths.join(" · "),"note"));
+  const failures=new Set((r.quality?.failures||[]).map(f=>f.reason));
+  if(failures.has("SOURCE_CONFIG_INVALID")||failures.has("SEC_CONTACT_REQUIRED")||failures.has("FINANCIAL_CONFIG"))
+    section.append(p("本窗公告索引收件受阻，请核对获准的公司、SEC 联系标识和来源配置。","warn"));
+  else if(c.routes.some(x=>x.stage==="failure"))
+    section.append(p("本窗有来源读取失败，请在研究交接中核对收件记录。","note"));
+  if(!c.reviewed&&c.state!=="no_known")section.append(p("本窗没有已核正文关联到本股。","note"));
+  const stages={pending:"等待组包",awaiting_source:"等待原件",awaiting_review:"等待初审",awaiting_blind_votes:"等待独立盲评",
+    final_review:"等待终审",blocked:"待补件或重新复核",rejected:"未通过复核",refresh:"已交付，等待下一版研究快照"};
+  for(const row of c.work){
+    const label=(row.disclosure?"SEC 财报或指引":"本股事件")+" · "+(stages[row.stage]||"待核")+" "+row.count+" 件";
+    const reason=row.reason==="SOURCE_MATERIAL_REQUIRED"?(row.disclosure?"尚未收到公告原件":"缺少原件"):
+      row.reason?tr(row.reason):"";
+    section.append(p([label,reason,"队列更新 "+local(row.at)+" ET"].filter(Boolean).join(" · "),"note"));
+  }
+}
 function eventLedger(r){
   const ledger=r.event_status;
   const section=panel("事件库与本轮变更");
@@ -281,7 +306,8 @@ function eventLedger(r){
     const sources=new Map((r.news||[]).map(a=>[a.ref,a]));
     if(list.length)section.append(p(local(ledger.at)+" ET · 共 "+list.length+" 项，本轮新增或修订 "+changed+
       " 项，可供研究使用 "+list.filter(e=>e.status==="eligible").length+" 项。","note"));
-    else section.append(p(r.quality?.registered?"本次研究没有已登记的适用事件。":"缺少已核来源，无法确认是否有新事件。","note"));
+    else section.append(p(ledger.coverage?.state==="no_known"?"本窗已核材料中没有本股已知事件。":
+      "本窗尚无已登记事件，来源与复核进度见每日新增信息。","note"));
     for(const e of list){
       const x=e.receipt,m=x?.effect;
       const state=e.status==="review_blocked"?"研究停报":e.status!=="eligible"?"未采用":
@@ -326,18 +352,20 @@ function dailyEvidence(r,selection){
   if(d){
     const current=panel(d.symbol+" · 每日新增信息",p(local(d.start)+" 至 "+local(d.at)+" ET　·　研究版本 "+short(d.version),"note"));
     const total=d.items.length+d.pending.length+d.late.length;
+    const coverage=r.event_status?.coverage;
+    if(coverage)eventProgress(r,coverage,current);
     if(d.gaps.includes("DAILY_EVIDENCE_GAP"))
       current.append(p("本股当日依据未通过核验，暂时无法判断有无新增消息或事件。核对原件、收件时间和引用后重新计算。","warn"));
-    else if(!total)current.append(p(d.gaps.includes("RESEARCH_NOT_AVAILABLE")?"尚无可查的研究窗口。":
+    else if(!total&&!coverage)current.append(p(d.gaps.includes("RESEARCH_NOT_AVAILABLE")?"尚无可查的研究窗口。":
       "这个窗口没有收到与该股票关联的新内容。仅统计已登记的来源。","note"));
-    else{
+    else if(total){
       current.append(p("已核正文 "+d.items.length+"　·　待核 "+d.pending.length+"　·　以前窗口的迟到登记 "+d.late.length));
       current.append(...d.items.map(reportItem));
       if(d.pending.length)current.append(details("待核线索 · "+d.pending.length+" 条",box("",...d.pending.map(reportItem))));
       if(d.late.length)current.append(details("迟到登记 · "+d.late.length+" 条",box("",...d.late.map(reportItem))));
     }
     if(d.events.length)current.append(p("本股事件变更 "+d.events.length+" 项。是否采用及原因见下方事件库。"));
-    else if(!d.gaps.includes("DAILY_EVIDENCE_GAP")&&!d.gaps.includes("RESEARCH_NOT_AVAILABLE"))
+    else if((!coverage||coverage.state==="recorded")&&!d.gaps.includes("DAILY_EVIDENCE_GAP")&&!d.gaps.includes("RESEARCH_NOT_AVAILABLE"))
       current.append(p("本轮未登记本股事件变更。","note"));
     if(d.gaps.length)current.append(details("本股输入缺项",gaps(d.gaps)));
     out.append(current);

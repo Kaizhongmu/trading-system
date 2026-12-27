@@ -57,6 +57,7 @@ class FilingProof(TextProof):
         self.table_row = False
         self.has_base = False
         self.anchor = None
+        self.link_end = 0
 
     def handle_starttag(self, tag, attrs):
         if tag == "base":
@@ -70,7 +71,19 @@ class FilingProof(TextProof):
     def handle_endtag(self, tag):
         if tag == "a" and self.anchor:
             href, start = self.anchor
-            self.links.append((href, "".join(self.words[start:])))
+            # A renderer may split a caption, even a year, across adjacent
+            # anchors. Do not join across visible prose or a changed target.
+            if (
+                href
+                and self.links
+                and self.links[-1][0] == href
+                and not "".join(self.words[self.link_end : start]).strip()
+            ):
+                caption = self.links[-1][1] + "".join(self.words[self.link_end :])
+                self.links[-1] = (href, caption)
+            else:
+                self.links.append((href, "".join(self.words[start:])))
+            self.link_end = len(self.words)
             self.anchor = None
         super().handle_endtag(tag)
 

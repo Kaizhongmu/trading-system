@@ -433,6 +433,10 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         live["frozen"] = None
     if live:
         live["quality"] = {} if price_gap else current["features"]["quality"]
+        if not price_gap and live["prediction"].get("status") == "NO_PREDICTION":
+            from .price_board import stopped_minutes
+
+            live["minute_observations"] = stopped_minutes(book, current, locked_settings)
         live["factors"] = {} if price_gap else current["features"]["raw"]
         if live["prediction"].get("mean_bps") is not None:
             live["candle"] = current["features"].get("candle")
@@ -755,6 +759,23 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
     for end, reason in known_vetoes(book, et(day, "00:00"), instant(at), at):
         if end[:10] == day:
             problems[reason] = min(end, problems.get(reason, end))
+    # Keep current intake separate from the evidence version used by the model.
+    scope = None
+    ledger = visible.get("event_status")
+    if (
+        ledger
+        and not ledger.get("gap")
+        and visible.get("daily_news", {}).get("start")
+        and not {"DAILY_EVIDENCE_GAP", "RESEARCH_NOT_AVAILABLE"}.intersection(
+            visible["daily_news"]["gaps"]
+        )
+    ):
+        scope = (visible["symbol"], instant(visible["daily_news"]["start"]), instant(visible["at"]))
+    handoff = queue(book, at, lead_refs=lead_refs, show_readings=True, event_scope=scope)
+    if scope:
+        from .research_visible import event_coverage
+
+        ledger["coverage"] = event_coverage(visible, handoff.pop("event_work"))
     return dict(
         minute_conflict=problems.get("MARKET_MINUTE_CONFLICT"),
         minute_evidence_gap=problems.get("MARKET_MINUTE_EVIDENCE"),
@@ -811,7 +832,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         provider_block=book.latest("provider_block", at),
         usage_notes=book.history("usage_note", at, 12),
         notes=notes,
-        briefs=queue(book, at, lead_refs=lead_refs, show_readings=True),
+        briefs=handoff,
         financials=financials(book, at, companies=visible.get("companies") or []),
         material_receipts=book.history("material_attempt", at, 16),
         web_index=search_display(book, at, visible.get("news", []))
@@ -1130,6 +1151,9 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         and all(len(v) == 1 and v[0].strip() for v in params.values()),
                         "DESK_QUERY",
                     )
+                    # Never acknowledge a refresh that finished after this
+                    # request opened its read snapshot. A later poll can see it.
+                    observed_service = service_snapshot()
                     data = display(
                         home,
                         params,
@@ -1144,7 +1168,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         dict(
                             data,
                             token=token,
-                            service=service_snapshot(),
+                            service=observed_service,
                             replay_available=bool(studies) and mode == "local",
                         ),
                     )
