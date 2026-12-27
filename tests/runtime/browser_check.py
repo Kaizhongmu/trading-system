@@ -22,6 +22,11 @@ with sync_playwright() as p:
         )
         page.goto("http://127.0.0.1:" + str(args.port) + "/")
         page.locator("nav [aria-current]").wait_for(timeout=8000)
+        # The service rejects inline styles. Both candle strokes must render under its policy.
+        strokes = page.locator("h1 svg path").evaluate_all(
+            "paths=>paths.map(p=>parseFloat(getComputedStyle(p).strokeWidth))"
+        )
+        assert len(strokes) == 2 and 0 < strokes[0] < strokes[1]
         if page.url.endswith("#live"):
             page.locator("#modelPair").wait_for()
         for key in ("research", "day", "live", "report", "log"):

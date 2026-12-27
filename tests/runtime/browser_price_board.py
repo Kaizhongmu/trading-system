@@ -146,7 +146,9 @@ def browse(port, width, home):
             expect(left).to_be_in_viewport()
         first.get_by_role("button", name="查看时格依据 ↓").click()
         assert page.locator("#issueEvidence").evaluate("el=>el.open")
-        expect(page.locator("#issueEvidence")).to_have_attribute("data-forecast", forecast["digest"])
+        expect(page.locator("#issueEvidence")).to_have_attribute(
+            "data-forecast", forecast["digest"]
+        )
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         path = home / "quote-display" / "AAA.json"
         new = json.loads(path.read_bytes())
