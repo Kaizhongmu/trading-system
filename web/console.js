@@ -77,7 +77,8 @@ const words={
   NO_APPROVED_MINUTE_SOURCE:"无核准的分钟输入",SUBSCRIPTION_HOLD:"订阅余量触发停派",
   attempts:"尝试次数",started_at:"开始时间",failed_attempts:"失败次数",without_body:"缺少正文",observations:"观察",
   usable:"可用",leads:"线索",bodies:"读到正文",failures:"缺口数",channel:"路径",effective_at:"生效时间",
-  direct_transmission_conflict:"直接与传导来源待分辨",origin_clock_conflict:"首发时钟冲突",STALE_EVENT_ASSESSMENT:"旧投票或重复事件",
+  direct_transmission_conflict:"直接与传导来源待分辨",origin_clock_conflict:"首发时钟冲突",STALE_EVENT_ASSESSMENT:"旧投票或重复事件",EVENT_REPRINT_CONFLICT:"相同正文的事件归属或判断冲突，等待复核",
+  CLOSE_ANCHOR_MISMATCH:"先验卡与结算的前收价不一致，隔夜和收盘方向不计分",
   DISPUTED_EVENT_LINK:"事件归因待复核",DISPUTED_OVERLAP:"同一收益段含争议事件",INVALID_EVENT_REPLACEMENT:"事件前版无法核实",relation:"影响方式",attributions:"分项来源",direct:"直接影响",transmitted:"间接传导",transmission:"传导说明",
   VERIFY_COMPANY_MEMBERSHIP:"待核公司业务方向与资格",delisted:"已退市",invalid:"资料冲突",
   DRAFT_SOURCE_CHANGED:"送审原件已变化，等待更新待审版本",
@@ -1155,7 +1156,7 @@ function assessment(d){
   });
   screen(box("",box("row",title("04　历史模拟",r.first+" — "+r.last,symbol+"　·　"+c.sessions+" 个交易日 · 截至 "+local(r.as_of)+" 的可用标签"),sel),
     stats([["日频发出",c.daily+" / "+c.sessions,"已核 "+c.settled+" 日"],scope?["本次范围","仅日线","未安排盘中时格"]:["六分钟发出",c.issued+" / "+c.planned,"已核 "+c.labeled+" 格"],["方向准确率",pct(m.direction),m.hits+" 票命中，共 "+m.votes+" 票"],["平均 log score",num(m.log_score,4),m.n+" 个有效样本"]]),
-    p((scope?priceStudyLine(scope):"")+"两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。"+(r.net_return==null?
+    p((r.anchor_exclusions?.length?"复核发现 "+r.anchor_exclusions.length+" 天的前收价不一致，已排除这些天的隔夜和收盘评分。日内和放量结果保留，原报告未改。":"")+(scope?priceStudyLine(scope):"")+"两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。"+(r.net_return==null?
         "缺少可核验的成交与成本，不报告净收益。":"单仓不重叠，扣费后模拟收益 "+pct(r.net_return)+"，压力成本下 "+pct(r.execution.stress_return)+"。"),"callout"),
     details("输入覆盖与初始化",box("",
       scope?p("名单来源 "+short(scope.intake)+" · 核验收件 "+short(scope.receipt)):p("已检查 "+c.checked+" / "+c.planned+" 格。停报 "+c.no_prediction+" 格，错过 "+c.missed+" 格。"),
@@ -1183,7 +1184,7 @@ function assessment(d){
 }
 function barNotice(study){
   if(!study)return;
-  const note=box("panel",p("按历史 K 线闭合后 1 秒模拟可见，实际收件较晚。日线为原价，分钟线仅作拆股调整。不计实钟影子日。","note"),
+  const note=box("panel",p("按历史 K 线闭合后 1 秒模拟可见，实际收件较晚。日线为原价，分钟线仅作拆股调整。此模式只使用行情，未加载新闻和真实盘口。六分钟标签从闭柱价起算，包含签发前的时间。不计实钟影子日。","note"),
     details("来源与实际收件时间",table(["标的","频率","收件 ET","原件版本"],study.sources.map(v=>[
       v.symbol,v.kind==="daily"?"日线":"分钟",local(v.received),short(v.digest)]))));
   body.prepend(note);

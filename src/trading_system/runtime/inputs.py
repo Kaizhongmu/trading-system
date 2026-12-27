@@ -253,6 +253,46 @@ def _pre_join(row, pre):
     row["pre_versions"] = [*previous, version]
 
 
+@contextmanager
+def desk_reads(book):
+    """Decode identical input bytes once for the current read-only desk snapshot."""
+    check(
+        book.conn.in_transaction
+        and book.conn.execute("PRAGMA query_only").fetchone()[0]
+        and not hasattr(book, "_desk_read"),
+        "DESK_READ",
+    )
+    remaining = 4 * 1024 * 1024
+    saved = {}
+
+    def read(raw, *, record=False):
+        nonlocal remaining
+        key = raw, record
+        if key not in saved:
+            item = decode(raw)
+            if record:
+                item = item["record"]
+            # Keep only flat JSON objects. Nested originals must never share
+            # mutable fields between research, restrictions and price panels.
+            if (
+                len(saved) >= 8192
+                or len(raw) > remaining
+                or type(item) is not dict
+                or any(type(v) in (dict, list) for v in item.values())
+            ):
+                return item
+            saved[key] = item
+            remaining -= len(raw)
+        return saved[key].copy()
+
+    book._desk_read = read
+    try:
+        yield
+    finally:
+        del book._desk_read
+        saved.clear()
+
+
 class Feed:
     """Only this adapter can see the archive. Jobs query a time-bounded projection."""
 
@@ -477,6 +517,9 @@ class Feed:
             "SELECT ready,data FROM inputs WHERE kind IN (?,?) AND ready<=? ORDER BY ready,sha",
             (kind, "source_gap" if kind == "news" else kind, utc(at)),
         )
+        read = getattr(self.book, "_desk_read", None)
+        if read:
+            return [(ready, read(data, record=True)) for ready, data in rows]
         return [(ready, decode(data)["record"]) for ready, data in rows]
 
     def envelopes(self, kind, at):
@@ -509,6 +552,7 @@ class Feed:
 
     def panel(self, settings, at, target, *, only=None, since=""):
         ids = names(settings) if only is None else frozenset(only)
+        read = getattr(self.book, "_desk_read", decode)
         result = {}
         ambiguous = set()
         for day, symbol, data in self.db.execute(
@@ -523,7 +567,7 @@ class Feed:
                 # It must not evict an already available adjusted research bar.
                 group = result.setdefault(day, {})
                 older = group.get(symbol, {})
-                current = decode(data)
+                current = read(data)
                 current.pop("pre_versions", None)
                 if day == target and older:
                     a, b = (

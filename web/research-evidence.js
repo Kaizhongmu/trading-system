@@ -268,7 +268,7 @@ function eventLedger(r){
       same_tier_conflict:"同级来源存在冲突，等待独立复核",direct_transmission_conflict:"直接影响与间接传导有争议，等待核定",
       origin_clock_conflict:"首发时钟有争议，等待核对原件",inactive_or_start:"标的资格或建档状态不符合要求",
       superseded:"原有支持已失效，需核对新版本",backfill:"事后补录，仅保留历史",expired_or_unavailable:"已过影响期或尚未到首个影响日",
-      late_initial_event:"首次入库时已超出准入窗口"
+      late_initial_event:"首次入库时已超出准入窗口",reprint_conflict:"相同正文的评估不一致，等待复核"
     };
     const sources=new Map((r.news||[]).map(a=>[a.ref,a]));
     if(list.length)section.append(p(local(ledger.at)+" ET · 共 "+list.length+" 项，本轮新增或修订 "+changed+
@@ -296,6 +296,11 @@ function eventLedger(r){
         if(a)row.append(reportItem(a));
         else row.append(p("本快照缺少对应原件 "+short(key),"warn"));
       }
+      if(e.reprints?.length)row.append(details("相同正文 · 已排除重复计入 "+e.reprints.length+" 项",
+        table(["复核收件 ET","来源","处理"],e.reprints.map(v=>[local(v.available_at),
+          v.article_refs.map(k=>sources.get(k)?.publisher||short(k)).join("、"),
+          v.resolved_at?"原分歧已于 "+local(v.resolved_at)+" ET 随更正复核":
+          v.conflict?why[v.conflict]||tr(v.conflict):"保留来源，不延长事件窗口"]))));
       row.append(details("事件编号与版本",view({事件:e.event_id,版本:e.version,研究:ledger.version,关联日卡:x?.card,
         日卡输入:x?.input,影响:x?.effect,引用:e.article_refs})));
       section.append(details(e.symbols.join("、")+" · "+(types[e.type]||e.type)+" · "+short(e.event_id),row,

@@ -1,6 +1,7 @@
 """Loopback-only research UI. The browser never receives raw archive or order APIs."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import date, timedelta
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,8 +18,8 @@ from .book import Book, WEIGHTS, selection
 from .approved_view import current as shadow_current, historical as shadow_outcome
 from .clock import date_at, day_tasks, et, SCHEDULE_NOTICE
 from ..trading_clock import calendar_rows
-from .inputs import utc
-from .workspace import REPO, STUDY_NAME, child, check_study, read_report
+from .inputs import desk_reads, utc
+from .workspace import REPO, STUDY_NAME, child, check_study, read_report, report_view
 
 WEB = REPO / "web"
 FILES = {
@@ -888,6 +889,8 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
     archived_default = False
     try:
         summary = None if current else read_report(home, run, defer_archive=not requested_report)
+        if not run and summary and not day and slot is None:
+            summary = report_view(home, summary)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         if run:
             raise
@@ -911,7 +914,12 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
         book.conn.execute("PRAGMA query_only=ON")
         book.conn.execute("BEGIN")
         if run:
-            check(book.read("result", "final")["report"] == digest(canonical(summary)), "REPORT_CHANGED")
+            if day or slot is not None:
+                check(
+                    book.read("result", "final")["report"] == digest(canonical(summary)), "REPORT_CHANGED"
+                )
+            else:
+                summary = report_view(home, summary, opened=book)
         # A running fixture uses its supplied wall clock, including days off.
         # A mounted historical replay still opens on its saved session.
         cursor_day = day
@@ -922,15 +930,16 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
                 last = book.latest("daily", at)
                 if not last or not summary["first"] <= last["day"] <= summary["last"]:
                     cursor_day = summary["last"]
-        value = project(
-            book,
-            at=at,
-            day=cursor_day,
-            slot=slot,
-            archive=archive,
-            first=summary["first"] if run else None,
-            with_basis=not current,
-        )
+        with desk_reads(book) if current else nullcontext():
+            value = project(
+                book,
+                at=at,
+                day=cursor_day,
+                slot=slot,
+                archive=archive,
+                first=summary["first"] if run else None,
+                with_basis=not current,
+            )
         value["report"] = None if day or slot is not None else summary
         if run:
             value["price_study"] = (summary.get("initialization") or {}).get("price_study")

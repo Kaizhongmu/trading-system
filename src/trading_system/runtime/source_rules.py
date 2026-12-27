@@ -214,10 +214,15 @@ def expectation(job, evidence, indicators):
         and x["observed_on"] == item["observed_on"]
         and x["unit"] == item["unit"]
         and instant(x["reviewed_at"]) < first
-        and not set(job["article_refs"]).intersection(x["article_refs"])
     ]
     if not matches:
         job["expectation_gap"] = "NO_PRE_PUBLICATION_CONSENSUS"
+        return
+    # A new URL or route can give the same text a later publication clock
+    # and another article ref. Never fall back to an older estimate for it.
+    bodies = {r["body_sha256"] for r in reports}
+    if any(evidence[k]["body_sha256"] in bodies for x in matches for k in x["article_refs"]):
+        job["expectation_gap"] = "CONSENSUS_REPRINT"
         return
     latest = max(instant(x["reviewed_at"]) for x in matches)
     rows = [x for x in matches if instant(x["reviewed_at"]) == latest]
@@ -247,7 +252,8 @@ def check_event_comparison(row, evidence, indicators):
     derived = dict(symbol=row["symbol"], article_refs=row["article_refs"], expectation=proposal)
     matching = expectation(derived, evidence, indicators)
     check(
-        all(derived[k] == row[k] for k in ("surprise", "consensus_ref", "comparison")),
+        matching is not None
+        and all(derived[k] == row[k] for k in ("surprise", "consensus_ref", "comparison")),
         "EVENT_BASELINE_NOT_VERIFIED",
     )
     return matching

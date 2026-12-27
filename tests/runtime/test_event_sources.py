@@ -39,6 +39,194 @@ def flag(data, time):
 
 
 class Attribution(TestCase):
+    def test_reprints_cannot_make_two_earnings_or_restart_an_expired_major_flag(self):
+        from trading_system.runtime.research_visible import event_status
+
+        src = article(symbols=["UNIT"], **timed(1))
+        copy = article(APPLE, symbols=["UNIT"], body_sha256=src["body_sha256"], **timed(24))
+        firm = article(article_id="status", symbols=["UNIT"], body_sha256=ref("status"), **timed(0))
+        base = (
+            checked(src)
+            + checked(firm)
+            + checked(company([firm], quarters=[], basis={}, available_at=clock("12:07")))
+        )
+        first = voted([src], "12:08", "12:09")
+        base += checked(first)
+        saved = run(base, at=clock("12:10"))
+        self.assertTrue(flag(base, "12:10")["major"])
+        self.assertFalse(flag(base, "12:32")["major"])
+        for refs, edits in (
+            ([copy], dict(document_id="second-document")),
+            ([copy], {}),
+            ([src, copy], {}),
+            ([copy], dict(replaces_assessment=ref(first))),
+            ([src], dict(document_id="alternate-handle")),
+        ):
+            with self.subTest(edits=edits, sources=len(refs)):
+                later = voted(refs, "12:29", "12:30", **edits)
+                data = base + checked(copy) + checked(later)
+                self.assertEqual(run(data, at=clock("12:10")), saved)
+                self.assertFalse(flag(data, "12:32")["major"])
+                after = run(list(reversed(data)), at=clock("12:32"), previous=saved)
+                self.assertEqual(after["events"], saved["events"])
+                self.assertEqual(after["event_ledger"], saved["event_ledger"])
+                self.assertEqual(after["event_delta"], [])
+                (state,) = event_status(after)["rows"]
+                self.assertEqual(state["status"], "eligible")
+                (receipt,) = state["reprints"]
+                self.assertEqual(set(receipt["article_refs"]), {ref(r) for r in refs})
+                self.assertEqual(receipt["available_at"], clock("12:30"))
+        # New event type from a shared release remains a distinct child.
+        guide = voted([src], "12:29", "12:30", type="guidance")
+        issued = run(base + checked(guide))["events"]
+        self.assertEqual({e["type"] for e in issued}, {"earnings", "guidance"})
+        self.assertEqual(len({e["parent_event_id"] for e in issued}), 1)
+        changed = voted([copy], "12:29", "12:30", document_id="second-document")
+        for ballot in changed["ballots"]:
+            ballot["direction"] = -0.3
+        data = base + checked(copy) + checked(changed)
+        hold = run(data, previous=saved)
+        self.assertFalse(hold["events"] or flag(data, "12:32")["major"])
+        self.assertIn("reprint_conflict", hold["event_ledger"][0]["exclusions"])
+        self.assertIn("EVENT_REPRINT_CONFLICT", hold["gaps"])
+
+    def test_one_of_two_originals_copied_alone_is_not_another_earnings_shock(self):
+        src = article(symbols=["UNIT"], **timed(1))
+        other = article(
+            article_id="second",
+            symbols=["UNIT"],
+            body_sha256=ref("second"),
+            source_url="https://example.invalid/second",
+            **timed(2),
+        )
+        copy = article(APPLE, symbols=["UNIT"], body_sha256=src["body_sha256"], **timed(24))
+        base = (
+            checked(src)
+            + checked(other)
+            + checked(company([src], quarters=[], basis={}, available_at=clock("12:07")))
+            + checked(voted([src, other], "12:08", "12:09"))
+        )
+        initial = run(base, at=clock("12:10"))
+        self.assertTrue(flag(base, "12:10")["major"])
+        for evidence in (src, copy):
+            for changes in ({}, dict(document_id="renumbered")):
+                later = base + checked(copy) + checked(voted([evidence], "12:29", "12:30", **changes))
+                self.assertFalse(flag(later, "12:32")["major"])
+                result = run(later, at=clock("12:32"), previous=initial)
+                self.assertEqual(len(result["events"]), 1)
+                self.assertEqual(result["events"][0]["event_id"], initial["events"][0]["event_id"])
+                self.assertEqual(run(later, at=clock("12:10")), initial)
+                if changes or evidence is copy:
+                    self.assertEqual(result["event_versions"], initial["event_versions"])
+
+    def test_only_agreeing_reviewed_corrections_resolve_a_copied_dispute_in_either_order(self):
+        from trading_system.runtime.research_visible import event_status
+
+        def revision(row):
+            return dict(
+                row,
+                revision=2,
+                updated_at=clock("12:33"),
+                body_seen_at=clock("12:34"),
+                body_sha256=ref("corrected"),
+                first_knowable_at=clock("12:35"),
+                available_at=clock("12:36"),
+            )
+
+        firm = article(article_id="status", symbols=["UNIT"], body_sha256=ref("issuer"), **timed(0))
+        a = article(symbols=["UNIT"], **timed(1))
+        b = article(APPLE, symbols=["UNIT"], body_sha256=a["body_sha256"], **timed(24))
+        dispute = voted([b], "12:29", "12:30", document_id="alias")
+        for vote in dispute["ballots"]:
+            vote["direction"] = -0.7
+        base = (
+            checked(firm)
+            + checked(company([firm], quarters=[], basis={}, available_at=clock("12:07")))
+            + checked(a)
+            + checked(voted([a], "12:08", "12:09"))
+            + checked(b)
+            + checked(dispute)
+        )
+        first = run(base, at=clock("12:10"))
+        held = run(base, at=clock("12:31"), previous=first)
+        self.assertFalse(held["events"])
+        self.assertIn("EVENT_REPRINT_CONFLICT", held["gaps"])
+        for a_first in (True, False):
+            x, y = (revision(a), revision(b)) if a_first else (revision(b), revision(a))
+            left = voted([x], "12:37", "12:38", **({} if a_first else dict(document_id="alias")))
+            right = voted([y], "12:39", "12:40", **(dict(document_id="alias") if a_first else {}))
+            records = base + checked(x) + checked(y) + checked(left) + checked(right)
+            interim = run(records, at=clock("12:39"), previous=held)
+            self.assertFalse(interim["events"] or flag(records, "12:39")["major"])
+            after = run(list(reversed(records)), at=clock("12:41"), previous=interim)
+            (event,) = after["events"]
+            self.assertEqual(event["prior_revision_ref"], first["events"][0]["version"])
+            self.assertNotIn("EVENT_REPRINT_CONFLICT", after["gaps"])
+            self.assertTrue(flag(records, "12:41")["major"])
+            (row,) = event_status(after)["rows"]
+            self.assertEqual(row["status"], "eligible")
+            self.assertEqual(row["reprints"][0]["conflict"], "reprint_conflict")
+            self.assertEqual(row["reprints"][0]["resolved_at"], clock("12:40"))
+            self.assertEqual(run(records, at=clock("12:31"), previous=first), held)
+
+    def test_page_timestamp_update_does_not_restart_an_approved_flag(self):
+        from unittest.mock import patch
+        import test_briefs as packets
+
+        def early(t, day=DAY):
+            return clock(t.replace("13:", "12:"), day)
+
+        with patch.object(packets, "clock", early):
+            p = packets.Packets()
+            p.setUp()
+            self.addCleanup(p.doCleanups)
+            firm = article(article_id="status", symbols=["UNIT"], body_sha256=ref("issuer"), **timed(0))
+            for item in checked(firm) + checked(
+                company([firm], quarters=[], basis={}, available_at=clock("12:07"))
+            ):
+                p.f.put(dict(kind="news", fixture=True, record=item, available_at=item["available_at"]))
+
+            def submit(minute):
+                def t(offset):
+                    return f"12:{minute+offset:02d}"
+
+                url = "https://other.example.org/fiction0"
+                html = (
+                    f'<html><head><link rel="canonical" href="{url}"><meta property="og:url" content="{url}">'
+                    f'<meta property="article:published_time" content="{clock("12:01")}">'
+                    f'<meta property="article:modified_time" content="{clock(t(-2))}"></head>'
+                    "<body><article>Revenue now 73 units.</article></body></html>"
+                )
+                original = packets.brief_material.acquire(
+                    p.b,
+                    p.articles[0],
+                    clock=lambda: clock(t(-1)),
+                    path=packets.write(p.root / "source", html.encode()),
+                )
+                body = packets.report("agent3")
+                body["event"][0]["major"] = True
+                draft = p.send("agent3", body, t(0))
+                p.review(p.row(draft, t(1))["packet"], t(2))
+                poll = p.row(draft, t(3))["poll"]
+                for i in (1, 2, 3):
+                    p.vote(poll, i, at=clock(t(4)), intensity=0.9)
+                p.review(p.row(draft, t(5))["packet"], t(6))
+                self.assertEqual(p.row(draft, t(7))["status"], "delivered")
+                return original
+
+            first = submit(9)
+            prior = p.f.records("news", clock("12:17"))
+            self.assertTrue(flag(prior, "12:17")["major"])
+            self.assertFalse(flag(prior, "12:27")["major"])
+            second = submit(29)
+            self.assertEqual(first["body_sha256"], second["body_sha256"])
+            self.assertNotEqual(first["edition"], second["edition"])
+            late = p.f.records("news", clock("12:37"))
+            self.assertFalse(flag(late, "12:37")["major"])
+            (change,) = run(late, at=clock("12:37"))["events"]
+            self.assertEqual(change["major_since"], clock("12:16"))
+            self.assertEqual(change["assessed_at"], clock("12:36"))
+
     def test_direct_and_indirect_never_borrow_tier_or_clock_in_either_order(self):
         for direct_route in (APPLE, "Web Search"):
             other = "Web Search" if direct_route == APPLE else APPLE
@@ -305,6 +493,17 @@ class Attribution(TestCase):
                 now = run(data, at=clock("12:31"), previous=previous)
                 self.assertEqual(now["event_versions"], previous["event_versions"])
                 self.assertEqual(now["quality"]["errors"]["STALE_EVENT_ASSESSMENT"], 1)
-            valid = base + checked(fresh)
+            # The three fresh votes are authentic. Recycling only old sources
+            # records the review but supplies no new shock. A new body does.
+            reused = base + checked(fresh)
+            self.assertFalse(flag(reused, "12:31")["major"])
+            self.assertEqual(len(run(reused, at=clock("12:31"))["event_versions"]), 3)
+            update = article(
+                article_id="update",
+                body_sha256=ref("new disclosure"),
+                source_url="https://example.invalid/update",
+                **timed(21),
+            )
+            valid = base + checked(update) + checked(voted([*sources, update], "12:29", "12:30"))
             self.assertTrue(flag(valid, "12:31")["major"])
             self.assertEqual(len(run(valid, at=clock("12:31"))["event_versions"]), 3)

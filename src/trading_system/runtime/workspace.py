@@ -1,7 +1,7 @@
 """Keep every environment outside the public repository. No scheduler installation."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 import fcntl
 from functools import lru_cache
@@ -552,6 +552,67 @@ def read_report(home, run=None, *, defer_archive=False):
     if default:
         check(not (report.get("initialization") or {}).get("bar_study"), "BAR_MODE")
     return report
+
+
+def report_view(home, saved, *, opened=None):
+    """Read a sealed report, correcting only scores based on a different prior close."""
+    from . import daily_coverage
+    from .daily import review
+
+    if not saved:
+        return saved
+    if opened is None:
+        folder = child(home / "replays", saved["run"])
+        with closing(Book(folder, "replay", readonly=True)) as book:
+            book.conn.execute("BEGIN")
+            return report_view(home, saved, opened=book)
+
+    seal = opened.read("result", "final")
+    check(
+        seal and seal["run"] == saved["run"] and seal["report"] == digest(canonical(saved)),
+        "REPORT_CHANGED",
+    )
+    scored = {
+        d["day"]
+        for d in saved["days"]
+        if d.get("actual_on") is not None or d.get("actual_close") is not None
+    }
+    if not scored:
+        return saved
+    first, last, at = saved["first"], saved["last"], saved["as_of"]
+    _, labels, _ = daily_coverage.history(opened, first, last, at)
+    excluded = sorted(
+        day for day in scored if labels.get(day, {}).get("close_gap") == "CLOSE_ANCHOR_MISMATCH"
+    )
+    if not excluded:
+        return saved
+
+    # Recount recorded forecasts only. Keep the original run, inputs, execution
+    # and minute results. Neither the old report nor its journal is replaced.
+    recount = report(opened, first, last, at)
+    days = [
+        dict(d, actual_on=None, actual_close=None, gaps=[*d["gaps"], "CLOSE_ANCHOR_MISMATCH"])
+        if d["day"] in excluded
+        else d
+        for d in saved["days"]
+    ]
+    view = dict(
+        saved,
+        days=days,
+        anchor_exclusions=excluded,
+        original_report=seal["report"],
+        close=recount["close"],
+        overnight=recount["overnight"],
+        intraday=dict(saved["intraday"], T16=recount["intraday"]["T16"]),
+        part1_coverage=recount["part1_coverage"],
+    )
+    if "accuracy" in saved:
+        view["accuracy"] = dict(
+            saved["accuracy"], **{k: recount["accuracy"][k] for k in ("daily", "close", "up")}
+        )
+    if "part1_review" in saved:
+        view["part1_review"] = review(report=view)
+    return view
 
 
 def snapshot(book, location):

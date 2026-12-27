@@ -317,6 +317,7 @@ def fit(*, settings, at, target, calendar, panel, research, labels, previous):
                     "origin_clock_conflict",
                     "superseded",
                     "same_tier_conflict",
+                    "reprint_conflict",
                 }
                 & set(x.get("exclusions", []))
             )

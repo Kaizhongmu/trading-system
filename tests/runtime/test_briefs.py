@@ -1019,8 +1019,9 @@ class Packets(TestCase):
 
     def test_consensus_must_precede_publication_and_match_unit(self):
         self.material()
+        self.material(1)
         indicator = dict(
-            sources=[0],
+            sources=[0, 1],
             purpose="consensus",
             scope="security",
             sector=None,
@@ -1034,13 +1035,13 @@ class Packets(TestCase):
             observed_on="2026-12-24",
             value=0.55,
         )
-        key = self.send("agent1", dict(readings=readings(1), trend=[], indicator=[indicator]))
+        key = self.send("agent1", dict(readings=readings(2), trend=[], indicator=[indicator]))
         self.review(self.row(key, "13:06")["packet"])
         self.assertEqual(self.row(key, "13:12")["status"], "delivered")
 
         ids = []
 
-        def make_report(seed, unit, minute):
+        def make_report(seed, unit, minute, body=None):
             lead = _lead(
                 "unit",
                 "sample" + seed,
@@ -1052,7 +1053,7 @@ class Packets(TestCase):
             k = ref(lead)
             self.f.put(dict(kind="news", record=lead, available_at=clock("13:15"), fixture=True))
             self.articles[0] = k
-            path = write(self.root / seed, f"<body>{seed}</body>".encode())
+            path = write(self.root / seed, f"<body>{body or seed}</body>".encode())
             brief_material.acquire(
                 self.b, k, path=path, published_at=clock(minute), clock=lambda: clock("13:16")
             )
@@ -1067,6 +1068,12 @@ class Packets(TestCase):
 
         for k, u, t in [("late", "USD", "13:11"), ("equal", "USD", "13:12"), ("units", "EUR", "13:14")]:
             self.assertEqual(make_report(k, u, t)["surprise"], "no_baseline")
+        # Only the second supporting article is reprinted under a new publisher and URL.
+        copy = make_report("copy", "USD", "13:13", body="synthetic 1")
+        self.assertEqual(copy["surprise"], "no_baseline")
+        self.assertEqual(copy["expectation_gap"], "CONSENSUS_REPRINT")
+        self.assertNotIn("comparison", copy)
+        self.assertNotIn("consensus_ref", copy)
         compatible = make_report("early", "USD", "13:13")
         self.assertEqual(compatible["surprise"], "above")
         self.assertEqual(compatible["comparison"]["expected"], 0.55)
@@ -1081,7 +1088,11 @@ class Packets(TestCase):
         delivered = self.row(sid, "13:25")
         self.assertEqual(delivered["status"], "delivered", delivered)
         result = run(self.f.records("news", clock("13:26")))
-        self.assertEqual(result["event_ledger"][0]["surprise"], "above")
+        event = result["event_ledger"][0]
+        self.assertEqual(event["surprise"], "above")
+        self.assertEqual(event["first_published_at"], clock("13:13"))
+        self.assertEqual(event["first_known_at"], clock("13:16"))
+        self.assertEqual(event["available_at"], clock("13:25"))
 
     def _withdraw_proof(self, delivered):
         self.material()

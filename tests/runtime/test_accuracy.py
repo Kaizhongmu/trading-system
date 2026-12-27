@@ -1,11 +1,13 @@
 """Isolated end-to-end checks of the extra accuracy tables. No approval or fitting."""
 from copy import deepcopy
+from math import log
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from trading_system.core import canonical, digest
-from trading_system.runtime import evaluation, learn, metrics, signal_review
+from trading_system.runtime import evaluation, learn, metrics, outcomes, result, signal_review
 from trading_system.runtime.book import Book
 from trading_system.runtime.engine import Engine
 from test_application import FIRST, LAST, SETTINGS, fill
@@ -38,6 +40,17 @@ class Accuracy(TestCase):
         self.assertEqual(trial["version"], "SV120-D1")
         self.assertEqual(trial["pairs"]["original"]["n"], 3)
         self.assertEqual(trial["pairs"]["original"]["days"], 1)
+        daily_residual = result["close"]["residual_comparison"]
+        self.assertEqual(daily_residual["issued"], 2)
+        self.assertEqual(daily_residual["labeled"], 2)
+        self.assertEqual(daily_residual["probability"]["pairs"]["original"]["n"], 2)
+        residual = minute["residual_comparison"]
+        self.assertEqual([residual[k] for k in ("planned", "issued", "labeled")], [294, 6, 3])
+        self.assertEqual(residual["probability"]["pairs"]["original"]["n"], 3)
+        self.assertEqual(residual["probability"]["pairs"]["d1"]["n"], 3)
+        self.assertEqual(residual["probability"]["paired"], 0)
+        self.assertEqual(residual["gated"], 0)
+        self.assertNotIn("gated", daily_residual)
         self.assertEqual(trial["paired"], 0)
         self.assertIsNone(trial["direction_stats"]["se"])
         self.assertEqual(minute["pairs"]["zero"]["n"], 3)
@@ -87,6 +100,200 @@ class Accuracy(TestCase):
         text = "\n".join(evaluation._accuracy_tables(result))
         self.assertIn("未来六分钟 | 294 | 6 | 3 | 3 | 0", text)
         self.assertIn(first["version"][:12], text)
+        self.assertIn("SV133-R1 | 294 | 6 | 3", text)
+        self.assertIn("day-residual/1 | 2 | 2 | 2", text)
+        self.assertIn("启用门控格数", text)
+
+    def test_sealed_replay_readers_exclude_only_the_wrong_anchor(self):
+        from math import sin
+        from trading_system.runtime import desk, workspace
+        from trading_system.runtime.clock import calendar, et
+        from trading_system.runtime.inputs import names
+
+        # Isolated anonymous inputs for two sessions. Only the first issue
+        # uses a revised previous close that differs from the original print.
+        def sources(feed, settings, at, **kwargs):
+            sample = [r for r in calendar(FIRST, LAST) if r["close_at"] and r["session_date"] <= LAST][
+                -36:
+            ]
+            with feed.book.transaction():
+                for i, session in enumerate(sample):
+                    for j, symbol in enumerate(names(SETTINGS)):
+                        value = 70 + 2 * j + sin((0.5 + j) * i)
+                        bar = dict(
+                            kind="daily",
+                            symbol=symbol,
+                            day=session["session_date"],
+                            open=value,
+                            close=value + 0.1 * sin(i),
+                            high=value + 0.2,
+                            low=value - 0.2,
+                            volume=1100 + i,
+                            source="anonymous",
+                            available_at=session["close_at"],
+                            adjustment="adjusted",
+                            adjustment_version="a1",
+                        )
+                        feed.put(bar)
+                        if symbol == SETTINGS["symbol"] and bar["day"] == "2026-11-25":
+                            feed.put(
+                                dict(
+                                    bar,
+                                    available_at=stamp("2026-11-26", "15:12"),
+                                    close=bar["close"] - 2,
+                                    low=value - 2.2,
+                                )
+                            )
+            return dict(daily=[], news=[], gaps=[])
+
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name).resolve()
+        run = "legacy"
+        at = stamp(LAST, "17:00")
+        with patch.object(workspace, "sources", side_effect=sources), patch.object(
+            workspace,
+            "initialization",
+            return_value=dict(first=None, eligible_sessions=0, required_sessions=20, receipts={}),
+        ), patch.object(outcomes, "close_anchor_mismatch", return_value=False):
+            old = workspace.replay(home, run, settings=SETTINGS, start=FIRST, end=LAST, as_of=at)
+            original = Path(evaluation.export(home, run)["file"])
+        archive = original.parent
+        preserved = {
+            p: p.read_bytes()
+            for p in (archive / "report.json", archive / "plan.json", original, home / "latest.json")
+        }
+        self.assertEqual(old["close"]["model"]["n"], 2)
+        self.assertEqual(old["accuracy"]["close"]["labeled"], 1)
+        saved = workspace.read_report(home)
+        self.assertEqual(saved, old)
+        with self.assertRaisesRegex(ValueError, "REPORT_CHANGED"):
+            workspace.report_view(home, dict(saved, production=True))
+        view = workspace.report_view(home, saved)
+        self.assertEqual(view["original_report"], digest(canonical(old)))
+        self.assertEqual(view["anchor_exclusions"], [FIRST])
+        self.assertIsNone(view["days"][0]["actual_close"])
+        self.assertIsNone(view["days"][0]["actual_on"])
+        self.assertEqual(view["days"][-1], saved["days"][-1])
+        for key, n in (("close", 1), ("overnight", 1), ("intraday", 2)):
+            self.assertEqual(view[key]["model"]["n"], n)
+            self.assertEqual(view["part1_review"]["targets"][key]["n"], n)
+            self.assertEqual(view[key]["paired"]["zero"]["n"], n)
+        self.assertEqual(view["six_minutes"], saved["six_minutes"])
+        self.assertEqual(view["accuracy"]["heat"], saved["accuracy"]["heat"])
+        book = Book(home / "fixture", "fixture")
+        book.close()
+        for params in ({"view": ["report"]}, {"run": [run]}, {"study": [desk.study_key(run)]}):
+            page = desk.display(home, params, None, lambda: et(LAST, "17:00"), "fixture")
+            self.assertEqual(page["report"], view)
+        note = evaluation.export(home)
+        self.assertEqual(note, evaluation.export(home, run))
+        self.assertEqual(note["pairs"], dict(intraday=2, overnight=1, close=1, six_minutes=0))
+        fresh = Path(note["file"])
+        self.assertNotEqual(fresh.parent, archive)
+        self.assertIn(FIRST + " 的隔夜和收盘评分", fresh.read_text())
+        self.assertEqual(saved, workspace.read_report(home, run))
+        self.assertEqual(saved, old)
+        self.assertEqual(preserved, {p: p.read_bytes() for p in preserved})
+        fresh.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "EVALUATION_CHANGED"):
+            evaluation.export(home, run)
+
+    def test_daily_same_scope_correction_keeps_price_heat_and_intraday_only(self):
+        symbol = SETTINGS["symbol"]
+        start, at = stamp(t="09:34:09"), stamp(t="13:01")
+        for correction, legacy in ((0, False), (2, False), (-2, False), (2, True), (-2, True)):
+            revised = bool(correction)
+            with self.subTest(correction=correction, legacy=legacy):
+                book, engine = self.fixture()
+                previous = engine.feed.price(symbol, engine.dates[FIRST]["previous_session"], start)
+                if revised:
+                    engine.feed.put(
+                        dict(
+                            previous,
+                            available_at=stamp("2026-11-26", "15:12"),
+                            close=previous["close"] + correction,
+                            high=previous["high"] + max(0, correction),
+                            low=previous["low"] + min(0, correction),
+                        )
+                    )
+                engine.run(through=start)
+                issued = result.project(book, start, symbol=symbol, day=FIRST)
+                trial = issued["residual_comparison"]
+                self.assertIsNone(trial["forecast"]["error_bps"])
+
+                def settle():
+                    outcomes.settle_daily(book, engine.feed, engine.dates, at)
+
+                if legacy:
+                    # Emulate the older writer. The read and learning paths must
+                    # protect this sealed row independently of the new writer.
+                    with patch.object(outcomes, "close_anchor_mismatch", return_value=False):
+                        book.once("close", at, settle)
+                else:
+                    book.once("close", at, settle)
+                original = book.verify()
+                label = book.recorded("daily", FIRST, at)
+                self.assertEqual(
+                    label.get("close_gap") == "CLOSE_ANCHOR_MISMATCH", revised and not legacy
+                )
+                self.assertEqual(label["close"] is None, revised and not legacy)
+                self.assertEqual(label["on"] is None, revised and not legacy)
+                view = result.project(book, at, symbol=symbol, day=FIRST)
+                saved = metrics.report(book, FIRST, FIRST, at)
+                report = saved["accuracy"]
+                audited = evaluation.audit(book, saved)
+                self.assertEqual(audited["accuracy"], report)
+                line = saved["days"][0]
+                self.assertEqual("CLOSE_ANCHOR_MISMATCH" in line["gaps"], revised)
+                for key, field in (("id", "intraday"), ("on", "overnight"), ("close", "close")):
+                    eligible = key == "id" or not revised
+                    self.assertEqual(line["actual_" + key], label[key] if eligible else None)
+                    self.assertEqual(saved[field]["model"]["n"], int(eligible))
+                    self.assertEqual(audited["pairs"][field], int(eligible))
+                    self.assertEqual(saved[field]["paired"]["zero"]["n"], int(eligible))
+                errors = engine._errors(SETTINGS, at)
+                self.assertEqual(view["status"], "mature")
+                self.assertEqual(view["card_version"], issued["card_version"])
+                self.assertEqual(view["residual_comparison"]["price"], trial["price"])
+                actual = view["prices"]["session"]
+                self.assertEqual(view["prices"]["previous"]["close"], previous["close"])
+                self.assertEqual(view["closing"]["inputs"][FIRST]["close"], actual["close"])
+                self.assertEqual(view["day_outcome"]["heat_brier"], label["day_slot"]["heat_brier"])
+                self.assertEqual(report["heat"]["labeled"], 1)
+                self.assertEqual(report["close"]["residual_comparison"]["labeled"], int(not revised))
+                points = {x["target"]: x for x in view["points"]}
+                realized = 1e4 * log(actual["close"] / actual["open"])
+                self.assertAlmostEqual(points["intraday"]["actual_bps"], realized)
+                self.assertAlmostEqual(errors["id"][0]["error"], points["intraday"]["model"]["error_bps"])
+                candidate = view["residual_comparison"]["forecast"]
+                self.assertEqual(candidate["mean_bps"], trial["forecast"]["mean_bps"])
+                if revised:
+                    self.assertEqual(view["close_gap"], "CLOSE_ANCHOR_MISMATCH")
+                    self.assertEqual(report["daily"][0]["gap"], view["close_gap"])
+                    self.assertEqual(view["card_previous_close"], previous["close"] + correction)
+                    self.assertFalse({"up", "up_brier", "error_bps"} & set(view["day_outcome"]))
+                    self.assertFalse(errors["on"] or errors["close"])
+                    for key in ("overnight", "close"):
+                        self.assertIsNone(points[key]["actual_bps"])
+                        for p in (points[key]["model"], candidate, *points[key]["controls"]):
+                            for k in ("error_bps", "absolute_error_bps", "log_score", "hit"):
+                                self.assertIsNone(p[k])
+                else:
+                    y = 1e4 * log(actual["close"] / previous["close"])
+                    self.assertAlmostEqual(candidate["error_bps"], y - candidate["mean_bps"])
+                    self.assertAlmostEqual(
+                        errors["close"][0]["error"], points["close"]["model"]["error_bps"]
+                    )
+                self.assertEqual(book.verify(), original)
+                self.assertEqual(book.recorded("daily", FIRST, at), label)
+
+    def test_gate_count_requires_a_rank_and_an_active_coefficient(self):
+        on = dict(gate_branch="trend_weak", gate=1.2, mean_bps=0, g_equal_one=0)
+        self.assertTrue(metrics._gate_active(on, dict(q_sigma=0)))
+        self.assertFalse(metrics._gate_active(on, dict(q_sigma=None)))
+        for off in (dict(gate=1), dict(gate_branch="unclassified"), dict(gate_branch="no_quantile")):
+            self.assertFalse(metrics._gate_active(dict(on, **off), dict(q_sigma=0.3)))
 
     def test_audit_recounts_pending_issues_and_each_day_from_the_book(self):
         book, engine = self.fixture()
@@ -102,6 +309,15 @@ class Accuracy(TestCase):
             evaluation.audit(book, corrupt)
         corrupt["counts"]["no_prediction"] = 4
         del corrupt["accuracy"]
+        with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+            evaluation.audit(book, corrupt)
+
+        corrupt = deepcopy(report)
+        corrupt["days"][0]["residual_gated"] = 1
+        with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+            evaluation.audit(book, corrupt)
+        corrupt = deepcopy(report)
+        corrupt["days"][0]["residual_issued"] = 3
         with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
             evaluation.audit(book, corrupt)
 

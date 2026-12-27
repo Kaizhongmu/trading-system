@@ -1,0 +1,11 @@
+{
+  "version": "SV133-R1",
+  "status": "research",
+  "reversal_fraction": 0.25,
+  "opening_minutes": 90,
+  "closing_minutes": 60,
+  "edge_multiplier": 0.5,
+  "risk_split": 0.5,
+  "high_or_unknown_multiplier": 0.5,
+  "cap_sigma": 0.5
+}

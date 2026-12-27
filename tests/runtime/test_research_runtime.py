@@ -1672,12 +1672,12 @@ class ReviewRegressions(TestCase):
         for ballot in major["ballots"]:
             ballot.update(intensity=0.91, at=clock("12:17"))
 
-        def result(row):
+        def result(row, extra=()):
             with tempfile.TemporaryDirectory() as folder:
                 journal = book.Book(Path(folder).resolve() / "fixture", "fixture")
                 try:
                     feed = Feed(journal)
-                    for item in base + checked(row):
+                    for item in base + list(extra) + checked(row):
                         feed.put(
                             dict(
                                 kind="news", record=item, fixture=True, available_at=item["available_at"]
@@ -1692,6 +1692,16 @@ class ReviewRegressions(TestCase):
                     journal.close()
 
         self.assertEqual(result(major), (True, True))
+        # Replaying a second route for the very same pre-event article cannot
+        # authorize a surprise in the intraday flag or in the nightly ledger.
+        copy = dict(
+            a,
+            article_id="syndicated",
+            source_url="https://example.invalid/copy",
+            body_sha256=b["body_sha256"],
+        )
+        reused = dict(major, article_refs=[ref(copy)])
+        self.assertEqual(result(reused, checked(copy, reviewer="otherReview")), (False, False))
         for change in [
             dict(kind="model"),
             dict(independent=False),

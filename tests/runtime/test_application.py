@@ -195,6 +195,14 @@ class Integration(unittest.TestCase):
         self.assertEqual(pending["card_version"], data["card"]["version"])
         self.assertIsNone(pending["training"])
         self.assertIsNone(pending["next_activation"])
+        trial = pending["residual_comparison"]
+        self.assertEqual(trial["version"], "SV133-R1")
+        self.assertEqual(trial["forecast"]["mean_bps"], slot["residual_comparison"]["mean_bps"])
+        self.assertEqual(trial["card_version"], pending["card_version"])
+        self.assertIsNone(trial["forecast"]["error_bps"])
+        close_trial = self.request(query)["residual_comparison"]
+        self.assertEqual(close_trial["version"], "day-residual/1")
+        self.assertIsNone(close_trial["forecast"]["error_bps"])
         self.request(query.replace("AAA", "DDD"), status=400)
         self.request(first_slot + "&slot=1", status=400)
         self.request("/api/history-point", status=404)
@@ -217,6 +225,9 @@ class Integration(unittest.TestCase):
         value = 10000 * log(settled["prices"]["last"]["close"] / settled["prices"]["base"])
         point = settled["points"][0]
         self.assertAlmostEqual(point["actual_bps"], value, places=8)
+        candidate = settled["residual_comparison"]["forecast"]
+        self.assertEqual(candidate["mean_bps"], trial["forecast"]["mean_bps"])
+        self.assertAlmostEqual(candidate["error_bps"], value - candidate["mean_bps"], places=8)
         self.assertAlmostEqual(
             point["model"]["error_bps"], value - slot["prediction"]["mean_bps"], places=8
         )
@@ -249,6 +260,12 @@ class Integration(unittest.TestCase):
         day_view = self.request(query)
         self.assertEqual(day_view["status"], "mature")
         self.assertEqual(day_view["downstream"]["count"], 102)
+        measured = day_view["residual_comparison"]
+        self.assertEqual(measured["price"], close_trial["price"])
+        close = next(p for p in day_view["points"] if p["target"] == "close")
+        self.assertAlmostEqual(
+            measured["forecast"]["error_bps"], close["actual_bps"] - measured["forecast"]["mean_bps"]
+        )
         self.assertEqual(day_view["next_activation"]["card_version"], slot2["prediction"]["card_version"])
         self.assertEqual(
             day_view["next_activation"]["model_version"], slot2["prediction"]["model_version"]
@@ -266,6 +283,8 @@ class Integration(unittest.TestCase):
         self.engine.run(through=self.now.isoformat())
         self.assertEqual(self.b.verify(), before)
         self.assertEqual(self.request("/api/desk")["live"]["prediction"], slot2["prediction"])
+        self.assertEqual(self.request(query)["residual_comparison"], measured)
+        self.assertEqual(self.request(first_slot)["residual_comparison"]["forecast"], candidate)
         with self.assertRaisesRegex(ValueError, "WRONG_ENVIRONMENT"):
             Book(self.path, "replay")
 

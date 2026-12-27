@@ -25,6 +25,7 @@ from .workspace import (
     private,
     read_report,
     replay,
+    report_view,
     save,
     snapshot,
     stamp,
@@ -410,7 +411,7 @@ def main():
 
         return show(export(home, args.run))
     if action == "report":
-        return show(read_report(home, args.run))
+        return show(report_view(home, read_report(home, args.run)))
     if action == "restore":
         check(args.location is not None and not (home / "local").exists(), "RESTORE_NEW_ROOT_ONLY")
         copy = args.location.absolute()

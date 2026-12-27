@@ -453,7 +453,7 @@ def assemble(book, draft, at):
             if key in active:
                 evidence[key] = active[key]
         if kind == "event":
-            prior = expectation(job, evidence, indicators(jobs["indicator"], active, Counter()))
+            prior = expectation(job, active | evidence, indicators(jobs["indicator"], active, Counter()))
             if prior:
                 packet["consensus_inputs"] = dict(
                     indicator=prior["ref"],

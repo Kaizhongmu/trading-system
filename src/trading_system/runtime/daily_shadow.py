@@ -753,6 +753,7 @@ def _proof(book, settings, day, at, state):
         not prev
         or not outcomes._adjusted(prev, price)
         or outcome["on"] is None
+        or outcomes.close_anchor_mismatch(stable, prev)
         or _diagnostic(card, session)
         or base["status"] != "estimated"
     ):

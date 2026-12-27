@@ -316,6 +316,33 @@ def _observable(bar, symbol, day):
     )
 
 
+def close_anchor_mismatch(row, previous):
+    """A first-print return cannot score a forecast from a revised close."""
+    anchor = (row.get("card") or {}).get("previous_close")
+    return anchor is not None and (not previous or previous["close"] != anchor)
+
+
+def scoring_label(feed, row, label):
+    """Project older receipts onto the same eligibility rule as new settlements."""
+    card = row["card"]
+    if card.get("previous_close") is None or (label["on"] is None and label["close"] is None):
+        return label
+    previous = feed.price(
+        row["symbol"],
+        card["window_end"],
+        label.get("input_cutoff", label["available_at"]),
+        scope=row.get("price_scope"),
+    )
+    if not close_anchor_mismatch(row, previous):
+        return label
+    view = dict(label, on=None, close=None, close_gap="CLOSE_ANCHOR_MISMATCH")
+    if label.get("day_slot"):
+        view["day_slot"] = {
+            k: v for k, v in label["day_slot"].items() if k not in ("up", "up_brier", "error_bps")
+        }
+    return view
+
+
 def settle_daily(book, feed, dates, at):
     n = 0
     for key, row in book.unsettled("daily", at):
@@ -355,6 +382,9 @@ def settle_daily(book, feed, dates, at):
                 )
             )
         )
+        mismatch = same and close_anchor_mismatch(row, prev)
+        if mismatch:
+            same = False
         outcome = dict(
             id=log_bps(bar["open"], bar["close"]),
             on=log_bps(prev["close"], bar["open"]) if same else None,
@@ -366,6 +396,8 @@ def settle_daily(book, feed, dates, at):
         )
         from .day_slot import settle
 
+        if mismatch:
+            outcome["close_gap"] = "CLOSE_ANCHOR_MISMATCH"
         outcome.update(settle(row.get("card") or {}, bar, dates[day], outcome["close"]))
         _record(book, "daily", key, outcome)
         n += 1
