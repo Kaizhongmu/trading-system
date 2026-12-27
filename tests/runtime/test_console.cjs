@@ -1541,4 +1541,7 @@ test("the day view separates a covered event window from a missing receipt and r
     {quality:{failures:[{reason:"SOURCE_CONFIG_INVALID"}]}});
   assert.match(gap,/覆盖不足.*Web Search 缺 2 个主题正文.*公告索引收件受阻.*尚未收到公告原件.*09:00/);
   assert.doesNotMatch(gap,/无已知事件/);
+  const mixed=lines({state:"uncovered",routes:[{stage:"symbol",channel:"Web Search"}]});
+  assert.match(mixed,/覆盖不足.*Web Search 没有关联到本股的已核正文/);
+  assert.doesNotMatch(mixed,/无已知事件/);
 });

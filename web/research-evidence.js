@@ -262,7 +262,7 @@ function disclosureEvidence(proof){
 }
 function eventProgress(r,coverage,section){
   if(!coverage||coverage.version!==r.version||coverage.symbol!==r.symbol)return;
-  const c=coverage,routeNames={source:"缺正文",review:"正文待核",failure:"有读取失败记录"};
+  const c=coverage,routeNames={source:"缺正文",review:"正文待核",symbol:"没有关联到本股的已核正文",failure:"有读取失败记录"};
   if(c.state==="no_known")section.append(p("本股无已知事件 · 仅限本窗已核材料。","note"));
   else if(c.state==="uncovered")section.append(p("本股来源覆盖不足，暂时无法判断有无新事件。","warn"));
   else if(c.state==="unresolved")section.append(p("本股材料尚未核清，事件结论待定。","warn"));

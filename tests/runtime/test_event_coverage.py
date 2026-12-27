@@ -52,6 +52,17 @@ class EventCoverage(TestCase):
         snapshot["daily_news"]["version"] = "different"
         self.assertIsNone(view.event_coverage(snapshot, []))
 
+    def test_full_routes_must_each_include_the_selected_company(self):
+        own = complete()
+        for part, missing in ((slice(0, 2), WEB), (slice(-2, None), APPLE)):
+            rows = complete("OTHER")
+            rows[part] = own[part]
+            result = display(rows)[1]
+            self.assertEqual((result["state"], result["reviewed"]), ("uncovered", 1))
+            self.assertEqual(result["routes"], [dict(channel=missing, stage="symbol")])
+        rows[:2] = own[:2]
+        self.assertEqual(display(rows)[1]["state"], "no_known")
+
     def test_failed_intake_stays_visible_even_with_registered_evidence(self):
         from trading_system.runtime.research_sources import gap
 

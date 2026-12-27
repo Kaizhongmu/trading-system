@@ -511,12 +511,16 @@ def event_coverage(research, work):
             "EVENT_COVERAGE",
         )
         gaps = []
+        linked = {item["channel"] for item in daily["items"]}
         for channel in (APPLE, WEB):
             route = quality["routes"][channel]
             if route["without_body"] or not route["bodies"]:
                 gaps.append(dict(channel=channel, stage="source", missing=len(route["without_body"])))
             elif route["usable"] < route["bodies"]:
                 gaps.append(dict(channel=channel, stage="review"))
+            elif channel not in linked:
+                # Full route counts can consist entirely of other companies.
+                gaps.append(dict(channel=channel, stage="symbol"))
             if route["failures"]:
                 gaps.append(dict(channel=channel, stage="failure"))
         active = [e for e in ledger["rows"] if symbol in e["symbols"]]
