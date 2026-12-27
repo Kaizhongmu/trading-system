@@ -143,6 +143,21 @@ def _preview(book, symbol, opening, closing, now):
             and item["purpose"] == "display_only",
             "CHART_SCOPE",
         )
+        # A combined display packet cannot keep its unclosed minute visible
+        # after the same provider has withdrawn the sale or announced a halt.
+        if type(item.get("halted", False)) is not bool or item.get("halt_status", "trading") not in (
+            "trading",
+            "halted",
+            "resumed",
+        ):
+            return dict(state="rejected", source=source)
+        if interrupted(item):
+            return dict(state="halted", source=source)
+        sale = item.get("trade")
+        if isinstance(sale, dict) and sale.get("action") == "cancel":
+            return dict(state="cancelled", source=source)
+        if "trade" in item and "start" not in item:
+            return dict(state="not_configured", source=source)
         point = instant(item["as_of"])
         check(opening <= point < closing and start <= point <= seen <= now, "CHART_CLOCK")
         begin = point.replace(second=0, microsecond=0)
@@ -157,6 +172,9 @@ def _preview(book, symbol, opening, closing, now):
         )
         if delay or last_valid <= now:
             return dict(packet, state="delayed" if delay else "stale")
+        if "trade" in item and options.get("trades") is True:
+            check(type(sale) is dict and type(sale.get("sequence")) is int, "CHART_SALE")
+            packet["_sale_sequence"] = sale["sequence"]
         quote = None
         if "bid" in item or "ask" in item:
             bid, ask = item["bid"], item["ask"]
@@ -213,8 +231,16 @@ def _minutes(book, settings, at, day, opening, end):
         hourly = dict(
             source=newest["source"],
             basis=adjustment_kind(newest),
+            currency=newest.get("currency"),
+            venue_scope=newest.get("venue_scope"),
+            edition=newest.get("adjustment_version"),
             observed=newest["end"],
-            received=newest.get("archive_received_at", newest["available_at"]),
+            received=newest.get("archive_received_at")
+            or newest.get("received_at")
+            or newest["available_at"],
+            receipt_kind="received"
+            if newest.get("archive_received_at") or newest.get("received_at")
+            else "known",
             known=newest["available_at"],
         )
     return dict(
@@ -222,7 +248,7 @@ def _minutes(book, settings, at, day, opening, end):
     )
 
 
-def project(book, settings, at, *, current, market=None):
+def project(book, settings, at, *, current, market=None, tape=None):
     symbol = ticker(settings["symbol"])
     day = date_at(at)
     now = instant(at)
@@ -251,13 +277,48 @@ def project(book, settings, at, *, current, market=None):
     opening, closing = instant(session["open_at"]), instant(session["close_at"])
     end = min(now.replace(second=0, microsecond=0), closing)
     if opening < end:
-        chart["minute"] = _minutes(book, settings, at, day, opening, end)
+        try:
+            chart["minute"] = _minutes(book, settings, at, day, opening, end)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            chart["minute"] = dict(bars=[], gaps=(end - opening) // MINUTE, invalid=True)
     if not historical and opening <= now < closing and book.mode in {"local", "fixture"}:
         preview = _preview(book, symbol, opening, closing, now)
+        sequence = preview.pop("_sale_sequence", None)
         last = chart["minute"]
         if preview["state"] == "forming" and (
             last.get("halted") or last.get("source", preview["source"]) != preview["source"]
         ):
             preview = dict(state="source_conflict")
         chart["preview"] = preview
+        from .day_tape import Tape
+
+        try:
+            latest = (tape or Tape()).project(
+                book, symbol, opening, closing, now, minutes=last, settings=settings
+            )
+            if latest["state"] == "not_configured":
+                if last.get("invalid"):
+                    latest = dict(state="source_conflict")
+                elif preview["state"] not in ("forming", "not_configured"):
+                    latest = {
+                        k: v
+                        for k, v in preview.items()
+                        if k in ("state", "source", "delay_seconds", "observed", "received")
+                    }
+        except (KeyError, TypeError, ValueError, OSError, OverflowError):
+            latest = dict(state="rejected")
+        if preview["state"] == "halted" or latest["state"] == "halted":
+            chart["preview"] = dict(state="halted")
+            latest = dict(state="halted", poll=latest.get("poll", False))
+        elif (
+            preview["state"] == "forming"
+            and sequence is not None
+            and (
+                latest["state"] != "trade"
+                or latest["sequence"] != sequence
+                or preview["source"] != latest["source"]
+            )
+        ):
+            chart["preview"] = dict(state="source_conflict")
+        chart["today"] = latest
     return chart

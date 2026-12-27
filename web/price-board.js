@@ -3,6 +3,7 @@
 window.PriceBoard=(()=>{
   const by=id=>document.getElementById(id);
   const wrap=by("deskLayout"),left=by("tape"),right=by("modelPair"),grip=by("deskGrip");
+  let dayTape=null,pairKey="",dailyKey="";
   let active=null,frame="minute",explicit=false,scope="",listener=null,expiry=null,viewIndex=null;
   const price=x=>Number.isFinite(x)?x.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:4}):"—";
   const vol=x=>Number.isFinite(x)?x.toLocaleString("zh-CN",{maximumFractionDigits:0}):"—";
@@ -12,7 +13,7 @@ window.PriceBoard=(()=>{
   const time=t=>Number.isFinite(Date.parse(t))?fmt.format(new Date(t)):"—";
   const dateTime=t=>Number.isFinite(Date.parse(t))?local(t)+" ET":"—";
   const phase={closed:"休市",before:"盘前",during:"交易中",after:"已收盘"};
-  const status={historical:"历史回看",closed:"未开市",not_configured:"未接通盘中显示源",permission:"无有效查看许可",
+  const status={halted:"停牌或复牌待核",cancelled:"本笔成交已撤销",historical:"历史回看",closed:"未开市",not_configured:"未接通盘中显示源",permission:"无有效查看许可",
     offline:"显示源断线",rejected:"快照时间或标的不符",stale:"快照已过时",delayed:"延迟行情",forming:"本机快照 · 未闭柱",source_conflict:"来源冲突或停牌"};
   function el(tag,txt,cls){
     const x=document.createElement(tag);
@@ -113,8 +114,16 @@ window.PriceBoard=(()=>{
     const {d,chart}=active;
     const pane=by("plotFrame"),bar=by("tapeMeta");
     if(!pane||!bar)return;
-    const daily=frame==="daily",live=chart.preview,minutes=chart.minute;
+    const daily=frame==="daily",live=window.DayTape?.preview?.(d,chart)||chart.preview,minutes=chart.minute;
     for(const button of left.querySelectorAll("[data-cadence]"))button.setAttribute("aria-pressed",String(button.dataset.cadence===frame));
+    const subject=chart.historical?(d.bar_study?"历史 K 线模拟":"历史回放"):d.mode==="fixture"?"隔离测试":"本机研究";
+    by("tapePhase").textContent=subject+" · "+(phase[chart.phase]||"时段未知")+(chart.session_type==="early_close"?" · 早收":"");
+    if(daily&&window.DayTape&&window.DayCanvas){
+      dayTape??=DayTape.mount({price,duration,dateTime});
+      dayTape.show(d,chart);
+      return;
+    }
+    dayTape?.destroy();dayTape=null;
     const forming=!daily&&live.state==="forming"&&
       (d.mode==="fixture"||Date.parse(live.until)>Date.now());
     const view=daily?chart.daily:minutes;
@@ -126,11 +135,8 @@ window.PriceBoard=(()=>{
       forming?"形成中":newest?time(newest.start).slice(0,5)+" 已闭":"无分钟柱";
     pane.replaceChildren();bar.replaceChildren();
     const state=live.state==="forming"&&!forming?"stale":live.state;
-    const subject=chart.historical?(d.bar_study?"历史 K 线模拟":"历史回放"):d.mode==="fixture"?"隔离测试":"本机研究";
     const badge=daily?({current:"收盘价已收",missing:"缺日线",late:"日线迟到",unusable:"行情未通过核对",halted:"停牌"}[view.state]||"未取得日线"):
       minutes.halted?"停牌或复牌待核":status[state]||"未接通";
-    const phaseName=phase[chart.phase]||"时段未知";
-    by("tapePhase").textContent=subject+" · "+phaseName+(chart.session_type==="early_close"?" · 早收":"");
     const missing=minutes.gaps||0;
     if(newest){
       const quote=add(pane,"p","","barReading");
@@ -153,11 +159,12 @@ window.PriceBoard=(()=>{
     let source=origin||(!daily&&live.source)||"未接入";
     try{if(/^https?:/.test(source))source=new URL(source).hostname;}catch{source="来源未核";}
     add(bar,"p","来源 "+source+"　·　"+(daily?"日线":"分钟线")+"　·　美东时间");
-    add(bar,"p","数据 "+(daily?view.as_of||"—":time(observed))+"　实收 "+dateTime(received));
+    const known=!daily&&!forming&&minutes.receipt_kind==="known";
+    add(bar,"p","数据 "+(daily?view.as_of||"—":time(observed))+(known?"　可知 ":"　实收 ")+dateTime(received));
     if(chart.historical&&d.bar_study){
       add(bar,"p","按闭柱后 1 秒模拟可见。实际下载较晚，实时延迟未知。");
     }else{
-      add(bar,"p","收件延时 "+duration(lag)+(!daily&&live.delay_seconds?"　源声明延迟 "+duration(live.delay_seconds):"")+
+      add(bar,"p",(known?"可知延时 ":"收件延时 ")+duration(lag)+(!daily&&live.delay_seconds?"　源声明延迟 "+duration(live.delay_seconds):"")+
         (!daily&&!chart.historical?"　·　全市场实时覆盖未核":""));
     }
     if(!daily&&forming&&live.quote){
@@ -266,7 +273,19 @@ window.PriceBoard=(()=>{
   }
   function modelPair(d,context){
     const {card,label,prediction:m,symbol,issue,modelAt,reason,authority}=context;
+    const slot=d.slot_status||{};
+    const nextDaily=JSON.stringify([symbol,card?.version,context.trial?.version,label,d.day,d.day_gaps,authority]);
+    const next=JSON.stringify([context.page,authority,symbol,d.day,slot.slot,slot.state,slot.next_due,
+      m?.digest,m?.model_version,m?.cost_bps,issue,modelAt,reason,nextDaily,
+      d.live?.minute_observations,by("issueEvidence")?.dataset.forecast]);
+    if(pairKey===next&&right.childElementCount===2){
+      const stamp=!m&&right.firstElementChild.querySelector(".pairStamp");
+      if(stamp)stamp.textContent="核对时间 "+dateTime(d.as_of);
+      return;
+    }
+    pairKey=next;
     const first=el("article"),second=el("article");
+    first.dataset.symbol=symbol;first.dataset.session=d.day;first.dataset.mode=d.mode;
     const head=(group,title,stamp)=>{
       const line=add(group,"div",undefined,"pairTop");
       add(line,"h2",title);add(line,"small",stamp);
@@ -277,6 +296,7 @@ window.PriceBoard=(()=>{
     back.onclick=()=>left.scrollIntoView({block:"start"});
     if(Number.isFinite(m?.mean_bps)){
       first.dataset.model=m.model_version||"";
+      first.dataset.forecast=m.digest;first.dataset.slot=String(slot.slot);
       first.dataset.prior=m.card_version||"";
       add(first,"p",time(issue)+" – "+time(m.horizon_end)+" ET　·　"+time(modelAt)+" 发出","pairStamp");
       probability(first,m);
@@ -290,7 +310,8 @@ window.PriceBoard=(()=>{
         const inspect=add(first,"button","查看时格依据 ↓","evidenceLink");
         inspect.type="button";inspect.setAttribute("aria-controls",source.id);
         inspect.onclick=()=>{
-          if(!source.isConnected||source.dataset.forecast!==m.digest||!first.isConnected)return;
+          const source=by("issueEvidence");
+          if(!source?.isConnected||source.dataset.forecast!==m.digest||!first.isConnected)return;
           source.open=true;
           source.querySelector("summary").focus({preventScroll:true});
           source.scrollIntoView({block:"start"});
@@ -314,6 +335,13 @@ window.PriceBoard=(()=>{
         add(section,"div",legs.hint);
       }
     }
+    if(!d.chart.historical&&slot.symbol===symbol&&d.chart.phase==="during"&&slot.next_due)
+      add(first,"p","每 "+(d.active_settings||d.selection).minutes+" 分钟一格 · 下次核对 "+time(slot.next_due)+" ET","pairSources slotClock");
+    if(nextDaily===dailyKey&&right.childElementCount===2){
+      right.firstElementChild.replaceWith(first);
+      return;
+    }
+    dailyKey=nextDaily;
     head(second,card?.target>d.day?"下一交易日预测":"交易日预测",label);
     if(card&&card.symbol===symbol&&card.target&&Number.isFinite(card.mu_close)){
       second.dataset.prior=card.version;
@@ -334,6 +362,7 @@ window.PriceBoard=(()=>{
     right.replaceChildren(first,second);
   }
   function hide(){
+    dayTape?.destroy();dayTape=null;pairKey=dailyKey="";
     listener?.disconnect();clearTimeout(expiry);active=null;
     wrap.classList.remove("chartOpen");left.hidden=grip.hidden=right.hidden=true;
     left.replaceChildren();right.replaceChildren();
@@ -359,8 +388,8 @@ window.PriceBoard=(()=>{
        chart.daily?.symbol!==context.symbol||!Array.isArray(chart.minute?.bars)){
       hide();return;
     }
-    const next=[d.mode,d.run||"",chart.symbol,chart.day].join("/");
-    if(next!==scope){scope=next;viewIndex=null;explicit=false;}
+    const next=[d.mode,d.run||"",chart.symbol,chart.day,d.selection_revision||"",chart.historical,d.token].join("/");
+    if(next!==scope){hide();scope=next;viewIndex=null;explicit=false;}
     if(!explicit)frame=context.page==="day"||!chart.minute.bars.length&&chart.preview.state!=="forming"?"daily":"minute";
     const before=active;active={chart,d};
     wrap.classList.add("chartOpen");left.hidden=grip.hidden=right.hidden=false;
@@ -392,9 +421,10 @@ window.PriceBoard=(()=>{
       add(left,"p","链接打开官方桌面版指南。请在 Fidelity 独立应用粘贴代码。","boardHint");
     }
     by("tapeDay").textContent="美东 "+chart.day;
-    if(!before||before.chart.cutoff!==chart.cutoff||before.d.run!==d.run||before.chart.symbol!==chart.symbol||before.chart.preview?.state!==chart.preview.state||before.d.mode!==d.mode||context.page!==before.page)renderPlot();
+    if(frame==="daily"||!before||before.chart.cutoff!==chart.cutoff||before.d.run!==d.run||before.chart.symbol!==chart.symbol||before.chart.preview?.state!==chart.preview.state||before.d.mode!==d.mode||context.page!==before.page)renderPlot();
     active.page=context.page;
     modelPair(d,context);
   }
+  window.addEventListener?.("pagehide",hide);
   return {show,hide,minuteLegs};
 })();

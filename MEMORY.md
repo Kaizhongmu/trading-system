@@ -2,6 +2,8 @@
 
 ## 交接
 
+当前冻结正式和候选版本，保留现有学习和授权设置。先查[日 K 与时格显示](docs/day-slot.md#当天日-k-与签发时钟)及[产品运行回执](docs/governance/product-workflow.md)。服务停机时不会触发下一项任务，恢复前核实原工作区与启动参数。
+
 [时格方差候选](docs/drift-comparison.md#按已闭时格的方差缩放残差)只读封存回放。先看 `profiles` 的曲线来源和实际变化格数。下一次比较需新的独立日期、可复核的历史输入与成熟标签，保留现有正式模型。
 
 [尾盘输入](docs/drift-comparison.md#隔夜与开盘收益能否用于尾盘)已接入 `horizon-study --opening-market`。以后先查三路实收、同源昨收和连续开盘半小时。已用开发日不选系数，旧回放不补凭据。
