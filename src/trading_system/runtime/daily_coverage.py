@@ -58,7 +58,11 @@ def latest(days, records, selection_ref):
 
 
 def history(book, begin, last, at):
-    """Read a bounded ledger projection with the activation's own warm-up flag."""
+    """Read scoring views of mature labels without altering sealed receipts."""
+    from .inputs import Feed
+    from .outcomes import scoring_label
+
+    feed = Feed(book)
     cutoff = instant(at).isoformat(timespec="microseconds")
     plan = book.latest("plan", at) or {}
     floor = plan.get("first") or (plan.get("initialization") or {}).get("through_exclusive")
@@ -95,7 +99,7 @@ def history(book, begin, last, at):
                 <= instant(y["available_at"])
                 <= instant(received)
             ):
-                labels[day] = y
+                labels[day] = scoring_label(feed, row, y)
     return records, labels, warm
 
 

@@ -104,6 +104,101 @@ class Accuracy(TestCase):
         self.assertIn("day-residual/1 | 2 | 2 | 2", text)
         self.assertIn("启用门控格数", text)
 
+    def test_sealed_replay_readers_exclude_only_the_wrong_anchor(self):
+        from math import sin
+        from trading_system.runtime import desk, workspace
+        from trading_system.runtime.clock import calendar, et
+        from trading_system.runtime.inputs import names
+
+        # Isolated anonymous inputs for two sessions. Only the first issue
+        # uses a revised previous close that differs from the original print.
+        def sources(feed, settings, at, **kwargs):
+            sample = [r for r in calendar(FIRST, LAST) if r["close_at"] and r["session_date"] <= LAST][
+                -36:
+            ]
+            with feed.book.transaction():
+                for i, session in enumerate(sample):
+                    for j, symbol in enumerate(names(SETTINGS)):
+                        value = 70 + 2 * j + sin((0.5 + j) * i)
+                        bar = dict(
+                            kind="daily",
+                            symbol=symbol,
+                            day=session["session_date"],
+                            open=value,
+                            close=value + 0.1 * sin(i),
+                            high=value + 0.2,
+                            low=value - 0.2,
+                            volume=1100 + i,
+                            source="anonymous",
+                            available_at=session["close_at"],
+                            adjustment="adjusted",
+                            adjustment_version="a1",
+                        )
+                        feed.put(bar)
+                        if symbol == SETTINGS["symbol"] and bar["day"] == "2026-11-25":
+                            feed.put(
+                                dict(
+                                    bar,
+                                    available_at=stamp("2026-11-26", "15:12"),
+                                    close=bar["close"] - 2,
+                                    low=value - 2.2,
+                                )
+                            )
+            return dict(daily=[], news=[], gaps=[])
+
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name).resolve()
+        run = "legacy"
+        at = stamp(LAST, "17:00")
+        with patch.object(workspace, "sources", side_effect=sources), patch.object(
+            workspace,
+            "initialization",
+            return_value=dict(first=None, eligible_sessions=0, required_sessions=20, receipts={}),
+        ), patch.object(outcomes, "close_anchor_mismatch", return_value=False):
+            old = workspace.replay(home, run, settings=SETTINGS, start=FIRST, end=LAST, as_of=at)
+            original = Path(evaluation.export(home, run)["file"])
+        archive = original.parent
+        preserved = {
+            p: p.read_bytes()
+            for p in (archive / "report.json", archive / "plan.json", original, home / "latest.json")
+        }
+        self.assertEqual(old["close"]["model"]["n"], 2)
+        self.assertEqual(old["accuracy"]["close"]["labeled"], 1)
+        saved = workspace.read_report(home)
+        self.assertEqual(saved, old)
+        with self.assertRaisesRegex(ValueError, "REPORT_CHANGED"):
+            workspace.report_view(home, dict(saved, production=True))
+        view = workspace.report_view(home, saved)
+        self.assertEqual(view["original_report"], digest(canonical(old)))
+        self.assertEqual(view["anchor_exclusions"], [FIRST])
+        self.assertIsNone(view["days"][0]["actual_close"])
+        self.assertIsNone(view["days"][0]["actual_on"])
+        self.assertEqual(view["days"][-1], saved["days"][-1])
+        for key, n in (("close", 1), ("overnight", 1), ("intraday", 2)):
+            self.assertEqual(view[key]["model"]["n"], n)
+            self.assertEqual(view["part1_review"]["targets"][key]["n"], n)
+            self.assertEqual(view[key]["paired"]["zero"]["n"], n)
+        self.assertEqual(view["six_minutes"], saved["six_minutes"])
+        self.assertEqual(view["accuracy"]["heat"], saved["accuracy"]["heat"])
+        book = Book(home / "fixture", "fixture")
+        book.close()
+        for params in ({"view": ["report"]}, {"run": [run]}, {"study": [desk.study_key(run)]}):
+            page = desk.display(home, params, None, lambda: et(LAST, "17:00"), "fixture")
+            self.assertEqual(page["report"], view)
+        note = evaluation.export(home)
+        self.assertEqual(note, evaluation.export(home, run))
+        self.assertEqual(note["pairs"], dict(intraday=2, overnight=1, close=1, six_minutes=0))
+        fresh = Path(note["file"])
+        self.assertNotEqual(fresh.parent, archive)
+        self.assertIn(FIRST + " 的隔夜和收盘评分", fresh.read_text())
+        self.assertEqual(saved, workspace.read_report(home, run))
+        self.assertEqual(saved, old)
+        self.assertEqual(preserved, {p: p.read_bytes() for p in preserved})
+        fresh.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "EVALUATION_CHANGED"):
+            evaluation.export(home, run)
+
     def test_daily_same_scope_correction_keeps_price_heat_and_intraday_only(self):
         symbol = SETTINGS["symbol"]
         start, at = stamp(t="09:34:09"), stamp(t="13:01")
@@ -147,7 +242,16 @@ class Accuracy(TestCase):
                 view = result.project(book, at, symbol=symbol, day=FIRST)
                 saved = metrics.report(book, FIRST, FIRST, at)
                 report = saved["accuracy"]
-                self.assertEqual(evaluation.audit(book, saved)["accuracy"], report)
+                audited = evaluation.audit(book, saved)
+                self.assertEqual(audited["accuracy"], report)
+                line = saved["days"][0]
+                self.assertEqual("CLOSE_ANCHOR_MISMATCH" in line["gaps"], revised)
+                for key, field in (("id", "intraday"), ("on", "overnight"), ("close", "close")):
+                    eligible = key == "id" or not revised
+                    self.assertEqual(line["actual_" + key], label[key] if eligible else None)
+                    self.assertEqual(saved[field]["model"]["n"], int(eligible))
+                    self.assertEqual(audited["pairs"][field], int(eligible))
+                    self.assertEqual(saved[field]["paired"]["zero"]["n"], int(eligible))
                 errors = engine._errors(SETTINGS, at)
                 self.assertEqual(view["status"], "mature")
                 self.assertEqual(view["card_version"], issued["card_version"])

@@ -1156,7 +1156,7 @@ function assessment(d){
   });
   screen(box("",box("row",title("04　历史模拟",r.first+" — "+r.last,symbol+"　·　"+c.sessions+" 个交易日 · 截至 "+local(r.as_of)+" 的可用标签"),sel),
     stats([["日频发出",c.daily+" / "+c.sessions,"已核 "+c.settled+" 日"],scope?["本次范围","仅日线","未安排盘中时格"]:["六分钟发出",c.issued+" / "+c.planned,"已核 "+c.labeled+" 格"],["方向准确率",pct(m.direction),m.hits+" 票命中，共 "+m.votes+" 票"],["平均 log score",num(m.log_score,4),m.n+" 个有效样本"]]),
-    p((scope?priceStudyLine(scope):"")+"两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。"+(r.net_return==null?
+    p((r.anchor_exclusions?.length?"复核发现 "+r.anchor_exclusions.length+" 天的前收价不一致，已排除这些天的隔夜和收盘评分。日内和放量结果保留，原报告未改。":"")+(scope?priceStudyLine(scope):"")+"两周样本仅用于初步诊断。空格表示未能评估，回放不增加正式影子天数。"+(r.net_return==null?
         "缺少可核验的成交与成本，不报告净收益。":"单仓不重叠，扣费后模拟收益 "+pct(r.net_return)+"，压力成本下 "+pct(r.execution.stress_return)+"。"),"callout"),
     details("输入覆盖与初始化",box("",
       scope?p("名单来源 "+short(scope.intake)+" · 核验收件 "+short(scope.receipt)):p("已检查 "+c.checked+" / "+c.planned+" 格。停报 "+c.no_prediction+" 格，错过 "+c.missed+" 格。"),

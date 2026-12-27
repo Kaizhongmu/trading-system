@@ -11,7 +11,7 @@ from .book import Book
 from .clock import calendar, et
 from .inputs import Feed
 from .metrics import accuracy, minute_point, report
-from .workspace import child, read_report, save
+from .workspace import child, private, read_report, report_view, save
 
 NAMES = dict(intraday="开盘至收盘", overnight="前收至开盘", close="前收至收盘", six_minutes="未来六分钟")
 CONTROLS = dict(
@@ -138,9 +138,9 @@ def _daily(feed, book, row, label, session, values):
         and label["source"] == digest(canonical([old, bar])),
         "AUDIT_LABEL_ORIGIN",
     )
-    if "close_gap" in label:
-        from .outcomes import close_anchor_mismatch
+    from .outcomes import close_anchor_mismatch
 
+    if "close_gap" in label:
         check(
             label["close_gap"] == "CLOSE_ANCHOR_MISMATCH"
             and label["on"] is None
@@ -170,6 +170,9 @@ def _daily(feed, book, row, label, session, values):
             bar["open"] if key == "id" else old["close"], bar["open"] if key == "on" else bar["close"]
         )
         _same(label[key], y, "AUDIT_DAILY_VALUE")
+        # Check legacy returns against their original prices even when ineligible.
+        if key != "id" and close_anchor_mismatch(row, old):
+            continue
         m, s = _daily_point(card, key)
         beta = card["market_on"] + card["market_id"] if key == "close" else card["market_" + key]
         yesterday = card.get("sigma_yesterday")
@@ -436,6 +439,8 @@ def _shortfalls(row):
         results.append("窗口有交易中断，日标签不计分")
     elif not row["settled"]:
         results.append("日标签未齐")
+    if "CLOSE_ANCHOR_MISMATCH" in row["gaps"]:
+        results.append("前收价不一致，隔夜和收盘不计分")
     if "LAGGED_DAILY" in row["gaps"]:
         results.append("日线晚到")
     if "RAW_PRICES" in row["gaps"]:
@@ -732,7 +737,13 @@ def render(r, context, plan):
             if not study
             else ""
         )
-        + "历史回放的实钟连续有效影子日为 0。属初步诊断，无交易指令。",
+        + "历史回放的实钟连续有效影子日为 0。属初步诊断，无交易指令。"
+        + (
+            f"复核原报告 `{r['original_report']}` 时发现前收价不一致，"
+            f"已排除 {'、'.join(r['anchor_exclusions'])} 的隔夜和收盘评分。日内和放量结果保留。"
+            if r.get("anchor_exclusions")
+            else ""
+        ),
         "## 可用历史与运行记录",
         f"初始化起点 {w['first'] or '无可用前缀'}。可追溯 {w['eligible_sessions']} 个交易日，"
         f"配置所需窗口 {w['required_sessions']} 日。日期跨度不说明每路有数据，初始化不计分。",
@@ -880,9 +891,15 @@ def export(home, run=None):
         b.verify()
         check(b.read("result", "final")["report"] == digest(canonical(r)), "AUDIT_REPORT")
         plan = b.read("plan", "plan")
+        r = report_view(home, r, opened=b)
         result = audit(b, r)
         raw = render(r, result, plan).encode()
-        path = folder / "evaluation.md"
+        # Keep the immutable archive layout, including any prior evaluation.
+        path = (
+            private(home / "evaluations") / f"{r['run']}-{digest(raw)[:16]}.md"
+            if r.get("anchor_exclusions")
+            else folder / "evaluation.md"
+        )
         if path.exists():
             check(not path.is_symlink() and path.read_bytes() == raw, "EVALUATION_CHANGED")
         else:

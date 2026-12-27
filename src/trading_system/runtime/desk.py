@@ -19,7 +19,7 @@ from .approved_view import current as shadow_current, historical as shadow_outco
 from .clock import date_at, day_tasks, et, SCHEDULE_NOTICE
 from ..trading_clock import calendar_rows
 from .inputs import desk_reads, utc
-from .workspace import REPO, STUDY_NAME, child, check_study, read_report
+from .workspace import REPO, STUDY_NAME, child, check_study, read_report, report_view
 
 WEB = REPO / "web"
 FILES = {
@@ -889,6 +889,8 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
     archived_default = False
     try:
         summary = None if current else read_report(home, run, defer_archive=not requested_report)
+        if not run and summary and not day and slot is None:
+            summary = report_view(home, summary)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         if run:
             raise
@@ -912,7 +914,12 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
         book.conn.execute("PRAGMA query_only=ON")
         book.conn.execute("BEGIN")
         if run:
-            check(book.read("result", "final")["report"] == digest(canonical(summary)), "REPORT_CHANGED")
+            if day or slot is not None:
+                check(
+                    book.read("result", "final")["report"] == digest(canonical(summary)), "REPORT_CHANGED"
+                )
+            else:
+                summary = report_view(home, summary, opened=book)
         # A running fixture uses its supplied wall clock, including days off.
         # A mounted historical replay still opens on its saved session.
         cursor_day = day
