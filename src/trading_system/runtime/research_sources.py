@@ -275,6 +275,9 @@ def _get(url, agent, *, limit=_LIMIT):
 
 def sec_records(cik, *, agent, limit=10, snapshot=None):
     """One explicit free SEC submissions GET. Acceptance != publication or body."""
+    from .sec_facts import _cik
+    from .sec_disclosures import filing_items
+
     check(
         type(cik) is str
         and re.fullmatch(r"[0-9]{1,10}", cik)
@@ -282,16 +285,35 @@ def sec_records(cik, *, agent, limit=10, snapshot=None):
         and 1 <= limit <= 100,
         "SEC_SCOPE",
     )
-    url = f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json"
+    cik = _cik(cik)
+    url = f"https://data.sec.gov/submissions/CIK{cik}.json"
     start = _now()
     try:
         data = _get(url, agent)
         seen = _now()
         packet = decode(data)
-        check(int(packet["cik"]) == int(cik), "SEC_CIK")
+        check(_cik(packet["cik"]) == cik, "SEC_CIK")
+        tickers = packet.get("tickers")
+        if type(tickers) is not list or not all(type(t) is str and t for t in tickers):
+            tickers = None
         recent = packet["filings"]["recent"]
         rows = []
-        for i, accession in enumerate(recent["accessionNumber"][:limit]):
+        accessions = recent["accessionNumber"]
+        check(type(accessions) is list, "SEC_INDEX")
+        for key in ("form", "primaryDocument"):
+            check(type(recent[key]) is list and len(recent[key]) == len(accessions), "SEC_INDEX")
+        accepted = recent.get("acceptanceDateTime")
+        items = recent.get("items")
+        request_sha256 = digest(data)
+        for i, accession in enumerate(accessions[:limit]):
+            form = recent["form"][i]
+            check(type(form) is str and form.strip(), "SEC_FORM")
+            # A short column cannot be aligned to an accession unambiguously.
+            raw = items[i] if type(items) is list and len(items) == len(accessions) else None
+            codes, status = filing_items(form, raw)
+            acceptance = (
+                accepted[i] if type(accepted) is list and len(accepted) == len(accessions) else None
+            )
             doc = recent["primaryDocument"][i]
             check(
                 re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
@@ -305,7 +327,7 @@ def sec_records(cik, *, agent, limit=10, snapshot=None):
             )
             row = _lead(
                 "SEC",
-                f"{packet['name']} · {recent['form'][i]} · {accession}",
+                f"{packet['name']} · {form} · {accession}",
                 loc,
                 "SEC",
                 start,
@@ -317,8 +339,13 @@ def sec_records(cik, *, agent, limit=10, snapshot=None):
                 dict(
                     row,
                     accession=accession,
-                    request_sha256=digest(data),
-                    acceptance_text=recent["acceptanceDateTime"][i],
+                    cik=cik,
+                    sec_tickers=tickers,
+                    form=form,
+                    items=codes,
+                    item_202=status,
+                    request_sha256=request_sha256,
+                    acceptance_text=acceptance if type(acceptance) is str else None,
                 )
             )
         if rows and snapshot is not None:

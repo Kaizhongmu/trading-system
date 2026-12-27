@@ -101,7 +101,11 @@ def intervals(feed, symbol, at, peers=()):
     if not frontier[0]:
         return ()
     key = symbol, tuple(peers), frontier
-    cache = feed.restrictions
+    cache = getattr(getattr(feed, "book", None), "_desk_intervals", feed.restrictions)
+    if cache is not feed.restrictions:
+        # Multiple readers in the same query-only transaction. Only identical
+        # as-of times may reuse a result, even when the news count did not move.
+        key = (*key, instant(at))
     if key not in cache:
         materials = _relevant(feed.envelopes("news", at), symbol)
         result = _history(materials, symbol, peers) if materials else ()

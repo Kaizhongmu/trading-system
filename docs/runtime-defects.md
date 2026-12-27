@@ -310,3 +310,6 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT92-B | 参数全局缓存跨新运行复用，旧账复核又依赖现有配置 | 隔离激活时核对配置并随当日记录封存，按原件核验已存预测。热进程重新开账也会拒绝错误参数。test_minute_residual |
 | RT92-C | 只引用原证据的一部分、仅改网页时间、双来源纠正分歧时可能错误触发或持续停报 | 同一正文沿用原重大事件时限。两路的更正和复核都到齐才解除原分歧，测试交付顺序互换、删引用、修改页面时间与真正的新正文。test_event_sources |
 | RT93 | 旧账前收错配时，详情已停分，但汇总仍会记作方向命中 | 按原标签截止时的价格复核。命令行、默认和指定回放、评估导出及区间覆盖排除该日隔夜与收盘，保留日内和放量，复核版另存。test_accuracy |
+| RT94 | 原件实收、SEC 受理与申报附件可混淆，改链后旧关联可能沿用 | 分开时钟，核主体和明确引用。主文与公司镜像的关联撤回后重开复核，不回写已发日卡。见 test_sec_disclosures、test_sec_night、test_sec_event_handoff |
+| RT95 | 新收缩研究原型接受了评分以后、下次拟合以前收到停牌更正的旧标签 | 在每次冻结前查三路输入中断、个股目标窗口和已知否决。保留原评分。早期短窗受影响时单独剔除该窗。见 test_minute_shrink |
+| RT96 | 每份引用重复打开同批线索，工作台重复解析重叠日线 | 一次请求按键取件。只读快照内复制可变字段，只复用同一主体与截止的中断结果。见 test_brief_lookup、test_observation_inputs、test_price_board |

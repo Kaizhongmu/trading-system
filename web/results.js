@@ -11,7 +11,7 @@ function stampedSelector(label,items,value,onchange){
   return group;
 }
 const scoreLabels={intraday:"开盘至收盘",overnight:"前收至开盘",close:"前收至收盘",six_minutes:"未来六分钟",
-  original:"原模型",residual:"残差候选",segments:"分时段收缩",window:"六分钟均值",d1:"漂移候选 D1",frozen:"冻结版",model:"原预测",market:"市场 β",zero:"同风险零收益",unit_gate:"门控固定为一",ofi:"订单流",yesterday:"昨日风险",naive:"零收益"};
+  original:"原模型",shrink:"收缩候选",prior:"训练期方向先验",residual:"残差候选",segments:"分时段收缩",window:"六分钟均值",d1:"漂移候选 D1",frozen:"冻结版",model:"原预测",market:"市场 β",zero:"同风险零收益",unit_gate:"门控固定为一",ofi:"订单流",yesterday:"昨日风险",naive:"零收益"};
 const hitText=hit=>hit===true?"命中":hit===false?"未命中":"无有效票";
 function scoreLine(name,point,actual){
   const scored=actual!=null&&point.available;
@@ -73,7 +73,7 @@ function eventWindows(events,windows,area="day"){
   };
   for(const event of events){
     const rows=windows.filter(x=>x.symbol===event.symbol&&x.event_id===event.event_id&&x.version===event.version).sort((a,b)=>a.k-b.k);
-    const name=({earnings:"财报",macro:"宏观",expiry:"到期"})[event.kind]||tr(event.kind);
+    const name=({earnings:"财报",guidance:"公司指引",macro:"宏观",expiry:"到期"})[event.kind]||tr(event.kind);
     const direction=({positive:"正向",negative:"负向",neutral:"中性"})[event.direction_group];
     const head=event.symbol+" · "+name+" · "+event.first_day+"　"+direction+"　已成熟 "+rows.filter(x=>x.status==="mature").length+" / "+rows.length;
     const item=box("event-followup",
@@ -279,8 +279,9 @@ function linkedResearch(r){
   chosen.append(volumeEffect(basis.risk));
   if(basis.events.length){
     chosen.append(table(["事件","首次可知 ET","可用 ET","年龄（交易日）","隔夜","日内","响应"],basis.events.map(x=>
-      [({earnings:"财报",macro:"宏观",expiry:"到期"})[x.kind]||tr(x.kind),local(x.first_known_at),local(x.available_at),x.k,bp(x.on),bp(x.id),
+      [({earnings:"财报",guidance:"公司指引",macro:"宏观",expiry:"到期"})[x.kind]||tr(x.kind),local(x.first_known_at),local(x.available_at),x.k,bp(x.on),bp(x.id),
        ({NO_COLD_AMPLITUDE:"缺少获准幅度",DECAY:"冷启动衰减",DECAY_EXPIRED:"已过衰减窗口"})[x.mode]||tr(x.mode)])));
+    for(const x of basis.events)if(x.disclosure)chosen.append(disclosureEvidence(x.disclosure));
   }else chosen.append(p("此卡没有可计入收益的事件增量。","note"));
   if(r.event_results?.length){
     const issue={BEFORE_CLOSE:"尚未收盘",DIFFERENT_EVENT_EDITION:"事件或基准已换版",MISSING_EVENT_WINDOW:"无匹配的事件窗口",
@@ -515,6 +516,26 @@ function residualComparison(r){
     mismatch?p("前收不一致，原模型和候选均不计收盘成绩。","warn"):box(""),
     table(["版本","预测","上涨概率","波动","实际","实际减预测","方向","对数得分"],rows)));
 }
+function frozenComparison(r,item){
+  const x=r.shrink_comparison;
+  if(!x||x.card!==r.card_version||x.primary!==r.prediction_ref||x.issued_at!==r.issued_at||
+     Date.parse(x.horizon_end)!==Date.parse(r.end)||Date.parse(x.locked_at)>Date.parse(r.issued_at))
+    return p("收缩候选缺少同一时点的有效记录，仅显示已核对的预测。","warn");
+  const actual=item.actual_bps,rows=[scoreLine("model",item.model,actual)];
+  const alt=r.residual_comparison?.alternative;
+  if(alt?.forecast?.available&&alt.issued_at===x.issued_at&&alt.card_version===x.card)
+    rows.push(scoreLine("window",alt.forecast,actual));
+  rows.push(scoreLine("shrink",x.forecast,actual));
+  const cause=x.gap==="NO_WINDOW"?"连续六分钟输入不齐":"成熟训练日不足两天";
+  const effect=x.status==="research"?(x.coefficient===0?"权重为零，本格保留原预测。":"按冻结权重修正原预测。"):cause+"，本格沿用原预测。";
+  const prior=x.prior_up==null?"训练期方向先验未知，成熟方向样本不足。":
+    "训练期上涨概率 "+pct(x.prior_up,2)+"，来自此前 "+x.prior_days+" 日的 "+x.prior_samples+" 个非平盘结果。"+
+    (actual==null?"等待目标窗口成熟。":actual===0?"实际平盘，不计概率。":(x.prior_up===0.5?"中性不投票":hitText(x.prior_hit))+"，Brier "+num(x.prior_brier,6)+"。");
+  return details("隔离研究 · 训练期先验与六分钟收缩",box("block frozen-fit",
+    p(x.version+" · "+local(x.locked_at)+" ET 冻结 · "+short(x.fit_digest),"note"),
+    p("拟合使用此前 "+x.days+" 日的 "+x.samples+" 个成熟窗口，权重 "+num(x.coefficient,4)+"。"+effect),
+    p(prior,"note"),table(["版本","预测","上涨概率","波动","实际","实际减预测","方向","对数得分"],rows)));
+}
 function pricingResult(r){
   if(r.status==="missing"||r.status==="stopped"){
     const blocked=box("",p((r.status==="stopped"?"已停报":"没有签发记录")+" · "+r.day+"　"+r.symbol,"warn"),
@@ -558,6 +579,8 @@ function pricingResult(r){
   if(isSlot&&["fixture","replay"].includes(r.mode)&&r.residual_gap==="RESIDUAL_SPEC_UNAVAILABLE"){
     out.append(p("隔离研究的六分钟残差参数缺失或版本不符，本格仅显示原模型结果。","note"));
   }else if(r.residual_comparison)out.append(residualComparison(r));
+  if(isSlot&&["fixture","replay"].includes(r.mode)&&(r.shrink_comparison||r.shrink_gap))
+    out.append(frozenComparison(r,item));
   if(r.candidate)out.append(candidateComparison(r.candidate,item.actual_bps));
   if(r.opening)out.append(details("盘前各版与实际启用记录",openingHistory(r.opening,r.card_version)));
   if(!isSlot)out.append(dailyTerms(r));
@@ -1800,6 +1823,38 @@ function comparisonDays(block){
       (block.gated==null?"":"新窗启用门控 "+block.gated+" 格。"),"note"),
     stops.length?p("候选未发出　"+stops.join("，")+"。","note"):box(""));
 }
+function shrinkDays(block){
+  const keys=["model","window","prior","shrink"],total=block.totals;
+  const common=(label,r)=>{
+    const c=r.common;
+    return [label,r.planned,keys.map(k=>r.full[k].issued).join(" / "),c.probability_n,c.votes,
+      c.votes?keys.map(k=>c.hits[k]).join(" / "):"—",keys.map(k=>num(c.brier[k],6)).join(" / ")];
+  };
+  const display=(label,r,measure,fmt)=>{
+    const c=r.coverage[measure];
+    return [label,measure==="direction"?"命中率":"Brier",fmt(c.total),fmt(c.paired),fmt(c.window_selection),fmt(c.model_selection)];
+  };
+  const days=[...block.days.map(r=>[r.day,r]),["合计",total]];
+  return details("隔离研究 · 按日冻结的方向先验与收缩权重",box("block shrink-report",
+    p(block.version+" · 原模型、六分钟均值、训练期方向先验、收缩候选依次排列。仅比较四版同时可评分的时格。"),
+    table(["交易日","应发","四版实发","共同概率数","共同票","四版命中","四版 Brier"],days.map(([label,r])=>common(label,r))),
+    table(["版本","有标签","平盘","中性","命中 / 票","可评","Brier"],keys.map(k=>{
+      const a=total.full[k];
+      return [scoreLabels[k],a.labeled,a.flat,a.neutral,a.hits+" / "+a.votes,a.probability_n,num(a.brier,6)];
+    })),
+    p("预热 "+total.warmup+" 格，其中 "+total.warmup_labeled+" 格有标签。拟合可用 "+total.fitted+" 格，修正 "+total.changed+" 格，回退 "+total.fallback+" 格。","note"),
+    table(["冻结日","先验天数 / 票","训练期上涨概率","拟合天数 / 窗","权重","版本"],block.days.map(r=>{
+      const f=r.fit;
+      return [r.day,f?f.prior_days+" / "+f.prior_samples:"—",pct(f?.prior_up,2),
+        f?f.days+" / "+f.samples:"—",num(f?.coefficient,4),short(f?.digest)];
+    })),
+    node("h4","六分钟均值与原模型的差距"),
+    p("各项均用六分钟均值减原模型。总差等于同窗变化加两端覆盖差。命中率以百分点计，Brier 越小越好。","note"),
+    table(["交易日","指标","总差","同窗变化","均值覆盖差","原版覆盖差"],days.flatMap(([label,r])=>[
+      display(label,r,"direction",v=>Number.isFinite(v)?num(100*v,3):"—"),display(label,r,"brier",v=>num(v,6))])),
+    p("各日等权。收缩相对六分钟均值的共同 Brier 日均差 "+num(block.deltas.window.mean,6)+
+      "，标准误 "+num(block.deltas.window.se,6)+"，可评 "+block.deltas.window.days+" 日。缺样本时不作优劣判断。","note")));
+}
 function accuracyPanel(r){
   const data=r.accuracy;
   if(!data)return box("");
@@ -1831,6 +1886,7 @@ function accuracyPanel(r){
     table(["目标","同窗对照","配对数","日数","日均 Brier 改善","标准误"],residuals.flatMap(([title,v])=>
       Object.entries(v.probability.pairs).map(([key,x])=>[title,scoreLabels[key]||key,x.n,x.days,num(x.delta,6),num(x.se,6)]))),
     ...[data.close.segment_comparison,min.window_comparison].filter(Boolean).map(comparisonDays),
+    min.shrink_comparison?shrinkDays(min.shrink_comparison):box(""),
     p("发出率和方向票分别核算。启用门控格数只计签发时有波动分位且原模型 g ≠ 1 的实发格。缺少同窗样本的对照不作优劣判断，研究结果不替换现行模型。","note"))):box("");
   const direction=[["次日收盘",data.close],["未来六分钟",min],["六分钟漂移候选",trial],
     ...residuals.map(([title,v])=>[title+"残差候选",v])]

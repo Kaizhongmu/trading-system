@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from ..core import check, instant
 from ..news_routes import APPLE, WEB
 from . import research_companies as companies
-from .brief_material import published_time, source
+from .brief_material import published_time, sources
 from .book import ticker
 from .inputs import Feed
 from .research_evidence import _claims, ref, text, register
@@ -384,9 +384,11 @@ def assemble(book, draft, at):
     check(settings and settings["symbol"] == draft["symbol"], "SELECTION_CHANGED")
     kind = draft["kind"]
     lookup, head = material_sources(book, at)
-    editions = {}
+    editions, filings = {}, []
     feed = Feed(book)
     for _, row in feed.envelopes("news", at):
+        if kind == "event" and row.get("method") == "sec_submissions":
+            filings.append(row)
         if row.get("method") == "reviewed_original" and row.get("kind") == "article":
             editions.setdefault(row["article_id"], []).append(row)
     evidence, inputs, mapping = {}, [], {}
@@ -412,9 +414,17 @@ def assemble(book, draft, at):
             check(context["scope"] == Engine.research_scope(settings), "SELECTION_CHANGED")
         check(instant(context["cutoff"]) <= instant(draft["at"]) <= instant(at), "FUTURE_DRAFT")
         packet.update(context=context, method=draft["method"])
+    originals = sources(book, (slot["lead"] for slot in draft["references"]), at)
     for slot in draft["references"]:
         idx, key = slot["index"], slot["lead"]
-        original, _ = source(book, key, at)
+        original, _ = originals[key]
+        if (
+            kind == "event"
+            and draft["proposal"]["type"] in ("earnings", "guidance")
+            and original.get("method") == "sec_submissions"
+            and original.get("form") in ("8-K", "8-K/A")
+        ):
+            raise ValueError("SEC_RELEASE_REQUIRED")
         proof = lookup.get(key)
         check(proof, "SOURCE_MATERIAL_REQUIRED")
         latest = head[(proof["channel"], proof["source_url"])]
@@ -453,6 +463,9 @@ def assemble(book, draft, at):
             if key in active:
                 evidence[key] = active[key]
         if kind == "event":
+            from .sec_events import attach as attach_disclosure
+
+            attach_disclosure(book, at, job, filings, evidence, lookup, head)
             prior = expectation(job, active | evidence, indicators(jobs["indicator"], active, Counter()))
             if prior:
                 packet["consensus_inputs"] = dict(

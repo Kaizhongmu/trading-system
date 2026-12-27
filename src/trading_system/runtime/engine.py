@@ -753,6 +753,11 @@ class Engine:
                     from .minute_residual import freeze_parameters
 
                     row["minute_residual_parameters"] = freeze_parameters()
+                    from . import minute_shrink
+
+                    state = minute_shrink.freeze(self.b, row)
+                    if state is not None:
+                        row["minute_shrink_fit"] = state
                 trial = comparison(self, row, panel)
                 if trial is not None:
                     row["residual_comparison"] = trial
@@ -910,6 +915,7 @@ class Engine:
                 rec["drift_comparison"] = trial
             from .minute_residual import MissingSpecification, residual_comparison
 
+            previous = []
             try:
                 residual = residual_comparison(
                     self.b.mode,
@@ -930,6 +936,12 @@ class Engine:
                     window = minute_window.comparison(self.b.mode, rec, row, previous)
                     if window is not None:
                         rec["window_comparison"] = window
+            if row.get("minute_shrink_fit"):
+                from . import minute_shrink
+
+                check_point = minute_shrink.comparison(self.b.mode, rec, row, previous)
+                if check_point is not None:
+                    rec["shrink_comparison"] = check_point
         self.b.send("slot", key, rec)
         if prediction.get("mean_bps") is not None and not features["gaps"] and features.get("close"):
             due = utc((end + HORIZON).isoformat())

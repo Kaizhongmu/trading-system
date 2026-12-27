@@ -252,6 +252,14 @@ function companyEvidence(c,comparisons=[]){
   if(c.gaps.length)out.append(gaps(c.gaps));
   return out;
 }
+function disclosureEvidence(proof){
+  const kind=x=>x.release_kind==="issuer"?"公司公告":"附件 "+x.exhibit_number;
+  return box("disclosure-evidence block",node("h4","SEC 8-K · Item 2.02"),
+    p("申报 "+proof.accession+" · SEC 受理 "+(proof.accepted_at?local(proof.accepted_at):"时间未知")+" · 主文收件 "+local(proof.filing_received_at)+" ET","note"),
+    table(["公告来源","首发 ET","原件收件 ET","证据版本"],
+      proof.releases.map(x=>[kind(x),local(x.published_at),local(x.release_received_at),short(x.article_ref)])),
+    p("材料齐备 "+local(proof.ready_at)+" ET。"+(proof.releases.length>1?"同次公告合并计入一次。":"")+"复核完成后才可用于日卡。","note"));
+}
 function eventLedger(r){
   const ledger=r.event_status;
   const section=panel("事件库与本轮变更");
@@ -281,6 +289,7 @@ function eventLedger(r){
         m?.mode==="DECAY_EXPIRED"?"已关联日卡 · 衰减期已结束":m?"日卡已计算增量":"已关联日卡 · 无单列增量";
       const row=box("event-entry block",p(e.reason),p(tr(e.relation)+" · 首个影响日 "+e.first_day+" · 第 "+e.revision+" 版","note"),
         p("首发 "+local(e.first_published_at)+" ET · 首次可知 "+local(e.first_known_at)+" ET · 核定版本 "+local(e.available_at)+" ET","note"));
+      if(e.disclosure)row.append(disclosureEvidence(e.disclosure));
       if(e.status==="review_blocked")row.append(p("研究复核未通过。请在本页查看复核工作单。","warn"));
       for(const reason of e.exclusions)row.append(p(why[reason]||tr(reason),"warn"));
       row.append(table(["三份独立评估","中位数","极差"],[

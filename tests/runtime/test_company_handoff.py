@@ -28,7 +28,9 @@ new = selection(
 )
 
 
-def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_until=None):
+def populate(
+    engine, *, missing=False, amplitude=False, neutral=False, valid_until=None, include_event=True
+):
     a, b = lab.article(), lab.article(lab.APPLE)
     data = lab.checked(a) + lab.checked(b)
     for j, symbol in enumerate(lab.NAMES, 1):
@@ -48,7 +50,8 @@ def populate(engine, *, missing=False, amplitude=False, neutral=False, valid_unt
     if neutral:
         for vote in event["ballots"]:
             vote["direction"] = 0.05
-    data += lab.checked(event)
+    if include_event:
+        data += lab.checked(event)
     if amplitude:
         data += lab.checked(
             dict(

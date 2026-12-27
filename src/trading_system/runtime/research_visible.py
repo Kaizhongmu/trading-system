@@ -575,6 +575,7 @@ def event_status(research, card=None):
                         )
                     },
                     changed=key in changed,
+                    **({"disclosure": row["disclosure"]} if "disclosure" in row else {}),
                     reprints=[
                         dict(
                             available_at=duplicate["available_at"],
