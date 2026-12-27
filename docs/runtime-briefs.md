@@ -94,6 +94,12 @@
 
 匿名复验见 `test_sec_event_handoff`。早收日公告按时收齐和复核后，次日隔夜、日内两项均发生变化。同一公告到次日 08:45 才收到时，盘前 v1 和 v2 均不得使用它。运行 `PYTHONPATH=.:src:tests/runtime .venv/bin/python -B tests/runtime/browser_journal.py --evidence --driver /path/to/python-with-playwright` 可检查两种屏宽下的合并事件和六分钟结果。测试不访问真实供应商。
 
+### 离线核对唯一申报
+
+已有私有 SEC submissions 索引时，可用 `./trade sec-index --file "$INDEX" --cik "$CIK" --accession "$ACCESSION"`。仅读本地文件，在完整 recent 列中锁定唯一申报号，核对主体、受理时间、表单、条款及目录。返回本次读取时间、原始响应摘要和待审线索。收件人联系信息、联网和正式配置均不需要。此命令不会自动入正式库，也不推断首发。申报受理、原件实收、独立复核分别计时。
+
+常规发现仍读前 10 条。单条路径不合法仅隔离该行。同号冲突、列错位和目标非法路径拒绝定位。主文和附件只能使用同一 SEC 归档目录的文件。macOS 已授权 SEC 取件使用系统 curl 和系统信任，不跟随跳转，不允许跳过证书验证。证书错误保留为缺口，不用其他未核验渠道重试。
+
 ### 营收与管理层指引
 
 在仓库根目录运行 `./trade revenue-guidance --file "$QUARTER_JSON"`。只读取一份仓外、仅本人可读写的 JSON，结果输出到终端。无联网、收件或写入。输入须是已逐项核实的单季摘录，来源引用由提供者留在私有证据中，指令本身不验证原文真伪。可照[匿名例子](../tests/runtime/test_revenue_guidance.py)的 `example()` 组织字段。

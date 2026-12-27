@@ -66,6 +66,8 @@ def _options():
             "streak",
             "daily-evidence",
             "revenue-guidance",
+            "sec-index",
+            "horizon-study",
             "evaluate",
         ),
     )
@@ -101,12 +103,16 @@ def _options():
     parser.add_argument("--role", choices=("agent1", "agent2", "agent3", "learning"))
     parser.add_argument("--reader", action="store_true", help="仅读取本机已保存的 Apple News 卡片")
     parser.add_argument("--run", help="回放名称")
+    parser.add_argument("--horizons", type=int, nargs="+", help="研究跨度（整分钟，包含原版 6）")
+    parser.add_argument("--groups", nargs="+", help="盘中研究的主因子组")
+    parser.add_argument("--probe", nargs="+", help="逐一加入或删除的因子组")
     parser.add_argument("--bar-study", metavar="SYMBOL", help="仅回放已登记的历史 K 线组。闭柱后 1 秒的模拟时钟不计入实钟。")
     parser.add_argument("--file", type=Path, action="append", default=[])
     parser.add_argument("--lead", help="新闻档案或研究队列中显示的完整来源摘要")
     parser.add_argument("--published-at", help="原文精确发布时间，须含时区")
     parser.add_argument("--download", action="store_true", help="仅从本机已批准的免费公开地址读取")
     parser.add_argument("--cik", help="本次指定的 SEC CIK")
+    parser.add_argument("--accession", help="离线核对唯一 SEC 申报号")
     parser.add_argument("--symbol")
     parser.add_argument("--market")
     parser.add_argument("--sector")
@@ -190,6 +196,37 @@ def main():
             ),
             "BAR_MODE",
         )
+    if args.action == "sec-index":
+        from .brief_material import read_private
+        from .research_sources import sec_index
+
+        check(len(args.file) == 1 and not args.download and args.cik and args.accession, "SEC_SCOPE")
+        start = stamp()
+        data = read_private(args.file[0].expanduser(), cutoff=start)
+        (row,) = sec_index(
+            data, cik=args.cik, accession=args.accession, started_at=start, observed_at=stamp()
+        )
+        check(row.get("kind") != "gap", row.get("reason", "SEC_INDEX"))
+        return show(dict(mode="offline", review="not_reviewed", production=False, lead=row))
+    check(not args.accession, "SEC_SCOPE")
+    if args.action == "horizon-study":
+        from .horizon_study import study
+
+        check(
+            args.run and args.horizons and args.first and args.last and not args.download, "HORIZON_PLAN"
+        )
+        return show(
+            study(
+                args.root.expanduser().absolute(),
+                args.run,
+                first=args.first,
+                last=args.last,
+                horizons=tuple(args.horizons),
+                groups=args.groups,
+                probe=args.probe,
+            )
+        )
+    check(not (args.horizons or args.groups or args.probe), "HORIZON_PLAN")
     if args.action == "revenue-guidance":
         # Offline only, before workspace recovery, selection and service startup.
         from .connections import private_config

@@ -406,9 +406,16 @@ def settle_daily(book, feed, dates, at):
 
 def minute_targets(feed, sample, peers, at, *, legacy=False):
     """The six original prints, from the source frozen at issue, or the first gap."""
+    return _window_targets(feed, sample, peers, at, minutes=HORIZON // MINUTE, legacy=legacy)
+
+
+def _window_targets(feed, sample, peers, at, *, minutes, legacy=False):
+    """Shared point-in-time first-print checks. The live caller always requests six."""
+    check(type(minutes) is int and 1 <= minutes <= 390, "HORIZON_MINUTES")
+    due = instant(sample["end"]) + minutes * MINUTE
     symbol, day = sample["symbol"], sample["day"]
     t = instant(sample["end"])
-    if instant(at) < t + HORIZON:
+    if instant(at) < due:
         return None, "BEFORE_WINDOW_END"
     # A later interruption can disqualify the exact minute used to
     # establish the start. Do not include an earlier disjoint halt or
@@ -417,12 +424,12 @@ def minute_targets(feed, sample, peers, at, *, legacy=False):
     check(len(trio) == 3 and trio[0] == symbol, "TARGET_SCOPE")
     if any(window_interrupted(feed, key, day, at, t - MINUTE, t, peers) for key in trio):
         return None, "ANCHOR_INTERRUPTED"
-    if window_interrupted(feed, symbol, day, at, t, t + HORIZON, peers):
+    if window_interrupted(feed, symbol, day, at, t, due, peers):
         return None, "WINDOW_INTERRUPTED"
     reference = sample["features"]["quality"]["feeds"]["symbol"]
     scope = [reference["source"], *reference["basis"]]
     bars = []
-    for j in range(1, 7):
+    for j in range(1, minutes + 1):
         end = t + j * MINUTE
         row = feed.price(symbol, day, at, end=end.isoformat(), scope=None if legacy else scope)
         if row is None:

@@ -1,0 +1,363 @@
+"""Read-only horizon experiment on one sealed replay. No collection, training jobs or promotion."""
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import closing
+from datetime import date
+
+from ..core import ET, check, decode, instant
+from ..observations import log_bps
+from ..slots import MINUTE, step
+from ..trading_clock import calendar_rows
+from . import horizon_model as model, horizon_scores, minute_window, minute_residual
+from .book import Book
+from .clock import SCHEDULE_NOTICE, day_tasks, et
+from .inputs import Feed
+from .minute_resume import window_veto
+from .outcomes import _window_targets, bind
+from .signal_factors import number, pin
+from .workspace import child, read_report
+
+
+def _variants(groups, probe):
+    """Use identical training observations for each with/without comparison."""
+    core = tuple(model._groups(model.DEFAULT_GROUPS if groups is None else groups))
+    probes = tuple(model._groups(model.GROUPS if probe is None else probe)) if probe != [] else ()
+    pairs = {}
+    for group in probes:
+        other = tuple(g for g in core if g != group)
+        check(other, "HORIZON_EMPTY_CONTROL")
+        pairs[group] = (tuple(model._groups([*other, group])), other)
+    return core, pairs
+
+
+def _estimate(training, h, day, symbol, cutoff, core, pairs):
+    cache = {}
+
+    def fitted(groups, required):
+        # Fit once per group and training support. The cutoff stays fixed throughout assessment.
+        key = (groups, required)
+        if key not in cache:
+            usable = [
+                s
+                for s in training
+                if s["features"]["horizon"] == h and not model.missing_groups(s["features"], required)
+            ]
+            cache[key] = model.fit(
+                usable, horizon=h, day=day, cutoff=cutoff, symbol=symbol, groups=groups
+            )
+        return cache[key]
+
+    base = fitted(core, core)
+    pairs = {
+        name: (fitted(with_group, with_group), fitted(without, with_group))
+        for name, (with_group, without) in pairs.items()
+    }
+    return base, pairs
+
+
+def _receipt(book, topic, key):
+    stored = book.conn.execute(
+        "SELECT at,body FROM messages WHERE topic=? AND id=?", (topic, key)
+    ).fetchone()
+    if not stored:
+        return None
+    at, raw = stored
+    value = decode(raw)
+    check(instant(value["at"]) == instant(at), "HORIZON_RECEIPT")
+    return value
+
+
+def _w6(mode, row, active, prior, spec):
+    """Re-evaluate the pinned W6 rule on the then-sealed feature prefix, never write it back."""
+    if not spec:
+        return None
+    launch = dict(active, minute_residual_parameters=spec)
+    r1 = minute_residual.residual_comparison(
+        mode, row["prediction"], launch["card"], row["features"], at=row["at"], parameters=spec
+    )
+    if not r1:
+        return None
+    enriched = dict(row, residual_comparison=r1)
+    prior[row["slot"]] = enriched
+    n = 6 // launch["settings"]["minutes"]
+    prefix = [prior.get(i) for i in range(row["slot"] - n + 1, row["slot"])]
+    value = minute_window.comparison(mode, enriched, launch, prefix)
+    return value.get("p_up") if value and value["status"] == "research" else None
+
+
+def _label(feed, key, raw, daily, at, h):
+    end = instant(raw["end"])
+    target = end + h * MINUTE
+    gap = window_veto(feed.book, end, target, at)
+    if gap:
+        return None, gap
+    bars, gap = _window_targets(feed, raw, daily["settings"]["peers"], at, minutes=h)
+    if gap:
+        return None, gap
+    base = raw["features"].get("close")
+    check(number(base) and base > 0, "HORIZON_ANCHOR")
+    y = log_bps(base, bars[-1]["close"])
+    if h == 6:
+        # Use a genuine label. Do not manufacture an outcome for a stopped original.
+        saved = feed.book.recorded("slot", key, at)
+        if not saved:
+            return None, "MISSING_SIX_LABEL"
+        check(
+            instant(saved["end"]) == target <= instant(saved["available_at"]) <= instant(at)
+            and saved["source"] == bind(bars)
+            and saved["actual_bps"] == y,
+            "HORIZON_ORIGINAL_LABEL",
+        )
+    return y, None
+
+
+def _forecast(f, fitted):
+    base, pairs = fitted
+    return dict(
+        p_up=model.predict(base, f),
+        prior_p_up=base["prior_p_up"],
+        variants={group: [model.predict(a, f), model.predict(b, f)] for group, (a, b) in pairs.items()},
+    )
+
+
+def _day(book, day, dates, settings, horizons, fits, spec, gaps):
+    """Freeze the full scheduled grid before asking for any evaluation labels."""
+    active = _receipt(book, "daily", day)
+    symbol = settings["symbol"]
+    close = instant(dates[day]["close_at"])
+    width = settings["minutes"]
+    issued, prior = [], {}
+    opening = instant(dates[day]["open_at"])
+    for task in day_tasks(day, dates, width):
+        if task.name != "slot":
+            continue
+        index = int(task.part)
+        end = opening + (index + 1) * step(width)
+        key = f"{day}/{index}"
+        raw = _receipt(book, "slot", key)
+        failure, w6 = None, None
+        if not active or not active.get("issued"):
+            failure = "NO_ACTIVE_CARD"
+        elif not raw or (raw.get("prediction") or {}).get("mean_bps") is None:
+            failure = "PRIMARY_WITHHELD"
+        elif raw["prediction"].get("model_used") == "WARMUP_DRIFT":
+            failure = "WARMUP"
+        else:
+            check(
+                raw["day"] == day
+                and raw["slot"] == index
+                and instant(raw["end"]) == end
+                and raw["symbol"] == symbol
+                and active["settings"] == settings,
+                "HORIZON_GRID_BINDING",
+            )
+            if fits:
+                w6 = _w6(book.mode, raw, active, prior, spec)
+        for h in horizons:
+            eligible = end + h * MINUTE <= close
+            cell = dict(
+                symbol=symbol,
+                day=day,
+                at=end.astimezone(ET).isoformat(),
+                horizon=h,
+                eligible=eligible,
+                p_up=None,
+                prior_p_up=None,
+                variants={},
+            )
+            f = None
+            if eligible:
+                if failure:
+                    gaps[str(h)][failure] += 1
+                else:
+                    f = model.features(raw, active, h)
+                    cell["features_ref"] = f["digest"]
+                    cell["missing_groups"] = f["missing"]
+                    if fits:
+                        cell.update(_forecast(f, fits[h]))
+                        if cell["p_up"] is None:
+                            base = fits[h][0]
+                            gaps[str(h)][base["reason"] or "MISSING_GROUPS"] += 1
+                        if h == 6:
+                            cell.update(original_p_up=raw["prediction"]["p_up"], w6_p_up=w6)
+            issued.append((cell, f, raw, key))
+    return active, issued
+
+
+def _mature(feed, active, issued, at, gaps):
+    output = []
+    for cell, features, raw, key in issued:
+        if not features:
+            continue
+        h = cell["horizon"]
+        y, gap = _label(feed, key, raw, active, at, h)
+        if gap:
+            gaps[str(h)][gap] += 1
+        cell["actual_bps"] = y
+        cell["halted"] = gap in ("ANCHOR_INTERRUPTED", "WINDOW_INTERRUPTED")
+        if y is not None:
+            output.append(dict(features=features, actual_bps=y, matured_at=at))
+    return output
+
+
+def _model_summary(fits):
+    return {
+        str(h): dict(
+            **{
+                k: base[k]
+                for k in (
+                    "status",
+                    "reason",
+                    "version",
+                    "training_ref",
+                    "n",
+                    "days",
+                    "dates",
+                    "prior_p_up",
+                )
+            },
+            controls={
+                g: dict(
+                    with_version=a["version"],
+                    without_version=b["version"],
+                    n=a["n"],
+                    days=a["days"],
+                    status=a["status"],
+                    reason=a["reason"],
+                )
+                for g, (a, b) in controls.items()
+            },
+        )
+        for h, (base, controls) in fits.items()
+    }
+
+
+def _effects(rows, pairs, horizons):
+    out = {}
+    for name in pairs:
+        sample = []
+        for row in rows:
+            plus, minus = row["variants"].get(name, (None, None))
+            sample.append(dict(row, p_up=plus, without_p_up=minus))
+        out[name] = horizon_scores.factor_pairs(sample, horizons=horizons)
+        for h in horizons:
+            offered = [r for r in rows if r["eligible"] and r["horizon"] == h and "features_ref" in r]
+            out[name][str(h)].update(
+                available=sum(name not in row["missing_groups"] for row in offered),
+                input_missing=sum(name in row["missing_groups"] for row in offered),
+                core_issued=sum(row["p_up"] is not None for row in offered),
+            )
+    return out
+
+
+def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None):
+    """Training ends before the first assessment day. Never use evaluation outcomes for fitting."""
+    check(
+        book.mode in ("fixture", "replay") and book.conn.execute("PRAGMA query_only").fetchone()[0],
+        "HORIZON_READ_ONLY",
+    )
+    check(
+        type(horizons) is tuple
+        and 6 in horizons
+        and len(set(horizons)) == len(horizons)
+        and all(type(h) is int and h in model.HORIZONS for h in horizons),
+        "HORIZON_SET",
+    )
+    check(plan["first"] <= first <= last <= plan["last"], "HORIZON_DATES")
+    settings = plan["settings"]
+    core, pairs = _variants(groups, probe)
+    dates = {
+        s["session_date"]: s
+        for s in calendar_rows(
+            date.fromisoformat(plan["first"]), date.fromisoformat(last), available_at=SCHEDULE_NOTICE
+        )
+    }
+    check(
+        first in dates and last in dates and dates[first]["open_at"] and dates[last]["open_at"],
+        "HORIZON_DATES",
+    )
+    cutoff = et(first, "09:00").isoformat()
+    spec = minute_residual.freeze_parameters()
+    declaration = dict(
+        model=model.VERSION,
+        training_cutoff=cutoff,
+        first=first,
+        last=last,
+        horizons=list(horizons),
+        cadence=settings["minutes"],
+        anchor="closed_slot_end",
+        scheduled="original_six_minute_grid",
+        groups=list(core),
+        probe=list(pairs),
+        label_cutoff="session_close_plus_one_minute",
+        controls=["half", "earlier_days", "original_6"],
+        w6=minute_window.VERSION if spec else None,
+        w6_source="recomputed_from_frozen_inputs",
+        w6_parameters=pin(spec) if spec else None,
+        source=pin(plan),
+    )
+    feed = Feed(book)
+    training, predictions, frozen, decisions, checks = [], [], {}, [], []
+    gaps = {str(h): Counter() for h in horizons}
+    training_gaps = {str(h): Counter() for h in horizons}
+    for day, session in sorted(dates.items()):
+        if not session["open_at"]:
+            continue
+        # Use the original scheduled review. Never advance the information clock into another session.
+        at = (instant(session["close_at"]) + MINUTE).astimezone(ET).isoformat()
+        check(instant(at) <= instant(plan["as_of"]), "HORIZON_NOT_CLOSED")
+        train = day < first
+        fits = None
+        if not train:
+            fits = {
+                h: _estimate(training, h, day, settings["symbol"], cutoff, core, pairs) for h in horizons
+            }
+            frozen[day] = _model_summary(fits)
+        active, issued = _day(
+            book, day, dates, settings, horizons, fits, spec, training_gaps if train else gaps
+        )
+        if train:
+            training.extend(_mature(feed, active, issued, at, training_gaps))
+        else:
+            decisions.append(pin([cell for cell, *_ in issued]))
+            checks.append((active, issued, at))
+    # Keep the immutable prediction digest independent of any test outcome or later revision.
+    for active, issued, at in checks:
+        _mature(feed, active, issued, at, gaps)
+        predictions.extend(cell for cell, *_ in issued)
+    return dict(
+        mode=book.mode,
+        use="exploration_only",
+        production=False,
+        orders=False,
+        published=False,
+        live_shadow_days=0,
+        promoted=False,
+        plan=declaration,
+        plan_ref=pin(declaration),
+        predictions_ref=pin(decisions),
+        fits=frozen,
+        gaps=gaps,
+        training_gaps=training_gaps,
+        scores=horizon_scores.summarize(predictions, horizons=horizons),
+        factors=_effects(predictions, pairs, horizons),
+    )
+
+
+def study(home, run, **parameters):
+    """Resolve an explicitly named, sealed replay. The live book is never opened."""
+    report = read_report(home, run)
+    with closing(Book(child(home / "replays", run), "replay", readonly=True)) as book:
+        book.conn.execute("BEGIN")
+        final = book.read("result", "final")
+        plan = book.read("plan", "plan")
+        check(
+            final
+            and plan
+            and final["run"] == run
+            and final["report"] == pin(report)
+            and final["plan"] == pin(plan),
+            "REPORT_CHANGED",
+        )
+        return evaluate(book, plan, **parameters)
