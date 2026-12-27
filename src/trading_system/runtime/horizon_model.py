@@ -234,13 +234,9 @@ def _verify(f):
     )
 
 
-def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS, support=None):
-    """Freeze one symbol and horizon. Skip future, late, or flat observations."""
+def training_points(samples, *, horizon, day, cutoff, symbol):
+    """Canonical nonflat, mature, unique observations in issuance order."""
     _horizon(horizon)
-    # An empty predictor is an intercept-only comparison on a named group's support.
-    groups = [] if groups == () and support is not None else _groups(groups)
-    required = groups if support is None else _groups(support)
-    check(set(groups) <= set(required), "HORIZON_SUPPORT")
     stamp = instant(cutoff)
     opening = et(day, "09:30")
     check(day == opening.date().isoformat() and stamp <= opening, "HORIZON_FIT_CLOCK")
@@ -260,7 +256,17 @@ def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS, support
         key = instant(f["end"])
         item = (f, y, mature)
         check(unique.setdefault(key, item) == item, "HORIZON_CONFLICT")
-    points = [unique[k] for k in sorted(unique) if unique[k][1] != 0]
+    return [unique[k] for k in sorted(unique) if unique[k][1] != 0]
+
+
+def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS, support=None):
+    """Freeze one symbol and horizon. Skip future, late, or flat observations."""
+    _horizon(horizon)
+    # An empty predictor is an intercept-only comparison on a named group's support.
+    groups = [] if groups == () and support is not None else _groups(groups)
+    required = groups if support is None else _groups(support)
+    check(set(groups) <= set(required), "HORIZON_SUPPORT")
+    points = training_points(samples, horizon=horizon, day=day, cutoff=cutoff, symbol=symbol)
     available_n = len(points)
     missing = Counter(g for f, _, _ in points for g in missing_groups(f, required))
     points = [(f, y, t) for f, y, t in points if not missing_groups(f, required)]

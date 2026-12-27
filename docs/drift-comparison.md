@@ -81,3 +81,16 @@
 - `--groups residual state daily` 为本轮主组，`--probe` 指定逐一增删的组，缺省考察登记的全部组。每个跨度单独拟合。若只有一个主因子组，删去该组时使用同样本仅截距对照。`available_n` 是剔除缺组前的成熟非平盘数，`missing_counts` 分组列缺失，`n` 是实际拟合数。同一组的有无版本在同一批可得训练记录和共同预测点上配对，覆盖损失另报。用训练期按日冻结的方向先验与固定 0.5 对照。原六分钟概率取封存记录，W6 用固定规格和当时的连续已闭输入重新计算，仅列开发对照。
 - 成熟标签取同一交易日收盘后一分钟前已收的原始分钟序列，逐分钟检查来源、口径、中断和缺失。六分钟还须与原账标签匹配。冻结日卡、预测和全部增删试验后才读取评估结果。跨收盘不计应发，停牌或缺标签不计可评分，分钟平盘排除，中性只计概率。
 - 读 `scores.common.horizons` 的共同样本和 `scores.daily` 的逐日表现。看 `prior.gain`、`half.gain` 和 `factors`，正数表示候选或含该组的版本使 Brier 下降。日均差标准误按交易日计算。分母为零则缺失。对照各自 `planned`、`issued`、`labeled`、`probability_n` 与 `votes`，不能按各自裸命中挑跨度。先比较相对基准的稳定增量，再看覆盖，相当时优先短且空窗少的方案。此次只供探索，不选胜者。新日期留给冻结版本一次独立确认。
+
+## 六分钟方向偏差
+
+```sh
+./trade horizon-study --run "$DEV_RUN" --first "$FIRST" --last "$LAST" --horizons 6 --probability-mode diagnose
+./trade horizon-study --run "$SEALED_RUN" --first "$NEW_FIRST" --last "$NEW_LAST" --horizons 6 --probability-mode residual-offset
+```
+
+两条命令都只接受两分钟步长、六分钟目标的已封存回放，不叠加 `--groups` 或 `--probe`。开始日 09:00 ET 冻结这一批的训练资料，只纳入更早交易日截至当日收盘后一分钟可核的同窗成熟标签。平盘不拟合。每个有效交易日权重相等，日内再均分。
+
+1. 开发段先看 `decomposition[日期]`。检查每日涨数、分母、等日权上涨比例、仅截距拟合及完整拟合的截距。固定原系数，逐格去掉一个项，`delta_p_up` 为完整概率减去删项概率，`flipped` 只数跨到另一侧的方向票。各项在对数几率上相加，概率差不可直接相加。日卡均值与日波动分列，残差仍按日卡风险缩放。诊断不请求评估格的事后标签，不计算成绩。
+2. [残差修正候选](../src/trading_system/runtime/horizon_offset.py)用原签发上涨概率为起点，只保留已闭合个股相对市场、板块的本格残差。训练时收缩基率偏差，签发时只取有残差相对零残差的变化。[参数与算式](../config/parameters/README.md#参数化盘中方向研究)集中登记。方法借鉴了固定原预测再对改动做惩罚的思路，以及按组大小倒数加权的方法。[Van Calster 等，方法 4](https://pmc.ncbi.nlm.nih.gov/articles/PMC6457140/) · [Williamson 等](https://pubmed.ncbi.nlm.nih.gov/12762439/)。这些研究没有验证本系统的收益或方向表现。
+3. 第二条留给事先选定的未见日期。需有较早训练日、冻结日卡、已签发原概率、同格三路闭柱和独立核对的未来六分钟标签。先看 `scores.offset` 的原版独有格、实际修正格和未变格，再读 `scores.paired.original` 的同格方向票与逐日等权 Brier 差。正差表示候选误差较小。另查 `scores.daily`、0.5、训练期先验、收缩基率和 W6 共同样本。少于两天不报日差标准误。候选缺项不借原版补发，回放不晋级。

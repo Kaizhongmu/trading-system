@@ -9,7 +9,8 @@ from ..core import ET, check, decode, instant
 from ..observations import log_bps
 from ..slots import MINUTE, step
 from ..trading_clock import calendar_rows
-from . import horizon_model as model, horizon_scores, minute_window, minute_residual
+from . import horizon_bias, horizon_model as model, horizon_offset, horizon_scores
+from . import minute_window, minute_residual
 from .book import Book
 from .clock import SCHEDULE_NOTICE, day_tasks, et
 from .inputs import Feed
@@ -114,6 +115,13 @@ def _label(feed, key, raw, daily, at, h):
 
 def _forecast(f, fitted):
     base, pairs = fitted
+    if base["rule"] == horizon_offset.VERSION:
+        return dict(
+            p_up=horizon_offset.predict(base, f),
+            prior_p_up=base["prior_p_up"],
+            shrunk_prior_p_up=base["shrunk_prior_p_up"],
+            variants={},
+        )
     return dict(
         p_up=model.predict(base, f),
         prior_p_up=base["prior_p_up"],
@@ -121,7 +129,7 @@ def _forecast(f, fitted):
     )
 
 
-def _day(book, day, dates, settings, horizons, fits, spec, gaps):
+def _day(book, day, dates, settings, horizons, fits, spec, gaps, *, offset=False):
     """Freeze the full scheduled grid before asking for any evaluation labels."""
     active = _receipt(book, "daily", day)
     symbol = settings["symbol"]
@@ -172,15 +180,19 @@ def _day(book, day, dates, settings, horizons, fits, spec, gaps):
                     gaps[str(h)][failure] += 1
                 else:
                     f = model.features(raw, active, h)
+                    if offset:
+                        f = horizon_offset.bind(f, raw["prediction"])
                     cell["features_ref"] = f["digest"]
                     cell["missing_groups"] = f["missing"]
                     if fits:
                         cell.update(_forecast(f, fits[h]))
                         if cell["p_up"] is None:
                             base = fits[h][0]
-                            gaps[str(h)][base["reason"] or "MISSING_GROUPS"] += 1
+                            reason = base["reason"] or (horizon_offset.missing(f) if offset else None)
+                            gaps[str(h)][reason or "MISSING_GROUPS"] += 1
                         if h == 6:
-                            cell.update(original_p_up=raw["prediction"]["p_up"], w6_p_up=w6)
+                            original = raw["prediction"].get("p_up")
+                            cell.update(original_p_up=original, w6_p_up=w6)
             issued.append((cell, f, raw, key))
     return active, issued
 
@@ -202,39 +214,46 @@ def _mature(feed, active, issued, at, gaps):
 
 
 def _model_summary(fits):
-    return {
-        str(h): dict(
-            **{
-                k: base[k]
-                for k in (
-                    "status",
-                    "reason",
-                    "version",
-                    "training_ref",
-                    "available_n",
-                    "missing_counts",
-                    "n",
-                    "days",
-                    "dates",
-                    "prior_p_up",
-                )
-            },
-            controls={
-                g: dict(
-                    with_version=a["version"],
-                    without_version=b["version"],
-                    n=a["n"],
-                    available_n=a["available_n"],
-                    missing_counts=a["missing_counts"],
-                    days=a["days"],
-                    status=a["status"],
-                    reason=a["reason"],
-                )
-                for g, (a, b) in controls.items()
-            },
-        )
-        for h, (base, controls) in fits.items()
-    }
+    common = (
+        "status",
+        "reason",
+        "version",
+        "training_ref",
+        "available_n",
+        "missing_counts",
+        "n",
+        "days",
+        "dates",
+        "prior_p_up",
+    )
+    calibrated = (
+        "rule",
+        "ridge",
+        "original_mean_p_up",
+        "shrunk_prior_p_up",
+        "training_intercept",
+        "residual_center",
+        "slope",
+    )
+    result = {}
+    for h, (base, controls) in fits.items():
+        keys = common + calibrated if base["rule"] == horizon_offset.VERSION else common
+        item = {k: base[k] for k in keys}
+        item["controls"] = {
+            g: dict(
+                with_version=a["version"],
+                without_version=b["version"],
+                n=a["n"],
+                available_n=a["available_n"],
+                missing_counts=a["missing_counts"],
+                days=a["days"],
+                status=a["status"],
+                reason=a["reason"],
+            )
+            for g, (a, b) in controls.items()
+        }
+        result[str(h)] = item
+    return result
 
 
 def _effects(rows, pairs, horizons):
@@ -255,7 +274,7 @@ def _effects(rows, pairs, horizons):
     return out
 
 
-def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None):
+def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None, probability_mode=None):
     """Training ends before the first assessment day. Never use evaluation outcomes for fitting."""
     check(
         book.mode in ("fixture", "replay") and book.conn.execute("PRAGMA query_only").fetchone()[0],
@@ -270,7 +289,20 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None):
     )
     check(plan["first"] <= first <= last <= plan["last"], "HORIZON_DATES")
     settings = plan["settings"]
-    core, pairs = _variants(groups, probe)
+    if probability_mode is not None:
+        check(
+            probability_mode in ("diagnose", "residual-offset")
+            and type(settings["minutes"]) is int
+            and settings["minutes"] == 2
+            and horizons == (6,)
+            and groups is None
+            and probe is None,
+            "HORIZON_PROBABILITY_SCOPE",
+        )
+        probe = []
+    diagnose = probability_mode == "diagnose"
+    offset = probability_mode == "residual-offset"
+    core, pairs = _variants(("residual",) if offset else groups, probe)
     dates = {
         s["session_date"]: s
         for s in calendar_rows(
@@ -282,9 +314,9 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None):
         "HORIZON_DATES",
     )
     cutoff = et(first, "09:00").isoformat()
-    spec = minute_residual.freeze_parameters()
+    spec = None if diagnose else minute_residual.freeze_parameters()
     declaration = dict(
-        model=model.VERSION,
+        model=horizon_offset.VERSION if offset else model.VERSION,
         training_cutoff=cutoff,
         first=first,
         last=last,
@@ -301,7 +333,16 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None):
         w6_parameters=pin(spec) if spec else None,
         source=pin(plan),
     )
+    if offset:
+        declaration.update(
+            probability_mode=probability_mode,
+            anchor_probability="original_6",
+            controls=[*declaration["controls"], "shrunk_prior"],
+        )
+    if diagnose:
+        declaration.update(probability_mode=probability_mode, assessment_labels=False, w6_source=None)
     feed = Feed(book)
+    decomposition = {}
     training, predictions, frozen, decisions, checks = [], [], {}, [], []
     gaps = {str(h): Counter() for h in horizons}
     training_gaps = {str(h): Counter() for h in horizons}
@@ -314,23 +355,35 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None):
         train = day < first
         fits = None
         if not train:
-            fits = {
-                h: _estimate(training, h, day, settings["symbol"], cutoff, core, pairs) for h in horizons
-            }
+            if offset:
+                base = horizon_offset.fit(training, day=day, symbol=settings["symbol"], cutoff=cutoff)
+                fits = {6: (base, {})}
+            else:
+                fits = {
+                    h: _estimate(training, h, day, settings["symbol"], cutoff, core, pairs) for h in horizons
+                }
             frozen[day] = _model_summary(fits)
         active, issued = _day(
-            book, day, dates, settings, horizons, fits, spec, training_gaps if train else gaps
+            book,
+            day,
+            dates,
+            settings,
+            horizons,
+            fits,
+            spec,
+            training_gaps if train else gaps,
+            offset=offset,
         )
         if train:
             training.extend(_mature(feed, active, issued, at, training_gaps))
         else:
             decisions.append(pin([cell for cell, *_ in issued]))
-            checks.append((active, issued, at))
-    # Keep the immutable prediction digest independent of any test outcome or later revision.
-    for active, issued, at in checks:
-        _mature(feed, active, issued, at, gaps)
-        predictions.extend(cell for cell, *_ in issued)
-    return dict(
+            if diagnose:
+                decomposition[day] = horizon_bias.explain(fits[6][0], training, issued)
+            else:
+                checks.append((active, issued, at))
+    # Commit only information known before outcomes. Diagnostics do not request assessment labels.
+    report = dict(
         mode=book.mode,
         use="exploration_only",
         production=False,
@@ -344,7 +397,16 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None):
         fits=frozen,
         gaps=gaps,
         training_gaps=training_gaps,
-        scores=horizon_scores.summarize(predictions, horizons=horizons),
+    )
+    if diagnose:
+        return dict(report, decomposition=decomposition)
+    for active, issued, at in checks:
+        _mature(feed, active, issued, at, gaps)
+        predictions.extend(cell for cell, *_ in issued)
+    scores = horizon_scores.summarize(predictions, horizons=horizons, offset=offset)
+    return dict(
+        report,
+        scores=scores,
         factors=_effects(predictions, pairs, horizons),
     )
 
