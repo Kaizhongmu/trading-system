@@ -29,14 +29,24 @@ _MECHANISMS = (
 )
 
 
-def _pattern(rows):
+def _pattern(rows, by_day=None):
     # Only consecutive daily bars. Never replace a missing day with an older one.
+    # In the read-only two-day view _rows has already checked every OHLC value.
+    # A flat last body has no history-dependent flags in this textual summary.
+    if by_day is not None and rows[-1]["open"] == rows[-1]["close"]:
+        return "无振幅" if rows[-1]["high"] == rows[-1]["low"] else "十字星"
     shapes = []
     for row in rows:
         if row is None:
             shapes = []
         else:
-            shapes.append(_shape(row))
+            if by_day is None:
+                shapes.append(_shape(row))
+            else:
+                key = row["day"]
+                if key not in by_day:
+                    by_day[key] = _shape(row)
+                shapes.append(by_day[key])
     last = shapes[-1]
     if not last.width:
         return "无振幅"
@@ -149,7 +159,7 @@ def _known(row, metric):
     )
 
 
-def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
+def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None, shapes=None):
     r = rows[i]
     if not r:
         return None
@@ -179,7 +189,7 @@ def _observe(i, rows, days, dates, policy, detailed=False, *, inputs=None):
             close_position=range_position(r["close"], r["low"], r["high"]),
             after_hours_bps=after,
             ma_distance_sigma=ma_distance(closes, sigma),
-            pattern_text=_pattern(_comparable(rows, i, 20)),
+            pattern_text=_pattern(_comparable(rows, i, 20), shapes),
             basis="adjusted" if adjusted else "unverified",
             snapshot_ref=ref(rows[max(0, i - max(policy.sigma_days, 20)) : i + 1]),
         )
@@ -273,6 +283,10 @@ def observation_inputs(feed, analysis):
     evidence = {}
     for symbol, pair in targets.items():
         source = _rows(symbol, days, dates, panel, at, Counter())
+        # Two overlapping windows share the exact same, already validated rows.
+        # Keep shapes only for this symbol and cutoff. Each window still rebuilds
+        # its own consecutive history, true ranges and threshold comparisons.
+        shapes = {}
         entries = {}
         for row in pair:
             day = row["day"]
@@ -280,7 +294,7 @@ def observation_inputs(feed, analysis):
                 continue
             details = {}
             rebuilt = _observe(
-                days.index(day), source, days, dates, policy, detailed=True, inputs=details
+                days.index(day), source, days, dates, policy, detailed=True, inputs=details, shapes=shapes
             )
             if rebuilt != row and any(v and "pre_observed_at" in v for v in source):
                 # An older daily join only carried the premarket receipt time.

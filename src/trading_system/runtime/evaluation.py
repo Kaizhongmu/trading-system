@@ -299,12 +299,48 @@ def _audit_drift(book, row):
         _same(trial["p_up"], NormalDist().cdf(mu / s), "AUDIT_DRIFT")
 
 
+def _audit_shrink(book, records, rows, block):
+    """Replay the locked as-of prefix, then independently verify the four-way Brier."""
+    from . import minute_shrink
+
+    active = {d: r for d, r in records.items() if r.get("minute_shrink_fit")}
+    for daily in active.values():
+        check(
+            canonical(minute_shrink.freeze(book, daily)) == canonical(daily["minute_shrink_fit"]),
+            "AUDIT_SHRINK_PREFIX",
+        )
+    losses = defaultdict(list)
+    for day, y, original, window, trial in rows:
+        state = active[day]["minute_shrink_fit"]
+        weight = state["coefficient"]
+        mu, sigma = original["mean_bps"], original["sigma_bps"]
+        expected = mu if weight is None or window is None else (1 - weight) * mu + weight * window
+        _same(trial["mean_bps"], expected, "AUDIT_SHRINK_MEAN")
+        _same(trial["p_up"], NormalDist().cdf(expected / sigma), "AUDIT_SHRINK_PROBABILITY")
+        prior = state["prior_up"]
+        if y and prior is not None and window is not None:
+            probs = dict(
+                model=NormalDist().cdf(mu / sigma),
+                window=NormalDist().cdf(window / sigma),
+                shrink=NormalDist().cdf(expected / sigma),
+                prior=prior,
+            )
+            losses[day].append({k: (v - (y > 0)) ** 2 for k, v in probs.items()})
+    for line in block["days"]:
+        common = line["common"]
+        sample = losses[line["day"]]
+        check(common["probability_n"] == len(sample), "AUDIT_SHRINK_COUNT")
+        for key in ("model", "window", "shrink", "prior"):
+            loss = mean(r[key] for r in sample) if sample else None
+            _same(common["brier"][key], loss, "AUDIT_SHRINK_BRIER")
+
+
 def _denominators(book, result):
     """Replay coverage from the book, including withheld slots and pending labels."""
     rebuilt = report(book, result["first"], result["last"], result["as_of"])
     fields = (
         "day session initialization symbol minute_scheduled planned checked issued labeled residual_issued "
-        "residual_gated window_issued window_gated window_gaps daily settled clock_warmup clock_warmup_labeled comparison_planned missing_sources "
+        "residual_gated window_issued window_gated window_gaps shrink_counts daily settled clock_warmup clock_warmup_labeled comparison_planned missing_sources "
         "halted_warmup observed_slots observed_complete paired_complete minute_modes "
         "minute_controls reasons"
     ).split()
@@ -345,7 +381,7 @@ def audit(book, result):
         if task.get("status") in ("FAULT", "MISSED"):
             failures[task["status"]] += 1
     records = {day: r for day, r, _ in book.rows("daily", at, after=after) if day in active}
-    labels, minutes = {}, []
+    labels, minutes, shrink_rows = {}, [], []
     for _, r, y in book.rows("daily", at, labeled=True, after=after):
         if r["day"] in active:
             _daily(feed, book, r, y, dates[r["day"]], values)
@@ -357,9 +393,14 @@ def audit(book, result):
             if r["prediction"].get("model_used") != "WARMUP_DRIFT":
                 _, mu, sigma, controls = values["six_minutes"][-1]
                 minutes.append(minute_point(r, y["actual_bps"], mu, sigma, controls))
+                if trial := r.get("shrink_comparison"):
+                    window = (r.get("window_comparison") or {}).get("mean_bps")
+                    shrink_rows.append((r["day"], y["actual_bps"], r["prediction"], window, trial))
     for k in NAMES:
         _crosscheck(result[k], values[k])
     supplement = accuracy(feed, counts, dates, records, labels, minutes, lines)
+    if block := supplement["six_minutes"].get("shrink_comparison"):
+        _audit_shrink(book, records, shrink_rows, block)
     if "accuracy" in result:
         check(canonical(result["accuracy"]) == canonical(supplement), "AUDIT_ACCURACY")
     times = sorted(
@@ -596,6 +637,71 @@ def _accuracy_tables(data):
             f"实际平盘 {block['flat']}，至少一版中性且实际非平盘 {block['neutral']}，"
             f"概率覆盖 {block['probability_days']} 日。"
             + (f"新窗启用门控 {block['gated']} 格。" if "gated" in block else ""),
+        ]
+    if shrink := data["six_minutes"].get("shrink_comparison"):
+        names = dict(model="原版", window="W6", shrink="S6 含回退", prior="训练方向先验")
+        delta = shrink["deltas"]["window"]
+        parts += [
+            "### SV138-S6 六分钟隔离研究",
+            "仅用较早交易日的成熟标签。拟合不足两日或本格缺 W6 时 S6 沿用原版。"
+            "原版发出与成熟含预热，预热与平盘不计概率或方向，中性仅不投票。"
+            "Brier 按有效日等权，越低越好。缺方向先验时留空。",
+            table(
+                ["版本", "应发", "发出", "成熟", "平盘", "可评", "中性", "命中 / 票", "Brier", "平均预测上涨", "实际上涨"],
+                [
+                    [
+                        title,
+                        shrink["totals"]["planned"],
+                        v["issued"],
+                        v["labeled"],
+                        v["flat"],
+                        v["probability_n"],
+                        v["neutral"],
+                        f"{v['hits']} / {v['votes']}",
+                        number(v["brier"], 6),
+                        percent(v["p_up"]),
+                        percent(v["up_rate"]),
+                    ]
+                    for k, title in names.items()
+                    for v in [shrink["totals"]["full"][k]]
+                ],
+            ),
+            table(
+                [
+                    "交易日",
+                    "预热",
+                    "先验上涨",
+                    "权重",
+                    "拟合 / 改变 / 回退",
+                    "原版与 W6 可评",
+                    "W6 覆盖项 / 同窗项 / 原版覆盖项",
+                    "四版可评",
+                    "四版命中 / 共同票",
+                    "S6 减 W6",
+                ],
+                [
+                    [
+                        r["day"],
+                        r["warmup"],
+                        percent(f.get("prior_up")),
+                        number(f.get("coefficient")),
+                        " / ".join(str(r[k]) for k in ("fitted", "changed", "fallback")),
+                        r["pair"]["probability_n"],
+                        " / ".join(
+                            number(r["coverage"]["brier"][k], 6)
+                            for k in ("window_selection", "paired", "model_selection")
+                        ),
+                        c["probability_n"],
+                        " / ".join(str(c["hits"][k]) for k in names) + f" · {c['votes']} 票",
+                        number(c["delta"]["window"], 6),
+                    ]
+                    for r in shrink["days"]
+                    for f, c in [(r["fit"] or {}, r["common"])]
+                ],
+            ),
+            "覆盖分解以 W6 减原版的 Brier 计算。四版命中按上表顺序列示。"
+            f"四版共同样本中 S6 减 W6 的日均 Brier 差 {number(delta['mean'],6)}，"
+            f"有效 {delta['days']} 日，日均标准误 {number(delta['se'],6)}。不计真实影子日。",
         ]
     for name, block in [
         ("次日收盘", data["close"]),

@@ -87,6 +87,12 @@ const words={
   RAW_CORPORATE_ACTION:"日线估计窗口包含公司行动，需要同版复权行情或新的完整可比窗口",
   NO_DIRECT_LINK:"部分索引未提供符合规则的公开直链",NO_HITS:"本题无命中",SEARCH_BLOCKED:"本题访问受阻",
   SEARCH_SITE_MISMATCH:"站点不符或网址不安全，已隔离",SEARCH_FAILED:"本题搜索失败",SEARCH_ID_CONFLICT:"原稿身份或版本有冲突，需核对原件",SEARCH_UNREADABLE:"无法解析本题索引",
+  SEC_RELEASE_REQUIRED:"8-K 主文不能单独证明业绩或指引，等待公告原文。",SEC_FILING_REQUIRED:"未收到对应申报，财报事件待核。",
+  SEC_MATERIAL_REQUIRED:"缺少申报主文或公告原件，财报事件未知。",SEC_ISSUER_UNLINKED:"未核实公司公告与披露附件的关系，等待可核对的原件。",
+  SEC_EXHIBIT_UNLINKED:"主文未明确引用该业绩公告附件。",SEC_RELEASE_FACT_REQUIRED:"缺少公司正式公告中的具体事实，不能以观点代替。",
+  SEC_GUIDANCE_UNVERIFIED:"公司指引尚未独立核实，单凭财报披露无法认定指引变化。",SEC_CONFLICTING_FILINGS:"申报对应关系不唯一，须核对主文与公告。",
+  SEC_AMENDMENT_REVIEW:"8-K 修订件需另行复核，不能作为首次事件。",SEC_ITEM_202_REQUIRED:"缺少 8-K 第 2.02 项的确切标记。",
+  SEC_SYMBOL_SCOPE:"缺少获准的公司申报映射。",SEC_SYMBOL_MISMATCH:"申报主体与研究标的不符。",SEC_RELEASE_CLOCK:"公告首发时间待核，不能采用 SEC 受理时间。",
   web_search:"Web Search 索引",SEARCH_NOT_CONNECTED:"本次读取未连接逐题搜索",subscription_web:"低频订阅检索",SOURCE_MATERIAL_REQUIRED:"待核原件",NO_CONTROL_REVIEW:"缺少独立复核件",
   SHADOW_CONTROL_REVIEW:"复核件已失效或与原件不符",FLOW_NO_ANCHOR:"本格没有开格前盘口",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
 };

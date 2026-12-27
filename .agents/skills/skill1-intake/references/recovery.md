@@ -1,5 +1,7 @@
 # Skill1 问题与复验
 
+8-K 主文与附件先后到达时，先看 `test_sec_disclosures`、`test_sec_night` 及 `test_sec_event_handoff`。核对申报号、主体、授权域名、公告首发、收件、主文改链和重新复核。检查公告与公司镜像只计一次，缺指引依据不发指引，迟收不得进入旧日卡。
+
 [集成工作台反例](../../../../docs/runtime-defects.md)分别记录源端、收件、下游和页面。遇到当期新闻为空，先核两路的真实窗口、文章版本和首次可用时间。没有正文或独立审核就只留线索。重启和调权不改旧评分，盘中撤回独立检查。受影响的市场与板块缺口转数据岗，成本和成交转 Training，标签、回放摘要及影子日交总控。复验 `tests/runtime/test_research_runtime.py`、`test_connections.py`、`test_audit.py`、`test_recovery.py` 和对应的分钟、停报及学习用例。
 
 RUN-01.6。重新处理旧事件前复验原始时段、三票及版本链。复核对象改变、同业误用基准、来源断口和晚到分别交还原责任岗。指数故障按全局，个股按单票，不能用补录结果倒填已停格。复验 tests/m2/test_previous_admission_qa.py、tests/m3/test_factor_delivery.py。

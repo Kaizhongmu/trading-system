@@ -111,6 +111,8 @@ def _assessment(job, history, dates):
     if job.get("replaces_assessment") is not None:
         check(text(job["replaces_assessment"]), "INVALID_EVENT_REPLACEMENT")
     direct = all(symbol in r["symbols"] for r in reports)
+    from .sec_events import reviewed
+
     ratings = _poll(job, reports)
     poll = job["ballots"][0].get("poll")
     tier = reports[0]["credibility"]
@@ -148,6 +150,7 @@ def _assessment(job, history, dates):
         _poll_id=principal(poll) if poll else None,
         _voted=min((v["at"] for v in job["ballots"]), key=instant),
         **ratings,
+        **reviewed(job, history),
     )
 
 

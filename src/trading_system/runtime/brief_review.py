@@ -54,6 +54,8 @@ def decision(book, packet, at):
         evidence_matches=False,
         note="",
     )
+    if packet["job"].get("disclosure") and packet["job"]["type"] == "guidance":
+        blank["issuer_guidance_confirmed"] = False
     _save(directory / (ident + ".template"), blank)
     data, sha = _read(book, directory / (ident + ".json"), at)
     if data is None:
@@ -65,6 +67,8 @@ def decision(book, packet, at):
         and text(data["note"]),
         "REVIEW_BINDING",
     )
+    if "issuer_guidance_confirmed" in blank and data["decision"] == "approved":
+        check(data["issuer_guidance_confirmed"] is True, "SEC_GUIDANCE_UNVERIFIED")
     reviewer = _actor(data["reviewer"])
     check(
         reviewer != packet["by"].casefold()

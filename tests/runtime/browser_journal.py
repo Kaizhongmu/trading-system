@@ -44,6 +44,13 @@ def exercise(port):
             expect(research).to_contain_text("SV133-R1")
             expect(research).to_contain_text("闭合历史不足六分钟")
             expect(research.locator("tbody tr")).to_have_count(2)
+            fit = result["shrink_comparison"]
+            assert fit["status"] == "fallback" and fit["prior_up"] is None
+            out.locator("summary").filter(has_text="训练期先验与六分钟收缩").click()
+            frozen = out.locator(".frozen-fit")
+            expect(frozen).to_contain_text("训练期方向先验未知")
+            expect(frozen).to_contain_text("本格沿用原预测")
+            expect(frozen).to_contain_text(fit["fit_digest"][:12])
             expected = result["residual_comparison"]["forecast"]
             expect(research).to_contain_text(f"{expected['error_bps']:.2f} bp")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
@@ -107,11 +114,17 @@ def exercise(port):
             expect(comparisons.last).to_contain_text("闭合历史不足六分钟 2")
             loss = scores["six_minutes"]["window_comparison"]["brier"]["alternative"]
             expect(comparisons.last).to_contain_text(f"{loss:.6f}")
+            block = scores["six_minutes"]["shrink_comparison"]
+            page.locator("summary").filter(has_text="按日冻结的方向先验").click()
+            report = page.locator(".shrink-report")
+            expect(report).to_contain_text(block["version"])
+            expect(report).to_contain_text("回退 " + str(block["totals"]["fallback"]) + " 格")
+            expect(report).to_contain_text("同窗变化")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             assert not errors, errors
             print(
                 w,
-                "pending, matured minute, reload, next day, three-way sealed replay scores OK",
+                "pending, matured minute, reload, next day, frozen prior and paired replay scores OK",
                 flush=True,
             )
             page.close()
@@ -159,12 +172,115 @@ def serve(driver):
         fixture.doCleanups()
 
 
+def inspect_evidence(ports):
+    from playwright.sync_api import sync_playwright, expect
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome", headless=True)
+        for width in (1360, 390):
+            page = browser.new_page(viewport={"width": width, "height": 880}, locale="zh-CN")
+            page.set_default_timeout(12000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            with page.expect_response(lambda x: "/api/desk?" in x.url) as event_reply:
+                page.goto(f"http://127.0.0.1:{ports[0]}/#day")
+            (event,) = event_reply.value.json()["research"]["event_status"]["rows"]
+            assert len(event["disclosure"]["releases"]) == 2
+            ledger = page.locator(".event-ledger")
+            ledger.locator("summary").filter(has_text="UNIT · 财报").click()
+            proof = ledger.locator(".disclosure-evidence")
+            expect(proof).to_be_visible()
+            for text in ("主文收件", "13:04:00", "13:11:00", "11:55:00", "附件 99.1", "公司公告", "合并计入一次"):
+                expect(proof).to_contain_text(text)
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            page.goto(f"http://127.0.0.1:{ports[1]}/#live")
+            selector = page.get_by_label("本机研究时格时间", exact=True)
+            with page.expect_response(
+                lambda x: "/api/result?" in x.url and "slot=2" in x.url
+            ) as forecast:
+                selector.select_option("2")
+            point = forecast.value.json()["shrink_comparison"]
+            assert (
+                point["status"] == "research" and point["samples"] == 6 and point["prior_samples"] == 10
+            )
+            page.reload()
+            expect(selector).to_have_value("2")
+            page.locator(".outcome summary").filter(has_text="训练期先验与六分钟收缩").click()
+            report = page.locator(".frozen-fit")
+            expect(report).to_be_visible()
+            for text in (
+                "此前 2 日的 6 个成熟窗口",
+                "10 个非平盘结果",
+                point["fit_digest"][:12],
+                f"{point['prior_brier']:.6f}",
+                f"{point['forecast']['error_bps']:.2f} bp",
+            ):
+                expect(report).to_contain_text(text)
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            assert not errors, errors
+            print(
+                width,
+                "two originals -> one event, locked prior + fitted S6 -> mature output, reload OK",
+                flush=True,
+            )
+            page.close()
+        browser.close()
+
+
+def evidence(driver):
+    from contextlib import ExitStack
+    from tempfile import TemporaryDirectory
+    from threading import Event, Thread
+    from trading_system.core import instant
+    from trading_system.runtime import desk
+    from trading_system.runtime.book import Book
+    from test_sec_event_handoff import run, STAMP
+    from test_minute_shrink import FrozenWeight, THIRD, stamp
+
+    with ExitStack() as stack:
+        sec = run(Path(stack.enter_context(TemporaryDirectory())).resolve(), mirrored=True)
+        stack.callback(sec.b.close)
+        FrozenWeight.setUpClass()
+        stack.callback(FrozenWeight.doClassCleanups)
+        other = Book(FrozenWeight.root, "fixture", readonly=True)
+        stack.callback(other.close)
+        ports = []
+        for book, now in ((sec.b, STAMP), (other, stamp(THIRD, "09:46:08"))):
+            web = desk.server(
+                book.root.parent,
+                0,
+                mode="fixture",
+                archive=None,
+                clock=lambda at=now: instant(at),
+                stopped=Event(),
+                notify=Event(),
+                runtime={},
+            )
+            Thread(target=web.serve_forever, daemon=True).start()
+            stack.callback(web.server_close)
+            stack.callback(web.shutdown)
+            ports.append(str(web.server_port))
+        before = sec.b.verify(), other.verify()
+        subprocess.run(
+            [driver, "-B", str(Path(__file__).resolve()), "--evidence-ports", *ports],
+            check=True,
+            timeout=90,
+        )
+        assert before == (sec.b.verify(), other.verify())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--driver", default=sys.executable)
     parser.add_argument("--inspect", type=int)
+    parser.add_argument("--evidence", action="store_true")
+    parser.add_argument("--evidence-ports", type=int, nargs=2)
     args = parser.parse_args()
-    if args.inspect:
+    if args.evidence_ports:
+        inspect_evidence(args.evidence_ports)
+    elif args.evidence:
+        evidence(args.driver)
+    elif args.inspect:
         exercise(args.inspect)
     else:
         serve(args.driver)

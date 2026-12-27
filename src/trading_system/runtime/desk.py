@@ -1,7 +1,7 @@
 """Loopback-only research UI. The browser never receives raw archive or order APIs."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import ExitStack, closing
 from datetime import date, timedelta
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -910,7 +910,7 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
     if not run:
         check((folder / "journal.sqlite3").is_file(), "MISSING_WORKSPACE")
     book = Book(folder, mode, readonly=True)
-    try:
+    with closing(book), ExitStack() as stack:
         book.conn.execute("PRAGMA query_only=ON")
         book.conn.execute("BEGIN")
         if run:
@@ -930,16 +930,17 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
                 last = book.latest("daily", at)
                 if not last or not summary["first"] <= last["day"] <= summary["last"]:
                     cursor_day = summary["last"]
-        with desk_reads(book) if current else nullcontext():
-            value = project(
-                book,
-                at=at,
-                day=cursor_day,
-                slot=slot,
-                archive=archive,
-                first=summary["first"] if run else None,
-                with_basis=not current,
-            )
+        if current:
+            stack.enter_context(desk_reads(book))
+        value = project(
+            book,
+            at=at,
+            day=cursor_day,
+            slot=slot,
+            archive=archive,
+            first=summary["first"] if run else None,
+            with_basis=not current,
+        )
         value["report"] = None if day or slot is not None else summary
         if run:
             value["price_study"] = (summary.get("initialization") or {}).get("price_study")
@@ -1006,8 +1007,6 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
         except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError, OSError):
             value["agent_flow"] = None
         return value
-    finally:
-        book.close()
 
 
 def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies=None):

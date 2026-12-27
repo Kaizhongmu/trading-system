@@ -272,24 +272,32 @@ def desk_reads(book):
             item = decode(raw)
             if record:
                 item = item["record"]
-            # Keep only flat JSON objects. Nested originals must never share
-            # mutable fields between research, restrictions and price panels.
-            if (
-                len(saved) >= 8192
-                or len(raw) > remaining
-                or type(item) is not dict
-                or any(type(v) in (dict, list) for v in item.values())
-            ):
+            if len(saved) >= 8192 or len(raw) > remaining or type(item) is not dict:
                 return item
-            saved[key] = item
+            # News leads often carry short lists of domains and tickers. Keep
+            # only scalar values or lists of scalars, copying each list on read.
+            lists = []
+            for name, v in item.items():
+                if type(v) is dict:
+                    return item
+                if type(v) is list:
+                    if any(type(x) in (dict, list) for x in v):
+                        return item
+                    lists.append(name)
+            saved[key] = item, lists
             remaining -= len(raw)
-        return saved[key].copy()
+        value, lists = saved[key]
+        clone = value.copy()
+        for name in lists:
+            clone[name] = value[name].copy()
+        return clone
 
     book._desk_read = read
+    book._desk_intervals = {}
     try:
         yield
     finally:
-        del book._desk_read
+        del book._desk_read, book._desk_intervals
         saved.clear()
 
 
@@ -496,9 +504,10 @@ class Feed:
                 return 0
             start = self.db.total_changes
             for rec in records:
-                self.put(
-                    dict(available_at=rec["available_at"], kind="news", record=rec), received=received
-                )
+                # The SEC adapter timestamps a response before the rest of the
+                # public batch finishes. Its index is visible only on delivery.
+                delivered = received if rec.get("method") == "sec_submissions" else rec["available_at"]
+                self.put(dict(available_at=delivered, kind="news", record=rec), received=received)
             inserted = self.db.total_changes - start
             self.db.execute("INSERT INTO imports VALUES (?,?,?,?)", (ref, "research", inserted, None))
         return inserted

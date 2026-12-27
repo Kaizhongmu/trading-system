@@ -158,9 +158,11 @@ class Charts(TestCase):
         feed.put(revision)
         flat = dict(kind="article", title="fixture", available_at=at)
         nested = dict(flat, versions=[{"text": "original"}])
+        simple = dict(flat, domains=["test"], symbols=[])
         packet = dict(kind="news", available_at=at, fixture=True, record=flat)
         feed.put(packet)
         feed.put(dict(packet, record=nested))
+        feed.put(dict(packet, record=simple))
         with closing(Book(self.home / "fixture", "fixture", readonly=True)) as book:
             book.conn.execute("BEGIN")
             with patch.object(inputs, "decode", wraps=decode) as parse:
@@ -180,8 +182,37 @@ class Charts(TestCase):
                         article["title"] = "changed"
                         if "versions" in article:
                             article["versions"][0]["text"] = "changed"
-                    self.assertCountEqual(news(), [flat, nested])
+                        if "domains" in article:
+                            article["domains"][0] = "changed"
+                            article["symbols"].append("changed")
+                    self.assertCountEqual(news(), [flat, nested, simple])
+                    self.assertEqual(
+                        parse.call_args_list.count(call(canonical(dict(packet, record=simple)))), 1
+                    )
                 self.assertEqual(parse.call_args_list.count(call(canonical(bar))), 1)
                 self.assertEqual(parse.call_args_list.count(call(canonical(packet))), 1)
                 self.assertEqual(panel(at), bar)
                 self.assertEqual(parse.call_args_list.count(call(canonical(bar))), 2)
+
+    def test_unrelated_cursors_do_not_inherit_cached_trading_spans(self):
+        from unittest.mock import patch
+        from trading_system.runtime import inputs, restrictions
+
+        at = self.now.isoformat()
+        later = (self.now + timedelta(seconds=5)).isoformat()
+        item = dict(kind="article", title="news", available_at=at)
+        inputs.Feed(self.book).put(dict(kind="news", available_at=at, fixture=True, record=item))
+        with closing(Book(self.home / "fixture", "fixture", readonly=True)) as b:
+            b.conn.execute("BEGIN")
+            with patch.object(restrictions, "_relevant", wraps=restrictions._relevant) as scans:
+                with inputs.desk_reads(b):
+                    restrictions.intervals(inputs.Feed(b), "AAA", at)
+                    restrictions.intervals(inputs.Feed(b), "AAA", at)
+                    self.assertEqual(scans.call_count, 1)
+                    restrictions.intervals(inputs.Feed(b), "AAA", later)
+                    restrictions.intervals(inputs.Feed(b), "BBB", at)
+                    restrictions.intervals(inputs.Feed(b), "AAA", at, ("BBB",))
+                    self.assertEqual(scans.call_count, 4)
+                with inputs.desk_reads(b):
+                    restrictions.intervals(inputs.Feed(b), "AAA", at)
+                self.assertEqual(scans.call_count, 5)

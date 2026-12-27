@@ -129,6 +129,9 @@ class Offline(TestCase):
         self.assertNotIn("UNIT", a)
         b = subscription._task("agent3", "UNIT", time)
         self.assertIn("2026-12-24 07:00", b)
+        self.assertIn("sec-2.02:", b)
+        self.assertIn("guidance", b)
+        self.assertNotIn("sec-2.02:", a)
         self.assertIn("UNIT", b)
         self.assertIn("OFI", subscription._task("learning", "UNIT", time))
         with self.assertRaises(ValueError):

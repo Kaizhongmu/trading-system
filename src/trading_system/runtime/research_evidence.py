@@ -197,6 +197,9 @@ def _load(records, end):
                     "INVALID_EDITION_NOTICE",
                 )
                 notices.extend((row["channel"], row["article_id"], k, key) for k in row["retired"])
+                if "retired_sec" in row:
+                    check(re.fullmatch("[0-9a-f]{64}", row["retired_sec"]), "INVALID_EDITION_NOTICE")
+                    notices.append((row["channel"], row["article_id"], row["retired_sec"], key))
             elif kind == "verification":
                 check(
                     re.fullmatch("[0-9a-f]{64}", row["source_sha256"])
@@ -525,6 +528,9 @@ def register(records, *, at, start, _recover_stops=True):
                 matched = check_event_comparison(event, timeline, visible)
                 support = event["article_refs"] + (matched["article_refs"] if matched else [])
                 retirement = retired_at(support)
+                for dep in event.get("disclosure", {}).get("support", []):
+                    if changed := withdrawn.get((WEB, dep["article_id"], dep["edition"])):
+                        retirement = min(retirement or changed, changed)
                 event["support_retired_at"] = retirement.isoformat() if retirement else None
                 if retirement:
                     event["current"] = False

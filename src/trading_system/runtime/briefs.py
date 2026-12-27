@@ -12,7 +12,7 @@ import re
 from ..core import check, decode, instant
 from . import brief_review as review
 from .brief_build import assemble, material_sources, pending_papers
-from .brief_material import read_private, source
+from .brief_material import read_private, sources
 from .brief_schema import STREAMS, method, misplaced_host, validate
 from .inputs import Feed
 from .research_evidence import ERRORS, direction_start, ref, register, text
@@ -170,8 +170,7 @@ def submit(book, role, path, *, clock):
         and len(set(refs)) == len(refs),
         "BRIEF_LINKS",
     )
-    for key in refs:
-        source(book, key, at)
+    sources(book, refs, at)
     items = [dict(finding=s) for s in findings]
     ident = ref(data)
     prior = book.read("research_submission", ident)
@@ -216,6 +215,7 @@ def _renew(book, at):
     if not bound:
         return
     head = {(r["channel"], r["source_url"]): r for _, r, _ in book.rows("research_material", at)}
+    editions = {r.get("edition", r["id"]) for r in head.values()}
     packets = {ref(p): p for _, p, _ in book.rows("research_packet", at)}
     from .financials import changed
 
@@ -243,6 +243,9 @@ def _renew(book, at):
         refreshed = changed(old, sheets) and book.read("research_delivery", key)["status"] == "delivered"
         if (
             consensus_current
+            and all(
+                dep["edition"] in editions for dep in old["job"].get("disclosure", {}).get("support", [])
+            )
             and not refreshed
             and all(x.get("edition", x["id"]) == y.get("edition", y["id"]) for x, y in zip(used, newest))
         ):
@@ -251,6 +254,9 @@ def _renew(book, at):
         # Inherit only the proposal. Its earlier approvals and ballots are not reusable.
         refs = [dict(r, lead=m["lead"]) for r, m in zip(draft["references"], newest)]
         update = dict(draft, replaces=key, at=at, references=refs)
+        if old["job"].get("disclosure"):
+            # A corrected issuer page must not silently shed the filing requirement.
+            update["proposal"] = dict(draft["proposal"], document_id=old["job"]["document_id"])
         updated = ref(update)
         record = dict(at=at, previous=key, replacement=updated)
 
@@ -835,7 +841,17 @@ def advance(book, at):
             reason = str(exc)
             code = reason if re.fullmatch("[A-Z0-9_]{1,80}", reason) else "RESEARCH_PACKET_INVALID"
             state = dict(
-                status="awaiting_source" if code == "SOURCE_MATERIAL_REQUIRED" else "blocked", reason=code
+                status="awaiting_source"
+                if code
+                in {
+                    "SOURCE_MATERIAL_REQUIRED",
+                    "SEC_MATERIAL_REQUIRED",
+                    "SEC_FILING_REQUIRED",
+                    "SEC_ISSUER_UNLINKED",
+                    "SEC_RELEASE_REQUIRED",
+                }
+                else "blocked",
+                reason=code,
             )
         _status(book, key, at, state, seen.get(key))
     return queue(book, at)

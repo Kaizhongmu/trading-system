@@ -497,6 +497,7 @@ def _basis(settings, card, baseline, current, fitted, original):
             dict(
                 effect,
                 kind=event["type"],
+                **({"disclosure": event["disclosure"]} if "disclosure" in event else {}),
                 first_known_at=event["first_known_at"],
                 available_at=event["available_at"],
                 sources=event["article_refs"],
@@ -951,7 +952,57 @@ def _unissued_close(book, row, at):
     )
 
 
-def _next_comparison(book, row, sample, actual):
+def _minute_comparisons(book, row, label, sample):
+    """Project the immutable fit only for an issued isolated slot. Never refit on display."""
+    if book.mode not in ("fixture", "replay"):
+        return {}
+    from . import minute_shrink, minute_window
+
+    history = minute_window.history(book, sample, row) if sample.get("window_comparison") else []
+    result = _residual(book, row, label, sample=sample, history=history)
+    if "shrink_comparison" not in sample:
+        return result
+    trial = minute_shrink.recorded(book.mode, sample, row, history)
+    if not trial:
+        return dict(result, shrink_gap="COMPARISON_MISMATCH")
+    fit = row["minute_shrink_fit"]
+    actual = label["actual_bps"] if label else None
+    prior = trial["prior_up"]
+    forecast = _line("shrink", (trial["mean_bps"], trial["sigma_bps"]), actual)
+    forecast["p_up"] = trial["p_up"]
+    scored = actual is not None and actual != 0 and prior is not None
+    return dict(
+        result,
+        shrink_comparison=dict(
+            **{
+                k: trial[k]
+                for k in (
+                    "version",
+                    "status",
+                    "gap",
+                    "prior_gap",
+                    "issued_at",
+                    "horizon_end",
+                    "card",
+                    "primary",
+                    "fit_digest",
+                    "coefficient",
+                    "prior_up",
+                )
+            },
+            locked_at=fit["at"],
+            forecast=forecast,
+            days=fit["days"],
+            samples=fit["samples"],
+            prior_days=fit["prior_days"],
+            prior_samples=fit["prior_samples"],
+            prior_hit=((prior > 0.5) == (actual > 0)) if scored and prior != 0.5 else None,
+            prior_brier=(prior - int(actual > 0)) ** 2 if scored else None,
+        ),
+    )
+
+
+def _next_comparison(book, row, sample, actual, history):
     """Read the new paired receipt only when issued with this exact comparison."""
     from . import day_segments, minute_window
 
@@ -959,7 +1010,7 @@ def _next_comparison(book, row, sample, actual):
     if minute:
         if "window_comparison" not in sample:
             return {}
-        value = minute_window.recorded(book.mode, sample, row, minute_window.history(book, sample, row))
+        value = minute_window.recorded(book.mode, sample, row, history)
     else:
         if "segment_comparison" not in row:
             return {}
@@ -1001,7 +1052,7 @@ def _next_comparison(book, row, sample, actual):
     return dict(alternative=details)
 
 
-def _residual(book, row, label, *, sample=None):
+def _residual(book, row, label, *, sample=None, history=()):
     """No retroactive trials on old or real-time journal entries."""
     if book.mode not in ("fixture", "replay"):
         return {}
@@ -1042,7 +1093,7 @@ def _residual(book, row, label, *, sample=None):
     return dict(
         residual_comparison=dict(
             **extra,
-            **_next_comparison(book, row, sample, actual),
+            **_next_comparison(book, row, sample, actual, history),
             residual_bps=trial["residual_bps"],
             forecast=_line("residual", (mean, risk), actual),
             card_version=row["card"]["version"],
@@ -1376,7 +1427,7 @@ def _minute(book, row, at, feed, base, slot):
         cost_coverage=cost,
         prediction_ref=p["digest"],
         candidate=candidate,
-        **_residual(book, row, label, sample=sample),
+        **_minute_comparisons(book, row, label, sample),
         contributions=p["contributions"],
         candle=features.get("candle"),
         candle_bps=p.get("candle_bps"),

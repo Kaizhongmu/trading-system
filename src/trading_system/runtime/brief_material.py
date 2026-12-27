@@ -17,19 +17,47 @@ from .workspace import REPO
 LIMIT = 16 * 1024 * 1024
 
 
+def sources(book, keys, at):
+    """Resolve one packet from one cutoff. Preserve the first visible transport of each lead."""
+    found = {}
+    for key in keys:
+        check(type(key) is str and re.fullmatch("[0-9a-f]{64}", key), "SOURCE_REF")
+        found[key] = None
+    if not found:
+        return {}
+    # Legacy receipt resolution can read multiple tables. Share the caller's snapshot
+    # when present and never commit or roll back a surrounding review transaction.
+    own = not book.conn.in_transaction
+    if own:
+        book.conn.execute("BEGIN")
+    try:
+        rows = Feed(book).envelopes("news", at)
+    finally:
+        if own:
+            book.conn.rollback()
+    remaining = len(found)
+    for ready, row in rows:
+        key = ref(row)
+        if key in found and found[key] is None:
+            found[key] = row, ready
+            remaining -= 1
+            if not remaining:
+                break
+    for match in found.values():
+        check(match is not None, "SOURCE_NOT_VISIBLE")
+        row, _ = match
+        check(
+            row.get("kind", "article") == "article"
+            and row.get("channel") in (APPLE, WEB)
+            and not row.get("is_backfill")
+            and not row.get("archive_only"),
+            "SOURCE_ORIGIN",
+        )
+    return found
+
+
 def source(book, key, at):
-    check(re.fullmatch("[0-9a-f]{64}", key or ""), "SOURCE_REF")
-    for ready, row in Feed(book).envelopes("news", at):
-        if ref(row) == key:
-            check(
-                row.get("kind", "article") == "article"
-                and row.get("channel") in (APPLE, WEB)
-                and not row.get("is_backfill")
-                and not row.get("archive_only"),
-                "SOURCE_ORIGIN",
-            )
-            return row, ready
-    raise ValueError("SOURCE_NOT_VISIBLE")
+    return sources(book, (key,), at)[key]
 
 
 def read_private(path, *, limit=LIMIT, cutoff=None):
@@ -463,7 +491,7 @@ def published_time(value):
             raise ValueError("SOURCE_TIMESTAMP") from exc
 
 
-def _public(raw, url, published, *, originals=None, updates=None):
+def _public(raw, url, published, *, originals=None, updates=None, parser=None):
     check(type(raw) is bytes and 0 < len(raw) <= LIMIT, "SOURCE_SIZE")
 
     def normalize(stamp):
@@ -477,7 +505,7 @@ def _public(raw, url, published, *, originals=None, updates=None):
     if raw.startswith(b"%PDF-"):
         check(raw.rstrip().endswith(b"%%EOF") and b"startxref" in raw, "PDF_INCOMPLETE")
         return "pdf", digest(raw), published
-    parser = TextProof()
+    parser = parser or TextProof()
     parser.feed(raw.decode("utf-8-sig"))
     parser.close()
     body_hash = parser.fingerprint()
@@ -512,6 +540,9 @@ def _edition_fingerprint(channel, proof):
         proof["body_sha256"],
         instant(when).isoformat() if when else None,
     ]
+    if proof.get("sec_exhibits"):
+        # A changed link can revoke support even when all visible words are unchanged.
+        content.append(proof["sec_exhibits"])
     if proof.get("updated_at"):
         content.append(instant(proof["updated_at"]).isoformat())
     if proof["format"] != "html":
@@ -592,7 +623,17 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
             raw = read_private(path, cutoff=started)
         original_times = set()
         updates = set()
-        kind, body, when = _public(raw, url, published_at, originals=original_times, updates=updates)
+        filing = None
+        if original.get("method") == "sec_submissions" and original.get("item_202") in (
+            "original",
+            "amendment",
+        ):
+            from .sec_disclosures import FilingProof
+
+            filing = FilingProof()
+        kind, body, when = _public(
+            raw, url, published_at, originals=original_times, updates=updates, parser=filing
+        )
         data = dict(
             source_url=url,
             body_sha256=body,
@@ -602,6 +643,8 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
             material_ref=digest(canonical([url, digest(raw)])),
             body_seen_at=clock(),
         )
+        if kind == "html" and filing:
+            data["sec_exhibits"] = filing.exhibits(original)
         if updates and instant(min(updates)) > instant(when):
             check(instant(min(updates)) <= instant(data["body_seen_at"]), "SOURCE_MODIFICATION")
             data["updated_at"] = min(updates)
@@ -671,19 +714,20 @@ def acquire(book, key, *, clock, path=None, published_at=None, download=False):
         check(last_observation() == prior, "MATERIAL_EDITION_CHANGED")
         book.send("research_material", ident, material)
         if prior and not same:
-            _retract(book, material, at)
+            _retract(book, material, at, prior)
 
     book.once("material/" + ident, at, store)
     return material
 
 
-def _retract(book, material, at):
+def _retract(book, material, at, prior):
     """Retire previous support at the receipt clock. Do not edit the old registration."""
     feed = Feed(book)
     identity = "original-" + ref([material["channel"], material["source_url"]])
+    rows = feed.envelopes("news", at)
     affected = [
         ref(r)
-        for _, r in feed.envelopes("news", at)
+        for _, r in rows
         if r.get("kind") == "article"
         and r.get("method") == "reviewed_original"
         and r["article_id"] == identity
@@ -696,7 +740,13 @@ def _retract(book, material, at):
         and r.get("packet_ref")
         and r.get("source_edition") != material["edition"]
     ]
-    if affected or retired_papers:
+    support = dict(article_id=identity, edition=prior.get("edition", prior["id"]))
+    withdrawn = any(
+        support in (r.get("disclosure") or {}).get("support", [])
+        for _, r in rows
+        if r.get("kind") == "event" and type(r.get("disclosure")) is dict
+    )
+    if affected or retired_papers or withdrawn:
         item = dict(
             kind="edition_notice",
             retired_papers=sorted(set(retired_papers)),
@@ -704,6 +754,7 @@ def _retract(book, material, at):
             channel=material["channel"],
             available_at=at,
             retired=sorted(set(affected)),
+            **({"retired_sec": support["edition"]} if withdrawn else {}),
             edition=material["edition"],
             material=material["id"],
         )
@@ -718,17 +769,12 @@ class NightIntake:
     def __init__(self):
         self.next_check = 0
 
-    def tick(self, book, settings, *, clock):
-        from http.client import HTTPException
+    def _requests(self, book, settings, start, local):
+        """All explicit references take precedence over supplementary filing links."""
         from ..core import ET
 
-        check(book.mode == "local", "OFFLINE_ONLY")
-        start = clock()
-        local = instant(start).astimezone(ET)
-        if not 20 <= local.hour < 23 or local.timestamp() < self.next_check:
-            return
-        self.next_check = local.timestamp() + 10
-        material = {row["lead"] for _, row, _ in book.rows("research_material", start)}
+        pending = []
+        material = {r["lead"]: r for _, r, _ in book.rows("research_material", start)}
         for key, draft, _ in book.rows("research_draft", start, descending=True):
             if (
                 draft["symbol"] != settings["symbol"]
@@ -741,35 +787,112 @@ class NightIntake:
                 if lead in material or book.has("material/try/" + lead):
                     continue
                 article, _ = source(book, lead, start)
-                if article["channel"] != WEB:
-                    continue
-                reserved = book.once(
-                    "material/try/" + lead,
-                    start,
-                    lambda: book.send("material_request", lead, dict(lead=lead, at=start, draft=key)),
+                if article["channel"] == WEB:
+                    yield key, draft, lead, False
+            proposal = draft.get("proposal", {})
+            if (
+                draft["kind"] == "event"
+                and draft["role"] == "agent3"
+                and proposal.get("type") in ("earnings", "guidance")
+                and proposal.get("symbol") == settings["symbol"]
+                and any(item["lead"] in material for item in draft["references"])
+            ):
+                pending.append((key, draft))
+        if not pending:
+            return
+
+        from .connections import private_config, _check_filings
+        from .sec_disclosures import indexed
+        from .sec_events import candidate
+        from .sec_facts import _cik
+
+        symbol = settings["symbol"]
+        if (book.latest("selection", start) or {}).get("symbol") != symbol:
+            return
+        try:
+            config = private_config(book.root.parent, "sources.json")
+            _, issuers, _ = _check_filings(config)
+            cik = _cik(config["financials"][symbol])
+        except (ValueError, OSError, KeyError, TypeError, OverflowError):
+            return
+        hosts = {"www.sec.gov", *(item["approved_host"] for item in issuers)}
+        filings = {
+            ref(r): r
+            for _, r in Feed(book).envelopes("news", start)
+            if r.get("method") == "sec_submissions"
+            and r.get("form") == "8-K"
+            and r.get("item_202") == "original"
+            and r.get("cik") == cik
+            and indexed(r)
+        }
+        for key, draft in pending:
+            urls = {
+                proof["source_url"]
+                for item in draft["references"]
+                if (proof := material.get(item["lead"]))
+                and proof["channel"] == WEB
+                and (reference(proof["source_url"]) or {}).get("host") in hosts
+            }
+            if not urls:
+                continue
+            matches = [
+                lead
+                for lead, row in filings.items()
+                if candidate(row, urls, draft["proposal"]["document_id"])
+            ]
+            if len(matches) != 1:
+                continue
+            lead = matches[0]
+            row = filings[lead]
+            if (
+                lead in material
+                or book.has("material/try/" + lead)
+                or symbol.replace(".", "-") not in {t.replace(".", "-") for t in row["sec_tickers"]}
+            ):
+                continue
+            if row["source_url"] not in urls:
+                yield key, draft, lead, True
+
+    def tick(self, book, settings, *, clock):
+        from http.client import HTTPException
+        from ..core import ET
+
+        check(book.mode == "local", "OFFLINE_ONLY")
+        start = clock()
+        local = instant(start).astimezone(ET)
+        if not 20 <= local.hour < 23 or local.timestamp() < self.next_check:
+            return
+        self.next_check = local.timestamp() + 10
+        for key, draft, lead, primary in self._requests(book, settings, start, local):
+            reserved = book.once(
+                "material/try/" + lead,
+                start,
+                lambda: book.send("material_request", lead, dict(lead=lead, at=start, draft=key)),
+            )
+            if not reserved:
+                continue
+            result = dict(lead=lead, requested=start, review_required=True, approved=False)
+            if primary:
+                result["purpose"] = "filing_link"
+            try:
+                # The model-declared publication text never substitutes for the original.
+                evidence = acquire(book, lead, clock=clock, download=True)
+                result.update(
+                    status="pending_review"
+                    if primary or evidence["published_at"] or draft["kind"] == "paper"
+                    else "publication_required",
+                    material=evidence["id"],
                 )
-                if not reserved:
-                    continue
-                result = dict(lead=lead, requested=start, review_required=True, approved=False)
-                try:
-                    # The model-declared publication text never substitutes for the original.
-                    evidence = acquire(book, lead, clock=clock, download=True)
-                    result.update(
-                        status="pending_review"
-                        if evidence["published_at"] or draft["kind"] == "paper"
-                        else "publication_required",
-                        material=evidence["id"],
-                    )
-                except (ValueError, OSError, HTTPException, TypeError, KeyError, OverflowError) as exc:
-                    reason = str(exc)
-                    result.update(
-                        status="unavailable",
-                        reason=reason if re.fullmatch("[A-Z_]{1,72}", reason) else "ORIGINAL_UNAVAILABLE",
-                    )
-                result["at"] = clock()
-                book.once(
-                    "material/result/" + lead,
-                    result["at"],
-                    lambda: book.send("material_attempt", lead, result),
+            except (ValueError, OSError, HTTPException, TypeError, KeyError, OverflowError) as exc:
+                reason = str(exc)
+                result.update(
+                    status="unavailable",
+                    reason=reason if re.fullmatch("[A-Z_]{1,72}", reason) else "ORIGINAL_UNAVAILABLE",
                 )
-                return result
+            result["at"] = clock()
+            book.once(
+                "material/result/" + lead,
+                result["at"],
+                lambda: book.send("material_attempt", lead, result),
+            )
+            return result

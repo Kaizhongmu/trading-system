@@ -150,6 +150,8 @@ def minute_point(row, y, mu, sigma, controls):
         available["residual"] = (trial["mean_bps"], sigma)
         if (alt := row.get("window_comparison")) and alt["status"] == "research":
             available["alternative"] = (alt["mean_bps"], alt["sigma_bps"])
+    if trial := row.get("shrink_comparison"):
+        available["shrink"] = (trial["mean_bps"], trial["sigma_bps"])
     return row.get("slot"), (row["day"], y, dict(available, model=(mu, sigma)))
 
 
@@ -500,6 +502,10 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
             _three_way(scored, lines, version=minute_window.VERSION),
             gated=sum(x.get("window_gated", 0) for x in lines),
         )
+    from . import shrink_scores
+
+    if block := shrink_scores.summary(scored, lines, records):
+        result["six_minutes"]["shrink_comparison"] = block
     return result
 
 
@@ -724,6 +730,8 @@ def report(book, first, last, at):
                 line["observed_slots"] += 1
             line["minute_modes"][pred["status"]] += 1
             if pred["mean_bps"] is None:
+                if supplement:
+                    check("shrink_comparison" not in r, "SHRINK_RECEIPT")
                 if any(
                     x in ("SYMBOL_HALTED_OR_WARMUP", "SYMBOL_OPEN_UNAVAILABLE", "INACTIVE_TARGET")
                     for x in pred["gaps"]
@@ -745,13 +753,13 @@ def report(book, first, last, at):
                 check(recorded(book.mode, r, activation) is not None, "RESIDUAL_RECEIPT")
                 line["residual_issued"] = line.get("residual_issued", 0) + 1
                 line["residual_gated"] = line.get("residual_gated", 0) + int(_gate_active(pred, card))
+            previous = []
             if supplement and "window_comparison" in r:
                 from . import minute_window
 
                 activation = daily_records[r["day"]]
-                window = minute_window.recorded(
-                    book.mode, r, activation, minute_window.history(book, r, activation)
-                )
+                previous = minute_window.history(book, r, activation)
+                window = minute_window.recorded(book.mode, r, activation, previous)
                 check(window is not None, "WINDOW_RECEIPT")
                 accepted = window["status"] == "research"
                 line["window_issued"] = line.get("window_issued", 0) + int(accepted)
@@ -760,6 +768,23 @@ def report(book, first, last, at):
                 )
                 if not accepted:
                     line.setdefault("window_gaps", Counter())[window["gap"]] += 1
+            if supplement:
+                from . import minute_shrink
+
+                activation = daily_records.get(r["day"], {})
+                expected = (
+                    bool(activation.get("minute_shrink_fit")) and pred.get("model_used") != "WARMUP_DRIFT"
+                )
+                check(("shrink_comparison" in r) == expected, "SHRINK_RECEIPT")
+                if expected:
+                    trial = minute_shrink.recorded(book.mode, r, activation, previous)
+                    check(trial is not None, "SHRINK_RECEIPT")
+                    info = line.setdefault(
+                        "shrink_counts", dict(fitted=0, fallback=0, changed=0, prior=0)
+                    )
+                    info["fitted" if trial["status"] == "research" else "fallback"] += 1
+                    info["changed"] += int(trial["mean_bps"] != pred["mean_bps"])
+                    info["prior"] += int(trial["prior_up"] is not None)
             if pred.get("model_used") == "WARMUP_DRIFT":
                 line["clock_warmup"] += 1
             if label is None:
