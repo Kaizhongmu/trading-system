@@ -1,0 +1,29 @@
+{
+  "version": "candle-slot/1",
+  "status": "research",
+  "defaults": {
+    "daily_weight": 0.20,
+    "minute_weight": 0.05,
+    "unconfirmed": 0.25,
+    "body_weight": 0.35,
+    "wick_weight": 0.15,
+    "window_weight": 0.20,
+    "pattern_weight": 0.50,
+    "heat_ratio": 1.50,
+    "heat_prior": 5.0
+  },
+  "bounds": {
+    "daily_weight": [0, 1],
+    "minute_weight": [0, 0.5],
+    "unconfirmed": [0, 0.5],
+    "body_weight": [0, 1],
+    "wick_weight": [0, 1],
+    "window_weight": [0, 1],
+    "pattern_weight": [0, 1],
+    "heat_ratio": [1.05, 3],
+    "heat_prior": [1, 30]
+  },
+  "minute_mix": {"2": 0.5, "6": 0.3, "12": 0.2},
+  "window_lookback": 10,
+  "heat_lookback": 5
+}

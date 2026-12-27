@@ -153,7 +153,8 @@ class Delivery(unittest.TestCase):
                              order_flow_quality_ref="o", realized_overnight_bps=0,
                              r_sofar_bps=log_bps(100, 102), factors=deepcopy(self.factors), flag_updates=[])
 
-    def run_slot(self, *, legacy=False, missing=False, guard=None, invalid_receipt=False, threshold=.8):
+    def run_slot(self, *, legacy=False, missing=False, guard=None, invalid_receipt=False, threshold=.8,
+                 idle=False):
         day = self.clock["sessions"][-1]
         inputs = [self.prior, day, self.model, {}, self.as_of, 2, threshold]
         gates = ["g", "r"]
@@ -177,11 +178,35 @@ class Delivery(unittest.TestCase):
         slot = [verified, vars(signal), health, False, True, f, None, None, None, {}, sorted(refs), self.end]
         delivery = None if legacy or missing else self.delivery
         receipt = pin(slot + ([] if delivery is None else [delivery]))
+        if idle:
+            from trading_system.factor_delivery import HistoryPanel
+
+            # The independent receipt above covers the original wire dictionary.
+            delivery = dict(delivery, history=HistoryPanel(canonical(delivery["history"])))
         if invalid_receipt:
             receipt = "unverified"
         return replay.evaluate(signal, guard=guard or Guard({}), health=health, halted=False, warm=True,
                                features=f, cost=None, cost_ref=None, bucket=None, flags={},
                                approved_refs=refs, at=self.end, receipt=receipt, delivery=delivery)
+
+    def test_idle_history_matches_original_receipt_continuous_and_binary(self):
+        result = self.run_slot()
+        prepared = self.run_slot(idle=True)
+        self.assertIsNotNone(prepared["diagnostic"])
+        self.assertEqual(prepared["diagnostic"], result["diagnostic"])
+        self.assertEqual(prepared["message"], result["message"])
+        self.assertIsNone(self.run_slot(idle=True, invalid_receipt=True)["diagnostic"])
+        self.features["factors"][1]["value"]["centered"] += .0001
+        self.assertIsNone(self.run_slot(idle=True)["diagnostic"])
+
+    def test_changed_history_gets_no_old_fit_even_after_review_is_rebuilt(self):
+        self.assertIsNotNone(self.run_slot(idle=True)["diagnostic"])
+        self.delivery["history"]["spread_bps"][0]["sources"]["market"]["sha256"] = "changed"
+        self.assertIsNone(self.run_slot(idle=True)["diagnostic"])
+
+    def test_idle_normalization_preserves_missing_panel_and_warmup(self):
+        self.delivery["history"]["spread_bps"].pop(0)
+        self.assertEqual(self.run_slot(idle=True)["message"]["reason_codes"], ["R02_MISSING_OR_WARMUP"])
 
     def test_kernel_and_stop(self):
         result = self.run_slot()

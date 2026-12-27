@@ -1,5 +1,9 @@
 # trading-system
 
+**本地分析工作台**　已配置的 Mac 双击[启动分析工作台](desktop/start-analysis.command)，或在仓库目录运行 `./trade start --reader --fetch-daily --require-active`，打开[方向与公司](http://127.0.0.1:8769/)选股和调权。运行 `./trade replay --reader` 后在[回放评估](http://127.0.0.1:8769/#report)查看逐日覆盖与配对结果。用 `./trade stop` 停止，使用原启动命令继续。详见[安装、命令和恢复](docs/runtime.md)。只作本机研究，自动收件仅限已启用的来源，不连接交易账户。
+
+## 既有只读研究台
+
 打开[收盘对账](http://127.0.0.1:8765/#sessions)可查看已核区间的逐日时格、停报、未观察和来源修订。须使用本人 Mac 上配有[核验快照](milestones/M6/session-receipts.md)的版本。
 
 **在已配置的 Mac 上使用**　双击 [启动研究台](desktop/start-research.command) 打开 [本机研究台](http://127.0.0.1:8765/)。浏览器里可看候选、每日核对、历史训练和实钟停报原因。运行包、有效期与重启说明见[使用指南](milestones/M4/browser.md)。
@@ -132,7 +136,7 @@
 
 | 需要了解的内容 | 入口 |
 |---|---|
-| 当前授权、尚待裁决的五项和建造者代选 | [决策台账](DECISIONS.md) · [Q、R 明细](docs/review/03-待确认事项.md) |
+| 当前授权、R01–R05 执行口径及 R06 代选 | [决策台账](DECISIONS.md) · [早期 Q、R 备选记录](docs/review/03-待确认事项.md) |
 | 系统流程、数据边界与失败处理 | [总览](docs/review/01-系统理解.md) · [模块对照](docs/review/02-M0契约草案.md) · [消息契约](contracts/README.md) |
 | 参数与来源 | [S01–S73、补充建议及文献](docs/review/04-首批参数表.md) · [参数状态](config/parameters/README.md) · [来源审批表](docs/review/05-GitHub方案.md) |
 | 验收与恢复 | [本环范围](milestones/M0/scope.md) · [对照表](milestones/M0/traceability.md) · [证据](milestones/M0/evidence/README.md) · [验收单](milestones/M0/acceptance.md) |

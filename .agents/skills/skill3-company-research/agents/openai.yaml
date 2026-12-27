@@ -1,0 +1,4 @@
+interface:
+  display_name: "Skill 3 公司深度分析"
+  short_description: "按主题研究公司、财务、护城河和风险，分开原评分、用户权重和缺失证据。"
+  default_prompt: "用 $skill3-company-research 核对公司证据、六项评分与排序复算。"

@@ -61,9 +61,12 @@ class RuntimePolicy(unittest.TestCase):
 
     def test_each_developer_prompt_contains_current_policy(self):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf8")
-        start = text.index("LIVE-01（2026-12-22）")
+        start = text.index("BUILD-FIRST-01（2026-12-26 ET）")
         end = text.index("只收尾并通知 Mu。", start) + len("只收尾并通知 Mu。")
         rules = text[start:end].replace("\n\n", "\n")
+        self.assertIn("LIVE-01（2026-12-22）约束正式验收", rules)
+        self.assertIn("不阻塞开发", rules)
+        self.assertNotIn("唯一主线", rules)
         self.assertTrue(all(k in rules for k in ("Web Search", "Apple News", "DIGITIMES",
                             "硅谷101", "标题", "≥15", "≥30", "≥10", "w=n/(n+30)",
                             "半衰期 10 日", "Fourier", "独立双副本", "分层收缩", "08:30 ET",

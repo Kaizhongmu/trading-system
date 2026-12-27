@@ -76,6 +76,12 @@ def _approved(fd, root, pin, now):
     return plan, sessions
 
 
+def _index_held(feeds, state):
+    """Every approved index is shared, even if restored under its own name."""
+    return any(key in feeds and feeds[key]["kind"] != "equity"
+               for key in state.get("instruments", {}))
+
+
 def minute_status(root=None, *, approval_pin=None):
     """Read only the current authorization, never infer coverage from a file's presence."""
     now = _now()
@@ -173,6 +179,8 @@ class MinuteReceiver:
             self.guard._trip(None, ("MINUTE_GAP",))
             return _status(now, "BLOCKED", "MINUTE_GAP")
         feeds = plan["feeds"]
+        if _index_held(feeds, self.guard.snapshot()):
+            self.guard._trip(None, ("INDEX_GUARD",))
         packets = {}
         for key, feed in feeds.items():
             if key not in self._tapes:

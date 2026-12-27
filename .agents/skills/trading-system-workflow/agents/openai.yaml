@@ -1,0 +1,4 @@
+interface:
+  display_name: "交易系统工作流验收"
+  short_description: "从工作台核验 Agent 交接、定时调度、回放、数据库恢复和正式准入是否真实可运行。"
+  default_prompt: "用 $trading-system-workflow 核对项目角色并重跑隔离的端到端流程。"

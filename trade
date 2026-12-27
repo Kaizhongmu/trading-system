@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+if [ ! -x .venv/bin/python ]; then
+    echo '请先运行 python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-runtime.txt' >&2
+    exit 2
+fi
+export PYTHONPATH=src
+exec .venv/bin/python -B -m trading_system.runtime "$@"

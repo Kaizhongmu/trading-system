@@ -71,9 +71,13 @@ def _atr(shapes):
 
 def distance_flags(distance, preceding_ranges):
     """D262. The caller specifies the price pair, since different rules compare different legs."""
-    values = tuple(_exact(v) for v in preceding_ranges)
+    return _distance_flags(_exact(distance), tuple(_exact(v) for v in preceding_ranges))
+
+
+def _distance_flags(distance, values):
+    """Compare exact price differences without a fractional-to-float round trip."""
     check(len(values) == 5 and min(values) > 0, "CANDLE_REFERENCE")
-    diff, avg = abs(_exact(distance)), sum(values) / 5
+    diff, avg = abs(distance), sum(values) / 5
     return dict(near=5 * diff <= avg, far=5 * diff >= 3 * avg, equal=20 * diff <= avg)
 
 

@@ -75,18 +75,31 @@ def weak_update(*, kind, signal_bps, expected_bps, confidence, signal_precision,
 
 def means(*, alpha_on, alpha_id, beta_market, beta_sector, market_pre, sector_pre,
           event_on, event_id, weak_on, weak_id, phi, market_benchmark_on,
-          market_benchmark_id):
+          market_benchmark_id, with_terms=False):
     """Benchmarks are the separately frozen zero-intercept market-beta forecasts."""
     _numbers(alpha_on, alpha_id, beta_market, beta_sector, market_pre, sector_pre,
              event_on, event_id, weak_on, weak_id, phi, market_benchmark_on,
              market_benchmark_id)
-    raw_on = alpha_on + beta_market * market_pre + beta_sector * sector_pre + event_on + weak_on
+    market = beta_market * market_pre
+    sector = beta_sector * sector_pre
+    raw_on = alpha_on + market + sector + event_on + weak_on
     final_on = (raw_on + market_benchmark_on) / 2
     # R07: delta_i is alpha_id. Never use a realized gap, ranking or start adjustment.
-    raw_id = alpha_id - min(0.5, max(0, phi)) * final_on + event_id + weak_id
+    loading = min(0.5, max(0, phi))
+    reversal = loading * final_on
+    raw_id = alpha_id - reversal + event_id + weak_id
     final_id = (raw_id + market_benchmark_id) / 2
     _numbers(final_on, final_id)
-    return dict(mu_on_bps=final_on, mu_id_bps=final_id)
+    out = dict(mu_on_bps=final_on, mu_id_bps=final_id)
+    if with_terms:
+        out["terms"] = dict(
+            on=dict(alpha=alpha_on, market=market, sector=sector, event=event_on,
+                    weak=weak_on, raw=raw_on, benchmark=market_benchmark_on, final=final_on),
+            id=dict(alpha=alpha_id, overnight=-reversal, event=event_id, weak=weak_id,
+                    raw=raw_id, benchmark=market_benchmark_id, final=final_id),
+            phi=loading,
+        )
+    return out
 
 
 def daily_increment(curve, *, k, direction, intensity, credibility):
