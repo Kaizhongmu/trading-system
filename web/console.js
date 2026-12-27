@@ -826,6 +826,10 @@ function daily(d){
     if(journal)out.append(journal);
     else if(d.activated&&c)out.append(resultBlock({symbol:c.symbol,day:d.day,auto:true}));
     if(dates.length)out.append(resultBlock({run:d.report.run,symbol:d.selection.symbol,day:dates[0],choices:dates,auto:true}));
+    else if(d.archived_default){
+      const saved=companyDays(d,d.selection.symbol);
+      if(saved)out.append(saved);
+    }
   }
   if(d.study_card)out.append(panel("已验证的独立研究对照",p("仅本机对照，继续单独保留原先验和盘中输入。"),
     details("对照版本",view(d.study_card))));
@@ -1096,7 +1100,7 @@ function live(d,poll=false){
     if(journal)out.append(journal);
     if(d.mode==="local"){
       if(postingRefresh||awaitingRefresh)out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
-      else out.append(historyPoint(),historyPanel());
+      else out.append(historyPoint(null,d.archived_history),historyPanel());
     }
   }
   if(d.series.length)out.append(panel(s.symbol+" · "+d.day+" 最近时格 · 历史",table(["格末","预测","上涨概率","波动","状态"],d.series.slice(-12).reverse().map(x=>[hm(x[1]),ret(x[2]),pct(x[4]),bp(x[3]),x[2]==null?"停报":"研究记录"]))));
@@ -1562,7 +1566,7 @@ function beforeSelection(d,poll){
   const out=box("block",start);
   if(history){
     out.dataset.unselected="true";
-    if(reading)out.append(historyPoint(),historyPanel());
+    if(reading)out.append(historyPoint(null,d.archived_history),historyPanel());
     else out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
   }else if(localResearch){
     const archive=node("a","查看历史六分钟结果","sample-link");

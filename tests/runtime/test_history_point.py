@@ -345,6 +345,80 @@ class Point(TestCase):
     def get(self, **kwargs):
         return point.project(self.root, lambda: AT, **kwargs)
 
+    def test_reloaded_inputs_still_require_the_original_release_and_clocks(self):
+        from trading_system.runtime import archived_history as archive, workspace
+        from zipfile import ZipInfo
+        import stat
+
+        self.install()
+        baseline = self.get()
+        self.assertEqual(baseline["status"], "verified")
+        self.enterContext(patch.object(workspace, "ARCHIVE", self.root))
+        self.addCleanup(archive.release)
+        rows = []
+        stream = BytesIO()
+        with ZipFile(stream, "w") as z:
+            files = [self.root / name for name in archive.FILES]
+            for folder in archive.FOLDERS:
+                files.extend((self.root / folder).iterdir())
+            for p in files:
+                name = str(p.relative_to(self.root))
+                data = p.read_bytes()
+                mode = stat.S_IMODE(p.stat().st_mode)
+                rows.append([name, mode, len(data), digest(data)])
+                info = ZipInfo(name)
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                z.writestr(info, data)
+        pin = dict(
+            version="history-inputs/1",
+            files=len(rows),
+            bytes=sum(r[2] for r in rows),
+            digest=digest(canonical(sorted(rows))),
+        )
+        store_new(self.root / archive.POINTER, canonical(pin))
+        with patch.object(archive, "_fetch") as denied:
+            self.assertEqual(self.get()["status"], "unverified")
+            denied.assert_not_called()
+        for folder in {n.split("/")[0] for n in archive.FILES + archive.FOLDERS}:
+            (self.root / folder).rename(self.root / ("away-" + folder))
+
+        def fetch(target, proof):
+            archive._extract(BytesIO(stream.getvalue()), target, proof)
+
+        with patch.object(archive, "_fetch", side_effect=fetch) as fetcher:
+            self.assertEqual(point.project(self.root, lambda: EXPIRES)["status"], "expired")
+            fetcher.assert_not_called()
+            self.assertEqual(self.get(), baseline)
+            source = Path(archive._cached[1].name)
+            self.assertTrue(source.exists())
+            self.assertEqual(stat.S_IMODE((source / archive.FILES[1]).stat().st_mode), 0o400)
+            self.assertEqual(self.get(), baseline)
+            fetcher.assert_called_once()
+            archive.release()
+            self.assertFalse(source.exists())
+            self.assertEqual(self.get(), baseline)
+            self.assertEqual(fetcher.call_count, 2)
+            archive.release()
+        with patch.object(archive, "_fetch", side_effect=ValueError("HISTORY_UNAVAILABLE")):
+            self.assertEqual(self.get()["status"], "unverified")
+        self.assertFalse(self.minute.exists())
+
+    def test_history_input_archive_rejects_unrelated_or_traversing_members(self):
+        from trading_system.runtime import archived_history as archive
+
+        for name in (
+            "../outside",
+            "历史回放-01/分钟/../../outside",
+            "unexpected.json",
+            "系统逐日回放-01/因子/sub/file.json",
+        ):
+            data = BytesIO()
+            with ZipFile(data, "w") as z:
+                z.writestr(name, b"x")
+            with self.assertRaisesRegex(ValueError, "HISTORY_MEMBER"):
+                archive._extract(data, self.root, dict(files=1, bytes=1))
+        self.assertFalse((self.root / "unexpected.json").exists())
+
     def test_end_to_end_issued_point_and_delayed_training(self):
         self.install()
         result = self.get()

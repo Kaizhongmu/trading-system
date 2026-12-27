@@ -746,7 +746,7 @@ function pointOutput(v){
     市场对照:v.evidence.beta_forecast_sha256,对照复核:v.evidence.beta_review_sha256,次日版本:f?.next_version,更新版:f?.updated_version})));
   return out;
 }
-function historyPoint(link=null){
+function historyPoint(link=null,remote=false){
   const route=link?location.search:"";
   if(pointCurrent(Date.now())&&archivedPoint.route===route)return archivedPoint.node;
   forgetPoint();
@@ -766,11 +766,11 @@ function historyPoint(link=null){
   async function select(options){
     const id=++state.serial;
     state.stop?.abort();state.stop=new AbortController();
-    content.replaceChildren(p("正在读取当时的输入、预测和结果…","note"));
+    content.replaceChildren(p(remote||link?"正在核对历史输入和已封存结果，首次取回可能需要稍候…":"正在读取当时的输入、预测和结果…","note"));
     try{
       const query=new URLSearchParams(options);
       const response=await fetch("/api/history-point?"+query,{cache:"no-store",
-        signal:AbortSignal.any([state.stop.signal,AbortSignal.timeout(18000)])});
+        signal:AbortSignal.any([state.stop.signal,AbortSignal.timeout(remote||link?175000:18000)])});
       if(!response.ok)throw Error();
       const v=await response.json();
       if(archivedPoint!==state||id!==state.serial)return;
@@ -823,7 +823,9 @@ function historyPoint(link=null){
       if(archivedPoint===state&&id===state.serial)content.replaceChildren(p("无法核对当时的价格或预测记录。","warn"),button("重读原件",()=>select(options)));
     }
   }
-  select(link||recallPoint(Date.now()));
+  if(remote&&!link)content.append(p("早期开发样本已归档。按需取回原始记录，闲置后释放，不影响正在运行的预测。","note"),
+    button("取回历史样本",()=>select(recallPoint(Date.now()))));
+  else select(link||recallPoint(Date.now()));
   return group;
 }
 

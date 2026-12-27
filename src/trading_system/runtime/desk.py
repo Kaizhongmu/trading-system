@@ -976,6 +976,9 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
             value["approved"] = shadow_current(book, at, enabled=approved)
         if mode == "local" and not day and slot is None:
             from .streak_view import summarize
+            from .archived_history import marked
+
+            value["archived_history"] = marked(archive)
 
             value["forward"] = summarize(home, at=at)
             value["shadow_days"] = value["forward"]["live_streak"]

@@ -1,6 +1,7 @@
 """Local-only single-stock inspection of an original six-minute research record."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from itertools import islice
 from math import erfc, sqrt
 import plistlib
@@ -283,12 +284,13 @@ def _inspect(view, symbol, day, slot, sample=None):
 
 
 def project(archive, clock, *, symbol=None, day=None, slot=None, sample=None):
-    """No cache or fallback to live data. Only approved summaries leave this boundary."""
+    """No cached results or fallback to live data. Verify the release before fetching sources."""
     try:
-        view = Ledger(archive, clock)
-        out = _inspect(view, symbol, day, slot, sample)
-        out.update(view.finish())
-        return out
+        with ExitStack() as stack:
+            view = Ledger(archive, clock, stack=stack)
+            out = _inspect(view, symbol, day, slot, sample)
+            out.update(view.finish())
+            return out
     except FileNotFoundError:
         return _empty("missing", "MISSING_ARCHIVE")
     except (

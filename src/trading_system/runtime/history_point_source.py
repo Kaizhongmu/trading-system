@@ -167,10 +167,13 @@ def _bars(stream, session):
 class Ledger:
     """A fresh, private, request-local view. Only pinned development days are addressable."""
 
-    def __init__(self, archive, clock):
+    def __init__(self, archive, clock, *, stack=None):
+        from . import archived_history
+
         root = private_dir(Path(archive))
         self.pins, began, self.finish = _release(root, clock)
-        plan, dates, self.paths, self.reviewed_at = _witness(root, self.pins, began)
+        source = stack.enter_context(archived_history.inputs(root)) if stack is not None else root
+        plan, dates, self.paths, self.reviewed_at = _witness(source, self.pins, began)
         ref = _read(self.paths["plan_path"], plan["protocol"])
         check(self.pins["minute_sha256"] == ref["minute_pin"], "POINT_PARENT")
         self.parent = _read(self.paths["output"] / "summary.json", plan["parent"])

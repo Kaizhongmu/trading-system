@@ -1339,3 +1339,30 @@ test("sealed reports preserve the simulated clock when selected automatically an
   assert.equal(wrong.report_error,"REPORT_UNVERIFIED");
   assert.equal(wrong.report,undefined);
 });
+
+test("archived historical inputs wait for an explicit read and stale replies cannot restore them",async()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const calls=[],buttons=[],blocks=[];
+  const make=()=>{const node={children:[],append(...items){this.children.push(...items);},
+    replaceChildren(...items){this.children=items;}};blocks.push(node);return node;};
+  const ctx=vm.createContext({URLSearchParams,AbortController,AbortSignal,clearTimeout,box:make,p:v=>v,panel:make,
+    button:(label,fire)=>{buttons.push([label,fire]);return label;},
+    fetch:(url,opt)=>new Promise(resolve=>calls.push({url,opt,resolve}))});
+  vm.runInContext(source.slice(source.indexOf("const pointKey="),source.indexOf("const localChoices=")),ctx);
+  const first=ctx.historyPoint(null,true);
+  assert.equal(ctx.historyPoint(null,true),first);
+  assert.equal(calls.length,0);
+  assert.equal(buttons[0][0],"取回历史样本");
+  const pending=buttons[0][1]();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,"/api/history-point?");
+  ctx.forgetPoint(true);
+  assert.ok(calls[0].opt.signal.aborted);
+  const second=ctx.historyPoint(null,true);
+  assert.notEqual(second,first);
+  calls[0].resolve({ok:false});
+  await pending;
+  assert.equal(calls.length,1);
+  assert.equal(buttons.length,2);
+  assert.equal(blocks[2].children.at(-1),"取回历史样本");
+});
