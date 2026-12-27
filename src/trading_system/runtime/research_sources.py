@@ -5,6 +5,7 @@ acceptance timestamps nor downloaded HTML attest to a reviewed article.
 """
 from __future__ import annotations
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from urllib.parse import urlsplit
 
 from ..core import canonical, check, decode, digest, instant
@@ -258,12 +260,77 @@ def search_records(search, topics=WEB_TOPICS):
     return out
 
 
+def _system_sec(url, agent, limit):
+    """Apple's signed system curl uses system TLS trust. No fallback, config, cookies or redirects."""
+    import subprocess
+
+    # Do not put the operator's contact on the command line or in the environment.
+    cmd = [
+        "/usr/bin/curl",
+        "-q",
+        "--silent",
+        "--fail",
+        "--globoff",
+        "--proto",
+        "=https",
+        "--max-redirs",
+        "0",
+        "--connect-timeout",
+        "6",
+        "--max-time",
+        "15",
+        "--max-filesize",
+        str(limit),
+        "--header",
+        "Accept-Encoding: identity",
+        "--header",
+        "@-",
+        "--write-out",
+        r"\n%{http_code}",
+        "--url",
+        url,
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            input=("User-Agent: " + agent + "\n").encode("ascii"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=18,
+            env={"LC_ALL": "C"},
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        raise ValueError("SEC_TRANSPORT") from None
+    if result.returncode in (35, 51, 58, 60, 77, 83, 90, 91):
+        raise ValueError("SEC_TLS")
+    check(result.returncode != 63, "SOURCE_SIZE")
+    check(result.returncode == 0, "SEC_TRANSPORT")
+    data, marker, code = result.stdout.rpartition(b"\n")
+    check(marker and code == b"200", "SOURCE_STATUS")
+    check(0 < len(data) <= limit, "SOURCE_SIZE")
+    return data
+
+
+def _sec_url(u, url):
+    if u.hostname == "data.sec.gov":
+        allowed = re.fullmatch(r"/(?:submissions|api/xbrl/companyfacts)/CIK[0-9]{10}\.json", u.path)
+    else:
+        allowed = re.fullmatch(r"/Archives/edgar/data/[0-9]{1,10}/[0-9]{18}/[A-Za-z0-9_.-]+", u.path)
+        allowed = allowed and u.path.rsplit("/", 1)[1] != "."
+    check(allowed and reference(url), "SEC_DOCUMENT")
+
+
 def _get(url, agent, *, limit=_LIMIT):
     u = _https(url)
     check(
         not u.query and type(agent) is str and agent.strip() and agent.isascii() and agent.isprintable(),
         "SOURCE_REQUEST",
     )
+    check(type(limit) is int and 0 < limit <= 48 * 1024 * 1024, "SOURCE_SIZE")
+    if u.hostname in ("data.sec.gov", "www.sec.gov"):
+        _sec_url(u, url)
+        if sys.platform == "darwin":
+            return _system_sec(url, agent, limit)
     with closing(HTTPSConnection(u.hostname, timeout=15)) as conn:
         conn.request("GET", u.path or "/", headers={"User-Agent": agent, "Accept-Encoding": "identity"})
         response = conn.getresponse()
@@ -273,10 +340,8 @@ def _get(url, agent, *, limit=_LIMIT):
         return data
 
 
-def sec_records(cik, *, agent, limit=10, snapshot=None):
-    """One explicit free SEC submissions GET. Acceptance != publication or body."""
+def _sec_scope(cik, limit):
     from .sec_facts import _cik
-    from .sec_disclosures import filing_items
 
     check(
         type(cik) is str
@@ -285,74 +350,135 @@ def sec_records(cik, *, agent, limit=10, snapshot=None):
         and 1 <= limit <= 100,
         "SEC_SCOPE",
     )
-    cik = _cik(cik)
+    return _cik(cik)
+
+
+def sec_index(data, *, cik, started_at, observed_at, accession=None, limit=10):
+    """Parse one saved submissions response using its own receipt clocks, without fetching.
+
+    A bounded prefix preserves the SEC row positions, including rejected documents.
+    An explicit accession selects only that unique entry across the full recent index.
+    """
+    from .sec_disclosures import _directory, _document, filing_items
+    from .sec_facts import _cik
+
+    cik = _sec_scope(cik, limit)
+    check(instant(started_at) <= instant(observed_at), "SEC_CLOCK")
+    check(type(data) is bytes and 0 < len(data) <= _LIMIT, "SEC_BYTES")
+    request_sha256 = digest(data)
+
+    def missing(reason, *, position=None):
+        row = gap(WEB, "SEC", reason, started_at=started_at, observed_at=observed_at)
+        if position is not None:
+            row["index_position"] = position
+        return dict(row, cik=cik, request_sha256=request_sha256)
+
+    try:
+        packet = decode(data)
+        if _cik(packet["cik"]) != cik:
+            return [missing("SEC_CIK_MISMATCH")]
+        name = packet["name"]
+        check(type(name) is str and name.strip(), "SEC_ISSUER")
+        recent = packet["filings"]["recent"]
+        accessions = recent["accessionNumber"]
+        check(type(accessions) is list, "SEC_INDEX")
+    except (ValueError, KeyError, TypeError):
+        return [missing("SEC_UNAVAILABLE_OR_INVALID")]
+
+    def aligned(key):
+        column = recent.get(key)
+        return column if type(column) is list and len(column) == len(accessions) else None
+
+    forms, documents = aligned("form"), aligned("primaryDocument")
+    items, accepted = aligned("items"), aligned("acceptanceDateTime")
+    if (
+        forms is None
+        or documents is None
+        or (accession is not None and (items is None or accepted is None))
+    ):
+        return [missing("SEC_COLUMN_LENGTH")]
+    positions = range(min(limit, len(accessions)))
+    counts = Counter(key for key in accessions if type(key) is str)
+    if accession is not None:
+        if type(accession) is not str or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession):
+            return [missing("SEC_ACCESSION")]
+        if not counts[accession]:
+            return [missing("SEC_ACCESSION_NOT_FOUND")]
+        positions = [accessions.index(accession)]
+
+    tickers = packet.get("tickers")
+    if type(tickers) is not list or not all(type(t) is str and t for t in tickers):
+        tickers = None
+    rows = []
+    for i in positions:
+        key, form, doc = accessions[i], forms[i], documents[i]
+        try:
+            folder = _directory(dict(cik=cik, accession=key))
+            check(counts[key] == 1, "SEC_ACCESSION_CONFLICT")
+            check(type(form) is str and form.isprintable() and form.strip(), "SEC_FORM")
+            check(type(doc) is str and _document(folder + doc, folder), "SEC_DOCUMENT")
+        except ValueError as exc:
+            rows.append(missing(str(exc), position=i + 1))
+            continue
+        codes, status = filing_items(form, items[i] if items is not None else None)
+        acceptance = accepted[i] if accepted is not None else None
+        if accession is not None and (
+            type(acceptance) is not str
+            or not acceptance.strip()
+            or (form in ("8-K", "8-K/A") and status == "unknown")
+        ):
+            return [missing("SEC_INDEX_INCOMPLETE", position=i + 1)]
+        if accession is not None:
+            try:
+                visible = instant(acceptance) <= instant(observed_at)
+            except (TypeError, ValueError, OverflowError):
+                visible = False
+            if not visible:
+                return [missing("SEC_ACCEPTANCE_CLOCK", position=i + 1)]
+        row = _lead(
+            "SEC",
+            f"{name} · {form} · {key}",
+            folder + doc,
+            "SEC",
+            started_at,
+            observed_at,
+            tier="official",
+            method="sec_submissions",
+        )
+        rows.append(
+            dict(
+                row,
+                accession=key,
+                cik=cik,
+                sec_tickers=tickers,
+                form=form,
+                items=codes,
+                item_202=status,
+                request_sha256=request_sha256,
+                acceptance_text=acceptance if type(acceptance) is str else None,
+            )
+        )
+    return rows or [missing("NO_FILINGS")]
+
+
+def sec_records(cik, *, agent, limit=10, snapshot=None):
+    """One explicit free SEC submissions GET. Acceptance != publication or body."""
+    cik = _sec_scope(cik, limit)
     url = f"https://data.sec.gov/submissions/CIK{cik}.json"
     start = _now()
     try:
         data = _get(url, agent)
-        seen = _now()
-        packet = decode(data)
-        check(_cik(packet["cik"]) == cik, "SEC_CIK")
-        tickers = packet.get("tickers")
-        if type(tickers) is not list or not all(type(t) is str and t for t in tickers):
-            tickers = None
-        recent = packet["filings"]["recent"]
-        rows = []
-        accessions = recent["accessionNumber"]
-        check(type(accessions) is list, "SEC_INDEX")
-        for key in ("form", "primaryDocument"):
-            check(type(recent[key]) is list and len(recent[key]) == len(accessions), "SEC_INDEX")
-        accepted = recent.get("acceptanceDateTime")
-        items = recent.get("items")
-        request_sha256 = digest(data)
-        for i, accession in enumerate(accessions[:limit]):
-            form = recent["form"][i]
-            check(type(form) is str and form.strip(), "SEC_FORM")
-            # A short column cannot be aligned to an accession unambiguously.
-            raw = items[i] if type(items) is list and len(items) == len(accessions) else None
-            codes, status = filing_items(form, raw)
-            acceptance = (
-                accepted[i] if type(accepted) is list and len(accepted) == len(accessions) else None
-            )
-            doc = recent["primaryDocument"][i]
-            check(
-                re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
-                and re.fullmatch(r"[a-zA-Z0-9._-]+", doc)
-                and doc not in (".", ".."),
-                "SEC_DOCUMENT",
-            )
-            loc = (
-                f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
-                f"{accession.replace('-', '')}/{doc}"
-            )
-            row = _lead(
-                "SEC",
-                f"{packet['name']} · {form} · {accession}",
-                loc,
-                "SEC",
-                start,
-                seen,
-                tier="official",
-                method="sec_submissions",
-            )
-            rows.append(
-                dict(
-                    row,
-                    accession=accession,
-                    cik=cik,
-                    sec_tickers=tickers,
-                    form=form,
-                    items=codes,
-                    item_202=status,
-                    request_sha256=request_sha256,
-                    acceptance_text=acceptance if type(acceptance) is str else None,
-                )
-            )
-        if rows and snapshot is not None:
+        rows = sec_index(data, cik=cik, started_at=start, observed_at=_now(), limit=limit)
+        # Companyfacts is separately authorized. Its full index may be usable
+        # even when each document in the short discovery prefix is nested.
+        if snapshot is not None and any(
+            row.get("kind") != "gap" or row.get("reason") == "SEC_DOCUMENT" for row in rows
+        ):
             snapshot["submissions"] = data
-        return rows or [gap(WEB, "SEC", "NO_FILINGS", started_at=start)]
-    except (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError):
-        return [gap(WEB, "SEC", "SEC_UNAVAILABLE_OR_INVALID", started_at=start)]
+        return rows
+    except (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError) as exc:
+        reason = "SEC_TLS" if str(exc) == "SEC_TLS" else "SEC_UNAVAILABLE_OR_INVALID"
+        return [gap(WEB, "SEC", reason, started_at=start)]
 
 
 def issuer_records(url, *, publisher, approved_host, agent):

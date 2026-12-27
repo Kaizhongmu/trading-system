@@ -181,7 +181,10 @@ def _directory(lead):
 
 def _document(url, folder):
     return (
-        reference(url) and url.startswith(folder) and re.fullmatch(r"[a-zA-Z0-9._-]+", url[len(folder) :])
+        reference(url)
+        and url.startswith(folder)
+        and url[len(folder) :] not in (".", "..")
+        and re.fullmatch(r"[a-zA-Z0-9._-]+", url[len(folder) :])
     )
 
 
