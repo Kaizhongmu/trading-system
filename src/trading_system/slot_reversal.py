@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import NamedTuple
 
-from . import candles, intraday, slot_candles
+from . import candles, intraday, slot_candles, slot_opening
 from .core import check, canonical, digest, instant
 from .slots import MINUTE
 
@@ -256,6 +256,7 @@ def historical(point, key, opening, traces):
     end = instant(point["slot_end"])
     spec = definition(key)
     blocks, closed = _clock(spec, opening, end, segment["reset"])
+    slot_opening.historical_restart(traces, opening, end, segment["reset"])
     bars = segment["bars"]
     check(type(bars) is list and len(bars) == len(blocks), "R02_REVERSAL_HISTORY")
     shapes = []

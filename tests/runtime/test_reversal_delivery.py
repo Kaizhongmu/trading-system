@@ -273,6 +273,63 @@ class ReversalDelivery(TestCase):
         self.assertEqual(self.b.verify()["pending"], 0)
         return records[i], day
 
+    def test_a_later_panel_cannot_shift_the_origin_and_drop_the_opening_wick(self):
+        model, panels = deepcopy(fixture(WEAK))
+        review = model["factor_review"]
+        points = panels[28][WEAK]
+        a, b = points[-2:]
+        opening = instant(a["slot_end"]) - 30 * MINUTE
+        same = series(30, opening, review["feeds"]["equity"], hit=False)
+        same[0][1] = 400
+        same[-1][:4] = [94.2, 94.32, 93.9, 94.30]
+        a.update(value=False, reversal=dict(reset=0, bars=same[:15]))
+        b.update(value=True, reversal=dict(reset=2, bars=same[1:]))
+        for earlier, later in ((a, b), (b, a)):
+            traces = {}
+            rev.historical(earlier, WEAK, opening, traces)
+            with self.assertRaisesRegex(ValueError, "R02_RESTART_HISTORY"):
+                rev.historical(later, WEAK, opening, traces)
+        review["history"][WEAK]["28"] = bind(points)
+        signed(model, review, sf.daily("current")[1])
+        s = opened(self.b, model)
+        self.assertTrue(s.activate()["slot_ready"])
+        sf.propose(s, 14, verify=False, precomputed=evidence(model, panels, 14, flat=False))
+        self.assertEqual(s.slot(14)["forecast"]["reason_codes"], ["R02_RESTART_HISTORY"])
+
+    def test_time_aligned_restart_checks_allow_only_real_intervening_gaps(self):
+        from trading_system.slot_opening import historical_restart
+
+        opening = sf.et(DAY, "09:30")
+        a, b = opening + 30 * MINUTE, opening + 90 * MINUTE
+        for when, reset, valid in (
+            (a, 0, True),
+            (a, 2, False),
+            (b, 0, True),
+            (b, 30, False),
+            (b, 31, True),
+        ):
+            pair = [(a, 0), (when, reset)]
+            for (one, x), (two, y) in (pair, pair[::-1]):
+                traces = {}
+                historical_restart(traces, opening, one, x)
+                if valid:
+                    historical_restart(traces, opening, two, y)
+                else:
+                    with self.assertRaisesRegex(ValueError, "R02_RESTART_HISTORY"):
+                        historical_restart(traces, opening, two, y)
+
+    def test_reversal_requires_the_reviewed_opening_plan_before_activation(self):
+        model = deepcopy(fixture(WEAK)[0])
+        review = model["factor_review"]
+        del review["opening_plan"]
+        signed(model, review, sf.daily("current")[1])
+        s = opened(self.b, model)
+        day = s.activate()
+        self.assertTrue(day["issued"])
+        self.assertFalse(day["slot_ready"])
+        self.assertIn("R02_OPENING_PLAN", day["gaps"])
+        self.assertFalse((s.delivery / "0.json").exists())
+
     def test_formation_uses_the_reviewed_weak_scale_after_centering(self):
         issued, _ = self._check(WEAK)
         self.assertIsNone(issued["reversals"][WEAK]["confirmation_close"])

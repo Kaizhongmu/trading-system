@@ -831,6 +831,7 @@ const shadowReasons={
   R02_REVERSAL_SESSION:"本交易日不足以形成完整确认窗口，等待适用交易日。",
   R02_REVERSAL_WARMUP:"开盘或复牌后的完整 K 线不足，继续等待本周期收盘。",
   R02_REVERSAL_CLOCK:"形态或确认收盘与交易时格不符，待重新核准。",
+  R02_RESTART_HISTORY:"历史记录的复牌起点相互矛盾，待同一来源重核。当前格不发出。",
   R02_REVERSAL_HISTORY:"同一历史窗口的价格、来源或形态不一致，待复核历史。",
   R02_REVERSAL_GEOMETRY:"所需形态柱振幅或实体为零，本格无法判断。",
   R02_REVERSAL_BACKGROUND:"此前窗口的实体或波动不足，无法确认趋势背景。等待新的完整窗口。",

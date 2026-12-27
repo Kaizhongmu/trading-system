@@ -14,6 +14,25 @@ ACTIVE = "VALIDATED"
 WAITING = "RT18_CLOCK_WARMUP"
 
 
+def historical_restart(traces, opening, end, reset):
+    """An interruption cannot be inserted into a prefix already observed as continuous."""
+    # A panel can contain many factors, with historical points in any order.
+    # At a shared end every series uses the same last interruption. Between
+    # observations the new origin either stays put or occurs after the first.
+    seen = traces.setdefault(("stock_restarts", opening), {})
+    if end in seen:
+        check(seen[end] == reset, "R02_RESTART_HISTORY")
+        return
+    origin = opening + reset * MINUTE
+    for when, previous in seen.items():
+        if previous != reset:
+            check(
+                (when < end and when < origin) or (end < when and end < opening + previous * MINUTE),
+                "R02_RESTART_HISTORY",
+            )
+    seen[end] = reset
+
+
 def plan(keys):
     # The decision clock and nightly eligibility must never use different bounds.
     from .runtime.signal_plan import first_slot

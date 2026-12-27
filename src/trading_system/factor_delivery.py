@@ -17,6 +17,7 @@ from .desk_inputs import settings
 from .intraday import MinuteTape, _slot_position, raw_factors
 from .live_policy import live_settings
 from .run_policy import decision_ref, overlay
+from .slots import MINUTE
 from .seasonality import normalize_seasonal, seasonal_fit
 from .trading_clock import prior_checkpoint
 from .training import inspect_candidate
@@ -124,6 +125,11 @@ def freeze_review(review, *, inputs, required, residual_ref=None, flow_ref=None)
         for pin in offsets.values():
             _sha(pin)
     frozen = {k: review[k] for k in ("history", "fit_at", "feeds")}
+    # An independently reviewed event or reversal model always has at
+    # least one structurally unobservable opening slot. Require the plan
+    # here, not after the first forecast is already missing for that day.
+    if primary or reversals:
+        check("opening_plan" in review, "R02_OPENING_PLAN")
     if "opening_plan" in review:
         slot_opening.validate(review["opening_plan"], required, session)
         frozen["opening_plan"] = review["opening_plan"]
@@ -375,6 +381,11 @@ def _history(points, review, key, ref, offset, traces, sessions):
             slot_flow.historical(p, review["flow_profile"], opens[p["session_date"]])
         if key == slot_residual.NAME:
             slot_residual.historical(p, review, opens[p["session_date"]], traces)
+        if p["value"] is not None and "reversal_profile" in review and key in (slot_residual.NAME, slot_flow.NAME):
+            opening = opens[p["session_date"]]
+            reset = (p["residual"]["reset"] if key == slot_residual.NAME else
+                     (instant(p["flow"]["valid_from"]) - opening) // MINUTE)
+            slot_opening.historical_restart(traces, opening, instant(p["slot_end"]), reset)
         if key == slot_volume.NAME and p["value"] is not None and not slot_volume.valid_quantity(p["value"]):
             raise SampleGap("R02_VOLUME_HISTORY")
         end, ready = instant(p["slot_end"]), instant(p["available_at"])

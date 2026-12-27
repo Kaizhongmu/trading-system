@@ -435,6 +435,18 @@ class PrimaryTrades(TestCase):
         self.assertEqual(result["primary_flow"]["raw"], 12)
         self.assertEqual(result["ofi_control"]["raw"]["raw"], 5)
 
+    def test_primary_flow_requires_the_reviewed_opening_plan_before_activation(self):
+        model = deepcopy(fixture()[0])
+        review = model["factor_review"]
+        del review["opening_plan"]
+        signed(model, review, sf.daily("current")[1])
+        s = opened(self.b, model)
+        day = s.activate()
+        self.assertTrue(day["issued"])
+        self.assertFalse(day["slot_ready"])
+        self.assertIn("R02_OPENING_PLAN", day["gaps"])
+        self.assertFalse((s.delivery / "0.json").exists())
+
     def test_control_permission_alone_does_not_admit_a_primary_factor(self):
         m, _ = fixture()
         s = opened(self.b, m, authority=False)
