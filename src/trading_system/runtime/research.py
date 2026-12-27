@@ -128,14 +128,17 @@ def intraday_flag(*, settings, at, calendar, records, include_events=False):
             status_version=None,
         ),
     )
+
+    def start(event):
+        # Administrative editions have a new approval clock but no new shock.
+        return event.get("major_since", event["assessed_at"])
+
     major = [
         e
         for e in _major_events(settings, jobs, timeline, states, dates, target)
-        if symbol in e["symbols"] and now - timedelta(minutes=10) < instant(e["assessed_at"]) <= now
+        if symbol in e["symbols"] and now - timedelta(minutes=10) < instant(start(e)) <= now
     ]
-    event = max(
-        major, key=lambda e: (instant(e["assessed_at"]), e["intensity"], e["version"]), default=None
-    )
+    event = max(major, key=lambda e: (instant(start(e)), e["intensity"], e["version"]), default=None)
     return dict(
         symbol=symbol,
         **state,
@@ -145,7 +148,7 @@ def intraday_flag(*, settings, at, calendar, records, include_events=False):
         event_id=event["event_id"] if event else None,
         version=event["version"] if event else None,
         available_at=event["assessment_visible_at"] if event else at,
-        assessed_at=event["assessed_at"] if event else None,
+        assessed_at=start(event) if event else None,
         first_known_at=event["first_known_at"] if event else None,
         observed_at=at,
         **(

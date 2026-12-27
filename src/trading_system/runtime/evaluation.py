@@ -138,6 +138,18 @@ def _daily(feed, book, row, label, session, values):
         and label["source"] == digest(canonical([old, bar])),
         "AUDIT_LABEL_ORIGIN",
     )
+    if "close_gap" in label:
+        from .outcomes import close_anchor_mismatch
+
+        check(
+            label["close_gap"] == "CLOSE_ANCHOR_MISMATCH"
+            and label["on"] is None
+            and label["close"] is None
+            and old
+            and price_scope(old) == price_scope(bar)
+            and close_anchor_mismatch(row, old),
+            "AUDIT_CLOSE_ANCHOR",
+        )
     if "day_slot" in card:
         from .day_slot import settle
 

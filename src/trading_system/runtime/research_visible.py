@@ -581,6 +581,12 @@ def event_status(research, card=None):
                             article_refs=list(duplicate["article_refs"]),
                             source_tier=duplicate["source_tier"],
                             conflict=duplicate["conflict"],
+                            **(
+                                {"resolved_at": duplicate["resolved_at"]}
+                                if duplicate.get("resolved_at")
+                                and instant(duplicate["resolved_at"]) <= at
+                                else {}
+                            ),
                         )
                         for duplicate in research.get("event_reprints", {}).get(row["event_id"], ())
                         if instant(duplicate["available_at"]) <= at

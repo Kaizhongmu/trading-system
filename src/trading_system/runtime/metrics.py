@@ -321,6 +321,9 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
         daily.append(trace)
         if h is not None and "hot" in outcome:
             points["heat"].append((day, outcome["hot"], dict(model=h, pooled=trace["pooled"])))
+        if label.get("close_gap") == "CLOSE_ANCHOR_MISMATCH":
+            trace["gap"] = label["close_gap"]
+            continue
         if label.get("close") is None or anchor is None:
             continue
         old, bar = feed.daily_pair(
@@ -564,6 +567,8 @@ def report(book, first, last, at):
             continue
         r = daily_records[day]
         c = r["card"]
+        if label.get("close_gap") == "CLOSE_ANCHOR_MISMATCH":
+            rows[day]["gaps"] = [*rows[day]["gaps"], label["close_gap"]]
         rows[day].update(
             settled=True,
             actual_id=label["id"],
@@ -631,8 +636,9 @@ def report(book, first, last, at):
             if supplement and r.get("residual_comparison") is not None:
                 from .minute_residual import recorded
 
-                card = daily_records[r["day"]]["card"]
-                check(recorded(book.mode, r, card) is not None, "RESIDUAL_RECEIPT")
+                activation = daily_records[r["day"]]
+                card = activation["card"]
+                check(recorded(book.mode, r, activation) is not None, "RESIDUAL_RECEIPT")
                 line["residual_issued"] = line.get("residual_issued", 0) + 1
                 line["residual_gated"] = line.get("residual_gated", 0) + int(_gate_active(pred, card))
             if pred.get("model_used") == "WARMUP_DRIFT":

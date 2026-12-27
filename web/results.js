@@ -14,8 +14,9 @@ const scoreLabels={intraday:"开盘至收盘",overnight:"前收至开盘",close:
   original:"原模型",residual:"残差候选",d1:"漂移候选 D1",frozen:"冻结版",model:"原预测",market:"市场 β",zero:"同风险零收益",unit_gate:"门控固定为一",ofi:"订单流",yesterday:"昨日风险",naive:"零收益"};
 const hitText=hit=>hit===true?"命中":hit===false?"未命中":"无有效票";
 function scoreLine(name,point,actual){
+  const scored=actual!=null&&point.available;
   return [scoreLabels[name]||tr(name),bp(point.mean_bps),pct(point.p_up,2),bp(point.sigma_bps),
-    bp(actual),bp(point.error_bps),actual==null||!point.available?"—":hitText(point.hit),num(point.log_score,5)];
+    bp(actual),scored?bp(point.error_bps):"—",scored?hitText(point.hit):"—",scored?num(point.log_score,5):"—"];
 }
 function eventTable(head,rows){
   const result=table(head,rows);
@@ -150,7 +151,7 @@ function candleContext(c){
   if(c.window)flags.push(c.window.direction>0?"上升窗口":"下降窗口");
   return [...turns,...flags].join("、")||"未见特定形态";
 }
-function dayCandleView(x,price,mu,version,y=null){
+function dayCandleView(x,price,mu,version,y=null,closeGap=null){
   if(!x)return box("");
   const h=x.heat, c=x.candle, spec=x.parameters;
   if(!spec?.ref||!x.target||!x.through||x.through>=x.target||
@@ -172,7 +173,8 @@ function dayCandleView(x,price,mu,version,y=null){
   }else out.append(p(candleContext(c),"note"));
   if(hot)out.append(p("最近量比 "+num(h.last_ratio,2)+"。此前相同状态出现 "+h.samples+" 次，随后放量 "+h.events+" 次。按 "+h.all_samples+" 次可比转移的总体频率收缩。","note"));
   if(y)out.append(table(["成熟结果","实际","核对"],[
-    ["收盘方向",y.up==null?"缺前收":y.up?"上涨":"未上涨","实际减预测 "+bp(y.error_bps)],
+    closeGap==="CLOSE_ANCHOR_MISMATCH"?["收盘方向","前收不一致","未计分"]:
+      ["收盘方向",y.up==null?"缺前收":y.up?"上涨":"未上涨","实际减预测 "+bp(y.error_bps)],
     ["交易热度",y.hot==null?"缺量比":(y.hot?"放量":"未放量")+" · "+num(y.ratio,2)+" 倍","概率平方误差 "+num(y.heat_brier,4)]]));
   out.append(details("日线形态、输入和参数版本",view({日卡版本:version,交易日:x.target,截至:x.through,形态:c,成交:h,参数:spec,实际:y})));
   return out;
@@ -467,6 +469,7 @@ function residualComparison(r){
   const minute=r.slot!=null,point=x.forecast,where=minute?"未来六分钟":"次日收盘";
   const primary=r.points.find(v=>v.target===(minute?"six_minutes":"close"));
   if(!primary||!point?.available||(minute&&r.issued_at!==x.issued_at))return box("");
+  const mismatch=!minute&&r.close_gap==="CLOSE_ANCHOR_MISMATCH",actual=mismatch?null:primary.actual_bps;
   const event={matched:"已复核的首版事件与残差同向",missing_or_partial:"事件材料不完整，仅比较价格部分",
     no_directional_event:"没有可用的方向事件",no_matching_event:"没有匹配首版事件"};
   const phase={open:"开盘",middle:"日中",close:"尾盘"},risk={low:"低波动",high:"高波动",unknown:"波动分位未知"};
@@ -477,8 +480,9 @@ function residualComparison(r){
   return details("隔离研究 · "+where+"残差候选",box("block residual",
     p(x.version+"　·　"+local(x.issued_at)+" ET 同窗保存，原预测仍生效。","note"),
     p("个股残差 "+bp(x.residual_bps)+"。"+note),
+    mismatch?p("前收不一致，原模型和候选均不计收盘成绩。","warn"):box(""),
     table(["版本","预测","上涨概率","波动","实际","实际减预测","方向","对数得分"],[
-      scoreLine("model",primary.model,primary.actual_bps),scoreLine("residual",point,primary.actual_bps)])));
+      scoreLine("model",primary.model,actual),scoreLine("residual",point,actual)])));
 }
 function pricingResult(r){
   if(r.status==="missing"||r.status==="stopped"){
@@ -498,9 +502,13 @@ function pricingResult(r){
       ["实际",ret(item.actual_bps),bp(item.actual_bps)],
       ["实际减预测",bp(item.model.error_bps),item.actual_bps==null?"未计分":hitText(item.model.hit)],
       ["上涨概率",pct(item.model.p_up,2),"预测波动 "+bp(item.model.sigma_bps)]]));
-  if(!isSlot&&r.day_slot)out.append(dayCandleView(r.day_slot,r.implied_close,r.points.find(v=>v.target==="close")?.model?.mean_bps,r.card_version,r.day_outcome));
+  const mismatch=!isSlot&&r.close_gap==="CLOSE_ANCHOR_MISMATCH";
+  const actual=v=>mismatch&&v.target!=="intraday"?null:v.actual_bps;
+  if(mismatch)out.append(p("制卡前收 "+money(r.card_previous_close)+" 与结算前收 "+money(r.prices?.previous?.close)+
+    " 不一致。保留原预测，前收到开盘、前收到收盘及上涨概率不计分。日内与交易热度单独核算。","warn"));
+  if(!isSlot&&r.day_slot)out.append(dayCandleView(r.day_slot,r.implied_close,r.points.find(v=>v.target==="close")?.model?.mean_bps,r.card_version,r.day_outcome,r.close_gap));
   const cols=["目标或基准","预测","上涨概率","波动","实际","实际减预测","方向","对数得分"];
-  out.append(table(cols,r.points.map(v=>scoreLine(v.target,v.model,v.actual_bps))));
+  out.append(table(cols,r.points.map(v=>scoreLine(v.target,v.model,actual(v)))));
   if(r.prices){
     const z=r.prices;
     out.append(p(isSlot?"起点 "+money(z.base)+"　终点 "+money(z.last.close)+"　于 "+local(z.last.archive_received_at||z.last.available_at)+" ET 收到终点":
@@ -513,7 +521,7 @@ function pricingResult(r){
   if(!isSlot&&r.status==="mature")out.append(closingFacts(r));
   const paired=r.points.filter(x=>x.controls.length);
   if(paired.length)out.append(details("同一窗口的基准与冻结版",box("",...paired.map(z=>box("",node("h4",scoreLabels[z.target]),
-    table(cols,[scoreLine("model",z.model,z.actual_bps),...z.controls.map(x=>scoreLine(x.method,x,z.actual_bps))]))))));
+    table(cols,[scoreLine("model",z.model,actual(z)),...z.controls.map(x=>scoreLine(x.method,x,actual(z)))]))))));
   out.append(p("输入截止 "+local(isSlot?r.input_cutoff:r.cutoff)+" ET　·　日卡 "+short(r.card_version)+"　·　盘中参数 "+short(r.model_version),"note"));
   if(isSlot)out.append(issueDetails(r,item.model));
   if(isSlot&&["fixture","replay"].includes(r.mode)&&r.residual_gap==="RESIDUAL_SPEC_UNAVAILABLE"){
@@ -1804,5 +1812,5 @@ function accuracyPanel(r){
       table(["目标","对照","配对数","日数","日均改善","标准误","交集日数","交集改善","交集标准误"],differences))),
     list.length?details("六分钟分时与波动分组",table(["分组","应发","可评分","方向命中","MAE","Brier","对零配对","日均改善","标准误"],list)):box(""),
     details("次日结果与版本",table(["目标日","版本","签发 ET","预期收盘","实际收盘","上涨概率","放量概率","实际量比","标签可用 ET"],
-      data.daily.map(x=>[x.day,short(x.version),local(x.issued_at),num(x.price,3),num(x.actual_price,3),pct(x.p_up),pct(x.heat),num(x.ratio),local(x.label_at)]))));
+      data.daily.map(x=>[x.day,short(x.version),local(x.issued_at),num(x.price,3),x.gap==="CLOSE_ANCHOR_MISMATCH"?"前收不一致，未计分":num(x.actual_price,3),pct(x.p_up),pct(x.heat),num(x.ratio),local(x.label_at)]))));
 }

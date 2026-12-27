@@ -6,10 +6,8 @@ are read here. The coefficients are fixed hypotheses, not fitted estimates.
 """
 from __future__ import annotations
 
-from functools import lru_cache
 from math import erfc, sqrt
 from pathlib import Path
-from types import MappingProxyType
 
 from ..core import ET, check, decode, instant
 from ..slots import HORIZON, latency_status, step
@@ -25,15 +23,17 @@ class MissingSpecification(ValueError):
     """Only the optional comparison must stop when its frozen inputs are missing."""
 
 
-@lru_cache(maxsize=1)
-def _parameters():
+_LOAD = object()
+
+
+def freeze_parameters():
+    """Read once at activation, never reuse a different run's file contents."""
     path = Path(__file__).resolve().parents[3] / "config/parameters/minute-residual-v1.json"
     try:
         spec = decode(path.read_bytes())
-        check(pin(spec) == PARAMETERS, "RESIDUAL_SPEC_CHANGED")
-    except (OSError, ValueError) as exc:
-        raise MissingSpecification("RESIDUAL_SPEC_UNAVAILABLE") from exc
-    return MappingProxyType(spec)
+        return spec if pin(spec) == PARAMETERS else None
+    except (OSError, ValueError):
+        return None
 
 
 def _closed_slot(p, card, features, at):
@@ -89,7 +89,7 @@ def _closed_slot(p, card, features, at):
     return offset, duration, residual
 
 
-def residual_comparison(mode, prediction, card, features, *, at):
+def residual_comparison(mode, prediction, card, features, *, at, parameters=_LOAD):
     """Return only a same-issue research record. An ineligible row stays absent."""
     p = prediction
     if (
@@ -116,7 +116,9 @@ def residual_comparison(mode, prediction, card, features, *, at):
     except (KeyError, IndexError, TypeError, ValueError, OverflowError):
         return None
 
-    spec = _parameters()
+    spec = freeze_parameters() if parameters is _LOAD else parameters
+    if not isinstance(spec, dict) or pin(spec) != PARAMETERS:
+        raise MissingSpecification("RESIDUAL_SPEC_UNAVAILABLE")
     # Match metrics._slices, using the actual session length on short days.
     phase = (
         "open"
@@ -151,11 +153,16 @@ def residual_comparison(mode, prediction, card, features, *, at):
     )
 
 
-def recorded(mode, row, card):
-    """Recompute only from the closed packet, and only when a receipt exists."""
+def recorded(mode, row, daily):
+    """Audit with the in-book activation, never with today's parameter file."""
     trial = row.get("residual_comparison")
     if trial and trial == residual_comparison(
-        mode, row["prediction"], card, row["features"], at=row["at"]
+        mode,
+        row["prediction"],
+        daily["card"],
+        row["features"],
+        at=row["at"],
+        parameters=daily.get("minute_residual_parameters"),
     ):
         return trial
     return None

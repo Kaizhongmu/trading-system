@@ -180,7 +180,7 @@ def _successor_valid(known, item, timeline):
             return False
     elif same:
         # Re-sending the same material cannot extend a live ten-minute window.
-        if set(known["article_refs"]) == set(item["article_refs"]):
+        if set(item["article_refs"]) == set(known["article_refs"]):
             return False
         if any(known[k] != item[k] for k in ("direction", "intensity", "surprise")):
             return False
@@ -238,6 +238,14 @@ def _consolidate(rows, timeline, errors):
         first.setdefault(role, item)
         if instant(item["first_published_at"]) < instant(first[role]["first_published_at"]):
             ambiguous.add(role)
+        # Genuine new votes remain part of the audit trail. Reshuffling only
+        # previously accepted citations cannot restart an expired shock.
+        unchanged = item.pop("_same_text", False)
+        if versions and (
+            unchanged or (set(item["article_refs"]) <= seen and not (known and _retired_by(known, t)))
+        ):
+            last = versions[-1]
+            item["major_since"] = last.get("major_since", last["assessed_at"])
         seen.update(item["article_refs"])
         current[origin] = item
         available = [r for r in current.values() if not _retired_by(r, t)]
@@ -294,17 +302,84 @@ def _consolidate(rows, timeline, errors):
     return versions, live if versions else False
 
 
-def _known_revision(first, item, timeline):
-    # A source may issue a correction that reverts to a former body. Keep its
-    # explicit edition sequence and apply the ordinary vote and retirement checks.
-    older = {
-        (timeline[r]["channel"], timeline[r]["article_id"]): timeline[r]["revision"]
-        for r in first["article_refs"]
+def _editions(row, timeline):
+    return {
+        (source["channel"], source["article_id"]): source
+        for source in (timeline[r] for r in row["article_refs"])
     }
-    return any(
-        (v := older.get((row["channel"], row["article_id"]))) is not None and row["revision"] > v
-        for row in (timeline[r] for r in item["article_refs"])
+
+
+def _supersedes(earlier, later, timeline):
+    """A conflict clears only after the same sources publish and review changed text."""
+    if (
+        earlier["event_id"] != later["event_id"]
+        or not _retired_by(earlier, instant(later["_voted"]))
+        or instant(later["_voted"]) <= instant(earlier["_retired"])
+        or (earlier["_poll_id"] and later["_poll_id"] in (None, earlier["_poll_id"]))
+        or not set(earlier["_witnesses"]).isdisjoint(later["_witnesses"])
+    ):
+        return False
+    old, new = _editions(earlier, timeline), _editions(later, timeline)
+    return old.keys() == new.keys() and all(
+        new[k]["revision"] > v["revision"] and new[k]["body_sha256"] != v["body_sha256"]
+        for k, v in old.items()
     )
+
+
+def _bodies(row, timeline):
+    return {timeline[k]["body_sha256"] for k in row["article_refs"]}
+
+
+def _reprint_receipts(copies, history, sources, timeline, errors):
+    """Keep every receipt. An obsolete conflict never rewrites its earlier snapshot."""
+    accepted = {item["assessment_ref"]: item for item in history}
+    receipts, pending = [], []
+    for original, copy in copies:
+        # Either channel can deliver a correction first. Until the original
+        # publication has reviewed the same text, the alias stays on hold.
+        bodies = _bodies(copy, timeline)
+        if not bodies <= _bodies(original, timeline):
+            match = next(
+                (
+                    v
+                    for v in sources
+                    if v["assessment_ref"] in accepted
+                    and bodies <= _bodies(v, timeline)
+                    and _supersedes(original, v, timeline)
+                ),
+                None,
+            )
+            if match:
+                original = match
+        reviewed = accepted.get(original["assessment_ref"])
+        reason = (
+            _unconfirmed_reprint(reviewed or original, copy)
+            if bodies <= _bodies(original, timeline)
+            else "reprint_conflict"
+        )
+        receipt = dict(
+            assessment=copy["assessment_ref"],
+            proposed_event=copy["event_id"],
+            article_refs=copy["article_refs"],
+            available_at=copy["available_at"],
+            source_tier=copy["source_tier"],
+            conflict=reason,
+        )
+        receipts.append(receipt)
+        if reason:
+            pending.append((original, copy, receipt))
+        elif reviewed:
+            for prior, disputed, old in pending:
+                if (
+                    "resolved_at" not in old
+                    and _supersedes(prior, original, timeline)
+                    and _supersedes(disputed, copy, timeline)
+                ):
+                    old["resolved_at"] = max(original["available_at"], copy["available_at"], key=instant)
+    active = [r["conflict"] for r in receipts if r["conflict"] and "resolved_at" not in r]
+    if active:
+        errors["EVENT_REPRINT_CONFLICT"] += len(active)
+    return receipts, active
 
 
 def _unconfirmed_reprint(original, followup):
@@ -334,9 +409,34 @@ def _unconfirmed_reprint(original, followup):
     return None
 
 
+def _same_source_review(rows, original, event, timeline, editions):
+    """Route genuine re-votes and corrections through the existing succession checks."""
+    refs = {k for prior in rows for k in prior["article_refs"]}
+    if set(event["article_refs"]) <= refs:
+        return True
+    new, old = _editions(event, timeline), _editions(original, timeline)
+    if new.keys() != old.keys():
+        return False
+    revised = [(k, source) for k, source in new.items() if source["revision"] > old[k]["revision"]]
+    if not revised:
+        return False
+    # A -> B -> A changes the article. A -> A changes only its edition.
+    if any(
+        editions.get((*k, s["revision"] - 1), s["body_sha256"]) != s["body_sha256"] for k, s in revised
+    ):
+        return True
+    if _unconfirmed_reprint(original, event):
+        return False
+    event["_same_text"] = True
+    return True
+
+
 def events(jobs, timeline, companies, dates, target, previous, errors):
     groups, invalid, origins = defaultdict(list), set(), {}
-    seen_text, reprints, concerns = {}, defaultdict(list), defaultdict(set)
+    seen_text, copies, reprints, aliases = defaultdict(dict), defaultdict(list), {}, {}
+    editions = {
+        (r["channel"], r["article_id"], r["revision"]): r["body_sha256"] for r in timeline.values()
+    }
     members = {r["symbol"]: r for r in companies if r["symbol"]}
     for job in jobs:
         try:
@@ -353,28 +453,33 @@ def events(jobs, timeline, companies, dates, target, previous, errors):
             # channel or proposed document ID must not create another event
             # from the very same evidence, or restart the ten-minute flag.
             # Do not infer equivalence from a title, opinion or shared topic.
-            bodies = frozenset(timeline[r]["body_sha256"] for r in event["article_refs"])
-            original = seen_text.setdefault((symbol, event["type"], bodies), event)
-            if original["event_id"] != event["event_id"] or (
-                original["article_refs"] != event["article_refs"]
-                and not _known_revision(original, event, timeline)
-            ):
-                owner = original["event_id"]
-                reason = _unconfirmed_reprint(original, event)
-                if reason:
-                    concerns[owner].add(reason)
-                    errors["EVENT_REPRINT_CONFLICT"] += 1
-                reprints[owner].append(
-                    dict(
-                        assessment=event["assessment_ref"],
-                        proposed_event=event["event_id"],
-                        article_refs=event["article_refs"],
-                        available_at=event["available_at"],
-                        source_tier=event["source_tier"],
-                        conflict=reason,
-                    )
-                )
+            sources = _editions(event, timeline)
+            alias = event["event_id"], frozenset(sources)
+            if alias in aliases:
+                first = aliases[alias]
+                copies[first["event_id"]].append((first, event))
                 continue
+            bodies = _bodies(event, timeline)
+            seen = seen_text[symbol, event["type"]]
+            if bodies and bodies <= seen.keys():
+                # Dropping citations, including the original primary, adds no new evidence.
+                owners = {seen[b]["event_id"]: seen[b] for b in sorted(bodies)}
+                original = owners.get(event["event_id"])
+                if (
+                    not original
+                    or len(owners) != 1
+                    or not _same_source_review(
+                        groups[event["event_id"]], original, event, timeline, editions
+                    )
+                ):
+                    for owner, first in owners.items():
+                        copies[owner].append((first, event))
+                        if len(owners) == 1 and first["source_ref"] not in event["article_refs"]:
+                            aliases[alias] = first
+                    continue
+            for body in bodies:
+                if body not in seen or seen[body]["event_id"] == event["event_id"]:
+                    seen[body] = event
             groups[event["event_id"]].append(event)
         except ERRORS:
             errors["EVENT_INVALID"] += 1
@@ -398,7 +503,10 @@ def events(jobs, timeline, companies, dates, target, previous, errors):
             merged += len(sources) - 1
             backfilled += int(current["is_backfill"])
             row = members[current["symbols"][0]]
-            reasons = list(current["review_reasons"]) + sorted(concerns[key])
+            reasons = list(current["review_reasons"])
+            if key in copies:
+                reprints[key], issues = _reprint_receipts(copies[key], history, items, timeline, errors)
+                reasons.extend(issues)
             if row["start"] or row["status"] != "active":
                 reasons.append("inactive_or_start")
             if not live:

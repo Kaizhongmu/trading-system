@@ -1296,6 +1296,10 @@ test("four independent denominators and missing controls stay visible",()=>{
   assert.match(changed,/六分钟 SV133-R1 10 3 2 1 \/ 2 2 0.24 0/);
   assert.match(changed,/次日 day-residual\/1 10 3 2 1 \/ 2 2 0.24/);
   assert.match(changed,/次日 原模型 2 2 0.01 0.002/);
+  data.daily=[{day:"2026-11-27",gap:"CLOSE_ANCHOR_MISMATCH",actual_price:678.90}];
+  const revised=cx.accuracyPanel({accuracy:data}).flat(Infinity).join(" ");
+  assert.match(revised,/前收不一致，未计分/);
+  assert.doesNotMatch(revised,/678.9/);
 });
 test("residual receipts are scoped to the prior, decision time, horizon and research mode",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
@@ -1312,6 +1316,13 @@ test("residual receipts are scoped to the prior, decision time, horizon and rese
   const day={...row,slot:null,points:[{target:"close",actual_bps:3,model:point}],
     residual_comparison:{...row.residual_comparison,version:"day-residual\/1",event:"missing_or_partial",price:12,damping:1}};
   assert.match(text(day),/次日收盘残差候选.*事件材料不完整.*候选收盘价 12/);
+  const scored={...point,error_bps:678,hit:true,log_score:345};
+  const mature={...day,points:[{target:"close",actual_bps:789,model:scored}],
+    residual_comparison:{...day.residual_comparison,forecast:scored}};
+  assert.match(text(mature),/789 678 命中 345/);
+  const mismatch=text({...mature,close_gap:"CLOSE_ANCHOR_MISMATCH"});
+  assert.match(mismatch,/候选收盘价 12.*前收不一致.*原预测.*残差候选/);
+  assert.doesNotMatch(mismatch,/789|678|命中|345/);
 });
 test("a day poll refreshes the active issue and withdraws it or its cost at the actual deadline",()=>{
   for(const edge of ["prediction","cost"]){

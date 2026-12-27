@@ -316,6 +316,12 @@ def _observable(bar, symbol, day):
     )
 
 
+def close_anchor_mismatch(row, previous):
+    """A first-print return cannot score a forecast from a revised close."""
+    anchor = (row.get("card") or {}).get("previous_close")
+    return anchor is not None and (not previous or previous["close"] != anchor)
+
+
 def settle_daily(book, feed, dates, at):
     n = 0
     for key, row in book.unsettled("daily", at):
@@ -355,6 +361,9 @@ def settle_daily(book, feed, dates, at):
                 )
             )
         )
+        mismatch = same and close_anchor_mismatch(row, prev)
+        if mismatch:
+            same = False
         outcome = dict(
             id=log_bps(bar["open"], bar["close"]),
             on=log_bps(prev["close"], bar["open"]) if same else None,
@@ -366,6 +375,8 @@ def settle_daily(book, feed, dates, at):
         )
         from .day_slot import settle
 
+        if mismatch:
+            outcome["close_gap"] = "CLOSE_ANCHOR_MISMATCH"
         outcome.update(settle(row.get("card") or {}, bar, dates[day], outcome["close"]))
         _record(book, "daily", key, outcome)
         n += 1

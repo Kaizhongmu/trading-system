@@ -127,7 +127,7 @@ class MinuteResidual(TestCase):
             self.assertIsNone(residual_comparison("fixture", bad, card, changed, at=at))
 
     def test_missing_trial_parameters_never_cancel_an_issue_or_its_mature_label(self):
-        from trading_system.runtime import minute_residual, result
+        from trading_system.runtime import result
 
         path = Path.read_bytes
         spec = "minute-residual-v1.json"
@@ -137,8 +137,6 @@ class MinuteResidual(TestCase):
                 raise FileNotFoundError()
             return path(file)
 
-        self.addCleanup(minute_residual._parameters.cache_clear)
-        minute_residual._parameters.cache_clear()
         with TemporaryDirectory() as tmp:
             book = Book(Path(tmp) / "fixture", "fixture")
             try:
@@ -157,6 +155,59 @@ class MinuteResidual(TestCase):
                 self.assertNotIn("residual_comparison", view)
             finally:
                 book.close()
+
+    def test_restart_uses_issued_parameters_but_a_new_activation_rechecks_the_file(self):
+        from trading_system.runtime import evaluation, metrics, minute_residual, result
+
+        path = Path.read_bytes
+
+        def changed(file):
+            raw = path(file)
+            if file.name == "minute-residual-v1.json":
+                return raw.replace(b'"reversal_fraction": 0.25', b'"reversal_fraction": 0.11')
+            return raw
+
+        def start(folder):
+            b = Book(folder, "fixture")
+            b.select(stamp(), **SETTINGS)
+            e = Engine(b, FIRST, LAST)
+            fill(e, n=14)
+            e.run(through=stamp(t="09:44:09"))
+            return b
+
+        at = stamp(t="09:44:09")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = start(root / "fixture")
+            try:
+                original = metrics.report(first, FIRST, FIRST, at)
+                self.assertEqual(original["accuracy"]["six_minutes"]["residual_comparison"]["issued"], 7)
+            finally:
+                first.close()
+            with patch.object(Path, "read_bytes", changed):
+                resumed = Book(root / "fixture", "fixture")
+                try:
+                    self.assertEqual(original, metrics.report(resumed, FIRST, FIRST, at))
+                    self.assertEqual(
+                        evaluation.audit(resumed, original)["accuracy"], original["accuracy"]
+                    )
+                    slot = resumed.read("slot", FIRST + "/2")
+                    daily = resumed.read("daily", FIRST)
+                    daily["minute_residual_parameters"]["reversal_fraction"] = 0.11
+                    with self.assertRaises(minute_residual.MissingSpecification):
+                        minute_residual.recorded("fixture", slot, daily)
+                finally:
+                    resumed.close()
+                other = start(root / "second" / "fixture")
+                try:
+                    view = result.project(other, at, symbol=SETTINGS["symbol"], day=FIRST, slot=2)
+                    self.assertEqual(view["status"], "mature")
+                    self.assertEqual(view["residual_gap"], "RESIDUAL_SPEC_UNAVAILABLE")
+                    fresh = metrics.report(other, FIRST, FIRST, at)["accuracy"]["six_minutes"]
+                    self.assertNotIn("residual_comparison", fresh)
+                    self.assertEqual(fresh["issued"], 7)
+                finally:
+                    other.close()
 
     def test_same_application_issue_before_labels_ignores_late_revision(self):
         def prefix(revision):

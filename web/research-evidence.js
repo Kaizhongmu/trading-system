@@ -299,6 +299,7 @@ function eventLedger(r){
       if(e.reprints?.length)row.append(details("相同正文 · 已排除重复计入 "+e.reprints.length+" 项",
         table(["复核收件 ET","来源","处理"],e.reprints.map(v=>[local(v.available_at),
           v.article_refs.map(k=>sources.get(k)?.publisher||short(k)).join("、"),
+          v.resolved_at?"原分歧已于 "+local(v.resolved_at)+" ET 随更正复核":
           v.conflict?why[v.conflict]||tr(v.conflict):"保留来源，不延长事件窗口"]))));
       row.append(details("事件编号与版本",view({事件:e.event_id,版本:e.version,研究:ledger.version,关联日卡:x?.card,
         日卡输入:x?.input,影响:x?.effect,引用:e.article_refs})));

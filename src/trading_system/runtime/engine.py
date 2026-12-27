@@ -275,6 +275,19 @@ class Engine:
             if bind(row["settings"]) != selection_ref:
                 continue
             card = row["card"]
+            # Old labels can contain first-print returns on a different close.
+            # Check only evidence visible when that label was sealed.
+            mismatch = label.get("close_gap") == "CLOSE_ANCHOR_MISMATCH"
+            if card.get("previous_close") is not None and (
+                label["on"] is not None or label["close"] is not None
+            ):
+                prev = self.feed.price(
+                    row["symbol"],
+                    card["window_end"],
+                    label.get("input_cutoff", label["available_at"]),
+                    scope=row.get("price_scope"),
+                )
+                mismatch = mismatch or outcomes.close_anchor_mismatch(row, prev)
             current = (
                 day in self.dates
                 and day not in warm
@@ -289,7 +302,7 @@ class Engine:
                 ("id", card["mu_id"]),
                 ("close", card["mu_id"] + card["mu_on"]),
             ):
-                if label[k] is not None:
+                if label[k] is not None and (k == "id" or not mismatch):
                     bands = card["bands"].get(k)
                     hits = (
                         {key: lo <= label[k] <= hi for key, (lo, hi) in bands.items()} if bands else None
@@ -749,6 +762,10 @@ class Engine:
             if self.b.mode in ("replay", "fixture"):
                 from .day_residual import comparison
 
+                if row["minute_scheduled"] and card.get("day_slot") and not self.price_study:
+                    from .minute_residual import freeze_parameters
+
+                    row["minute_residual_parameters"] = freeze_parameters()
                 trial = comparison(self, row, panel)
                 if trial is not None:
                     row["residual_comparison"] = trial
@@ -903,7 +920,12 @@ class Engine:
 
             try:
                 residual = residual_comparison(
-                    self.b.mode, prediction, row["card"], features, at=completed
+                    self.b.mode,
+                    prediction,
+                    row["card"],
+                    features,
+                    at=completed,
+                    parameters=row.get("minute_residual_parameters"),
                 )
             except MissingSpecification:
                 rec["residual_gap"] = "RESIDUAL_SPEC_UNAVAILABLE"
