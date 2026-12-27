@@ -149,18 +149,22 @@ def _day(book, day, dates, settings, horizons, fits, spec, gaps, *, offset=False
             failure = "NO_ACTIVE_CARD"
         elif not raw or (raw.get("prediction") or {}).get("mean_bps") is None:
             failure = "PRIMARY_WITHHELD"
-        elif raw["prediction"].get("model_used") == "WARMUP_DRIFT":
-            failure = "WARMUP"
         else:
-            check(
-                raw["day"] == day
-                and raw["slot"] == index
-                and instant(raw["end"]) == end
-                and raw["symbol"] == symbol
-                and active["settings"] == settings,
-                "HORIZON_GRID_BINDING",
-            )
-            if fits:
+            warming = raw["prediction"].get("model_used") == "WARMUP_DRIFT"
+            if not warming or offset:
+                check(
+                    raw["day"] == day
+                    and raw["slot"] == index
+                    and instant(raw["end"]) == end
+                    and raw["symbol"] == symbol
+                    and active["settings"] == settings,
+                    "HORIZON_GRID_BINDING",
+                )
+            if warming:
+                if offset:
+                    model.verify_warmup(raw, active)
+                failure = "WARMUP"
+            elif fits:
                 w6 = _w6(book.mode, raw, active, prior, spec)
         for h in horizons:
             eligible = end + h * MINUTE <= close
@@ -176,6 +180,11 @@ def _day(book, day, dates, settings, horizons, fits, spec, gaps, *, offset=False
             )
             f = None
             if eligible:
+                if offset and fits and failure in (None, "WARMUP"):
+                    # Mirror the runtime's issued denominator even if the research variant must abstain.
+                    cell.update(original_ref=raw["prediction"]["digest"], original_warmup=failure == "WARMUP")
+                    if failure == "WARMUP":
+                        cell["original_p_up"] = raw["prediction"].get("p_up")
                 if failure:
                     gaps[str(h)][failure] += 1
                 else:

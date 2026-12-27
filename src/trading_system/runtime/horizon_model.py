@@ -102,7 +102,7 @@ def features(row, daily, horizon):
         raise ValueError("HORIZON_INPUT") from exc
 
 
-def _features(row, daily, horizon):
+def _bound_slot(row, daily, horizon):
     card, settings, cp = daily["card"], daily["settings"], daily["checkpoint"]
     p, f = row["prediction"], row["features"]
     check(
@@ -124,7 +124,6 @@ def _features(row, daily, horizon):
         and row["slot"] == p["slot"]
         and instant(row["end"]) == instant(p["slot_end"])
         and all(p[k] is False for k in ("production", "published", "orders"))
-        and p["model_used"] != "WARMUP_DRIFT"
         and number(p["mean_bps"]),
         "HORIZON_BINDING",
     )
@@ -138,6 +137,30 @@ def _features(row, daily, horizon):
         and offset + horizon <= duration,
         "HORIZON_CLOCK",
     )
+    return offset, duration, residual
+
+
+def verify_warmup(row, daily):
+    """Validate an issued drift for counts only. Never construct a factor row for it."""
+    try:
+        _bound_slot(row, daily, 6)
+        p = row["prediction"]
+        check(
+            p["model_used"] == "WARMUP_DRIFT"
+            and p["factor_applicable"] is False
+            and p["slot"] < p["first_factor_slot"],
+            "HORIZON_WARMUP",
+        )
+    except (KeyError, IndexError, TypeError, ArithmeticError, AttributeError) as exc:
+        raise ValueError("HORIZON_INPUT") from exc
+
+
+def _features(row, daily, horizon):
+    p, f = row["prediction"], row["features"]
+    check(p["model_used"] != "WARMUP_DRIFT", "HORIZON_BINDING")
+    offset, duration, residual = _bound_slot(row, daily, horizon)
+    end = instant(row["end"])
+    card, settings = daily["card"], daily["settings"]
     risk, mu, q = card["sigma_day"], card["mu_id"], card.get("q_sigma")
     check(
         number(risk) and risk > 0 and number(mu) and (q is None or (number(q) and 0 <= q <= 1)),

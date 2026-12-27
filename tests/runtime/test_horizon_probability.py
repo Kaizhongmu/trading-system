@@ -229,9 +229,72 @@ class HorizonProbability(TestCase):
         extra = s["offset"]
         self.assertEqual((extra["original_only"], extra["adjusted"], extra["unchanged"]), (1, 1, 1))
         self.assertEqual((s["common"]["issued"], s["common"]["votes"], s["common"]["neutral"]), (2, 1, 1))
+        rows[0].update(original_ref="signed-mean-only", original_p_up=None)
+        missing = horizon_scores.summarize(rows, horizons=(6,), offset=True)["offset"]
+        self.assertEqual((missing["original_issued"], missing["original_missing_probability"]), (3, 1))
         rows[-1]["shrunk_prior_p_up"] = 0.45
         with self.assertRaisesRegex(ValueError, "PRIOR_CHANGED"):
             horizon_scores.summarize(rows, horizons=(6,), offset=True)
+
+    def test_warmup_counts_as_issued_only_for_the_original_and_never_enters_scoring(self):
+        from test_signal_plan import ClockPlan, MOM
+        from trading_system.runtime.signal_kernel import finish_issue
+
+        ClockPlan.setUpClass()
+        clock = ClockPlan()
+        day = clock.day
+        row, daily = sample_slot(day, size=2)
+        clock.context()["card"] = daily["card"]
+        control = clock.model([MOM])
+        receipts = {("daily", day): daily}
+        for i in (0, 1):
+            features = clock.prefix(i)
+            pred = clock.issue(control, i, features=features)
+            features, pred = finish_issue(features, pred, pred["issued_at"])
+            self.assertEqual(pred["model_used"], "WARMUP_DRIFT")
+            self.assertGreater(pred["p_up"], 0.5)
+            receipts["slot", f"{day}/{i}"] = dict(
+                row,
+                slot=i,
+                end=pred["slot_end"],
+                at=pred["issued_at"],
+                input_cutoff=pred["input_cutoff"],
+                prediction=pred,
+                features=features,
+            )
+        plan = dict(first=day, last=day, settings=daily["settings"], as_of=clock.at)
+
+        def read(book, topic, key):
+            return receipts.get((topic, key))
+
+        with TemporaryDirectory() as tmp, patch.object(study, "_receipt", side_effect=read), patch.object(
+            study, "_label", side_effect=AssertionError("warmup cannot train or score")
+        ):
+            folder = Path(tmp) / "run"
+            Book(folder, "fixture").close()
+            with closing(Book(folder, "fixture", readonly=True)) as book:
+
+                def run():
+                    return study.evaluate(
+                        book, plan, first=day, last=day, horizons=(6,), probability_mode="residual-offset"
+                    )
+
+                report = run()
+                counts = report["scores"]["offset"]
+                self.assertEqual(report["gaps"]["6"]["WARMUP"], 2)
+                self.assertEqual((counts["original_issued"], counts["original_only"]), (2, 2))
+                self.assertEqual(counts["original_warmup"], 2)
+                self.assertEqual(report["scores"]["common"]["issued"], 0)
+                self.assertEqual(report["scores"]["paired"]["original"]["probability_n"], 0)
+                self.assertEqual(report["scores"]["daily"][0]["offset"], counts)
+                bad = receipts["slot", day + "/0"]
+                bad["symbol"] = "DIFFERENT"
+                with self.assertRaisesRegex(ValueError, "HORIZON_GRID_BINDING"):
+                    run()
+                bad["symbol"] = row["symbol"]
+                bad["prediction"]["p_up"] = 0.9
+                with self.assertRaisesRegex(ValueError, "RESIDUAL_BINDING"):
+                    run()
 
     def test_cli_reaches_only_the_named_sealed_study(self):
         args = [

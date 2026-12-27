@@ -161,12 +161,17 @@ def _six_controls(points):
 
 def _offset(cells, points):
     rows = [c[6] for c in cells if c[6].get("eligible", True)]
-    originals = [r for r in rows if r.get("original_p_up") is not None]
+    originals = [r for r in rows if r.get("original_ref") or r.get("original_p_up") is not None]
     issued = [r for r in rows if r.get("p_up") is not None]
-    check(all(r.get("original_p_up") is not None for r in issued), "OFFSET_ORIGINAL")
+    check(
+        all(r.get("original_p_up") is not None and not r.get("original_warmup") for r in issued),
+        "OFFSET_ORIGINAL",
+    )
     changed = sum(r["original_p_up"] != r["p_up"] for r in issued)
     return dict(
         original_issued=len(originals),
+        original_warmup=sum(bool(r.get("original_warmup")) for r in originals),
+        original_missing_probability=sum(r.get("original_p_up") is None for r in originals),
         original_only=len(originals) - len(issued),
         adjusted=changed,
         unchanged=len(issued) - changed,
