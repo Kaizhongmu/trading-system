@@ -183,6 +183,12 @@ def _value(obs):
     )
 
 
+def changed(feed, obs, at):
+    return feed.changed_supplement(
+        "flow_evidence", obs["symbol"], obs["day"], obs["end"], obs["at"], at, minute=obs.get("minute")
+    )
+
+
 def withdrawal(book, row, obs):
     """The immutable tape has already been checked. Reopen the external receipt at release."""
     try:
@@ -252,7 +258,7 @@ def _normalize(e, row, obs, memo=None):
                 and old["kind"] == QUOTE,
                 "FLOW_HISTORY_CHANGED",
             )
-            if removed and utc(old["end"]) in removed:
+            if (removed and utc(old["end"]) in removed) or changed(e.feed, old, fit):
                 continue
             history.append(_value(old))
             pins.append(old["version"])

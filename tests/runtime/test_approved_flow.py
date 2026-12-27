@@ -381,6 +381,87 @@ class Flow(TestCase):
         self.assertFalse(list(self.b.rows(flow._topic(row, 1), r["at"], labeled=True)))
         self.b.verify()
 
+    def test_quote_history_on_a_stopped_primary_uses_the_actual_refusal_time(self):
+        from unittest.mock import patch
+        from trading_system.runtime import approved_source
+
+        s = self.s
+        day = s.activate()
+        original_slot = approved_source.Opening.slot
+        for i, source, delay, accepted in (
+            (1, "other", 8.500, False),
+            (2, None, 8.500, True),
+            (3, "other", 8.501, True),
+        ):
+            with self.subTest(slot=i):
+                s.e.clock = None
+                s.deliver(i, review=False)
+                _, sig, ev = original(i, s.event)
+                now = flow_packet(s, i, sig, ev)
+                s.e.shadow.prime(s.e, now)
+                flow_packet(s, i, sig, ev, delay=delay, proof=False, source=source)
+                when = s.jobs["slot", str(i)].when
+                stamp = when + timedelta(milliseconds=500)
+                seen = [when]
+                s.e.clock = lambda: seen[0]
+
+                def late(*args, **kwargs):
+                    seen[0] = stamp
+                    return original_slot(*args, **kwargs)
+
+                with patch.object(approved_source.Opening, "slot", new=late):
+                    rec = s.slot(i)
+                self.assertEqual(rec["forecast"]["reason_codes"], ["NO_SLOT_REVIEW"])
+                self.assertEqual(instant(rec["at"]), stamp)
+                self.assertEqual(instant(rec["forecast"]["observed_at"]), stamp)
+                retained = list(self.b.rows(flow._topic(day, i), rec["at"], labeled=True))
+                self.assertEqual(bool(retained), accepted)
+        self.b.verify()
+
+    def test_conflict_after_release_changes_current_and_later_fit_only(self):
+        from trading_system.runtime.clock import et
+        from trading_system.runtime.engine import Engine
+        from trading_system.runtime.approved_training import _current_inputs
+        from copy import deepcopy
+
+        s = self.s
+        row = s.activate()
+        runs = {}
+        for i in (1, 2, 3):
+            r = runs[i] = deliver(s, i)
+            _, sig, ev = original(i, s.event)
+            if i == 3:
+                ev = deepcopy(ev)
+                ev["delivery"]["minutes"]["equity"][-1]["sha256"] = "0" * 64
+            flow_packet(s, i, sig, ev, delay=8.001, proof=False, source=None if i == 2 else "other")
+        self.b.close()
+        self.b = Book(self.path, "fixture")
+        s.reopen(self.b)
+        nxt = "2026-04-01"
+        engine = Engine(self.b, nxt, nxt)
+        fit = et(nxt, "09:00").isoformat()
+        for i, r in runs.items():
+            after = (instant(r["at"]) + timedelta(milliseconds=1)).isoformat()
+            for at, is_valid in ((r["at"], True), (after, i != 1)):
+                current = approved_view.current(self.b, at, enabled=True)["live"]
+                self.assertEqual(current["forecast"], r["forecast"])
+                self.assertEqual(current["ofi_control"]["mode"], "TRUE_OFI" if is_valid else "MISSING")
+                historical = approved_view.project(self.b, at, day=DAY, symbol="AA", slot=i)
+                self.assertEqual(historical["issue"]["ofi_control"], r["ofi_control"])
+                obs = deepcopy(r["ofi_control"])
+                obs["norm"]["value"] = 1.5
+                points = [dict(z={}, row=dict(prediction=r["forecast"]))]
+                _current_inputs(
+                    s.e.feed, row, dict(points=[dict(flow=obs)]), points, at, obs["raw"]["series"]
+                )
+                self.assertEqual("ofi" in points[0]["z"], is_valid)
+            old = self.b.read(flow._topic(row, i), DAY + "/" + str(i))
+            end = et(nxt, "09:30") + 2 * (i + 1) * MINUTE
+            newer = dict(old, day=nxt, at=(end + timedelta(seconds=6)).isoformat(), end=end.isoformat())
+            norm = flow._normalize(engine, dict(row, day=nxt, at=fit), newer)
+            self.assertEqual(norm["observations"], int(i != 1))
+        self.b.verify()
+
     def test_only_rechecked_quotes_warm_future_days(self):
         from trading_system.runtime.engine import Engine
         from trading_system.runtime.clock import et

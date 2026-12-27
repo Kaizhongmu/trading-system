@@ -5,7 +5,7 @@ from collections import Counter
 
 from .. import fills, slot_opening
 from ..core import instant, check
-from ..slots import HORIZON, slot_schedule
+from ..slots import HORIZON, MINUTE, slot_schedule
 from . import approved_source as src, approved_settlement as outcome, restrictions, review_io
 from .approved_shadow import SLOT, DAY
 from .clock import et
@@ -183,7 +183,7 @@ def capture(e, row, at):
             continue
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
-            src.verify_cost(e.feed, row, rec, rec["input_cutoff"])
+            src.verify_cost(e.feed, row, rec, at)
             proof = _witness(b, row, slot, original, at)
             result = _unpack(row, rec, original, e.dates[day], ready, proof, limits)
             finish = e.clock().isoformat() if e.clock else at
@@ -267,7 +267,7 @@ def summarize(e, row, at, revision, errors):
                 skipped[str(i)] = "OVERLAP"
             if proof:
                 try:
-                    src.verify_cost(e.feed, row, rec, rec["input_cutoff"])
+                    src.verify_cost(e.feed, row, rec, at)
                     doc = _on_file(b, ident, at)
                     if doc:
                         check(i in sources, "SHADOW_EXECUTION_CONFLICT")
@@ -351,11 +351,22 @@ def attach_training(book, day, points, cutoff):
     summary = selection(book, d, cutoff, day, training=True)
     if not summary:
         return
-    raw = _records(Feed(book), day["symbol"], d, summary["cutoff"])
+    feed = Feed(book)
+    raw = _records(feed, day["symbol"], d, summary["cutoff"])
     for point in points:
         i = point["slot"]
         version = summary["slots"].get(str(i))
         if not version or i not in raw:
+            continue
+        cost = point["row"]["features"]["quality"].get("cost_receipt")
+        if not cost:
+            continue
+        end = (
+            instant(day["prior"]["variance_shares"][0]["bucket_start"]) + (i + 1) * 2 * MINUTE
+        ).isoformat()
+        if feed.changed_supplement(
+            "cost_evidence", day["symbol"], d, end, cost["cutoff"], cutoff, minute=cost["minute_ref"]
+        ):
             continue
         item = _on_file(book, d + "/" + str(i), summary["cutoff"])
         if (

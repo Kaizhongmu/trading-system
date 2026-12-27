@@ -399,6 +399,24 @@ class PrimaryTrades(TestCase):
                     if valid:
                         self.assertEqual(r["primary_flow"]["raw"], 12)
                         self.assertEqual(r["ofi_control"]["raw"]["raw"], 5)
+                        from trading_system.runtime.approved_training import _current_inputs
+
+                        doc = dict(
+                            points=[
+                                dict(
+                                    primary_flow_ref=r["primary_flow"]["reference"],
+                                    end=r["end"],
+                                    issued=r["at"],
+                                )
+                            ]
+                        )
+                        _current_inputs(s.e.feed, s.plan, doc, [{}], r["at"], None)
+                        stamp = sf.et(DAY, "23:59").isoformat()
+                        if amount < 0:
+                            with self.assertRaisesRegex(ValueError, "R02_FLOW_CHANGED"):
+                                _current_inputs(s.e.feed, s.plan, doc, [{}], stamp, None)
+                        else:
+                            _current_inputs(s.e.feed, s.plan, doc, [{}], stamp, None)
                     else:
                         self.assertEqual(r["forecast"]["reason_codes"], ["R02_FLOW_CHANGED"])
                         self.assertFalse(r.get("features") or r.get("primary_flow"))

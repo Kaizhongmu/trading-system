@@ -434,9 +434,10 @@ def current(b, at, *, enabled):
             return dict(result, gaps=[reason])
         visible = _slot_view(row, rec)
         if (visible["ofi_control"] or {}).get("raw"):
-            from .approved_flow import withdrawal
+            from .approved_flow import changed, withdrawal
 
-            reason = withdrawal(b, row, visible["ofi_control"]["raw"])
+            obs = visible["ofi_control"]["raw"]
+            reason = "FLOW_CHANGED" if changed(feed, obs, at) else withdrawal(b, row, obs)
             if reason:
                 visible["ofi_control"] = dict(mode="MISSING", mean_bps=None, reason=reason)
         if rec.get("cost_proof"):

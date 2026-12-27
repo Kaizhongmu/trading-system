@@ -611,6 +611,27 @@ class Feed:
             self._supplement(latest, at)
         return minutes
 
+    def changed_supplement(self, kind, symbol, day, end, first_seen, at, *, minute=None):
+        """Revisit later packets only, using the original matching-minute deduplication."""
+        check(kind in BOOK_SUPPLEMENTS, "SUPPLEMENT")
+        if not self.db.execute(
+            "SELECT 1 FROM inputs WHERE kind=? AND day=? AND symbol=? AND stop=? "
+            "AND ready>? AND ready<=? LIMIT 1",
+            (kind, day, symbol, utc(end), utc(first_seen), utc(at)),
+        ).fetchone():
+            return False
+        bar = self.price(
+            symbol,
+            day,
+            at,
+            end=end,
+            match=(lambda b: b.get("bar_hash") == minute) if minute is not None else None,
+        )
+        if not bar:
+            return True
+        self._supplement(bar, at)
+        return kind in bar.get("supplement_conflicts", ())
+
     def _supplement(self, bar, at):
         anchor = bar.get("bar_hash") or digest(canonical(bar))
         for kind in BOOK_SUPPLEMENTS:

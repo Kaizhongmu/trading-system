@@ -758,7 +758,11 @@ class Session:
         e.b.send(SLOT, key, rec)
         if observation and observation["mode"] == flow.TRUE:
             if issue["kind"] == "PREDICTION" or (
-                not e.restored_minutes.gap(settings, at, day, end)
+                # A vetoed primary forecast bypasses the ordinary release
+                # loop. A separately retained quote must still be clean at
+                # the actual refusal clock, including an equal-time packet.
+                flow.inspect(e, row, index, end, rec["at"]) == observation
+                and not e.restored_minutes.gap(settings, rec["at"], day, end)
                 and not flow.withdrawal(e.b, row, observation["raw"])
                 and not stream_veto(e.b, end, now())
             ):

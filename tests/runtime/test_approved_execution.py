@@ -246,6 +246,43 @@ class Execution(TestCase):
         self.assertIsNone(self.b.read(execution.SUMMARY, DAY + "/night"))
         self.assertEqual(self.b.read("approved_training", t.key)["decision"], "RETAIN")
 
+    def test_later_cost_conflict_keeps_close_and_price_but_excludes_execution_and_training_cost(self):
+        from trading_system.core import decode
+        from trading_system.runtime.approved_training import _current_inputs
+
+        s = self.s
+        evidence(s, self.r, at="16:00:20")
+        s.e.execute(s.jobs["review", ""])
+        first = self.read("16:02")
+        self.assertEqual(first["execution"]["outcome"]["status"], "MEASURED")
+        data = self.b.conn.execute("SELECT data FROM inputs WHERE kind='cost_evidence'").fetchone()
+        receipt = decode(data[0])
+        at = et(DAY, "17:00").isoformat()
+        s.e.feed.put(dict(receipt, available_at=at, record=dict(receipt["record"], verified_ref="other")))
+        s.e.execute(s.jobs["prepare", "v1"])
+        self.assertEqual(self.read("16:02"), first)
+        latest = self.read("23:59")
+        self.assertEqual(first["issue"], latest["issue"])
+        self.assertNotIn("execution", latest)
+        self.assertEqual(latest["executions"]["reasons"], {"SHADOW_COST_CHANGED": 1})
+        proof = self.r["cost_proof"]
+        doc = dict(points=[dict(cost=proof, issued=self.r["at"], end=self.r["end"])])
+        for time, valid in (("16:02", True), ("17:00", False)):
+            stamp = et(DAY, time).isoformat()
+            point = dict(
+                slot=0,
+                cost=proof["round_trip_bps"],
+                row=dict(
+                    features=dict(quality=dict(cost_receipt=proof)),
+                    prediction=dict(forecast_id=self.r["forecast"]["forecast_id"]),
+                ),
+            )
+            _current_inputs(s.e.feed, self.day, doc, [point], stamp, None)
+            self.assertEqual(point["cost"] is not None, valid)
+            execution.attach_training(self.b, self.day, [point], stamp)
+            self.assertEqual("execution" in point["row"], valid)
+        self.b.verify()
+
     def test_overlapping_positions_do_not_create_missing_fills(self):
         evidence(self.s, self.r)
         f = costs(self.s, 1, spread=0.01)["forecast"]

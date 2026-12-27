@@ -118,10 +118,44 @@ def _batch(day, panel, session, cutoff):
     return points
 
 
+def _current_inputs(feed, day, doc, points, cutoff, reference):
+    """Apply revisions known at this fit, without mutating an issued panel or forecast."""
+    from .approved_flow import changed, link
+
+    symbol = day["symbol"]
+    for point, row in zip(points, doc["points"]):
+        if row.get("primary_flow_ref"):
+            check(
+                not feed.changed_supplement(
+                    "flow_evidence", symbol, day["day"], row["end"], row["issued"], cutoff
+                ),
+                "R02_FLOW_CHANGED",
+            )
+        obs = row.get("flow") or {}
+        if reference and obs.get("raw") and not changed(feed, obs["raw"], cutoff):
+            link(point, obs, reference)
+        proof = row.get("cost")
+        if proof and feed.changed_supplement(
+            "cost_evidence",
+            symbol,
+            day["day"],
+            row["end"],
+            row["issued"],
+            cutoff,
+            minute=proof["minute_ref"],
+        ):
+            point["cost"] = None
+            point["row"]["features"]["quality"]["cost_receipt"] = None
+
+
 def _panels(b, settings, dates, through, cutoff, root):
     """Keep calendar holes, never trade incomplete days for older successful ones."""
     from .minute_resume import disputed_prefixes
+    from .inputs import Feed
+    from .approved_flow import series
 
+    feed = Feed(b)
+    reference = series(root, "best_quotes") if "best_quotes" in root.get("controls", {}) else None
     disputed = disputed_prefixes(b, cutoff.isoformat())
     panel, versions, excluded = {}, {}, {}
     latest = None
@@ -161,12 +195,7 @@ def _panels(b, settings, dates, through, cutoff, root):
                 "SHADOW_TRAIN_SCOPE",
             )
             points = _batch(row, doc, session, cutoff)
-            if "best_quotes" in root.get("controls", {}):
-                from .approved_flow import link, series
-
-                ref = series(root, "best_quotes")
-                for p, original in zip(points, doc["points"]):
-                    link(p, original.get("flow"), ref)
+            _current_inputs(feed, row, doc, points, cutoff.isoformat(), reference)
             from .approved_execution import attach_training
 
             attach_training(b, row, points, cutoff.isoformat())
