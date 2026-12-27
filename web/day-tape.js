@@ -5,7 +5,7 @@ window.DayTape=(()=>{
   const fmt=new Intl.DateTimeFormat("zh-CN",{timeZone:"America/New_York",hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"});
   const clock=t=>Number.isFinite(Date.parse(t))?fmt.format(new Date(t)):"—";
   const dayStatus={current:"收盘价已收",missing:"缺日线",late:"日线迟到",unusable:"日线未通过核对",halted:"停牌"};
-  const reasons={stale:"行情已过时",permission:"无有效查看许可",offline:"显示源断线",rejected:"成交或时钟未通过核对",
+  const reasons={cancelled:"本笔成交已撤销",stale:"行情已过时",permission:"无有效查看许可",offline:"显示源断线",rejected:"成交或时钟未通过核对",
     delayed:"延迟行情",halted:"停牌或复牌待核",conflict:"成交序号或日线范围冲突",source_conflict:"分钟来源或口径冲突",
     closed:"常规盘已结束",not_configured:"未接通逐笔成交",disconnected:"行情连接中断",switching:"选择已变，正在重新读取"};
   const basis={adjusted:"复权",raw:"原价"};
@@ -25,9 +25,10 @@ window.DayTape=(()=>{
     return null;
   }
   function preview(d,chart){
-    const q=retained(d,chart)?.quote;
-    if(["switching","permission","halted","disconnected","offline","rejected","delayed"].includes(q?.state))
-      return {state:({switching:"permission",halted:"source_conflict",disconnected:"offline"})[q.state]||q.state};
+    const q=retained(d,chart)?.quote||chart.today;
+    if(chart.preview?.state==="forming"&&q?.reason==="cancelled")return {state:"cancelled"};
+    if(chart.preview?.state==="forming"&&["switching","permission","halted","disconnected","offline","rejected","delayed","cancelled","conflict"].includes(q?.state))
+      return {state:({switching:"permission",conflict:"source_conflict",disconnected:"offline"})[q.state]||q.state};
     return chart.preview;
   }
   function origin(name){
@@ -75,7 +76,7 @@ window.DayTape=(()=>{
       put(lastPrice,price(active?q.price:lastClose?.close));
       put(tag,active?(trade?"最新成交 ":"分钟收值 ")+clock(q.observed)+" ET":prior);
       const archived=chart.historical||d.mode==="replay";
-      const state=trade?"逐笔成交":minute?"按分钟更新":reasons[q.state];
+      const state=trade?"逐笔成交":minute?"按分钟更新":reasons[q.reason]||reasons[q.state];
       const descriptor=active?(live?" · 当日未闭":" · 开盘至今数据不全，未画当日柱"):"";
       put(badge,archived?"历史回看":state?state+descriptor:dayStatus[view.state]||"未取得日线");
       const stock=q.observed?q:view;

@@ -70,7 +70,7 @@ def _project(item, seen, access, symbol, opening, closing, now):
         sequence = meta.get("sequence") if isinstance(meta, dict) else None
         if type(sequence) is int and 0 < sequence < 2**53:
             result.update(venue_scope=access["venue_scope"], sequence=sequence)
-        return dict(result, state="halted" if halted else "rejected")
+        return dict(result, state="halted") if halted else dict(result, state="rejected", reason="cancelled")
 
     sale = item["trade"]
     check(

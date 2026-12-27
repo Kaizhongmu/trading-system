@@ -95,7 +95,7 @@ def browser(port, home, prior, screenshot):
         os.utime(pending, (now.timestamp(), now.timestamp()))
         pending.replace(path)
 
-    def sale(seconds, n, price, vol, *, symbol="AAA", delay=0, full=True):
+    def sale(seconds, n, price, vol, *, symbol="AAA", delay=0, full=True, halted=False, action="trade"):
         now = at + timedelta(seconds=seconds)
         when = (now - timedelta(seconds=1)).isoformat()
         f = dict(
@@ -120,7 +120,7 @@ def browser(port, home, prior, screenshot):
             sequence=n,
             exchange_at=when,
             received_at=now.isoformat(),
-            action="trade",
+            action=action,
             eligible=True,
             price=price,
             size=20,
@@ -145,6 +145,8 @@ def browser(port, home, prior, screenshot):
             close=price,
             volume=vol - 400,
         )
+        if halted:
+            minute["halted"] = True
         write(folder / "access.json", access, now)
         write(
             folder / (symbol + ".json"),
@@ -322,9 +324,29 @@ def browser(port, home, prior, screenshot):
         expect(left).to_contain_text("显示源断线")
         sale(7, 6, 75.6, 570)
         expect(last).to_have_text("75.60")
+        # The minute preview and the last sale came in one envelope.
+        # Neither a chart switch nor a later full response can undo the withdrawal.
+        sale(8, 7, 75.62, 590, halted=True)
+        expect(left).to_contain_text("停牌")
+        left.get_by_role("button", name="1 分钟", exact=True).click()
+        expect(left.locator("#barTag")).not_to_contain_text("形成中")
+        page.evaluate("()=>reload(true)")
+        expect(left).to_contain_text("停牌")
+        expect(last).not_to_have_text("75.62")
+        sale(9, 8, 75.64, 610, action="cancel")
+        page.evaluate("()=>reload(true)")
+        expect(left).to_contain_text("本笔成交已撤销")
+        expect(left.locator("#barTag")).not_to_contain_text("形成中")
+        expect(last).not_to_have_text("75.64")
+        sale(10, 9, 75.66, 630)
+        page.evaluate("()=>reload(true)")
+        expect(left.locator("#barTag")).to_contain_text("形成中")
+        left.get_by_role("button", name="日 K", exact=True).click()
+        expect(last).to_have_text("75.66")
+        expect(model).to_have_attribute("data-forecast", first["live"]["prediction"]["digest"])
         page.evaluate("window.holdSale=true")
         page.wait_for_function("()=>!!window.releaseSale")
-        sale(8, 1, 87.4, 800, symbol="ZZZ")
+        sale(11, 1, 87.4, 800, symbol="ZZZ")
         page.locator("#change").click()
         for field, value in (("symbol", "ZZZ"), ("market", "BBB"), ("sector", "CCC"), ("peers", "DDD,EEE")):
             page.locator("#setup [name=" + field + "]").fill(value)
@@ -352,7 +374,7 @@ def browser(port, home, prior, screenshot):
         assert page.request.get(delta, headers=old_headers).status == 409
         assert page.request.get(delta + "?run=fixture", headers=old_headers).status == 404
         assert len(documents) == 1 and not errors, (documents, errors)
-        print("Duplicate, missing open, delayed, disconnect, resume, switch with late response OK")
+        print("Duplicate, missing open, delayed, disconnect, halt, cancellation, resume, late switch OK")
         chrome.close()
 
 

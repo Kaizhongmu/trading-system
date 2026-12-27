@@ -161,6 +161,37 @@ class DayTape(TestCase):
                 trade(self.home, "AAA", at, sequence=3, volume=510, price=75.5)
                 self.assertEqual(self.chart(at=at)["today"]["price"], 75.5)
 
+    def test_combined_snapshot_cannot_keep_a_withdrawn_minute_on_the_screen(self):
+        for item, state in [
+            ({}, "forming"),
+            (dict(halted=True), "halted"),
+            (dict(halt_status="halted"), "halted"),
+            (dict(halt_status="resumed"), "halted"),
+            (dict(trade_changes=dict(action="cancel")), "cancelled"),
+            (dict(trade_changes=dict(eligible=False)), "source_conflict"),
+        ]:
+            with self.subTest(item=item):
+                self.tape = day_tape.Tape()
+                trade(
+                    self.home,
+                    "AAA",
+                    self.now,
+                    start=self.now.replace(second=0).isoformat(),
+                    as_of=(self.now - timedelta(seconds=1)).isoformat(),
+                    open=74.9,
+                    high=75.6,
+                    low=74.5,
+                    close=75.2,
+                    volume=90,
+                    **item,
+                )
+                for stamp in (self.now, self.now + timedelta(seconds=1)):
+                    chart = self.chart(at=stamp)
+                    self.assertEqual(chart["preview"]["state"], state)
+                    self.assertNotIn("_sale_sequence", chart["preview"])
+                    self.assertEqual("bar" in chart["preview"], not item)
+                    self.assertEqual("price" in chart["today"], not item)
+
     def test_equity_interruption_blocks_both_desk_and_delta_at_receipt(self):
         from trading_system.runtime.inputs import Feed
         from test_application import SETTINGS

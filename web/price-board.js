@@ -13,7 +13,7 @@ window.PriceBoard=(()=>{
   const time=t=>Number.isFinite(Date.parse(t))?fmt.format(new Date(t)):"—";
   const dateTime=t=>Number.isFinite(Date.parse(t))?local(t)+" ET":"—";
   const phase={closed:"休市",before:"盘前",during:"交易中",after:"已收盘"};
-  const status={historical:"历史回看",closed:"未开市",not_configured:"未接通盘中显示源",permission:"无有效查看许可",
+  const status={halted:"停牌或复牌待核",cancelled:"本笔成交已撤销",historical:"历史回看",closed:"未开市",not_configured:"未接通盘中显示源",permission:"无有效查看许可",
     offline:"显示源断线",rejected:"快照时间或标的不符",stale:"快照已过时",delayed:"延迟行情",forming:"本机快照 · 未闭柱",source_conflict:"来源冲突或停牌"};
   function el(tag,txt,cls){
     const x=document.createElement(tag);
@@ -159,11 +159,12 @@ window.PriceBoard=(()=>{
     let source=origin||(!daily&&live.source)||"未接入";
     try{if(/^https?:/.test(source))source=new URL(source).hostname;}catch{source="来源未核";}
     add(bar,"p","来源 "+source+"　·　"+(daily?"日线":"分钟线")+"　·　美东时间");
-    add(bar,"p","数据 "+(daily?view.as_of||"—":time(observed))+"　实收 "+dateTime(received));
+    const known=!daily&&!forming&&minutes.receipt_kind==="known";
+    add(bar,"p","数据 "+(daily?view.as_of||"—":time(observed))+(known?"　可知 ":"　实收 ")+dateTime(received));
     if(chart.historical&&d.bar_study){
       add(bar,"p","按闭柱后 1 秒模拟可见。实际下载较晚，实时延迟未知。");
     }else{
-      add(bar,"p","收件延时 "+duration(lag)+(!daily&&live.delay_seconds?"　源声明延迟 "+duration(live.delay_seconds):"")+
+      add(bar,"p",(known?"可知延时 ":"收件延时 ")+duration(lag)+(!daily&&live.delay_seconds?"　源声明延迟 "+duration(live.delay_seconds):"")+
         (!daily&&!chart.historical?"　·　全市场实时覆盖未核":""));
     }
     if(!daily&&forming&&live.quote){
