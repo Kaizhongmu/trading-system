@@ -395,15 +395,15 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
         trial = day_residual.recorded(row)
         if trial is not None:
             issued["residual"] += 1
-        segment = None
+        segment, gaps = None, []
         if "segment_comparison" in row:
             segment = day_segments.recorded(feed.book.mode, row)
-            check(segment is not None, "SEGMENT_RECEIPT")
+            gaps = segment["gaps"] if segment else ["SEGMENT_RECEIPT"]
             issued["segments_attempted"] += 1
         activations[day] = (
             int(trial is not None),
             int(bool(segment and segment["status"] == "research")),
-            dict(Counter(segment["gaps"])) if segment else {},
+            dict(Counter(gaps)),
         )
         daily.append(trace)
         if h is not None and "hot" in outcome:
@@ -447,6 +447,8 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
             trace["up_brier"] = outcome["up_brier"]
             probabilities = {k: erfc(-v[0] / (sqrt(2) * v[1])) / 2 for k, v in forecasts.items() if v}
             probabilities["model"] = p
+            if "alternative" in probabilities:
+                probabilities["alternative"] = segment["p_up"]
             probabilities["frozen"] = (frozen.get("day_slot") or {}).get("p_up") if same else None
             points["up"].append((day, outcome["up"], probabilities))
 

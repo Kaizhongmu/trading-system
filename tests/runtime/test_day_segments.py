@@ -104,6 +104,54 @@ class Segments(TestCase):
         with self.assertRaisesRegex(ValueError, "MISSING_MEAN_UNCERTAINTY"):
             ds._calculate(*inputs)
 
+    def test_reject_incoherent_probability_before_storage_and_after_reopening(self):
+        from test_accuracy import Accuracy, FIRST, stamp, metrics, result, evaluation
+
+        def wrong_probability(*args):
+            return dict(calculate(*args), p_up=0.12345)
+
+        calculate = ds._calculate
+        at = stamp(t="13:02:08")
+        book, engine = Accuracy.fixture(self)
+        with patch.object(ds, "_calculate", side_effect=wrong_probability):
+            engine.run(through=at)
+        book.verify()
+        view = result.project(book, at, symbol="AAA", day=FIRST)
+        self.assertEqual(view["status"], "mature")
+        pair = view["residual_comparison"]
+        self.assertIsNotNone(pair["forecast"]["error_bps"])
+        self.assertEqual(pair["alternative"]["gap"], "SEGMENT_OUTPUT_MISMATCH")
+        self.assertIsNone(pair["alternative"]["forecast"])
+        report = metrics.report(book, FIRST, FIRST, at)
+        accuracy = evaluation.audit(book, report)["accuracy"]["close"]
+        self.assertEqual(accuracy["labeled"], 1)
+        self.assertEqual(accuracy["residual_comparison"]["labeled"], 1)
+        self.assertIsNone(accuracy["segment_comparison"]["brier"]["alternative"])
+        self.assertEqual(accuracy["segment_comparison"]["issued"], 0)
+        self.assertEqual(
+            accuracy["segment_comparison"]["days"][0]["gaps"], {"SEGMENT_OUTPUT_MISMATCH": 1}
+        )
+
+        book, engine = Accuracy.fixture(self)
+        engine.run(through=at)
+        row = book.read("daily", FIRST)
+        saved = ds.recorded(book.mode, row)
+        forecast = result.project(book, at, symbol="AAA", day=FIRST)["residual_comparison"]["alternative"]
+        up = book.recorded("daily", FIRST, at)["day_slot"]["up"]
+        block = metrics.report(book, FIRST, FIRST, at)["accuracy"]["close"]["segment_comparison"]
+        self.assertEqual(forecast["forecast"]["p_up"], saved["p_up"])
+        self.assertEqual(block["brier"]["alternative"], (saved["p_up"] - int(up)) ** 2)
+        for field in ("p_up", "mu_on", "mu_id", "mu_close", "implied_close", "delta_bps", "sigma_close"):
+            with self.subTest(field=field):
+                # A valid new content hash cannot vouch for incompatible numerical fields.
+                mismatch = dict(saved, **{field: 0.12345})
+                del mismatch["version"]
+                altered = dict(row, segment_comparison=ds.versioned(mismatch))
+                self.assertIsNone(ds.recorded(book.mode, altered))
+                pair = result._residual(book, altered, None)["residual_comparison"]
+                self.assertNotIn("alternative", pair)
+                self.assertEqual(pair["comparison_gap"], "COMPARISON_MISMATCH")
+
     def test_missing_uncertainty_withholds_only_trial_and_is_not_recomputed(self):
         from test_accuracy import Accuracy, FIRST, stamp, metrics, result
 

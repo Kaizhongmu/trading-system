@@ -97,6 +97,54 @@ def _calculate(settings, card, baseline, previous, data):
     )
 
 
+def _consistent(card, previous, trial):
+    """Keep the displayed price, probability and scored return on one distribution."""
+    try:
+        if trial["status"] != "research" or not all(
+            number(trial[k])
+            for k in (
+                "mu_on",
+                "mu_id",
+                "mu_close",
+                "sigma_close",
+                "p_up",
+                "implied_close",
+                "delta_bps",
+                "carry_bps",
+            )
+        ):
+            return False
+        for leg in (trial["overnight"], trial["intraday"]):
+            h, u, w = (leg[k] for k in ("history_bps", "uncertainty_bps", "weight"))
+            if not (
+                all(number(x) for x in (h, u, w, leg["delta_bps"]))
+                and u >= 0
+                and w == (h**2 / (h**2 + u**2) if h else 0.0)
+                and leg["delta_bps"] == (w - 1) * h
+            ):
+                return False
+        mu = trial["mu_on"] + trial["mu_id"]
+        detail = day_slot.complete(card["day_slot"], mu, card["sigma_on"], card["sigma_day"])
+        return (
+            trial["mu_on"] == card["mu_on"] + trial["overnight"]["delta_bps"]
+            and trial["mu_id"]
+            == (previous["mu_close"] - card["mu_on"])
+            + trial["intraday"]["delta_bps"]
+            + trial["carry_bps"]
+            and mu == trial["mu_close"]
+            and trial["delta_bps"] == mu - previous["mu_close"]
+            and trial["sigma_close"] == previous["sigma_close"] == detail["sigma_close"]
+            and trial["p_up"] == detail["p_up"]
+            and trial["implied_close"] == card["previous_close"] * exp(mu / 10000)
+            and trial["event_status"] == previous["event_status"]
+            and trial["candle_contribution_bps"] == detail["contribution_bps"]
+            and trial["unpriced_events"]
+            is any(x["on"] is None or x["id"] is None for x in card["events"]["impacts"])
+        )
+    except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError):
+        return False
+
+
 def comparison(engine, row, panel):
     """Called inside the original activation transaction. Never issue from a later label."""
     if engine.b.mode not in ("replay", "fixture") or engine.price_study:
@@ -137,11 +185,13 @@ def comparison(engine, row, panel):
         symbols = [settings[k] for k in ("symbol", "market", "sector")]
         data, lag = history(panel, symbols, cal, card["at"], card["day_slot"]["days"])
         check(not lag, "LAGGED_DAILY")
-        receipt.update(_calculate(settings, card, baseline, previous, data))
+        trial = _calculate(settings, card, baseline, previous, data)
+        check(_consistent(card, previous, trial), "SEGMENT_OUTPUT_MISMATCH")
+        receipt.update(trial)
     except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError, IndexError) as exc:
         receipt["gaps"].append(
-            "MISSING_MEAN_UNCERTAINTY"
-            if str(exc) == "MISSING_MEAN_UNCERTAINTY"
+            str(exc)
+            if str(exc) in ("MISSING_MEAN_UNCERTAINTY", "SEGMENT_OUTPUT_MISMATCH")
             else "SEGMENT_INPUT_MISMATCH"
         )
     return versioned(receipt)
@@ -164,10 +214,14 @@ def recorded(mode, row):
         and saved.get("symbol") == row["symbol"]
         and saved.get("published") is False
         and saved.get("version") == pin({k: v for k, v in saved.items() if k != "version"})
+        and row.get("checkpoint", {}).get("card") == pin(row["card"])
         and (
-            saved.get("status") == "blocked"
-            or saved.get("status") == "research"
-            and saved.get("sigma_close") == previous["sigma_close"]
+            (
+                saved.get("status") == "blocked"
+                and saved.get("gaps")
+                in (["SEGMENT_OUTPUT_MISMATCH"], ["MISSING_MEAN_UNCERTAINTY"], ["SEGMENT_INPUT_MISMATCH"])
+            )
+            or (saved.get("gaps") == [] and _consistent(row["card"], previous, saved))
         )
     ):
         return saved

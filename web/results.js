@@ -465,6 +465,7 @@ function reserveResultSpace(node,identity){
 }
 const comparisonGaps={SHORT_WINDOW:"闭合历史不足六分钟",WINDOW_GAP:"窗口内缺少已核时格",
   WINDOW_RESTART:"窗口跨过数据重置",WINDOW_MISMATCH:"窗口的行情、时点或版本不一致",
+  SEGMENT_OUTPUT_MISMATCH:"分段预测与概率或收盘价不一致",SEGMENT_RECEIPT:"分段记录未通过核对",
   MISSING_MEAN_UNCERTAINTY:"历史均值缺少不确定性估计",SEGMENT_INPUT_MISMATCH:"日卡与历史输入不一致"};
 function alternativeRow(r,x,actual,rows){
   const a=x.alternative,minute=r.slot!=null;
