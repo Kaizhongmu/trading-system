@@ -123,6 +123,60 @@ class Producer(TestCase):
             self.assertGreater(check.call_count, count)
             self.assertFalse(check.call_args.kwargs.get("preview"))
 
+    def test_whole_prefix_checks_the_first_import_duplicate_digest_and_originals(self):
+        from trading_system.runtime import approved_source as source
+        from trading_system.runtime.inputs import utc
+
+        s = self.s
+        propose(s, 1)
+        start = instant(et(DAY, "09:30").isoformat())
+        stop = instant(et(DAY, "09:34").isoformat())
+        stamp = et(DAY, "09:34:08").isoformat()
+
+        def read():
+            return source.checked_prefix(s.e.feed, SETTINGS, s.pin, DAY, start, stop, stamp)
+
+        queries = []
+        self.b.conn.set_trace_callback(queries.append)
+        try:
+            rows = read()
+        finally:
+            self.b.conn.set_trace_callback(None)
+        self.assertEqual([len(x) for x in rows.values()], [4] * 3)
+        self.assertEqual(sum(" FROM imports " in q for q in queries), 1)
+        first = utc(et(DAY, "09:31").isoformat())
+        for sql, args, code in (
+            (
+                "UPDATE imports SET count=2 WHERE rowid=(SELECT MIN(rowid) FROM imports WHERE kind='minute')",
+                (),
+                "SHADOW_MINUTE_IMPORT",
+            ),
+            (
+                "UPDATE inputs SET data=? WHERE stop=? AND symbol='SC'",
+                (b"{}", first),
+                "SHADOW_MINUTE_CONFLICT",
+            ),
+            (
+                "INSERT INTO inputs SELECT 'second',kind,symbol,day,stop,?,data FROM inputs WHERE kind='minute' "
+                "AND symbol='AA' AND stop=?",
+                (utc(stamp), first),
+                "SHADOW_MINUTE_CONFLICT",
+            ),
+        ):
+            # Only mutate this isolated fixture inside a rolled-back savepoint.
+            with self.subTest(reason=code):
+                self.b.conn.execute("SAVEPOINT check_bad_batch")
+                try:
+                    self.assertEqual(self.b.conn.execute(sql, args).rowcount, 1)
+                    with self.assertRaisesRegex(ValueError, code):
+                        read()
+                finally:
+                    self.b.conn.execute("ROLLBACK TO check_bad_batch")
+                    self.b.conn.execute("RELEASE check_bad_batch")
+        self.assertEqual(read(), rows)
+        self.assertEqual(s.slot(1)["forecast"]["kind"], "PREDICTION")
+        self.b.verify()
+
     def test_factor_output_rechecks_every_minute_before_delivery(self):
         from unittest.mock import patch
         from trading_system.runtime import feature_producer as producer

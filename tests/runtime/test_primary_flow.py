@@ -424,6 +424,17 @@ class PrimaryTrades(TestCase):
                 finally:
                     b.close()
 
+    def test_poll_waits_for_required_tape_before_building_the_price_features(self):
+        from trading_system.runtime import feature_producer
+
+        s, m, h = self._active()
+        with patch.object(feature_producer, "_prefix", wraps=feature_producer._prefix) as rebuild:
+            result = issue(s, m, h, 1, delay=4)
+        self.assertEqual(rebuild.call_count, 1)
+        self.assertEqual(result["forecast"]["kind"], "PREDICTION")
+        self.assertEqual(result["primary_flow"]["raw"], 12)
+        self.assertEqual(result["ofi_control"]["raw"]["raw"], 5)
+
     def test_control_permission_alone_does_not_admit_a_primary_factor(self):
         m, _ = fixture()
         s = opened(self.b, m, authority=False)

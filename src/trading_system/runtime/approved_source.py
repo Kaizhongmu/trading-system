@@ -334,7 +334,9 @@ class Opening:
         if inputs["cost"] is None:
             check(inputs["cost_ref"] is None, "COST_REF")
         opening = instant(self.daily["session"]["open_at"])
-        tape = feed.minutes(settings, at, signal.target_session, end.isoformat())
+        tape = checked_prefix(
+            feed, settings, self.plan["minute_pin"], signal.target_session, opening, end, at
+        )
         if required:
             material = trade_material(
                 tape[settings["symbol"]][-1], self.verifier, index, mode, self.pin, self.plan["reviewer"]
@@ -377,7 +379,6 @@ class Opening:
                     and original["source_ref"] == bar["source"],
                     "SHADOW_MINUTE_CHANGED",
                 )
-                check_import(feed, settings, self.plan["minute_pin"], moment, bar, at)
             last = rows[-1]
             check(
                 last["valid_until"] is None or instant(at) < instant(last["valid_until"]),
@@ -595,6 +596,44 @@ def anchor(row):
     }
 
 
+def checked_prefix(feed, settings, pin, day, opening, end, at):
+    """Verify the same three imports per minute in one indexed query for the entire prefix.
+
+    A different issue or handoff always takes a fresh read. Bounded by the
+    exchange session (at most 390 placeholders), including during early close.
+    """
+    count, tail = divmod(end - opening, MINUTE)
+    check(not tail and 0 < count <= 390, "SHADOW_MINUTE_GAP")
+    ids = names(settings)[:3]
+    tape = feed.minutes(settings, at, day, end.isoformat(), checked=True)
+    refs = []
+    for i in range(count):
+        moment = opening + (i + 1) * MINUTE
+        refs.append(minute_bridge._reference(ids, pin, moment))
+    sql = (
+        "SELECT count(*) FROM imports WHERE kind='minute' AND count=3 AND ref IN ("
+        + ",".join("?" for _ in refs)
+        + ")"
+    )
+    for symbol in ids:
+        rows = tape[symbol]
+        check(len(rows) == count, "SHADOW_MINUTE_GAP")
+        for i, bar in enumerate(rows):
+            check(instant(bar["end"]) == opening + (i + 1) * MINUTE, "SHADOW_MINUTE_GAP")
+            _imported_bar(feed, pin, bar)
+    check(feed.db.execute(sql, refs).fetchone()[0] == count, "SHADOW_MINUTE_IMPORT")
+    return tape
+
+
+def _imported_bar(feed, pin, bar):
+    check(
+        bar["fixture"] is (feed.book.mode == "fixture")
+        and bar["approval"] == pin
+        and all(_pin(bar[k]) for k in ("bar_hash", "receipt", "decision", "envelope")),
+        "SHADOW_MINUTE_IMPORT",
+    )
+
+
 def check_import(feed, settings, pin, moment, bar, at):
     # A supplemental quote has its own topic. A second price version may not
     # impersonate an independently received minute or alter an observed window.
@@ -606,12 +645,10 @@ def check_import(feed, settings, pin, moment, bar, at):
     check(len(records) == 1 and digest(records[0][1]) == records[0][0], "SHADOW_MINUTE_CONFLICT")
     ref = minute_bridge._reference(names(settings)[:3], pin, moment)
     check(
-        feed.db.execute("SELECT kind,count FROM imports WHERE ref=?", (ref,)).fetchone() == ("minute", 3)
-        and bar["fixture"] is (feed.book.mode == "fixture")
-        and bar["approval"] == pin
-        and all(_pin(bar[k]) for k in ("bar_hash", "receipt", "decision", "envelope")),
+        feed.db.execute("SELECT kind,count FROM imports WHERE ref=?", (ref,)).fetchone() == ("minute", 3),
         "SHADOW_MINUTE_IMPORT",
     )
+    _imported_bar(feed, pin, bar)
 
 
 def opening(home, settings, session, at, mode):

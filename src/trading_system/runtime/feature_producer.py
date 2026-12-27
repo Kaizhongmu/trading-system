@@ -27,11 +27,10 @@ def _prefix(e, ctx, settings, end, at):
     opened = instant(ctx.daily["session"]["open_at"])
     ids = names(settings)[:3]
     fixture = e.b.mode == "fixture"
-    stamps = e.feed.minutes(settings, at, ctx.plan["day"], end.isoformat())
     n = (end - opened) // MINUTE
-    check(n > 0 and all(len(stamps[i]) == n for i in ids), "SHADOW_MINUTE_GAP")
     root, pin = src.connections.minute_source(e.b.root.parent, ctx.plan["day"])
     check(pin == ctx.plan["minute_pin"], "SHADOW_MINUTE_PIN")
+    stamps = src.checked_prefix(e.feed, settings, pin, ctx.plan["day"], opened, end, at)
     feeds = ctx.model["factor_review"]["feeds"]
     data = {k: [] for k in ROLES}
     tapes = [
@@ -85,7 +84,6 @@ def _prefix(e, ctx, settings, end, at):
                     and row["envelope"] == digest(packets[ticker][0].encode()),
                     "SHADOW_MINUTE_CHANGED",
                 )
-                src.check_import(e.feed, settings, pin, moment, row, at)
                 raw = packets[ticker][1]
                 bar = decode(raw.encode())
                 check(all(bar[k] == v for k, v in feeds[role].items()), "R02_SOURCE")
@@ -219,6 +217,14 @@ def produce(e, ctx, settings, index, end, at):
     ctx.current(e.b.root.parent, settings, at, e.b.mode)
     target = ctx.delivery / (str(index) + ".json")
     check(not target.exists() and not (ctx.verifier / target.name).exists(), "FEATURE_ALREADY_DELIVERED")
+    if slot_flow.needed(ctx.plan.get("primary_flow"), index):
+        # A poll before the independent ticks arrive need not rebuild hundreds
+        # of bars. This probe cannot grant authority. Repeat it on the verified
+        # prefix and still verify every file at the actual handoff.
+        probe = e.feed.price(settings["symbol"], day, at, end=end.isoformat())
+        if probe:
+            e.feed._supplement(probe, at)
+            src.trade_material(probe, ctx.verifier, index, e.b.mode, ctx.pin, ctx.plan["reviewer"])
     tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at)
     card = ctx.daily["prior"]
     extra = {}

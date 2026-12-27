@@ -583,19 +583,27 @@ class Feed:
             row[k] = deepcopy(item[k]) if item[k] else item[k].copy()
         return row
 
-    def minutes(self, settings, at, day, end):
+    def minutes(self, settings, at, day, end, *, checked=False):
         from .restrictions import apply_to_minutes, interrupted
 
         check(instant(end) <= instant(at), "UNCLOSED")
         result = {k: {} for k in names(settings)[:3]}
-        for symbol, stop, data in self.db.execute(
+        for symbol, stop, data, sha in self.db.execute(
             """
-            SELECT symbol,stop,data FROM inputs WHERE kind='minute' AND day=? AND ready<=?
+            SELECT symbol,stop,data,sha FROM inputs WHERE kind='minute' AND day=? AND ready<=?
             AND stop<=? ORDER BY stop,ready""",
             (day, utc(at), utc(end)),
         ):
             if symbol in result:
-                result[symbol].setdefault(stop, []).append(self._minute(data))
+                if checked:
+                    check(stop not in result[symbol] and digest(data) == sha, "SHADOW_MINUTE_CONFLICT")
+                bar = self._minute(data)
+                if checked:
+                    check(
+                        bar["symbol"] == symbol and bar["day"] == day and utc(bar["end"]) == stop,
+                        "SHADOW_MINUTE_CONFLICT",
+                    )
+                result[symbol].setdefault(stop, []).append(bar)
         minutes = {k: _minute_series(v) for k, v in result.items()}
         apply_to_minutes(self, settings, at, minutes)
         # Only supplement the actual final minute used in this decision.
