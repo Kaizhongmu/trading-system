@@ -276,7 +276,9 @@ def project(book, settings, at, *, current, market=None, tape=None):
         from .day_tape import Tape
 
         try:
-            latest = (tape or Tape()).project(book, symbol, opening, closing, now, minutes=last)
+            latest = (tape or Tape()).project(
+                book, symbol, opening, closing, now, minutes=last, settings=settings
+            )
             if latest["state"] == "not_configured":
                 if last.get("invalid"):
                     latest = dict(state="source_conflict")

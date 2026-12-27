@@ -306,6 +306,10 @@ def browser(port, home, prior, screenshot):
         page.evaluate("()=>{releaseSale();window.releaseSale=null;}")
         page.wait_for_timeout(180)
         expect(last).not_to_have_text("75.50")
+        left.get_by_role("button", name="1 分钟", exact=True).click()
+        left.get_by_role("button", name="日 K", exact=True).click()
+        expect(left).to_contain_text("延迟行情")
+        expect(last).not_to_have_text("75.50")
         with page.expect_response(quote):
             sale(5, 4, 75.55, 530, full=False)
         expect(last).to_have_text("75.55")

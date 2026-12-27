@@ -64,8 +64,13 @@ def _project(item, seen, access, symbol, opening, closing, now):
         "DAY_SCOPE",
     )
     result = dict(source=access["source"], delay_seconds=access["delay_seconds"])
-    if item.get("halted") or item.get("halt_status", "trading") != "trading":
-        return dict(result, state="halted")
+    halted = item.get("halted") or item.get("halt_status", "trading") != "trading"
+    meta = item.get("trade")
+    if halted or isinstance(meta, dict) and meta.get("action") == "cancel":
+        sequence = meta.get("sequence") if isinstance(meta, dict) else None
+        if type(sequence) is int and 0 < sequence < 2**53:
+            result.update(venue_scope=access["venue_scope"], sequence=sequence)
+        return dict(result, state="halted" if halted else "rejected")
 
     sale = item["trade"]
     check(
@@ -96,6 +101,7 @@ def _project(item, seen, access, symbol, opening, closing, now):
         price=sale["price"],
         sequence=sale["sequence"],
         trade_id=sale["id"],
+        trade_size=sale["size"],
         bar=bar,
         gap=None if bar else "incomplete_session",
         basis=access["basis"],

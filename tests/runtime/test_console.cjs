@@ -1384,6 +1384,46 @@ test("a day poll refreshes the active issue and withdraws it or its cost at the 
     assert.deepEqual([cleared,reloaded],[1,1]);
   }
 });
+test("a late desk and rebuilding the daily canvas cannot restore a denied display sale",async()=>{
+  const tape=require("node:fs").readFileSync(require.resolve("../../web/day-tape.js"),"utf8");
+  for(const status of [403,409,200]){
+    const nodes={},timers=[];
+    const createElement=()=>({replaceChildren(){}});
+    const document={hidden:false,createElement,getElementById:id=>nodes[id]??=createElement()};
+    const day="2026-11-27",time=s=>day+"T09:34:"+s+"-05:00";
+    const d={token:"a",selection_revision:"v1",mode:"fixture",service:{day_tape:true}};
+    const quote={state:"trade",poll:true,price:75.5,sequence:3,source:"fixture",
+      observed:time("07"),received:time("08"),until:time("22")};
+    const chart={opening:day+"T09:30:00-05:00",closing:day+"T13:00:00-05:00",day,
+      cutoff:time("08"),symbol:"AAA",phase:"during",today:quote,daily:{prices:[]}};
+    const ctx={window:{},document,DayCanvas:{mount:()=>({update(){},destroy(){}})},AbortController,
+      setTimeout(fn,ms){timers.push({fn,ms});return timers.length},clearTimeout(){},
+      fetch:async()=>({status,ok:status===200,json:async()=>({day,mode:d.mode,symbol:"AAA",as_of:time("09"),
+        selection_revision:d.selection_revision,quote:{state:"permission"}})})};
+    vm.runInNewContext(tape,ctx);
+    const sale=ctx.window.DayTape,mount=()=>sale.mount({price:x=>x??"—",duration:String,dateTime:String});
+    const view=mount(),held={...chart,cutoff:time("10")};
+    sale.bind(chart,sale.begin());view.show(d,chart);
+    assert.equal(nodes.lastPrice.textContent,75.5);
+    sale.bind(held,sale.begin());
+    timers.find(t=>t.ms===1000).fn();
+    await flush();
+    assert.equal(nodes.lastPrice.textContent,"—");
+    view.show(d,held);
+    assert.equal(nodes.lastPrice.textContent,"—");
+    view.destroy();
+    const remounted=mount();
+    remounted.show(d,chart);
+    assert.equal(nodes.lastPrice.textContent,"—");
+    const renewed={...held,cutoff:time("11")};
+    sale.bind(renewed,sale.begin());
+    remounted.show(d,renewed);
+    assert.equal(nodes.lastPrice.textContent,status===200?75.5:"—");
+    remounted.show({...d,selection_revision:"v2"},renewed);
+    assert.equal(nodes.lastPrice.textContent,75.5);
+  }
+});
+
 test("one issued slot binds the clock, selection, verified digest, window and daily card",()=>{
   let now=Date.parse("2026-11-27T09:36:09-05:00");
   const ctx=vm.createContext({page:"day",study:()=>null,separateDayTrial:()=>null,tr:x=>x,

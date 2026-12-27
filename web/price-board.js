@@ -114,7 +114,7 @@ window.PriceBoard=(()=>{
     const {d,chart}=active;
     const pane=by("plotFrame"),bar=by("tapeMeta");
     if(!pane||!bar)return;
-    const daily=frame==="daily",live=chart.preview,minutes=chart.minute;
+    const daily=frame==="daily",live=window.DayTape?.preview?.(d,chart)||chart.preview,minutes=chart.minute;
     for(const button of left.querySelectorAll("[data-cadence]"))button.setAttribute("aria-pressed",String(button.dataset.cadence===frame));
     const subject=chart.historical?(d.bar_study?"历史 K 线模拟":"历史回放"):d.mode==="fixture"?"隔离测试":"本机研究";
     by("tapePhase").textContent=subject+" · "+(phase[chart.phase]||"时段未知")+(chart.session_type==="early_close"?" · 早收":"");
@@ -387,7 +387,7 @@ window.PriceBoard=(()=>{
        chart.daily?.symbol!==context.symbol||!Array.isArray(chart.minute?.bars)){
       hide();return;
     }
-    const next=[d.mode,d.run||"",chart.symbol,chart.day,d.selection_revision||"",chart.historical].join("/");
+    const next=[d.mode,d.run||"",chart.symbol,chart.day,d.selection_revision||"",chart.historical,d.token].join("/");
     if(next!==scope){hide();scope=next;viewIndex=null;explicit=false;}
     if(!explicit)frame=context.page==="day"||!chart.minute.bars.length&&chart.preview.state!=="forming"?"daily":"minute";
     const before=active;active={chart,d};

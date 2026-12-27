@@ -119,6 +119,108 @@ class DayTape(TestCase):
             day_tape.minute_quote(late, opening, closing, now + timedelta(minutes=1))["state"], "stale"
         )
 
+    def test_partial_extremes_size_and_non_adjacent_ids_are_constraints_not_reconstructed_bars(self):
+        for events in [
+            [dict(price=85.5, regular=None), {}],
+            [dict(price=61, regular=None), {}],
+            [dict(volume=490)],
+            [dict(regular=None), dict(volume=525)],
+            [{}, dict(trade_changes=dict(id="sale-1"))],
+        ]:
+            with self.subTest(events=events):
+                self.tape = day_tape.Tape()
+                trade(self.home, "AAA", self.now)
+                self.assertEqual(self.chart()["today"]["state"], "trade")
+                for i, kw in enumerate(events, start=1):
+                    at = self.now + timedelta(seconds=i)
+                    trade(self.home, "AAA", at, **dict(dict(sequence=i + 1, volume=490 + i * 20), **kw))
+                    result = self.chart(at=at)["today"]
+                    if i < len(events) and kw.get("regular", True) is None:
+                        self.assertEqual(result["state"], "trade")
+                        self.assertIsNone(result["bar"])
+                self.assertEqual(result["state"], "conflict")
+                self.assertNotIn("price", result)
+
+    def test_halt_cancellation_and_permit_changes_cannot_reopen_the_previous_tick(self):
+        for event in [
+            dict(halted=True),
+            dict(trade_changes=dict(action="cancel")),
+            dict(sequence=1, permissions=dict(until=(self.now + timedelta(seconds=7)).isoformat())),
+        ]:
+            with self.subTest(event=event):
+                self.tape = day_tape.Tape()
+                previous = trade(self.home, "AAA", self.now, sequence=2)
+                self.assertEqual(self.chart()["today"]["price"], 75.2)
+                at = self.now + timedelta(seconds=1)
+                trade(self.home, "AAA", at, **dict(dict(sequence=2), **event))
+                self.assertNotIn("price", self.chart(at=at)["today"])
+                at += timedelta(seconds=1)
+                _replace(self.home / "quote-display" / "AAA.json", previous, at)
+                self.assertNotIn("price", self.chart(at=at)["today"])
+                at += timedelta(seconds=1)
+                trade(self.home, "AAA", at, sequence=3, volume=510, price=75.5)
+                self.assertEqual(self.chart(at=at)["today"]["price"], 75.5)
+
+    def test_equity_interruption_blocks_both_desk_and_delta_at_receipt(self):
+        from trading_system.runtime.inputs import Feed
+        from test_application import SETTINGS
+
+        feed = Feed(self.book)
+        at = self.now
+        trade(self.home, "AAA", at)
+        bar = feed.minutes(SETTINGS, at.isoformat(), FIRST, at.replace(second=0).isoformat())["AAA"][-1]
+        later = at + timedelta(seconds=2)
+        feed.put(dict(bar, halted=True, available_at=later.isoformat()))
+        self.assertEqual(self.chart()["today"]["state"], "trade")
+        data = desk.display(self.home, {}, None, lambda: later, "fixture", tape=self.tape)
+        self.assertTrue(data["chart"]["minute"]["halted"])
+        self.assertEqual(data["chart"]["today"]["state"], "halted")
+        # A new service that has never seen the full page must reach the same result.
+        packet = day_tape.Tape().delta(
+            self.home,
+            "fixture",
+            later.isoformat(),
+            symbol="AAA",
+            day=FIRST,
+            revision=data["selection_revision"],
+        )
+        self.assertEqual(packet["quote"]["state"], "halted")
+        self.assertNotIn("price", packet["quote"])
+
+    def test_unbound_frozen_model_or_features_withdraw_only_the_displayed_issue(self):
+        from trading_system.runtime.book import Book
+
+        original = Book.read
+        view = lambda: desk.display(
+            self.home, {"day": [FIRST], "slot": ["1"]}, None, lambda: self.now, "fixture"
+        )
+        good = view()
+        self.assertEqual(good["slot_status"]["issue_ref"], good["live"]["prediction"]["digest"])
+        for target in ("model", "features", "missing", "selection", "cutoff"):
+
+            def read(b, topic, key):
+                row = original(b, topic, key)
+                if topic == "daily" and key == FIRST and target == "model":
+                    row["checkpoint"]["model"] = "0" * 64
+                if topic == "slot" and key == FIRST + "/1":
+                    if target == "features":
+                        row["features"]["raw"]["volume"] += 1
+                    if target == "missing":
+                        del row["features"]
+                    if target == "selection":
+                        row["selection"] = "0" * 64
+                    if target == "cutoff":
+                        row["input_cutoff"] = row["end"]
+                return row
+
+            with self.subTest(target=target), patch.object(Book, "read", read):
+                rejected = view()
+                self.assertEqual(rejected["slot_status"]["error"], "SLOT_BINDING")
+                self.assertIsNone(rejected["live"]["prediction"]["mean_bps"])
+                self.assertNotIn("issue_ref", rejected["slot_status"])
+                self.assertFalse(rejected["chart"].get("error"))
+        self.assertEqual(view()["live"]["prediction"], good["live"]["prediction"])
+
     def test_partial_snapshot_does_not_erase_the_last_observed_range(self):
         trade(self.home, "AAA", self.now, regular_changes=dict(high=85.5))
         self.assertEqual(self.chart()["today"]["bar"]["high"], 85.5)

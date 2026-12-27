@@ -9,6 +9,27 @@ window.DayTape=(()=>{
     delayed:"延迟行情",halted:"停牌或复牌待核",conflict:"成交序号或日线范围冲突",source_conflict:"分钟来源或口径冲突",
     closed:"常规盘已结束",not_configured:"未接通逐笔成交",disconnected:"行情连接中断",switching:"选择已变，正在重新读取"};
   const basis={adjusted:"复权",raw:"原价"};
+  // Full-desk reads and incremental reads share request order. Retain just one
+  // selected lease across canvas teardown and the minute/day buttons.
+  const tickets=new WeakMap();
+  let generation=0,latest=null;
+  const begin=()=>++generation;
+  const bind=(chart,ticket)=>{if(chart)tickets.set(chart,ticket);};
+  const identity=(d,c)=>JSON.stringify([d.mode,d.run,c.historical,c.symbol,c.day,d.selection_revision,d.token]);
+  const priced=q=>q?.state==="trade"||q?.state==="minute";
+  function retained(d,chart){
+    if(!latest||latest.scope!==identity(d,chart)||chart.historical||chart.phase!=="during")return null;
+    const stamp=Date.parse(chart.cutoff),ticket=tickets.get(chart);
+    if(latest.quote?.state==="switching"||ticket!=null&&ticket<=latest.ticket||
+       stamp<latest.stamp||stamp===latest.stamp&&!priced(latest.quote)&&priced(chart.today))return latest;
+    return null;
+  }
+  function preview(d,chart){
+    const q=retained(d,chart)?.quote;
+    if(["switching","permission","halted","disconnected","offline","rejected","delayed"].includes(q?.state))
+      return {state:({switching:"permission",halted:"source_conflict",disconnected:"offline"})[q.state]||q.state};
+    return chart.preview;
+  }
   function origin(name){
     if(!name)return "未接入";
     if(!/^https?:/.test(name))return name;
@@ -22,7 +43,7 @@ window.DayTape=(()=>{
   function mount({price,duration,dateTime}){
     const pane=by("plotFrame"),meta=by("tapeMeta"),lastPrice=by("lastPrice"),tag=by("barTag");
     let current,quote,scope="",cursor=-Infinity,disposed=false,historyOnly=false;
-    let watch,timeout,request,canvas,canvasKey="",lastPaint="",viewKey="",series=0,lastClose;
+    let watch,timeout,request,pendingTicket,canvas,canvasKey="",lastPaint="",viewKey="",series=0,lastClose;
     const nodes=["b","p","p","p","p","button"].map(name=>document.createElement(name));
     const [badge,source,stamps,lag,history,toggle]=nodes;
     toggle.type="button";toggle.className="historySwitch";
@@ -77,7 +98,7 @@ window.DayTape=(()=>{
       clearTimeout(watch);clearTimeout(timeout);
       request?.abort();request=null;
     }
-    function accept(packet,stamp){
+    function accept(packet,stamp,ticket){
       if(disposed||stamp<cursor)return;
       if(stamp===cursor&&quote?.state==="trade"&&packet?.state==="trade"&&
           packet.source===quote.source&&packet.venue_scope===quote.venue_scope&&packet.sequence<quote.sequence)return;
@@ -93,11 +114,12 @@ window.DayTape=(()=>{
           packet={state:"stale",poll:packet.poll};
         }else if(d.mode==="local"){
           timeout=setTimeout(()=>{
-            if(!disposed&&quote===packet){quote={state:"stale",poll:packet.poll};paint();}
+            if(!disposed&&quote===packet)accept({state:"stale",poll:packet.poll},cursor,begin());
           },Math.max(0,until-Date.now()+1));
         }
       }
       quote=packet;
+      latest={scope,stamp,ticket,quote};
       paint();
       schedule();
     }
@@ -110,8 +132,8 @@ window.DayTape=(()=>{
     async function poll(){
       if(disposed||document.hidden||!quote?.poll||request)return;
       const {d,chart}=current;
-      const controller=new AbortController(),key=scope;
-      request=controller;
+      const controller=new AbortController(),key=scope,ticket=begin();
+      request=controller;pendingTicket=ticket;
       const valid=()=>!disposed&&key===scope&&request===controller&&!document.hidden;
       const limit=setTimeout(()=>controller.abort(),2500);
       try{
@@ -120,23 +142,23 @@ window.DayTape=(()=>{
         }});
         if(!valid())return;
         if(r.status===409||r.status===403){
-          quote={state:"switching"};paint();return;
+          accept({state:"switching"},cursor,ticket);return;
         }
         if(!r.ok)throw Error("read");
         const data=await r.json();
         if(!valid())return;
         if(data.symbol!==chart.symbol||data.day!==chart.day||data.mode!==d.mode||
            data.selection_revision!==d.selection_revision||!Number.isFinite(Date.parse(data.as_of))||!data.quote)throw Error("scope");
-        accept(data.quote,Date.parse(data.as_of));
+        accept(data.quote,Date.parse(data.as_of),ticket);
       }catch{
-        if(valid()){quote={state:"disconnected",poll:true};paint();}
+        if(valid())accept({state:"disconnected",poll:true},cursor,ticket);
       }finally{
         clearTimeout(limit);
         if(request===controller){request=null;schedule();}
       }
     }
     function show(d,chart){
-      const key=JSON.stringify([d.mode,d.run,chart.historical,chart.symbol,chart.day,d.selection_revision,d.token]);
+      const key=identity(d,chart);
       if(key!==scope){
         cancel();watch=null;scope=key;cursor=-Infinity;historyOnly=false;lastPaint="";canvasKey="";
       }
@@ -144,16 +166,17 @@ window.DayTape=(()=>{
       const historyKey=JSON.stringify([chart.daily,d.bar_study?.run]);
       if(viewKey!==historyKey){viewKey=historyKey;series++;}
       lastClose=chart.daily.prices?.findLast(x=>Number.isFinite(x.close));
-      const stamp=Date.parse(chart.cutoff);
+      const saved=retained(d,chart);
+      const stamp=saved?.stamp??Date.parse(chart.cutoff);
       if(stamp>=cursor){
-        // A full read also renews authorization. A previously started read with
-        // the same clock must not resurrect a revoked quote after it arrives.
-        if(request){request.abort();request=null;}
-        accept(chart.today,stamp);
+        const ticket=saved?.ticket??tickets.get(chart)??begin();
+        if(request&&!saved&&pendingTicket<ticket){request.abort();request=null;}
+        if(!tickets.has(chart))tickets.set(chart,ticket);
+        accept(saved?saved.quote:chart.today,stamp,ticket);
         schedule();
       }else paint();
     }
     return {show,destroy(){disposed=true;cancel();canvas?.destroy();toggle.onclick=null;}};
   }
-  return {mount};
+  return {mount,begin,bind,preview};
 })();
