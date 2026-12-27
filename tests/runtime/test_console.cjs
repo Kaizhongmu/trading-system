@@ -1104,3 +1104,32 @@ test("the trade column requires the primary tape and never substitutes the quote
   }
   assert.ok(ctx.tradeReadings({...r,primary_flow:null,ofi_control:o}).error);
 });
+
+test("a reversal is bound to the formation, next close, current use and signed evidence",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>x,table:(_,rows)=>rows,node:(_,x)=>x,details:(...x)=>x,
+    hm:t=>new Date(t).toISOString().slice(11,19),num:x=>x,view:x=>x};
+  vm.runInNewContext(source.slice(source.indexOf("function candleReadings("),source.indexOf("function momentumReadings(")),ctx);
+  const day="2026-03-31",end=day+"T14:04:00Z",prior_card_id="card",stamp=day+"T14:02:00Z";
+  const key="c2_confirmed_flag_hammer",method="reviewed-reversals/1";
+  const d={reversal_profile:{method,decision:"S29",weak_scale:0.25,factors:[key],periods:[2]}};
+  const o={method,key,symbol:"AA",day,prior_card_id,period:2,pattern:"hammer",phase:"confirmation",
+    direction:1,multiplier:1,reset:0,formed_at:day+"T14:00:00Z",source_bar_end:stamp,effective_from:end,
+    active:true,due:true,boundary:97.32,confirmation_close:97.5,history:"panel",original:"minute",prefix:"bars",reference:"proof"};
+  const row={factor_id:key,value:{raw:true,centered:.51,transform:"CENTER_BINARY",reference_ref:"s"},
+    source_bar_end:stamp,effective_from:end};
+  const common={slot_end:end,prior_card_id,feature_snapshot_id:"f"};
+  const forecast={...common,contributions:[{factor_id:key,contribution_bps:.51}]};
+  const features={...common,instrument_id:"AA",target_session:day,slot_minutes:2,factors:[row]};
+  const r={day,end,symbol:"AA",slot:16,features,forecast,proof:{approved_refs:["proof"]},reversals:{[key]:o}};
+  const actual=ctx.reversalReadings(r,d);
+  assert.equal(actual.body[0],"block used-reversals");
+  assert.deepEqual(Array.from(actual.body[2][0]),["2 分钟 · 锤子","14:00:00","14:02:00","14:04:00","突破确认"]);
+  assert.equal(ctx.candleReadings(r),null);
+  for(const change of [{active:false},{formed_at:stamp},{symbol:"BB"},{multiplier:.25},{history:null},
+      {confirmation_close:97.32},{direction:-1},{reference:"wrong"},{period:6},{reset:1},{pattern:"evening_star"}]){
+    assert.match(ctx.reversalReadings({...r,reversals:{[key]:{...o,...change}}},d).error,/无法对应/);
+  }
+  assert.match(ctx.reversalReadings({...r,reversals:null},d).error,/无法对应/);
+  assert.match(ctx.reversalReadings(r,{}).error,/无法对应/);
+});

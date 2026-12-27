@@ -3,7 +3,7 @@ from __future__ import annotations
 from math import erfc, expm1, isclose, sqrt
 
 from ..calibration import log_score
-from .. import slot_momentum, slot_volume, slot_opening, slot_residual, slot_flow
+from .. import slot_momentum, slot_volume, slot_opening, slot_residual, slot_flow, slot_reversal
 from ..costs import cost_display, checked_cost
 from ..core import canonical, check, instant, validate
 from ..observations import log_bps
@@ -128,6 +128,7 @@ def checked(row, rec):
     slot_volume.checked(row, rec)
     slot_residual.checked(row, rec)
     slot_flow.checked(row, rec)
+    slot_reversal.checked(row, rec)
     if "ofi_control" in rec:
         from .approved_flow import checked as flow_checked
 
@@ -226,6 +227,8 @@ def minute_label(feed, row, rec, at):
     check(checked(row, rec), "SHADOW_UNISSUED")
     if "primary_flow" in rec:
         source.checked_trade(feed, row, rec)
+    if "reversals" in rec:
+        check(source.reversals_from_feed(feed, row, rec) == rec["reversals"], "R02_REVERSAL_PRICES")
     if "residual" in rec:
         check(source.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
     if rec.get("cost_proof"):

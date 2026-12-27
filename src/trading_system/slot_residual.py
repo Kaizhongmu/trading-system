@@ -268,6 +268,14 @@ def historical(point, review, opening, traces):
         # An opening price belongs to the bar closing a minute after the
         # window starts. A previous close belongs to the bar ending at start.
         origin = at - (1 if leg["start_kind"] == "open" else 2) * MINUTE
+        if role == "equity":
+            # Intersecting reversal and residual panels share the same stock tape.
+            start = at - 2 * MINUTE
+            check(
+                traces.setdefault(("ohlc", leg["start_kind"], start), leg["start"]) == leg["start"]
+                and traces.setdefault(("ohlc", "close", at), leg["close"]) == leg["close"],
+                "R02_RESIDUAL_HISTORY",
+            )
         identity = (role, origin)
         sha = leg["start_hash"]
         check(

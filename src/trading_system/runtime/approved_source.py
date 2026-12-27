@@ -775,6 +775,38 @@ def checked_trade(feed, row, rec, *, at=None, verifier=None):
         confirm_trade(verifier, rec["slot"], raw["proof"], feed.book.mode)
 
 
+def reversals_from_feed(feed, row, rec):
+    """Recreate the complete prefix from the prices visible at decision time."""
+    from .. import slot_reversal
+
+    cutoff = rec["input_cutoff"]
+    stock = row["symbol"]
+    entries = feed.minutes(row["settings"], cutoff, row["day"], rec["end"])[stock]
+    start = instant(row["prior"]["variance_shares"][0]["bucket_start"])
+    reset = max((i for i, r in enumerate(entries, 1) if restrictions.interrupted(r)), default=0)
+    check(
+        all(
+            instant(r["end"]) == start + i * MINUTE
+            and not r.get("series_conflict")
+            and r["approval"] == row["minute_pin"]
+            and r["source"] == row["feeds"]["equity"]["source_ref"]
+            and r["price_basis"] == "adjusted"
+            for i, r in enumerate(entries, 1)
+            if i > reset
+        ),
+        "R02_REVERSAL_PRICES",
+    )
+    return slot_reversal.readings(
+        slot_reversal.required(row, rec["slot"]),
+        row["reversal_panels"],
+        row["prior"],
+        entries,
+        [r.get("bar_hash") for r in entries],
+        reset,
+        instant(rec["end"]),
+    )
+
+
 def residual_from_feed(feed, row, rec):
     """Independent from factor tapes: reload the stamped M3 prices using the issue cutoff."""
     from .. import slot_residual

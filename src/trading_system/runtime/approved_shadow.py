@@ -8,7 +8,7 @@ from ..core import ET, check, instant, validate, _slot_validation
 from ..desk import dispatch_slot, ReviewedSlot
 from ..health import Guard, Signal, stopped
 from ..slots import MINUTE
-from .. import slot_volume, slot_opening, slot_residual, slot_flow
+from .. import slot_volume, slot_opening, slot_residual, slot_flow, slot_reversal
 from . import approved_source as source, guard, restrictions
 from .outcomes import bind
 
@@ -49,6 +49,7 @@ def _envelope(row, issued, *, code):
             bind(issued["market_control"]) if issued.get("market_control") else None,
             bind(issued["volume"]) if "volume" in issued else None,
             bind(issued["residual"]) if "residual" in issued else None,
+            bind(issued["reversals"]) if "reversals" in issued else None,
             bind(issued["primary_flow"]) if "primary_flow" in issued else None,
             bind(issued["application"]) if "application" in issued else None,
             bind(issued["flags"]) if "flags" in issued else None,
@@ -228,6 +229,12 @@ class Session:
                 decision=model["reason"],
                 feeds=params["factor_review"]["feeds"],
             )
+            if "reversal_profile" in params["factor_review"]:
+                rev = params["factor_review"]
+                row["reversal_profile"] = rev["reversal_profile"]
+                row["reversal_panels"] = {
+                    k: rev["history"][k] for k in row["reversal_profile"]["factors"]
+                }
             if "flow_profile" in params["factor_review"]:
                 row["flow_profile"] = params["factor_review"]["flow_profile"]
                 row["flow_panels"] = params["factor_review"]["history"][slot_flow.NAME]
@@ -556,6 +563,13 @@ class Session:
             )
             if residual:
                 check(residual["reference"] in proof["approved_refs"], "R02_RESIDUAL_REFERENCE")
+            reversals = None
+            if not prepared.stop and slot_reversal.required(row, index):
+                reversals = source.reversals_from_feed(e.feed, row, rec)
+                check(
+                    all(v["reference"] in proof["approved_refs"] for v in reversals.values()),
+                    "R02_REVERSAL_REFERENCE",
+                )
             trade = None
             if slot_flow.needed(row.get("flow_profile"), index) and not prepared.stop:
                 rows = e.feed.minutes(settings, at, day, end.isoformat())[symbol]
@@ -576,6 +590,8 @@ class Session:
             if issue["kind"] == "PREDICTION":
                 check(instant(issue["issued_at"]) < expires, "SHADOW_EXPIRED")
                 comparison = source.bind_market(market, issue)
+                if reversals:
+                    rec["reversals"] = reversals
                 if trade:
                     rec["primary_flow"] = trade
                 if residual:

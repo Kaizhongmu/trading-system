@@ -56,6 +56,8 @@ def _day_view(book, row):
             "opening_pin",
         )
     }
+    if "reversal_profile" in row:
+        d["reversal_profile"] = row["reversal_profile"]
     if "residual_basis" in row:
         d["residual_basis"] = row["residual_basis"]
     if "opening_plan" in row:
@@ -124,6 +126,8 @@ def _slot_view(row, rec):
     if rec["forecast"]["kind"] == "PREDICTION":
         if "application" in rec:
             result["application"] = rec["application"]
+        if "reversals" in rec:
+            result["reversals"] = rec["reversals"]
         if "residual" in rec:
             result["residual"] = rec["residual"]
         if "primary_flow" in rec:
@@ -181,6 +185,8 @@ def project(book, at, *, symbol, day, slot=None):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
         if ok and "primary_flow" in rec:
             src.checked_trade(feed, row, rec)
+        if ok and "reversals" in rec:
+            check(src.reversals_from_feed(feed, row, rec) == rec["reversals"], "R02_REVERSAL_PRICES")
         if ok and "residual" in rec:
             check(src.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
         check(ok or not label, "STOPPED_LABEL")
@@ -426,6 +432,8 @@ def current(b, at, *, enabled):
             check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
         if "primary_flow" in rec:
             src.checked_trade(feed, row, rec, at=at, verifier=verifier)
+        if "reversals" in rec:
+            check(src.reversals_from_feed(feed, row, rec) == rec["reversals"], "R02_REVERSAL_PRICES")
         if "residual" in rec:
             check(src.residual_from_feed(feed, row, rec) == rec["residual"], "R02_RESIDUAL_PRICES")
         from .minute_resume import display_gap

@@ -73,3 +73,11 @@ D290 的 `volume_ratio` 仅接受有 `factor_review.volume_profile` 的已核模
 每个历史点的 `flow` 含 `evidence, valid_from, review`，依次为完整成交材料、当次开盘或最近恢复分界和 `H([method, series_ref, valid_from, evidence])`。原件含 `minute_ref` 和实际 `transport_at`，程序按当时来源、逐笔时间、顺序、清单和方向重算。首格无锚点时 `value` 及 `flow` 均为空，后续半小时的同偏移仍采用其自己的历史。
 
 逐格主因子回执包括 `schema,fixture,opening_pin,reviewer,day,symbol,slot,purpose,series_ref,review_ref,complete,verified_at,payload`，`payload` 为 `H({record,minute_ref})`。`record` 指进入收件库的原始记录。交付件 `delivery.flow` 含 `evidence,proof`，进入原件摘要和 M3 逐格回执。`order_flow_quality_ref` 与 `approved_refs` 同时引用 [逐笔观测](../../src/trading_system/slot_flow.py) 的 `reference`。原有独立盘口对照仍须专用核准。
+
+## D204–206 与 D267–286 的弱信号和确认
+
+`reviewed-reversals/1` 记录 `method, decision, weak_scale, periods, factors`。`decision` 为 S29，本地影子试用的倍率为 0.25。依照原规则先判布尔值，按 R02 同时段历史中心化，再乘信号方向和倍率。确认倍率为 1。严格分开既有连续研究信号和本分支的样本、序列标识与系数。
+
+`c{2,6,12}_{weak,confirmed}_flag_{pattern}` 支持 hammer、inverted_hammer、dragonfly_doji、shooting_star、hanging_man、gravestone_doji、bullish_engulfing、bearish_engulfing、morning_star。D282 中间实体比例未定，黄昏星仍只在既有隔离研究中使用。交易日开盘锚定整根周期，停牌恢复后从下一个完整周期重算。单根形态需要之前 14 根，吞没需之前 14 根，启明星首根需有 ATR14。弱信号使用最近完整周期，确认需下一根收盘严格突破整个形态的高低范围且只在之后首个两分钟时格为真。早收日连理论最早使用时间也赶不上的因子不能进入当日配置。
+
+历史每个有效点的 `reversal` 包含 `reset` 和 `bars`。原点为开盘，按周期给出从恢复后到当时可读末根的开高低收、该根最后分钟的来源摘要。不同周期与残差价格共享同一条个股历史，必要时交叉核对开收价格和区间。未观测点同时留空。当前格从本机有回执的分钟原件重算，按股票、交易日、先验、前缀、历史、时刻、方向与触发状态绑定摘要。逐格核收件需单列该摘要。开盘前置时格不写不存在的形态或贡献。

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .. import kernel, realtime, slot_opening
+from .. import kernel, realtime, slot_opening, slot_reversal
 from ..core import check, instant
 from ..slots import slot_schedule, variance_table
 from . import approved_settlement as outcome, approved_source as src, restrictions
@@ -50,7 +50,7 @@ def _point(row, rec, label, session, frozen):
     branch, g = model["news" if major else "normal"]
     values = {x["factor_id"]: x["value"] for x in features["factors"]}
     z = {
-        k: v["centered"] if v["transform"] == "CENTER_BINARY" else v["z"]
+        k: slot_reversal.scaled(k, v["centered"]) if v["transform"] == "CENTER_BINARY" else v["z"]
         for k, v in values.items()
         if v["transform"] != "MISSING"
     }
@@ -81,6 +81,11 @@ def _point(row, rec, label, session, frozen):
         terms={v["factor_id"]: v["contribution_bps"] for v in f["contributions"]},
         ofi_mode=features["ofi_mode"],
         flow=rec.get("ofi_control"),
+        **(
+            dict(reversal_refs={k: v["reference"] for k, v in rec["reversals"].items()})
+            if "reversals" in rec
+            else {}
+        ),
         **(dict(primary_flow_ref=rec["primary_flow"]["reference"]) if "primary_flow" in rec else {}),
         feature_ref=f["feature_snapshot_id"],
         y=label["actual_bps"],
@@ -184,6 +189,7 @@ def review(e, row, at, gaps):
             model=row["model_digest"],
             rule=row["rule_version"],
             feeds=bind(row["feeds"]),
+            **(dict(reversal_profile=row["reversal_profile"]) if "reversal_profile" in row else {}),
             **(dict(trade_series=row["flow_profile"]["series_ref"]) if "flow_profile" in row else {}),
             points=pts,
         )

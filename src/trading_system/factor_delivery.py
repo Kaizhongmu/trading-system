@@ -11,7 +11,7 @@ import re
 from types import MappingProxyType
 from typing import NamedTuple
 
-from . import slot_candles, slot_momentum, slot_volume, slot_opening, slot_residual, slot_flow
+from . import slot_candles, slot_momentum, slot_volume, slot_opening, slot_residual, slot_flow, slot_reversal
 from .core import canonical, check, decode, digest, instant, validate
 from .desk_inputs import settings
 from .intraday import MinuteTape, _slot_position, raw_factors
@@ -37,7 +37,9 @@ def _sha(value):
 
 def series_ref(instrument, factor, feeds):
     parts = [DECISION, instrument, factor, feeds, 2]
-    if slot_candles.definition(factor):
+    if term := slot_reversal.definition(factor):
+        parts.extend([slot_reversal.METHOD, term.multiplier])
+    elif slot_candles.definition(factor):
         parts.append(slot_candles.PROFILE)
     elif factor in slot_momentum.PERIODS:
         parts.append(slot_momentum.PROFILE)
@@ -55,6 +57,8 @@ def _reference(symbol, key, review):
 
 
 def _binary(key):
+    if slot_reversal.definition(key):
+        return True
     if key in (slot_volume.NAME, slot_residual.NAME, slot_flow.NAME) or key in slot_momentum.PERIODS:
         return False
     definition = slot_candles.definition(key)
@@ -76,7 +80,9 @@ def freeze_review(review, *, inputs, required, residual_ref=None, flow_ref=None)
     primary = "flow_profile" in review
     check(primary == (slot_flow.NAME in required), "R02_FLOW_AUTHORITY")
     slot_flow.validate(review, flow_ref)
-    extras = {"feature_set", "volume_profile", "opening_plan", "residual_profile", "flow_profile"}
+    reversals = slot_reversal.validate(review, required, session)
+    extras = {"feature_set", "volume_profile", "opening_plan", "residual_profile", "flow_profile",
+              "reversal_profile"}
     check(set(review) - extras == {
         "decision", "method_ref", "feeds", "roster", "evaluation", "family", "t22",
         "training_end", "fit_at", "reviewed_at", "input_hash", "history", "training_digest",
@@ -109,6 +115,7 @@ def freeze_review(review, *, inputs, required, residual_ref=None, flow_ref=None)
     for key, offsets in review["history"].items():
         check(key in _RAW or key.startswith("candle_2m.") and key[10:].strip()
               or extended and slot_candles.definition(key) is not None
+              or reversals and slot_reversal.definition(key) is not None
               or motion and key in slot_momentum.PERIODS
               or key in (slot_residual.NAME, slot_flow.NAME)
               or volume and key == slot_volume.NAME, "R02_UNSUPPORTED")
@@ -120,6 +127,8 @@ def freeze_review(review, *, inputs, required, residual_ref=None, flow_ref=None)
     if "opening_plan" in review:
         slot_opening.validate(review["opening_plan"], required, session)
         frozen["opening_plan"] = review["opening_plan"]
+    if reversals:
+        frozen["reversal_profile"] = review["reversal_profile"]
     if primary:
         frozen["flow_profile"] = review["flow_profile"]
     if residual:
@@ -293,6 +302,11 @@ def snapshot(tapes, prior, review, slot_end, available_at, *, flow=None, receive
         raw["residual_ref"] = proof["reference"]
     if baseline:
         raw["volume_reference"] = slot_volume.reference(tapes[0].calendar, baseline)
+    if "reversal_profile" in review:
+        keys = set(review["reversal_profile"]["factors"]) - set(state["waiting"] if state else ())
+        tape = tapes[0]
+        raw["reversals"] = slot_reversal.readings(keys, review["history"], prior, tape._rows,
+                                                 [x[1] for x in tape._refs], tape._reset, instant(slot_end))
     if candles:
         raw["periods"] = slot_candles.calculate(tapes[0], raw["raw"], instant(slot_end))
     return raw
@@ -301,6 +315,9 @@ def snapshot(tapes, prior, review, slot_end, available_at, *, flow=None, receive
 def observed_factor(raw, key):
     """Keep the exact close of the latest fully observed bar for this feature."""
     at = raw["slot_end"]
+    if slot_reversal.definition(key):
+        obs = raw["reversals"][key]
+        return obs["active"], obs["source_bar_end"]
     if key in (slot_volume.NAME, slot_residual.NAME, slot_flow.NAME):
         return raw["raw"][key], at
     if key in slot_momentum.PERIODS:
@@ -344,13 +361,16 @@ def _history(points, review, key, ref, offset, traces, sessions):
     check(type(points) is list and digest(canonical(points)) == pin, "R02_PANEL_PIN")
     amounts = slot_volume.quantities(review, sessions, offset) if key == slot_volume.NAME else {}
     fields = {"session_date", "slot_minutes", "slot_end", "available_at", "value", "series_ref", "sources"}
-    if key in (slot_residual.NAME, slot_flow.NAME):
-        fields.add("residual" if key == slot_residual.NAME else "flow")
+    reversal = slot_reversal.definition(key)
+    if key in (slot_residual.NAME, slot_flow.NAME) or reversal:
+        fields.add("reversal" if reversal else ("residual" if key == slot_residual.NAME else "flow"))
         opens = {s["session_date"]: instant(s["open_at"]) for s in sessions if s["open_at"]}
     seen = set()
     for p in points:
         check(set(p) == fields and p["series_ref"] == ref
               and p["slot_minutes"] == 2 and set(p["sources"]) == set(_FEEDS), "R02_POINT")
+        if reversal:
+            slot_reversal.historical(p, key, opens[p["session_date"]], traces)
         if key == slot_flow.NAME:
             slot_flow.historical(p, review["flow_profile"], opens[p["session_date"]])
         if key == slot_residual.NAME:
@@ -482,6 +502,11 @@ def checked_values(frozen, delivery, *, features, tapes, approved_refs):
                              fit_at=review["fit_at"], series_ref=ref, binary=binary)
             continue
         observed, bar_end = observed_factor(raw, key)
+        if slot_reversal.definition(key):
+            if raw["reversals"][key]["reference"] not in approved_refs:
+                raise SampleGap("R02_REVERSAL_REFERENCE")
+            check(type(row["value"]["raw"]) is bool
+                  and type(row["value"]["centered"]) in (float, int), "R02_REVERSAL_REFERENCE")
         if key == slot_residual.NAME and raw["residual_ref"] not in approved_refs:
             raise SampleGap("R02_RESIDUAL_REFERENCE")
         if key == slot_volume.NAME and raw["volume_reference"] not in approved_refs:
@@ -510,5 +535,5 @@ def checked_values(frozen, delivery, *, features, tapes, approved_refs):
               and (binary or value["r02_decision_ref"] == DECISION in approved_refs)
               and value["raw"] == observed
               and value["centered" if binary else "z"] == score, "R02_MISMATCH")
-        values[key] = score
+        values[key] = slot_reversal.scaled(key, score)
     return values

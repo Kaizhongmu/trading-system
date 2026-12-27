@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from ..core import check, instant
 from ..slot_candles import minimum_bars
+from .. import slot_reversal
 from .signal_factors import number, pin, value
 from .study_map import CONFIRM
 
@@ -23,6 +24,8 @@ def first_slot(name, width, restart=0):
         # Whole candles remain on the exchange-open grid after a halt.
         return ((restart + period - 1) // period) * period
 
+    if term := slot_reversal.definition(name):
+        return term.first(width, restart)
     minimum = restart + width
     if name == "ofi":
         # The prior quote must precede the slot start but not the last restart.

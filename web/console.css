@@ -140,3 +140,23 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
   .used-momentum td:nth-child(6)::before{content:"标准化值"}
   .used-momentum td:nth-child(7)::before{content:"贡献 bp"}
 }
+
+@media(max-width:780px){
+  .used-reversals>.scroll table,.used-reversals>.scroll tbody{display:block}
+  .used-reversals>.scroll thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .used-reversals>.scroll tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 6px;padding:12px 0;border-top:1px solid var(--line)}
+  .used-reversals>.scroll td{padding:0;border:0;min-width:0;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+  .used-reversals>.scroll td:first-child{grid-column:1/-1;font-weight:650}
+  .used-reversals>.scroll td:not(:first-child)::before{display:block;font-size:12px;color:var(--dim)}
+  .used-reversals>.scroll:first-of-type td:last-child{grid-row:1;grid-column:3;font-weight:650;text-align:right;color:var(--teal)}
+  .used-reversals>.scroll:first-of-type td:first-child{grid-column:1/3;grid-row:1}
+  .used-reversals>.scroll:first-of-type td:nth-child(2)::before{content:"形成 ET"}
+  .used-reversals>.scroll:first-of-type td:nth-child(3)::before{content:"验证收盘 ET"}
+  .used-reversals>.scroll:first-of-type td:nth-child(4)::before{content:"用于预测 ET"}
+  .used-reversals>.scroll+.scroll td:nth-child(2)::before{content:"检验方向"}
+  .used-reversals>.scroll+.scroll td:nth-child(3)::before{content:"突破边界"}
+  .used-reversals>.scroll+.scroll td:nth-child(4)::before{content:"验证收盘价"}
+  .used-reversals>.scroll+.scroll td:nth-child(5)::before{content:"中心化值"}
+  .used-reversals>.scroll+.scroll td:nth-child(6)::before{content:"方向倍率"}
+  .used-reversals>.scroll+.scroll td:nth-child(7)::before{content:"贡献 bp"}
+}

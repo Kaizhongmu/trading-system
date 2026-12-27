@@ -37,10 +37,29 @@ def _batch(day, panel, session, cutoff):
     check(panel.get("opening_plan") == plan, "SHADOW_TRAIN_PLAN")
     if plan:
         slot_opening.validate(plan, panel["factors"], session)
+    from .. import slot_reversal
+
+    reversals = {k for k in panel["factors"] if slot_reversal.definition(k)}
+    check(
+        panel.get("reversal_profile")
+        == day.get("reversal_profile")
+        == (slot_reversal.profile(reversals) if reversals else None),
+        "SHADOW_TRAIN_SCOPE",
+    )
     series = day.get("flow_profile", {}).get("series_ref")
     check(series == panel.get("trade_series"), "SHADOW_TRAIN_SCOPE")
     points = []
     for i, row in enumerate(panel["points"]):
+        refs = row.get("reversal_refs", {})
+        check(
+            sorted(refs) == slot_reversal.required(day, i)
+            and all(
+                slot_reversal._valid_pin(ref)
+                and abs(row["z"][k]) <= abs(slot_reversal.definition(k).multiplier)
+                for k, ref in refs.items()
+            ),
+            "SHADOW_TRAIN_REVERSAL",
+        )
         if series:
             check(
                 row["ofi_mode"] == ("SIGNED_VOLUME_PROXY" if i else "MISSING")
@@ -187,6 +206,7 @@ def _panels(b, settings, dates, through, cutoff, root):
                 and doc["feeds"] == bind(row["feeds"]) == bind(root["feeds"])
                 and doc["rule"] == row["rule_version"] == root["rule_version"]
                 and doc.get("opening_plan") == root.get("opening_plan")
+                and doc.get("reversal_profile") == root.get("reversal_profile")
                 and doc.get("trade_series") == root.get("flow_profile", {}).get("series_ref")
                 and doc["factors"]
                 == sorted(x["factor_id"] for x in root["frozen_model"]["coefficients"]["trend"])

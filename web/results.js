@@ -827,6 +827,15 @@ const shadowReasons={
   R02_FLOW_AUTHORITY:"主模型缺少独立核准的逐笔来源或训练版本。日卡仍可核对。",
   R02_FLOW_SOURCE:"逐笔来源、场所或对应的分钟原件不符，待同口径新格。",
   R02_FLOW_MISSING:"未收到本格完整逐笔成交，待下一格同时收到成交与复核。",
+  R02_REVERSAL_PROFILE:"反转周期、形态或方向倍率未获本版核准。等待新版盘前原件。",
+  R02_REVERSAL_SESSION:"本交易日不足以形成完整确认窗口，等待适用交易日。",
+  R02_REVERSAL_WARMUP:"开盘或复牌后的完整 K 线不足，继续等待本周期收盘。",
+  R02_REVERSAL_CLOCK:"形态或确认收盘与交易时格不符，待重新核准。",
+  R02_REVERSAL_HISTORY:"同一历史窗口的价格、来源或形态不一致，待复核历史。",
+  R02_REVERSAL_GEOMETRY:"所需形态柱振幅或实体为零，本格无法判断。",
+  R02_REVERSAL_BACKGROUND:"此前窗口的实体或波动不足，无法确认趋势背景。等待新的完整窗口。",
+  R02_REVERSAL_REFERENCE:"缺少同一日卡和时格的反转形态复核件，等待下一格。",
+  R02_REVERSAL_PRICES:"形态价格与已闭合的分钟原件不一致，已撤下本格。",
   R02_FLOW_PENDING:"已收到成交核验件，但到采样结束时仍未核实生效。等待下一格。",
   R02_FLOW_REVIEW:"缺少本格主模型成交回执，独立盘口回执不能代用。",
   R02_FLOW_CONFLICT:"本格成交原件有冲突，待下一格核准的单一原件。",
@@ -962,7 +971,7 @@ function tradeReadings(r){
 }
 function candleReadings(r){
   const f=r.forecast,x=r.features;
-  const bars=(x?.factors||[]).filter(a=>/^c(2|6|12)_/.test(a.factor_id));
+  const bars=(x?.factors||[]).filter(a=>/^c(2|6|12)_(?!(confirmed|weak)_flag_)/.test(a.factor_id));
   if(!bars.length)return null;
   const fail=()=>p("形态因子的来源时点或版本无法核对，请重新读取该格。","warn");
   const used=new Map(f.contributions.map(v=>[v.factor_id,v.contribution_bps])),end=Date.parse(f.slot_end);
@@ -987,6 +996,58 @@ function candleReadings(r){
   return box("used-candles",node("h4","本格使用的已闭合 K 线"),
     table(["周期","收盘 ET","形态或数值","原值","标准化值","贡献 bp"],rows),
     p("以开盘为起点，按最后一根完整 K 线计算。"+note,"note"));
+}
+function reversalReadings(r,d){
+  const issued=r.forecast,obs=r.reversals,x=r.features,profile=d?.reversal_profile;
+  const keys=(x?.factors||[]).filter(k=>/^c(2|6|12)_(confirmed|weak)_flag_/.test(k.factor_id));
+  if(!obs&&!keys.length&&!profile)return null;
+  const fail=()=>({error:p("反转形态、确认时间与核准原件无法对应，已撤下本格结果。","warn")});
+  const end=Date.parse(r.end),elapsed=2*(r.slot+1);
+  if(!keys.length||!obs||keys.length!==Object.keys(obs).length||!Number.isInteger(r.slot)||r.slot<0||
+     !Number.isFinite(end)||end!==Date.parse(issued?.slot_end)||Date.parse(x.slot_end)!==end||
+     x.instrument_id!==r.symbol||x.target_session!==r.day||x.slot_minutes!==2||!x.feature_snapshot_id||
+     x.feature_snapshot_id!==issued.feature_snapshot_id||!x.prior_card_id||x.prior_card_id!==issued.prior_card_id||
+     profile?.method!=="reviewed-reversals/1"||profile.weak_scale!==0.25||profile.decision!=="S29"||
+     !Array.isArray(profile.factors)||profile.factors.length!==keys.length)return fail();
+  const labels={hammer:"锤子",hanging_man:"上吊线",inverted_hammer:"倒锤子",shooting_star:"流星线",
+    dragonfly_doji:"蜻蜓十字",gravestone_doji:"墓碑十字",bullish_engulfing:"看涨吞没",
+    bearish_engulfing:"看跌吞没",morning_star:"早晨之星"};
+  const rows=[],terms=[],seen=new Set();
+  for(const t of keys){
+    const key=t.factor_id,a=obs[key],v=t.value;
+    const [,n,stage,pattern]=key.match(/^c(2|6|12)_(confirmed|weak)_flag_(.*)$/);
+    const period=Number(n),confirmed=stage==="confirmed",phase=confirmed?"confirmation":"weak";
+    const dir=["hanging_man","shooting_star","gravestone_doji","bearish_engulfing"].includes(pattern)?-1:1;
+    const delay=confirmed?2:0,lag=delay+(elapsed-delay)%period;
+    const closed=end-lag*60000,formed=closed-(confirmed?period*60000:0);
+    const due=!confirmed||lag===2,scale=dir*(confirmed?1:profile.weak_scale);
+    const legs=issued.contributions.filter(z=>z.factor_id===key);
+    const delta=legs[0]?.contribution_bps;
+    if(!a||seen.has(key)||!Object.hasOwn(labels,pattern)||!profile.factors.includes(key)||
+       !profile.periods?.includes(period)||a.method!==profile.method||a.key!==key||a.period!==period||
+       a.symbol!==r.symbol||a.day!==r.day||a.prior_card_id!==x.prior_card_id||a.pattern!==pattern||
+       a.phase!==phase||a.direction!==dir||a.multiplier!==scale||!Number.isInteger(a.reset)||a.reset<0||
+       elapsed-lag-Math.ceil(a.reset/period)*period<period*((pattern.includes("engulfing")||pattern==="morning_star"?16:15)+(confirmed?1:0))||
+       Date.parse(a.formed_at)!==formed||Date.parse(a.source_bar_end)!==closed||Date.parse(a.effective_from)!==end||
+       Date.parse(t.source_bar_end)!==closed||Date.parse(t.effective_from)!==end||a.due!==due||
+       !Number.isFinite(a.boundary)||a.boundary<=0||(confirmed?!Number.isFinite(a.confirmation_close)||
+       a.confirmation_close<=0||a.active&&dir*(a.confirmation_close-a.boundary)<=0:a.confirmation_close!==null)||
+       typeof a.active!=="boolean"||!due&&a.active||v?.transform!=="CENTER_BINARY"||v.raw!==a.active||
+       !Number.isFinite(v.centered)||Math.abs(v.centered)>1||!v.reference_ref||!a.prefix||!a.original||
+       !a.history||!a.reference||!r.proof?.approved_refs?.includes(a.reference)||
+       legs.length!==1||!Number.isFinite(delta))return fail();
+    seen.add(key);
+    const title=period+" 分钟 · "+labels[pattern];
+    rows.push([title,hm(formed),confirmed?hm(closed):"尚未确认",hm(end),
+      !due?"非确认时格":a.active?(confirmed?"突破确认":"弱信号"):"未触发"]);
+    terms.push([title,dir>0?"向上":"向下",num(a.boundary,4),confirmed?num(a.confirmation_close,4):"—",
+      num(v.centered,5),num(scale,2),num(delta,5)]);
+  }
+  return {body:box("block used-reversals",node("h4","反转形态与六分钟预测"),
+    table(["形态","形成 ET","验证收盘 ET","用于预测 ET","判定"],rows),
+    table(["形态","检验方向","突破边界","验证收盘价","中心化值","方向倍率","贡献 bp"],terms),
+    p("用紧随形态的完整 K 线收盘价检验，严格越过边界后仅在下一个两分钟时格确认。弱信号在中心化后乘以 0.25。未触发时也要扣除历史触发率。","note"),
+    details("核对形态的原始时点和独立回执",view(obs)))};
 }
 function momentumReadings(r){
   const f=r.forecast,x=r.features;
@@ -1125,6 +1186,8 @@ function verifiedIssue(r,d){
   const opening=openingUse(r,d);
   const trade=opening?.warm?null:tradeReadings(r);
   if(trade?.error)return trade.error;
+  const reversals=opening?.warm?null:reversalReadings(r,d);
+  if(reversals?.error)return reversals.error;
   const z=(!r.current||f.cost.outcome==="UNKNOWN"||Date.parse(r.cost_proof?.valid_until)>Date.now())?
     f.cost:{outcome:"UNKNOWN",direction:"NONE"};
   const cost=z.outcome==="UNKNOWN"?"成本未知，不提供方向建议":z.outcome==="BELOW_COST"?"未覆盖往返成本，不提供方向建议":opening?.warm?"已覆盖估计成本 · 开盘漂移不提供方向建议":"已覆盖估计成本 · 仅供本机影子观察";
@@ -1144,6 +1207,7 @@ function verifiedIssue(r,d){
   if(opening?.warm)return out;
   const candles=candleReadings(r);
   if(candles)out.append(candles);
+  if(reversals)out.append(reversals.body);
   const momentum=momentumReadings(r);
   if(momentum)out.append(momentum);
   const volume=volumeReadings(r);
@@ -1181,9 +1245,9 @@ function shadowReview(x){
   else out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
   if(review?.opening_samples!=null)out.append(p("已成熟的开盘漂移 "+review.opening_samples+" 格，完整因子 "+review.factor_samples+
       " 格。全日误差包含预热格，因子配对与训练排除预热格。","note"));
-  if(review?.missing?.R02_FLOW_CHANGED)out.append(p("收盘前收到冲突的主模型逐笔原件，"+
+  if(review?.missing?.R02_FLOW_CHANGED)out.append(p("截至收盘复盘时已收到冲突的主模型逐笔原件，"+
     review.missing.R02_FLOW_CHANGED+" 格不计入收盘核对样本及配对。保留原预测和实际值。","warn"));
-  if(review?.disputed_quotes)out.append(p("收盘前收到冲突的盘口原件，排除 "+review.disputed_quotes+
+  if(review?.disputed_quotes)out.append(p("截至收盘复盘时已收到冲突的盘口原件，排除 "+review.disputed_quotes+
     " 格独立订单流对照。主预测和其他基准照常计分。","warn"));
   if(review?.pairs){
     out.append(p("计划 "+review.planned+" 格，发出 "+review.issued+" 格。"+
