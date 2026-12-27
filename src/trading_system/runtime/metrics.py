@@ -148,6 +148,8 @@ def minute_point(row, y, mu, sigma, controls):
         available["d1"] = (trial["mean_bps"], sigma)
     if trial := row.get("residual_comparison"):
         available["residual"] = (trial["mean_bps"], sigma)
+        if (alt := row.get("window_comparison")) and alt["status"] == "research":
+            available["alternative"] = (alt["mean_bps"], alt["sigma_bps"])
     return row.get("slot"), (row["day"], y, dict(available, model=(mu, sigma)))
 
 
@@ -272,10 +274,85 @@ def _slices(lines, records, minutes):
     return result
 
 
+def _three_way(points, lines, *, version, activations=None, daily_up=None):
+    """Report all scheduled days, but only compare three forecasts on the same issue."""
+    keys = ("model", "residual", "alternative")
+    daily = activations is not None
+    returns, probability = defaultdict(list), defaultdict(list)
+    for day, actual, f in points:
+        if all(f.get(k) is not None for k in keys):
+            returns[day].append((actual, f))
+            if not daily and actual:
+                probability[day].append(
+                    (actual > 0, {k: erfc(-f[k][0] / (sqrt(2) * f[k][1])) / 2 for k in keys})
+                )
+    for day, up, p in daily_up or ():
+        if all(p.get(k) is not None for k in keys):
+            probability[day].append((up, p))
+    rows = []
+    for line in lines:
+        day = line["day"]
+        if line.get("initialization") or line["session"] == "closed":
+            continue
+        if daily:
+            prior, issued, gaps = activations.get(day, (0, 0, {}))
+            planned, original = 1, int(line["daily"])
+        else:
+            planned, original = line["planned"], line["issued"]
+            prior = line.get("residual_issued", 0)
+            issued, gaps = line.get("window_issued", 0), line.get("window_gaps", {})
+        sample, probs = returns[day], probability[day]
+        votes = [(y, f) for y, f in sample if y and all(f[k][0] for k in keys)]
+        rows.append(
+            dict(
+                day=day,
+                planned=planned,
+                original_issued=original,
+                previous_issued=prior,
+                issued=issued,
+                gaps=gaps,
+                labeled=len(sample),
+                votes=len(votes),
+                flat=sum(y == 0 for y, _ in sample),
+                neutral=sum(bool(y) for y, _ in sample) - len(votes),
+                hits={k: sum((f[k][0] > 0) == (y > 0) for y, f in votes) for k in keys},
+                always_down=sum(y < 0 for y, _ in votes),
+                probability_n=len(probs),
+                brier={
+                    k: mean((p[k] - int(up)) ** 2 for up, p in probs) if probs else None for k in keys
+                },
+            )
+        )
+    scored = [r for r in rows if r["probability_n"]]
+    return dict(
+        version=version,
+        days=rows,
+        probability_days=len(scored),
+        **{
+            k: sum(r[k] for r in rows)
+            for k in (
+                "planned",
+                "original_issued",
+                "previous_issued",
+                "issued",
+                "labeled",
+                "flat",
+                "neutral",
+                "votes",
+                "always_down",
+                "probability_n",
+            )
+        },
+        hits={k: sum(r["hits"][k] for r in rows) for k in keys},
+        brier={k: mean(r["brier"][k] for r in scored) if scored else None for k in keys},
+    )
+
+
 def accuracy(feed, counts, sessions, records, labels, minutes, lines):
     """Read-only supplemental statistics. Never enter a model, guard, or live-day ledger."""
-    from . import day_residual
+    from . import day_residual, day_segments, minute_window
 
+    activations = {}
     issued = Counter()
     points = defaultdict(list)
     daily = []
@@ -318,6 +395,16 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
         trial = day_residual.recorded(row)
         if trial is not None:
             issued["residual"] += 1
+        segment = None
+        if "segment_comparison" in row:
+            segment = day_segments.recorded(feed.book.mode, row)
+            check(segment is not None, "SEGMENT_RECEIPT")
+            issued["segments_attempted"] += 1
+        activations[day] = (
+            int(trial is not None),
+            int(bool(segment and segment["status"] == "research")),
+            dict(Counter(segment["gaps"])) if segment else {},
+        )
         daily.append(trace)
         if h is not None and "hot" in outcome:
             points["heat"].append((day, outcome["hot"], dict(model=h, pooled=trace["pooled"])))
@@ -351,6 +438,8 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
         )
         if trial is not None:
             forecasts["residual"] = (trial["mu_close"], trial["sigma_close"])
+        if segment and segment["status"] == "research":
+            forecasts["alternative"] = (segment["mu_close"], segment["sigma_close"])
         if price is not None:
             points["close"].append((day, label["close"], forecasts))
             trace["price_error"] = bar["close"] - price
@@ -396,6 +485,19 @@ def accuracy(feed, counts, sessions, records, labels, minutes, lines):
         trial = _residual(scored, version="SV133-R1", planned=counts["planned"], issued=n)
         trial["gated"] = sum(x.get("residual_gated", 0) for x in lines)
         result["six_minutes"]["residual_comparison"] = trial
+    if issued["segments_attempted"]:
+        result["close"]["segment_comparison"] = _three_way(
+            points["close"],
+            lines,
+            version=day_segments.VERSION,
+            activations=activations,
+            daily_up=points["up"],
+        )
+    if any("window_issued" in x for x in lines):
+        result["six_minutes"]["window_comparison"] = dict(
+            _three_way(scored, lines, version=minute_window.VERSION),
+            gated=sum(x.get("window_gated", 0) for x in lines),
+        )
     return result
 
 
@@ -641,6 +743,21 @@ def report(book, first, last, at):
                 check(recorded(book.mode, r, activation) is not None, "RESIDUAL_RECEIPT")
                 line["residual_issued"] = line.get("residual_issued", 0) + 1
                 line["residual_gated"] = line.get("residual_gated", 0) + int(_gate_active(pred, card))
+            if supplement and "window_comparison" in r:
+                from . import minute_window
+
+                activation = daily_records[r["day"]]
+                window = minute_window.recorded(
+                    book.mode, r, activation, minute_window.history(book, r, activation)
+                )
+                check(window is not None, "WINDOW_RECEIPT")
+                accepted = window["status"] == "research"
+                line["window_issued"] = line.get("window_issued", 0) + int(accepted)
+                line["window_gated"] = line.get("window_gated", 0) + int(
+                    accepted and _gate_active(pred, activation["card"])
+                )
+                if not accepted:
+                    line.setdefault("window_gaps", Counter())[window["gap"]] += 1
             if pred.get("model_used") == "WARMUP_DRIFT":
                 line["clock_warmup"] += 1
             if label is None:

@@ -756,6 +756,11 @@ class Engine:
                 trial = comparison(self, row, panel)
                 if trial is not None:
                     row["residual_comparison"] = trial
+                    from . import day_segments
+
+                    segments = day_segments.comparison(self, row, panel)
+                    if segments is not None:
+                        row["segment_comparison"] = segments
         if self.price_study and not choice and not list_gap:
             # The list may have become usable after the last scheduled cutoff.
             # Preserve the actual reason without manufacturing a late v1 or v2.
@@ -919,6 +924,12 @@ class Engine:
             else:
                 if residual is not None:
                     rec["residual_comparison"] = residual
+                    from . import minute_window
+
+                    previous = minute_window.history(self.b, rec, row)
+                    window = minute_window.comparison(self.b.mode, rec, row, previous)
+                    if window is not None:
+                        rec["window_comparison"] = window
         self.b.send("slot", key, rec)
         if prediction.get("mean_bps") is not None and not features["gaps"] and features.get("close"):
             due = utc((end + HORIZON).isoformat())

@@ -951,6 +951,56 @@ def _unissued_close(book, row, at):
     )
 
 
+def _next_comparison(book, row, sample, actual):
+    """Read the new paired receipt only when issued with this exact comparison."""
+    from . import day_segments, minute_window
+
+    minute = sample is not None
+    if minute:
+        if "window_comparison" not in sample:
+            return {}
+        value = minute_window.recorded(book.mode, sample, row, minute_window.history(book, sample, row))
+    else:
+        if "segment_comparison" not in row:
+            return {}
+        value = day_segments.recorded(book.mode, row)
+    if value is None:
+        # Never show an unbound number or obscure the verified original.
+        return dict(comparison_gap="COMPARISON_MISMATCH")
+    details = dict(
+        version=value["version" if minute else "candidate"],
+        issued_at=value["issued_at"],
+        card_version=value["card" if minute else "card_version"],
+        gap=value["gap"] if minute else next(iter(value["gaps"]), None),
+        forecast=None,
+    )
+    if value["status"] == "research":
+        if minute:
+            estimate = value["mean_bps"], value["sigma_bps"]
+            details.update(
+                {
+                    k: value[k]
+                    for k in ("window_start", "window_end", "horizon_end", "slots", "window_bps")
+                }
+            )
+        else:
+            estimate = value["mu_close"], value["sigma_close"]
+            details.update(
+                mu_on=value["mu_on"],
+                mu_id=value["mu_id"],
+                weight_on=value["overnight"]["weight"],
+                weight_id=value["intraday"]["weight"],
+                price=value["implied_close"],
+                delta_bps=value["delta_bps"],
+                event=value["event_status"],
+                unpriced_events=value["unpriced_events"],
+            )
+        details["forecast"] = dict(
+            _line("window" if minute else "segments", estimate, actual), p_up=value["p_up"]
+        )
+    return dict(alternative=details)
+
+
 def _residual(book, row, label, *, sample=None):
     """No retroactive trials on old or real-time journal entries."""
     if book.mode not in ("fixture", "replay"):
@@ -968,6 +1018,7 @@ def _residual(book, row, label, *, sample=None):
             beta_method=trial["beta_method"],
             price=trial["implied_close"],
             damping=trial["damping"],
+            delta_bps=trial["delta_bps"],
             issued_at=row["at"],
         )
     else:
@@ -991,6 +1042,7 @@ def _residual(book, row, label, *, sample=None):
     return dict(
         residual_comparison=dict(
             **extra,
+            **_next_comparison(book, row, sample, actual),
             residual_bps=trial["residual_bps"],
             forecast=_line("residual", (mean, risk), actual),
             card_version=row["card"]["version"],
