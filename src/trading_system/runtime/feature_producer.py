@@ -20,7 +20,27 @@ PRODUCER = "local-r02/1"
 ROLES = ("equity", "market", "sector")
 
 
-def _prefix(e, ctx, settings, end, at):
+def idle_bars(e, ctx, settings, end, now):
+    """Warm exact bar schemas only. The actual producer rereads every original and receipt."""
+    day = ctx.plan["day"]
+    opened = instant(ctx.daily["session"]["open_at"])
+    until = min(end - MINUTE, instant(now.isoformat()).replace(second=0, microsecond=0))
+    if until <= opened:
+        return
+    root, pin = src.connections.minute_source(e.b.root.parent, day)
+    check(pin == ctx.plan["minute_pin"], "SHADOW_MINUTE_PIN")
+    ids = names(settings)[:3]
+    with _directory(root) as fd:
+        for i in range((until - opened) // MINUTE):
+            moment = opened + (i + 1) * MINUTE
+            _, _, packets = minute_bridge._proof(
+                fd, moment, pin, e.b.mode == "fixture", instant(now.isoformat())
+            )
+            for ticker in ids:
+                validate("markets.bar", decode(packets[ticker][1].encode()))
+
+
+def _prefix(e, ctx, settings, end, at, shared=None):
     gap = e.restored_minutes.gap(settings, at, ctx.plan["day"], end, preview=True, arithmetic=True)
     if gap:
         raise ValueError(gap)
@@ -32,6 +52,27 @@ def _prefix(e, ctx, settings, end, at):
     check(pin == ctx.plan["minute_pin"], "SHADOW_MINUTE_PIN")
     stamps = src.checked_prefix(e.feed, settings, pin, ctx.plan["day"], opened, end, at)
     feeds = ctx.model["factor_review"]["feeds"]
+    if shared is not None:
+        # Only the sibling in the same service pass can reach these calculated
+        # tapes. A later receipt, changed bar or source forces a fresh build.
+        # Both producers still re-open every file before their separate handoffs.
+        identity = bind(
+            [
+                ctx.pin,
+                pin,
+                str(root),
+                ids,
+                settings,
+                ctx.daily["session"],
+                ctx.model["as_of"],
+                feeds,
+                end.isoformat(),
+                stamps,
+            ]
+        )
+        if identity in shared:
+            tapes, data, health, quality = shared[identity]
+            return tapes, data, health, stamps[ids[0]][-1], quality
     data = {k: [] for k in ROLES}
     tapes = [
         MinuteTape(
@@ -93,13 +134,15 @@ def _prefix(e, ctx, settings, end, at):
     check(all(h["status"] == "READY" and instant(h["end"]) == end for h in health.values()), "R02_HEALTH")
     stock = stamps[ids[0]][-1]
     quality = bind([ctx.pin, stock["decision"], stock["receipt"], end.isoformat(), health])
+    if shared is not None:
+        shared[identity] = (tapes, data, health, quality)
     return tapes, data, health, stock, quality
 
 
 def panel(ctx, offset, end):
     # Open the original every time, including after idle preparation. No
     # derived file, remembered path or old permission can qualify the panel.
-    path = ctx.delivery / ("r02-" + str(offset) + ".json")
+    path = ctx.delivery / (ctx.prefix + "r02-" + str(offset) + ".json")
     try:
         history = HistoryPanel(private_read(path))
     except FileNotFoundError:
@@ -181,7 +224,7 @@ def _write(path, raw):
     check(private_read(path) == raw, "FEATURE_WRITE")
 
 
-def produce(e, ctx, settings, index, end, at):
+def produce(e, ctx, settings, index, end, at, *, shared=None):
     """One closed slot, in the authorized delivery directory only. Never write the verifier."""
     real = e.b.mode == "local"
     check(
@@ -207,6 +250,10 @@ def produce(e, ctx, settings, index, end, at):
         "FEATURE_TIME",
     )
     locked = e.b.read("approved_day", day)
+    if ctx.proxy:
+        from .flow_switch import model, PROXY
+
+        locked = model(locked, PROXY)
     check(
         locked["slot_ready"]
         and locked["opening_pin"] == ctx.pin
@@ -215,9 +262,9 @@ def produce(e, ctx, settings, index, end, at):
         "FEATURE_SCOPE",
     )
     ctx.current(e.b.root.parent, settings, at, e.b.mode)
-    target = ctx.delivery / (str(index) + ".json")
+    target = ctx.delivery / ctx.filename(index)
     check(not target.exists() and not (ctx.verifier / target.name).exists(), "FEATURE_ALREADY_DELIVERED")
-    if slot_flow.needed(ctx.plan.get("primary_flow"), index):
+    if slot_flow.needed(ctx.primary, index):
         # A poll before the independent ticks arrive need not rebuild hundreds
         # of bars. This probe cannot grant authority. Repeat it on the verified
         # prefix and still verify every file at the actual handoff.
@@ -231,14 +278,15 @@ def produce(e, ctx, settings, index, end, at):
                 e.b.mode,
                 ctx.pin,
                 ctx.plan["reviewer"],
-                ctx.plan["primary_flow"],
+                ctx.primary,
+                ctx.prefix,
             )
-    tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at)
+    tapes, minutes, health, stock, quality = _prefix(e, ctx, settings, end, at, shared)
     card = ctx.daily["prior"]
     extra = {}
-    if slot_flow.needed(ctx.plan.get("primary_flow"), index):
+    if slot_flow.needed(ctx.primary, index):
         extra["flow"] = src.trade_material(
-            stock, ctx.verifier, index, e.b.mode, ctx.pin, ctx.plan["reviewer"], ctx.plan["primary_flow"]
+            stock, ctx.verifier, index, e.b.mode, ctx.pin, ctx.plan["reviewer"], ctx.primary, ctx.prefix
         )
         check(observed() <= end + slot_flow.LIMIT, "R02_FLOW_CLOCK")
     current = snapshot(tapes, card, ctx.model["factor_review"], end.isoformat(), at, **extra)
@@ -307,9 +355,9 @@ def produce(e, ctx, settings, index, end, at):
     ctx.current(e.b.root.parent, settings, checked.isoformat(), e.b.mode)
     from .minute_resume import prefix_veto
 
-    src.confirm_history(ctx.delivery, index, history_ref)
+    src.confirm_history(ctx.delivery, index, history_ref, ctx.prefix)
     if obs:
-        src.confirm_trade(ctx.verifier, index, obs["proof"], e.b.mode)
+        src.confirm_trade(ctx.verifier, index, obs["proof"], e.b.mode, ctx.prefix)
     inspected = observed()
     if reason := prefix_veto(e.b, ctx.daily["session"], end, inspected.isoformat(), handoff=True):
         raise ValueError(reason)

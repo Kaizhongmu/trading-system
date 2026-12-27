@@ -147,9 +147,17 @@ def preview(engine, settings, at):
     book.once("preview/" + at, at, publish_preview)
 
 
-def _wait_for_job(queue, current):
+def _wait_for_job(queue, current, shadow=None):
     if queue and queue[0].name == "slot":
-        return max(0.0, min(0.45, (queue[0].when - current).total_seconds()))
+        task = queue[0]
+        remaining = (task.when - current).total_seconds()
+        loaded = shadow and shadow.loaded
+        if loaded and loaded[0] == task.target and loaded[1].pair and int(task.part) > 0:
+            # The worker signs at t+8. Do not sleep through a separate
+            # verification deadline at t+7 or a file arriving just before it.
+            if 1 < remaining <= 8:
+                return min(0.08, (task.when - timedelta(seconds=1) - current).total_seconds())
+        return max(0.0, min(0.45, remaining))
     return 0.45
 
 
@@ -496,7 +504,7 @@ def serve(
                             shadow.prepare_history(engine, queue[0], now())
                     # Wake at the scheduled instant if a normal poll would sleep
                     # through it. The engine still uses its actual arrival clock.
-                    notify.wait(_wait_for_job(queue, now()))
+                    notify.wait(_wait_for_job(queue, now(), shadow))
                 except Exception as exc:
                     code = type(exc).__name__
                     fault = dict(at=stamp(), error=code, task=executing.name if executing else "refresh")

@@ -824,6 +824,18 @@ const shadowReasons={
   R02_MOMENTUM_REFERENCE:"动量对应的独立波动率核准记录不符，请检查日卡与复核原件。",
   R02_MOMENTUM_SCALE:"该回看窗口的日卡方差不足，无法计算动量，需重新复核波动率。",
   R02_MOMENTUM_CLOCK:"动量时间与已闭合的决策格不符，请检查分钟收件和日卡时段。",
+  R09_DUAL_APPROVAL:"盘前缺少双路独立许可或七秒选择规则，日卡仍可查看。",
+  R09_MODEL_SCOPE:"备选模型与主模型的标的、日卡、行情或规则不匹配，待独立复核。",
+  R09_READY_CLOCK:"订单流入件和复核时刻不相容，需要新时格核收。",
+  R09_CHOICE_CHANGED:"两路选择或所选原件有变，本格已撤下，等待下一格。",
+  R09_CHOICE_REQUIRED:"找不到所选模型记录，不能追发本格。",
+  R09_EARLY_LOCK:"未到规定的七秒选择时点。",
+  R09_LATE_REVIEW:"核验完成已超过七秒截止，不能补选。",
+  R09_NOT_VERIFIED_BY_CUTOFF:"七秒内未完成独立复核，等待下一格。",
+  R09_PROXY_INPUT:"代理原件须为单独收件的逐笔成交，不能混用盘口。",
+  R09_MODEL_REJECTED:"该路模型未通过本格就绪核验。",
+  R09_NO_READY_FLOW:"两路均未在七秒内完成核验，本格停报，等待下一格。",
+  R09_MIXED_FLOW_DAY:"两套模型分格使用，保留组合表现，分开估计。",
   R02_FLOW_AUTHORITY:"主模型缺少独立核准的逐笔来源或训练版本。日卡仍可核对。",
   R02_FLOW_SOURCE:"逐笔来源、场所或对应的分钟原件不符，待同口径新格。",
   R02_FLOW_MISSING:"未收到本格主因子所需的盘口或成交，待下一格原件与复核到齐。",
@@ -1196,9 +1208,65 @@ function openingUse(r,d){
   info.append(details("开盘规则及逐格回执",view({规则:q,本格:a})));
   return {info,warm};
 }
+function flowSelection(r,d){
+  const c=r.flow_choice,policy=d?.flow_policy,f=r.forecast,issued=f.kind==="PREDICTION";
+  const fail=()=>({error:p("两路模型的选择记录、时刻或版本不一致，已撤下该格结果。","warn")});
+  if(!c)return policy&&r.slot>0&&issued?fail():null;
+  const stamp=t=>{
+    if(typeof t!=="string")return NaN;
+    const m=t.match(/\.(\d{1,6})(?:Z|[+-]\d\d:\d\d)$/);
+    return Date.parse(t)*1000+Number((m?.[1]||"").padEnd(6,"0").slice(3));
+  };
+  const clock=t=>hm(t)+(t.match(/\.\d+/)?.[0]?.replace(/0+$/,"").replace(/^\.$/,"")||"");
+  const end=stamp(r.end),gate=stamp(c.gate),locked=stamp(c.at),book="primary_ofi",ticks="signed_volume";
+  const labels={[book]:"最优盘口",[ticks]:"成交量代理"};
+  if(!policy||policy.method!=="quote-first/1"||c.method!==policy.method||c.policy!==policy.digest||
+     !policy.digest||policy.deadline_ms!==7000||!(gate===end+7000000&&gate<=locked&&locked<=stamp(r.at))||
+     c.slot!==r.slot||c.slot<1||c.day!==r.day||c.symbol!==r.symbol||
+     c.prior!==d.prior?.prior_card_id||!c.qualified||!c.gaps||!policy.review_ref||
+     !policy.primary||!policy.proxy||policy.proxy===policy.primary)return fail();
+  if(Object.keys(c.qualified).length!==2||![book,ticks].every(k=>Object.hasOwn(c.qualified,k))||
+     Object.keys(c.gaps).some(k=>!Object.hasOwn(labels,k)||c.qualified[k]))return fail();
+  const winner=c.qualified[book]?book:c.qualified[ticks]?ticks:null;
+  if(winner!==c.branch||c.degraded!==(winner===ticks)||
+    (winner?c.model!==(winner===book?policy.primary:policy.proxy):c.model!==null))return fail();
+  const rows=[];
+  for(const k of [book,ticks]){
+    const q=c.qualified[k];
+    if(!q){
+      if(!c.gaps[k])return fail();
+      rows.push([labels[k],"—","—","未就绪"]);
+      continue;
+    }
+    if(q.branch!==k||q.slot!==r.slot||q.day!==r.day||q.symbol!==r.symbol||q.policy!==c.policy||
+       q.model!==(k===book?policy.primary:policy.proxy)||!q.witness||!q.binding||!q.minute||!q.series||
+       !(end<=stamp(q.arrival)&&stamp(q.arrival)<=stamp(q.approved)&&end<=stamp(q.flow_review)&&
+         stamp(q.flow_review)<=stamp(q.approved)&&stamp(q.approved)<=stamp(q.at)&&stamp(q.at)<=gate))return fail();
+    rows.push([labels[k],clock(q.arrival),clock(q.at),k===winner?"已锁定":"未采用"]);
+  }
+  if(issued){
+    const q=c.qualified[winner],o=r.primary_flow;
+    if(!q||!o||c.model!==d.model_digest||q.minute!==o.minute||q.series!==o.series||
+       q.payload!==r.proof?.payload||stamp(q.approved)!==stamp(r.proof?.verified_at)||
+       stamp(q.arrival)!==stamp(o.received_at)||stamp(q.flow_review)!==stamp(o.proof?.verified_at)||
+       c.prior!==f.prior_card_id||!(locked<=stamp(r.input_cutoff)&&stamp(r.input_cutoff)<=stamp(f.issued_at))||
+       o.factor_id!==winner||o.mode!==f.ofi_mode)return fail();
+  }
+  const title=winner===book?"优先使用最优盘口":winner?"L2 未及时就绪，锁定成交量代理":"两路均未就绪";
+  const out=box("block flow-choice",node("h4",title),
+    p("核验截止 "+clock(c.gate)+" ET　·　实际锁定 "+clock(c.at)+" ET","note"),
+    table(["来源","收件 ET","核验完成 ET","选择"],rows));
+  for(const [key,why] of Object.entries(c.gaps)){
+    if(labels[key])out.append(p(labels[key]+"　"+(shadowReasons[why]||tr(why)),"note"));
+  }
+  out.append(p("本格只采用一套已核准模型。独立盘口对照另算，锁定后不改选。","note"),
+    details("核对两个模型版本和选择回执",view({盘前:policy,本格:c})));
+  return {body:out};
+}
 function verifiedIssue(r,d){
-  const f=r.forecast;
-  if(f.kind!=="PREDICTION")return shadowGaps(f.reason_codes);
+  const f=r.forecast,choice=flowSelection(r,d);
+  if(choice?.error)return choice.error;
+  if(f.kind!=="PREDICTION")return choice?box("block",shadowGaps(f.reason_codes),choice.body):shadowGaps(f.reason_codes);
   const opening=openingUse(r,d);
   const trade=opening?.warm?null:tradeReadings(r,d);
   if(trade?.error)return trade.error;
@@ -1219,6 +1287,7 @@ function verifiedIssue(r,d){
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
        view({输入截至:r.input_cutoff,分钟有效期:r.validity,特征:r.features,动量波动率:r.momentum,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+  if(choice)out.append(choice.body);
   if(opening)out.append(opening.info);
   if(opening?.warm)return out;
   const candles=candleReadings(r);
@@ -1244,8 +1313,14 @@ function shadowExecution(x){
   if(x.excluded_execution==="OVERLAP")out.append(p("此格已有模拟持仓，日汇总不再开仓。","note"));
   if(x.excluded_execution==="NO_EXIT_WINDOW")out.append(p("本格签发后剩余交易时间不足，无法在收盘前完成六分钟持仓。","note"));
   if(leg?.status==="MEASURED"){
-    out.append(table(["入场 ET","退出 ET","毛收益 bp","扣成本 bp","压力档 bp"],
-        [[hm(leg.entry_at),hm(leg.exit_at),num(leg.gross_bps,5),num(leg.net_bps,5),num(leg.pressure_75_bps,5)]]),
+    if(r.flow_policy){
+      if(r.flow_policy!==x.daily.flow_policy?.digest||pair.model_used_digest!==x.daily.model_digest||
+        pair.flow_branch!==x.issue?.flow_choice?.branch||pair.forecast!==x.issue?.forecast.forecast_id)throw Error();
+      out.append(p("模拟所用模型 "+short(pair.model_used_digest)+"　·　对应预测 "+short(pair.forecast),"note"));
+    }
+    out.append(p("模拟入场 "+hm(leg.entry_at)+"　·　退出 "+hm(leg.exit_at)+" ET。"),
+      box("fill-values",...[["毛收益 bp",leg.gross_bps],["扣成本 bp",leg.net_bps],["压力档 bp",leg.pressure_75_bps]].map(
+        ([k,v])=>box("",node("small",k),node("b",num(v,5))))),
       p("逐格独立模拟。日汇总按单一持仓排除重叠，六分钟收盘价误差单独计算。","note"),
       details("核对可执行价格依据",view(pair)));
   }else if(x.slot!=null&&!x.excluded_execution){
@@ -1261,6 +1336,26 @@ function shadowReview(x){
   else out.append(p("收盘核对样本 "+review.metrics.n+"　·　平均绝对误差 "+bp(review.metrics.mae_bps)));
   if(review?.opening_samples!=null)out.append(p("已成熟的开盘漂移 "+review.opening_samples+" 格，完整因子 "+review.factor_samples+
       " 格。全日误差包含预热格，因子配对与训练排除预热格。","note"));
+  if(review?.flow_scope){
+    const scope=review.flow_scope,n=scope.counts;
+    out.append(p("成熟格所用订单流　最优盘口 "+n.primary_ofi+" 格　·　成交量代理 "+n.signed_volume+" 格"));
+    if(n.primary_ofi&&n.signed_volume)out.append(p("两套模型各用本身的系数。保留整套选择规则的实际表现，不拼成任一模型的完整训练日。","note"));
+    if(review.flow_metrics){
+      const versions=x.daily.flow_policy;
+      if(!versions||scope.policy!==versions.digest||scope.models.primary_ofi!==versions.primary||
+        scope.models.signed_volume!==versions.proxy)throw Error();
+      for(const [branch,label] of [["primary_ofi","最优盘口"],["signed_volume","成交量代理"]]){
+        const slice=review.flow_metrics[branch],m=slice.model;
+        if(!Number.isInteger(m.n)||m.n<0||m.n>n[branch])throw Error();
+        if(m.n)out.append(box("flow-score",
+          p(label+"模型 "+short(scope.models[branch])+"　·　完整因子 "+m.n+" 格"),
+          p("平均绝对误差 "+bp(m.mae_bps)+"　·　对数得分 "+num(m.log_score,5),"note"),
+          details("查看该模型的同窗基准",table(["基准","配对数","对数得分差"],
+            Object.entries(slice.paired).map(([key,v])=>[key==="drift"?"只用漂移":scoreLabels[key]||key,v.n,
+              v.n?num(v.delta_log_score,5):"无配对"])))));
+      }
+    }
+  }
   if(review?.missing?.R02_FLOW_CHANGED)out.append(p("截至收盘复盘时已收到冲突的主模型逐笔原件，"+
     review.missing.R02_FLOW_CHANGED+" 格不计入收盘核对样本及配对。保留原预测和实际值。","warn"));
   if(review?.disputed_quotes)out.append(p("截至收盘复盘时已收到冲突的盘口原件，排除 "+review.disputed_quotes+
@@ -1268,20 +1363,21 @@ function shadowReview(x){
   if(review?.pairs){
     out.append(p("计划 "+review.planned+" 格，发出 "+review.issued+" 格。"+
         (review.missing?.DISPUTED_MINUTE?"存在无法核实的分钟行情。保留当时记录，本日不参与训练。":
+          review.panel&&review.flow_scope&&!review.flow_scope.fit_branch?"全日已复盘，两路样本不混合训练。":
           review.panel?"全日样本已交给夜间训练。":"全日样本不完整，本日不参与训练。"),"note"),
        table(["同窗基准","配对数","平均对数得分差"],Object.entries(review.pairs).map(([key,v])=>
         [key==="drift"?"只用漂移":scoreLabels[key]||key,v.n,v.n?num(v.delta_log_score,5):"无可比资料"])),
        p("得分差为原预测减基准。缺少的订单流和成交成本不计分。","note"));
   }
   for(const note of x.training||[]){
-    const names={NO_COMPLETE_SESSION:"上个交易日没有完整样本",S31_S34_WARMUP:"训练或样本外交易日不足",
+    const names={R09_MIXED_FLOW_DAY:"两路各自未覆盖全部适用时格，不合并拟合",NO_COMPLETE_SESSION:"上个交易日没有完整样本",S31_S34_WARMUP:"训练或样本外交易日不足",
       NO_ELIGIBLE_NEW_EVIDENCE:"本期没有新候选",NO_APPROVED_CHANGE:"本期没有获准变更",
       ALREADY_ACTIVE:"本版已使用",NO_SIGNED_FACTOR_HISTORY:"没有同窗核准特征",AWAIT_FRESH_OOS:"等待新样本外交易日",
       REQUIRES_INDEPENDENT_REVIEW:"需独立复核"};
     const why=items=>items.map(x=>names[x]||tr(x)).join("，");
     const line=note.revision==="friday"?"周五复估":"夜间审核";
     out.append(node("h4",line+" · "+local(note.cutoff)+" ET"),
-        p((note.decision==="RETAIN"?"保留原模型 ":"未完成训练，保留原模型 ")+short(note.model)+"。"+why(note.reasons)+"。"));
+        p((note.decision==="RETAIN"?"保留原模型 ":"未完成训练，保留原模型 ")+short(note.fit_model||note.model)+"。"+why(note.reasons)+"。"));
     const disputes=Object.entries(note.excluded||{}).filter(([,reason])=>reason==="DISPUTED_MINUTE").map(([day])=>day);
     if(disputes.length)out.append(p("因分钟行情存疑排除 "+disputes.join("、")+"。先前的复盘保留。","note"));
     if(note.decision==="RETAIN"){
@@ -1308,7 +1404,20 @@ function shadowReview(x){
 }
 function firstUse(x){
   const item=x.first_issue,c=x.daily.prior;
-  if(!c||item.prior_card_id!==c.prior_card_id||item.model_digest!==x.daily.model_digest||
+  const policy=x.daily.flow_policy;
+  let expected=x.daily.model_digest;
+  if(policy){
+    if(!policy.digest||policy.digest!==item.flow_policy_ref||policy.method!=="quote-first/1"||
+       !policy.primary||!policy.proxy||policy.primary===policy.proxy||
+       ![policy.primary,policy.proxy].includes(expected))throw Error();
+    if(item.slot===0){
+      if(item.flow_branch!==null||item.model_used!=="WARMUP_DRIFT")throw Error();
+      expected=policy.primary;
+    }else if(item.flow_branch==="primary_ofi")expected=policy.primary;
+    else if(item.flow_branch==="signed_volume")expected=policy.proxy;
+    else throw Error();
+  }else if(item.flow_policy_ref||item.flow_branch)throw Error();
+  if(!c||item.prior_card_id!==c.prior_card_id||item.model_digest!==expected||
       item.end!==x.first||!x.uses||!Number.isInteger(item.slot)||item.slot<0||!item.forecast_id)throw Error();
   const group=box("prior-usage",p("首个实际预测 "+short(item.forecast_id)+"　·　"+local(item.issued_at)+" ET　·　"+num(item.r_hat_bps,5)+" bp"),
     p("读取日卡 "+short(item.prior_card_id)+"　·　特征 "+short(item.feature_snapshot_id)+"　·　模型 "+short(item.model_digest),"note"));
@@ -1361,7 +1470,7 @@ function approvedResult({symbol,day,slot}){
       if(!x.excluded_slots?.length)out.append(shadowReview(x));
       const n=x.next;
       out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+
-          (n.first?"　首次实际使用 "+hm(n.first)+" ET。":"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));
+          (n.first?"　首次实际使用 "+hm(n.first)+" ET。"+(n.first_branch?"所用模型 "+short(n.first_model)+"。":""):"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));
       keepResultPlace(out,["approved",symbol,day,slot,x.daily?.prior?.prior_card_id,x.issue?.forecast?.forecast_id]);
       version=next;
     }catch{

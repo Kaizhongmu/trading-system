@@ -31,6 +31,18 @@ class Dispatch(TestCase):
         for ms, expect in ((-50, 0), (0, 0), (1, 0.001), (210, 0.21), (900, 0.45)):
             self.assertEqual(_wait_for_job([first], due - timedelta(milliseconds=ms)), expect)
 
+    def test_quote_priority_wakes_before_seven_seconds_only_for_the_armed_pair(self):
+        from types import SimpleNamespace
+
+        due = et(DAY, "09:34:08")
+        slot = Task(due, "slot", DAY, "1")
+        grant = SimpleNamespace(pair={"method": "quote-first/1"})
+        shadow = SimpleNamespace(loaded=(DAY, grant))
+        for ms, expected in ((9000, 0.45), (3500, 0.08), (1050, 0.05), (400, 0.4), (0, 0)):
+            self.assertEqual(_wait_for_job([slot], due - timedelta(milliseconds=ms), shadow), expected)
+        grant.pair = None
+        self.assertEqual(_wait_for_job([slot], due - timedelta(milliseconds=1050), shadow), 0.45)
+
     def test_only_identical_bytes_within_the_job_can_share_decoding(self):
         e = Engine(self.b, FIRST, LAST)
         f = e.feed

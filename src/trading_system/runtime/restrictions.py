@@ -248,6 +248,7 @@ def apply_to_minutes(feed, settings, at, minutes):
                     "signed_volume",
                     "ofi",
                     "flow_evidence",
+                    "proxy_flow_evidence",
                     "cost_evidence",
                     "spread_bps",
                     "slippage_bps",

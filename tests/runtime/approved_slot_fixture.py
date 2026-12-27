@@ -52,9 +52,9 @@ def witnessed(model, signal, values, refs):
     )
 
 
-def witness_proposal(s, index, m, ev, *, time=5, verified_cost=None):
+def witness_proposal(s, index, m, ev, *, time=5, verified_cost=None, prefix=""):
     """Only tests can act as an external party. Recheck independently supplied sources."""
-    name = str(index) + ".json"
+    name = prefix + str(index) + ".json"
     check(s.e.b.mode == "fixture" and s.plan["fixture"] is True, "FIXTURE_ONLY")
     raw = private_read(s.delivery / name)
     packet = decode(raw)

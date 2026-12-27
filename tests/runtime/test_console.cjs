@@ -1148,3 +1148,40 @@ test("a reversal is bound to the formation, next close, current use and signed e
   assert.match(ctx.reversalReadings({...r,reversals:null},d).error,/无法对应/);
   assert.match(ctx.reversalReadings(r,{}).error,/无法对应/);
 });
+
+test("the historical slot binds the seven-second decision and the first issue separately",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>({x,append(){}}),table:(_,rows)=>rows,node:(_,x)=>x,details:(...x)=>x,
+    hm:t=>new Date(t).toISOString().slice(11,19),num:x=>x,view:x=>x,short:x=>x,local:x=>x,shadowReasons:{},tr:x=>x};
+  const part=(a,b)=>source.slice(source.indexOf("function "+a+"("),source.indexOf("function "+b+"("));
+  vm.runInNewContext(part("flowSelection","verifiedIssue")+part("firstUse","approvedResult"),ctx);
+  const day="2026-03-31",t=s=>day+"T13:34:0"+s+"Z",prior="card",base={day,symbol:"AA",slot:1};
+  const policy={method:"quote-first/1",deadline_ms:7000,digest:"paired",primary:"book",proxy:"trades",review_ref:"approved"};
+  const quote="primary_ofi",proxy="signed_volume";
+  const q={...base,policy:policy.digest,minute:"bar",arrival:t(2),flow_review:t(3),approved:t(5),
+    witness:"proof",binding:"p",payload:"source",series:"series",at:t(7),branch:proxy,model:policy.proxy};
+  const c={...base,method:policy.method,at:t("7.100000"),gate:t(7),branch:proxy,degraded:true,prior,model:policy.proxy,
+    policy:policy.digest,qualified:{[quote]:null,[proxy]:q},gaps:{[quote]:"missing"}};
+  const issue={...base,end:t(0),at:t(9),input_cutoff:t(8),flow_choice:c,proof:{payload:q.payload,verified_at:q.approved},
+   forecast:{kind:"PREDICTION",issued_at:t(9),prior_card_id:prior,ofi_mode:"SIGNED_VOLUME_PROXY"},
+   primary_flow:{minute:q.minute,series:q.series,received_at:t(2),proof:{verified_at:t(3)},mode:"SIGNED_VOLUME_PROXY",factor_id:proxy}};
+  const d={flow_policy:policy,model_digest:policy.proxy,prior:{prior_card_id:prior}};
+  assert.ok(ctx.flowSelection(issue,d).body);
+  const pair={...q,branch:quote,model:policy.primary};
+  for(const change of [{qualified:{...c.qualified,[quote]:pair},gaps:{}},{qualified:{...c.qualified,[proxy]:{...q,at:t("7.000001")}}},
+    {policy:"other"},{degraded:false},{model:policy.primary},{gate:t(6)},{at:t("8.000001")},{prior:"another"},
+    {qualified:{...c.qualified,[proxy]:{...q,arrival:t(1)}}},{qualified:{...c.qualified,[proxy]:{...q,flow_review:t(4)}}}]){
+    assert.ok(ctx.flowSelection({...issue,flow_choice:{...c,...change}},d).error);
+  }
+  assert.ok(ctx.flowSelection({...issue,flow_choice:null},d).error);
+  const first={slot:0,model_used:"WARMUP_DRIFT",flow_branch:null,end:t(0),model_digest:"book",forecast_id:"first",
+    prior_card_id:prior,flow_policy_ref:policy.digest};
+  const x={slot:1,daily:d,first_issue:first,uses:2,first:first.end};
+  assert.ok(ctx.firstUse(x));
+  for(const change of [{flow_branch:proxy},{model_digest:"trades"},{flow_policy_ref:"new"},{prior_card_id:"other"}]){
+    assert.throws(()=>ctx.firstUse({...x,first_issue:{...first,...change}}));
+  }
+  const active={...first,slot:1,flow_branch:proxy,model_digest:"trades",model_used:"VALIDATED"};
+  assert.ok(ctx.firstUse({...x,daily:{...d,model_digest:"book"},first_issue:active}));
+  assert.throws(()=>ctx.firstUse({...x,first_issue:{...active,model_digest:"book"}}));
+});

@@ -12,6 +12,7 @@ from .clock import et
 from .inputs import names
 from .net import ExecutionAudit
 from .outcomes import bind
+from . import flow_switch as switch
 
 TRADE = "approved_execution"
 SUMMARY = "approved_execution_review"
@@ -183,6 +184,7 @@ def capture(e, row, at):
             continue
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
+            switch.verify_record(b, ident, rec)
             src.check_review_flow(e.feed, rec, at)
             src.verify_cost(e.feed, row, rec, at)
             proof = _witness(b, row, slot, original, at)
@@ -197,6 +199,7 @@ def capture(e, row, at):
                 received_at=ready,
                 symbol=row["symbol"],
                 forecast=rec["forecast"]["forecast_id"],
+                **switch.sample_fields(switch.selected(row, rec), rec),
                 cost_ref=rec["cost_proof"]["digest"],
                 verified_ref=original["verified_ref"],
                 source=original["source_ref"],
@@ -250,6 +253,7 @@ def summarize(e, row, at, revision, errors):
         i, f, proof = rec["slot"], rec["forecast"], rec.get("cost_proof")
         try:
             check(outcome.checked(row, rec), "SHADOW_UNISSUED")
+            switch.verify_record(b, ident, rec)
             issues += 1
             src.check_review_flow(e.feed, rec, at)
             if slot_opening.warming(rec):
@@ -329,6 +333,7 @@ def summarize(e, row, at, revision, errors):
         excluded_tapes=excluded_tapes,
         opening=row["opening_pin"],
         model=row["model_digest"],
+        **(dict(flow_policy=row["flow_pair"]["digest"]) if row.get("flow_pair") else {}),
         issues=issues,
         planned=planned,
         slots=slots,
@@ -377,6 +382,10 @@ def attach_training(book, day, points, cutoff):
             and item["record"] == bind(raw[i][1])
             and item["forecast"] == point["row"]["prediction"]["forecast_id"]
             and item["cost_ref"] == point["row"]["features"]["quality"]["cost_receipt"]["digest"]
+            and (
+                not day.get("flow_pair")
+                or item.get("model_used_digest") == point["row"]["prediction"]["model_version"]
+            )
         ):
             point["row"]["execution"] = raw[i][1]
             point["row"]["features"]["quality"]["approved_execution"] = item["record"]
@@ -404,7 +413,8 @@ def selection(book, day, at, row, *, training=False):
                 and item["symbol"] == row["symbol"]
                 and item["day"] == day
                 and item["opening"] == row["opening_pin"]
-                and item["model"] == row["model_digest"],
+                and item["model"] == row["model_digest"]
+                and item.get("flow_policy") == row.get("flow_pair", {}).get("digest"),
                 "SHADOW_EXECUTION_CHANGED",
             )
             return item
@@ -425,7 +435,10 @@ def visible(book, row, at, rec=None):
         doc = _on_file(book, row["day"] + "/" + str(rec["slot"]), summary["cutoff"])
         check(
             doc["version"] == summary["slots"][str(rec["slot"])]
-            and doc["forecast"] == rec["forecast"]["forecast_id"],
+            and doc["forecast"] == rec["forecast"]["forecast_id"]
+            and all(
+                doc.get(k) == v for k, v in switch.sample_fields(switch.selected(row, rec), rec).items()
+            ),
             "SHADOW_EXECUTION_CHANGED",
         )
         result["execution"] = doc

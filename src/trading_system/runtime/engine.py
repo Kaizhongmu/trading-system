@@ -194,6 +194,10 @@ class Engine:
         late = (
             elapsed > limits["slot"] if task.name == "slot" else elapsed >= limits.get(task.name, 86400)
         )
+        if not late and self.shadow and task.name == "slot":
+            # Freeze only the two prequalified branches, before the research
+            # estimator and settlements advance the transaction clock.
+            self.shadow.lock_due(self, task, at)
         if not late and task.name == "intake" and self.intake:
             self.intake(self.feed, self.b.latest("selection", at), at)
             at = self.clock().astimezone(ET).isoformat()

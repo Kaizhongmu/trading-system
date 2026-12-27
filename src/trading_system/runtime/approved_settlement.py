@@ -10,6 +10,7 @@ from ..observations import log_bps
 from ..slots import MINUTE, HORIZON
 from . import approved_source as source, restrictions
 from .approved_shadow import DAY, SLOT, _message
+from . import flow_switch as switch
 from .clock import et
 from .inputs import names
 from .outcomes import bind
@@ -61,6 +62,24 @@ class ExcludedOpening(ValueError):
 def checked(row, rec):
     """Verify the payload independently of transport before either reading or scoring."""
     check_day(row)
+    return _checked(row, rec)
+
+
+def historical_checker(row):
+    """One read-only query, one activation. Still check each issue independently."""
+    check_day(row)
+
+    def status(rec):
+        try:
+            return _checked(row, rec)
+        except ExcludedOpening:
+            return None
+
+    return status
+
+
+def _checked(row, rec):
+    row = switch.selected(row, rec)
     f, v = rec["forecast"], rec["envelope"]
     validate("predictions.forecast", f)
     # The premarket activation is immutable. An upgrade can report a stop
@@ -225,6 +244,8 @@ def _basis(a, b):
 
 def minute_label(feed, row, rec, at):
     check(checked(row, rec), "SHADOW_UNISSUED")
+    switch.verify_record(feed.book, rec["day"] + "/" + str(rec["slot"]), rec)
+    row = switch.selected(row, rec)
     if "primary_flow" in rec:
         source.checked_trade(feed, row, rec)
     if "reversals" in rec:

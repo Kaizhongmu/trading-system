@@ -12,6 +12,7 @@ from .book import Book, ticker
 from .clock import date_at, et
 from .inputs import Feed, utc
 from .outcomes import bind
+from . import flow_switch as switch
 from .result import navigation, _label, _session
 
 
@@ -56,6 +57,16 @@ def _day_view(book, row):
             "opening_pin",
         )
     }
+    if "flow_pair" in row:
+        pair = row["flow_pair"]
+        d["flow_policy"] = dict(
+            digest=pair["digest"],
+            method=pair["policy"]["method"],
+            primary=pair["primary_model"],
+            proxy=pair["backup"]["model_digest"],
+            review_ref=pair["policy"]["review_ref"],
+            deadline_ms=pair["policy"]["deadline_ms"],
+        )
     if "flow_profile" in row:
         profile = row["flow_profile"]
         d["primary_series"] = dict(
@@ -131,6 +142,8 @@ def _slot_view(row, rec):
             "proof",
         )
     }
+    if "flow_choice" in rec:
+        result["flow_choice"] = rec["flow_choice"]
     if rec["forecast"]["kind"] == "PREDICTION":
         if "application" in rec:
             result["application"] = rec["application"]
@@ -146,14 +159,6 @@ def _slot_view(row, rec):
         if scales:
             result["momentum"] = scales
     return result
-
-
-def _historical_status(row, record):
-    try:
-        return scoring.checked(row, record)
-    except scoring.ExcludedOpening:
-        # No label, number or direction is ever returned from this branch.
-        return None
 
 
 def project(book, at, *, symbol, day, slot=None):
@@ -179,20 +184,27 @@ def project(book, at, *, symbol, day, slot=None):
         day_credit=0,
     )
     feed = Feed(book)
+    inspect = scoring.historical_checker(row)
     if slot is not None:
         key = day + "/" + str(slot)
         rec = _read(book, SLOT, key, at)
         check(rec and rec["slot"] == slot, "SHADOW_SLOT")
         label = _label(book, SLOT, key, at)
-        ok = _historical_status(row, rec)
+        ok = inspect(rec)
+        switch.verify_record(book, key, rec)
+        chosen = switch.selected(row, rec) if ok is not None else row
+        if chosen is not row:
+            payload["daily"] = _day_view(book, chosen)
         if ok is None:
             label = None
         if rec.get("cost_proof"):
             src.verify_cost(feed, row, rec, rec["input_cutoff"])
         if rec.get("market_control"):
-            check(src.market_from_feed(feed, row, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED")
+            check(
+                src.market_from_feed(feed, chosen, rec) == rec["market_control"], "SHADOW_MARKET_CHANGED"
+            )
         if ok and "primary_flow" in rec:
-            src.checked_trade(feed, row, rec)
+            src.checked_trade(feed, chosen, rec)
         if ok and "reversals" in rec:
             check(src.reversals_from_feed(feed, row, rec) == rec["reversals"], "R02_REVERSAL_PRICES")
         if ok and "residual" in rec:
@@ -211,7 +223,7 @@ def project(book, at, *, symbol, day, slot=None):
                 reason="R02_OPENING_DIRECTION",
             )
         else:
-            payload.update(issue=_slot_view(row, rec))
+            payload.update(issue=_slot_view(chosen, rec))
     else:
         ok = row["issued"]
         label = _label(book, DAY, day, at)
@@ -251,7 +263,7 @@ def project(book, at, *, symbol, day, slot=None):
     for key, r, _ in book.rows(SLOT, at, after=et(day, "00:00").isoformat()):
         if r["day"] != day:
             continue
-        state = _historical_status(row, r)
+        state = inspect(r)
         if state is None:
             check(
                 key == day + "/" + str(r["slot"]) and _read(book, SLOT, key, at) == r,
@@ -264,6 +276,7 @@ def project(book, at, *, symbol, day, slot=None):
                     key == day + "/" + str(r["slot"]) and _read(book, SLOT, key, at) == r,
                     "SHADOW_ROW_CHANGED",
                 )
+                switch.verify_record(book, key, r)
                 f = r["forecast"]
                 first_issue = dict(
                     slot=r["slot"],
@@ -272,10 +285,14 @@ def project(book, at, *, symbol, day, slot=None):
                     forecast_id=f["forecast_id"],
                     prior_card_id=r["features"]["prior_card_id"],
                     feature_snapshot_id=f["feature_snapshot_id"],
-                    model_digest=row["model_digest"],
+                    model_digest=switch.selected(row, r)["model_digest"],
                     r_hat_bps=f["r_hat_bps"],
                     **(dict(model_used=r["application"]["model_used"]) if "application" in r else {}),
                 )
+                if pair := row.get("flow_pair"):
+                    first_issue.update(
+                        flow_policy_ref=pair["digest"], flow_branch=r.get("flow_choice", {}).get("branch")
+                    )
             usage.append(r["end"])
     if excluded:
         payload["excluded_slots"] = excluded
@@ -300,15 +317,17 @@ def project(book, at, *, symbol, day, slot=None):
     nxt = None
     for _, later, _ in book.rows(DAY, at, after=et(day, "00:00").isoformat()):
         if later["day"] > day and later["settings"] == row["settings"] and later["slot_ready"]:
-            scoring.check_day(later)
-            first = next(
-                (
-                    v["end"]
-                    for _, v, _ in book.rows(SLOT, at, after=later["at"])
-                    if v["day"] == later["day"] and _historical_status(later, v)
-                ),
-                None,
-            )
+            later_check = scoring.historical_checker(later)
+            first = None
+            for key, v, _ in book.rows(SLOT, at, after=later["at"]):
+                if v["day"] == later["day"] and later_check(v):
+                    check(
+                        key == later["day"] + "/" + str(v["slot"]) and _read(book, SLOT, key, at) == v,
+                        "SHADOW_ROW_CHANGED",
+                    )
+                    switch.verify_record(book, key, v)
+                    first = v
+                    break
             nxt = dict(
                 day=later["day"],
                 model_version=later["model_version"],
@@ -318,7 +337,15 @@ def project(book, at, *, symbol, day, slot=None):
                 disposition=later["disposition"],
                 reason=later["decision"],
                 samples=later["samples"],
-                first=first,
+                first=first["end"] if first else None,
+                **(
+                    dict(
+                        first_branch=first["flow_choice"]["branch"],
+                        first_model=switch.selected(later, first)["model_digest"],
+                    )
+                    if first and first.get("flow_choice")
+                    else {}
+                ),
             )
             break
     return dict(
@@ -408,6 +435,12 @@ def current(b, at, *, enabled):
         check(rec and rec["slot"] == slot, "SHADOW_SLOT")
         if not scoring.checked(row, rec):
             return dict(result, gaps=rec["forecast"]["reason_codes"])
+        switch.verify_record(b, day + "/" + str(slot), rec)
+        row = switch.selected(row, rec)
+        prefix = switch.prefix(row)
+        if prefix:
+            src.private_read(delivery / (prefix + "model.json"), row["model_pin"])
+            result["daily"] = _day_view(b, row)
         check(instant(rec["at"]) <= instant(at) < instant(rec["expires_at"]), "SHADOW_SLOT_EXPIRED")
         check(
             not guard.withdrawn_since(
@@ -420,16 +453,19 @@ def current(b, at, *, enabled):
             "ISSUE_INTERRUPTION",
         )
         check(
-            src._read(verifier / (str(slot) + ".json"), missing="NO_SLOT_REVIEW") == rec["proof"],
+            src._read(verifier / (prefix + str(slot) + ".json"), missing="NO_SLOT_REVIEW")
+            == rec["proof"],
             "SHADOW_SLOT_REVIEW",
         )
         packet = src._read(
-            delivery / (str(slot) + ".json"), rec["proof"]["payload"], missing="NO_FEATURE_DELIVERY"
+            delivery / (prefix + str(slot) + ".json"),
+            rec["proof"]["payload"],
+            missing="NO_FEATURE_DELIVERY",
         )
         from .feature_producer import PRODUCER
 
         if packet["producer"] == PRODUCER:
-            src.confirm_history(delivery, slot, packet["inputs"]["delivery"]["history_ref"])
+            src.confirm_history(delivery, slot, packet["inputs"]["delivery"]["history_ref"], prefix)
         root, approval = src.connections.minute_source(b.root.parent, day)
         check(plan["minute_pin"] == approval, "SHADOW_MINUTE_PIN")
         with src._directory(root) as fd:

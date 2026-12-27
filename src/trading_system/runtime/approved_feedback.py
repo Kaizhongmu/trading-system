@@ -12,6 +12,7 @@ from .clock import et
 from .inputs import names
 from .metrics import compare
 from .outcomes import bind
+from . import flow_switch as switch
 
 REVIEW = "approved_review"
 PANEL = "approved_panel"
@@ -80,6 +81,7 @@ def _point(row, rec, label, session, frozen):
         realized=features["r_sofar_bps"],
         terms={v["factor_id"]: v["contribution_bps"] for v in f["contributions"]},
         ofi_mode=features["ofi_mode"],
+        **switch.sample_fields(row, rec),
         flow=rec.get("ofi_control"),
         **(
             dict(reversal_refs={k: v["reference"] for k, v in rec["reversals"].items()})
@@ -106,11 +108,14 @@ def review(e, row, at, gaps):
     check(instant(session["close_at"]) <= instant(at), "INTRADAY_REVIEW")
     planned = slot_schedule(session, slot_minutes=2, as_of=at)
     pairs, points = [], []
+    branch_pairs = {k: [] for k in (switch.QUOTE, switch.PROXY)}
     opening_samples = 0
     disputed_quotes = 0
     missing = Counter()
     issued = 0
     frozen = _frozen(row, session)
+    proxy_day = switch.model(row, switch.PROXY) if row.get("flow_pair") else None
+    proxy_frozen = _frozen(proxy_day, session) if proxy_day else None
     observed = set()
     for ident, rec, label in b.rows(SLOT, at, labeled=True, after=et(day, "00:00").isoformat()):
         if rec["day"] != day:
@@ -141,7 +146,10 @@ def review(e, row, at, gaps):
                     del controls["ofi"]
                     disputed_quotes += 1
             if frozen and "market_control" in rec:
-                points.append(_point(row, rec, label, session, frozen))
+                chosen = switch.selected(row, rec)
+                points.append(
+                    _point(chosen, rec, label, session, frozen if chosen is row else proxy_frozen)
+                )
             else:
                 missing["NO_FROZEN_COMPARISON"] += 1
             if slot_opening.warming(rec):
@@ -149,6 +157,8 @@ def review(e, row, at, gaps):
                 controls = {}
             observed.add(slot)
             pairs.append((label["actual_bps"], f["r_hat_bps"], sigma, controls))
+            if rec.get("flow_choice") and not slot_opening.warming(rec):
+                branch_pairs[rec["flow_choice"]["branch"]].append(pairs[-1])
         except src.ERRORS as exc:
             missing[src.reason(exc)] += 1
     for _, rec, _ in b.rows(SLOT, at, after=et(day, "00:00").isoformat()):
@@ -172,25 +182,32 @@ def review(e, row, at, gaps):
         for k, v in paired["paired"].items()
     }
     version = None
+    scope = switch.review_scope(row, points)
     if not missing and len(points) == len(planned) == issued and issued:
         pts = sorted(points, key=lambda x: x["slot"])
-        factors = sorted(k for k, _ in frozen[1].entries)
+        use = proxy_day if scope.get("fit_branch") == switch.PROXY else row
+        main_names = sorted(k for k, _ in frozen[1].entries)
+        proxy_names = sorted(k for k, _ in proxy_frozen[1].entries) if proxy_frozen else []
         for x in pts:
             waiting = x.get("application", {}).get("waiting", ())
-            check(sorted([*x["z"], *waiting]) == factors, "SHADOW_FACTOR_SCOPE")
+            names_used = proxy_names if x.get("flow_branch") == switch.PROXY else main_names
+            check(sorted([*x["z"], *waiting]) == names_used, "SHADOW_FACTOR_SCOPE")
+        mixed = scope and not scope["fit_branch"]
+        factors = [] if mixed else proxy_names if use is proxy_day else main_names
         panel = dict(
             day=day,
             at=at,
             symbol=row["symbol"],
             settings=bind(row["settings"]),
             factors=factors,
-            **(dict(opening_plan=row["opening_plan"]) if "opening_plan" in row else {}),
+            **(dict(opening_plan=use["opening_plan"]) if "opening_plan" in use else {}),
+            **(dict(flow_scope=scope, activation=row["model_digest"]) if scope else {}),
             prior=row["prior"]["prior_card_id"],
-            model=row["model_digest"],
-            rule=row["rule_version"],
+            model=use["model_digest"],
+            rule=use["rule_version"],
             feeds=bind(row["feeds"]),
             **(dict(reversal_profile=row["reversal_profile"]) if "reversal_profile" in row else {}),
-            **slot_flow.panel_identity(row),
+            **({} if mixed else slot_flow.panel_identity(use)),
             points=pts,
         )
         version = bind(panel)
@@ -208,6 +225,14 @@ def review(e, row, at, gaps):
             else {}
         ),
         issued=issued,
+        **(
+            dict(
+                flow_scope=scope,
+                flow_metrics={k: compare(ps, CONTROLS) for k, ps in branch_pairs.items()},
+            )
+            if scope
+            else {}
+        ),
         missing=dict(missing),
         **(dict(disputed_quotes=disputed_quotes) if disputed_quotes else {}),
         pairs=table,

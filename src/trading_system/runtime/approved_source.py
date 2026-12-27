@@ -12,7 +12,7 @@ from ..health import Signal
 from ..market_feed import _directory
 from ..shadow_exchange import private_dir, private_read
 from ..slots import MINUTE
-from . import approved_daily, connections, minute_bridge, restrictions
+from . import approved_daily, connections, minute_bridge, restrictions, flow_switch as switch
 from .inputs import names, utc
 from .integrity import require_environment
 
@@ -115,7 +115,7 @@ def _profile(home, day, mode):
     require_environment(plan, mode)
     control_sources(plan)
     check(
-        set(plan) - {"controls", "residual_mapping", "primary_flow"}
+        set(plan) - {"controls", "residual_mapping", "primary_flow", "flow_pair"}
         == {
             "schema",
             "fixture",
@@ -158,10 +158,32 @@ class Opening:
     daily: dict
     model: dict | None = None
     calculation: object = None
+    proxy: bool = False
+    alternate: object = None
+    pair: dict | None = None
+
+    @property
+    def prefix(self):
+        return switch.PREF if self.proxy else ""
+
+    @property
+    def primary(self):
+        return self.plan["flow_pair"]["profile"] if self.proxy else self.plan.get("primary_flow")
+
+    @property
+    def model_pin(self):
+        return (self.plan["flow_pair"] if self.proxy else self.plan)["model_pin"]
+
+    def filename(self, index):
+        return self.prefix + str(index) + ".json"
 
     def bind(self, home, settings, at, mode):
         """An M2 card is readable even when the matching M3 approval is missing."""
-        m = _read(self.delivery / "model.json", self.plan["model_pin"], missing="NO_VALIDATED_SLOT_MODEL")
+        m = _read(
+            self.delivery / (self.prefix + "model.json"),
+            self.model_pin,
+            missing="NO_VALIDATED_SLOT_MODEL",
+        )
         require_environment(dict(fixture=mode == "fixture", model=m), mode)
         if "residual_mapping" in self.plan:
             check(type(self.plan["residual_mapping"]) is dict, "R02_RESIDUAL_MAPPING")
@@ -172,7 +194,7 @@ class Opening:
             **m,
             at=at,
             residual_mapping=self.plan.get("residual_mapping"),
-            primary_flow=self.plan.get("primary_flow"),
+            primary_flow=self.primary,
         )
         feeds = m["factor_review"]["feeds"]
         peers = m["factor_review"]["roster"][settings["symbol"]]["peers"]
@@ -186,6 +208,16 @@ class Opening:
         check(instant(m["as_of"]) <= instant(self.plan["verified_at"]), "SHADOW_MODEL_CLOCK")
         self.check_minute(home, settings, at, feeds)
         self.model, self.calculation = m, calc
+        if not self.proxy and "flow_pair" in self.plan:
+            check(
+                type(self.plan["flow_pair"]) is dict and _pin(self.plan["flow_pair"].get("model_pin")),
+                "R09_DUAL_APPROVAL",
+            )
+            self.alternate = Opening(
+                self.delivery, self.verifier, self.pin, self.plan, self.daily, proxy=True
+            )
+            self.alternate.bind(home, settings, at, mode)
+            self.pair = switch.freeze(self)
 
     def check_minute(self, home, settings, at, feeds):
         root, pin = connections.minute_source(home, self.plan["day"])
@@ -219,13 +251,13 @@ class Opening:
             "SHADOW_EXPIRED",
         )
         private_read(self.delivery / "daily.json", self.plan["daily_pin"])
-        private_read(self.delivery / "model.json", self.plan["model_pin"])
+        private_read(self.delivery / (self.prefix + "model.json"), self.model_pin)
         return self.check_minute(home, settings, at, self.model["factor_review"]["feeds"])
 
     def slot(self, feed, settings, index, end, at, *, warmed_panel=None):
         """Only a separately witnessed payload can supply references to the computation."""
         mode = feed.book.mode
-        name = str(index) + ".json"
+        name = self.filename(index)
         witness = _read(self.verifier / name, missing="NO_SLOT_REVIEW")
         require_environment(witness, mode)
         check(
@@ -298,7 +330,7 @@ class Opening:
         from .feature_producer import PRODUCER, panel
 
         bound_panel = None
-        required = slot_flow.needed(self.plan.get("primary_flow"), index)
+        required = slot_flow.needed(self.primary, index)
         supplemental = {"flow"} if required else set()
         check(required == ("flow" in inputs["delivery"]), "R02_FLOW_AUTHORITY")
         if packet["producer"] == PRODUCER:
@@ -345,7 +377,8 @@ class Opening:
                 mode,
                 self.pin,
                 self.plan["reviewer"],
-                self.plan["primary_flow"],
+                self.primary,
+                self.prefix,
             )
             check(canonical(material) == canonical(inputs["delivery"]["flow"]), "R02_FLOW_CHANGED")
         points, anchors, expiries = {}, {}, {}
@@ -407,11 +440,11 @@ class Opening:
 def confirm_panel(opening, index, bound_panel):
     if bound_panel is None:
         return
-    confirm_history(opening.delivery, index, bound_panel[1])
+    confirm_history(opening.delivery, index, bound_panel[1], opening.prefix)
 
 
-def confirm_history(delivery, index, history_ref):
-    path = delivery / ("r02-" + str(2 * index % 30) + ".json")
+def confirm_history(delivery, index, history_ref, prefix=""):
+    path = delivery / (prefix + "r02-" + str(2 * index % 30) + ".json")
     try:
         raw = private_read(path)
     except FileNotFoundError:
@@ -437,7 +470,7 @@ def expires_at(start, row, proof, validity):
 
 
 def confirm_slot(opening, index, proof, bound_panel=None):
-    name = str(index) + ".json"
+    name = opening.filename(index)
     current = _read(opening.verifier / name, missing="NO_SLOT_REVIEW")
     check(canonical(current) == canonical(proof), "SHADOW_SLOT_CHANGED")
     private_read(opening.delivery / name, proof["payload"])
@@ -692,24 +725,25 @@ def opening(home, settings, session, at, mode):
     return Opening(delivery, verifier, pin, plan, d)
 
 
-def trade_proof(verifier, index, mode):
-    proof = _read(verifier / ("primary-flow-" + str(index) + ".json"), missing="R02_FLOW_REVIEW")
+def trade_proof(verifier, index, mode, prefix=""):
+    proof = _read(verifier / (prefix + "primary-flow-" + str(index) + ".json"), missing="R02_FLOW_REVIEW")
     require_environment(proof, mode)
     return proof
 
 
-def trade_material(stock, verifier, index, mode, opening_pin, reviewer, profile):
+def trade_material(stock, verifier, index, mode, opening_pin, reviewer, profile, prefix=""):
     """The comparison receipt is never used to grant the primary model access."""
-    check("flow_evidence" not in stock.get("supplement_conflicts", []), "R02_FLOW_CONFLICT")
-    evidence = stock.get("flow_evidence")
+    kind = switch.PROXY_INPUT if prefix else switch.PRIMARY_INPUT
+    check(kind not in stock.get("supplement_conflicts", []), "R02_FLOW_CONFLICT")
+    evidence = stock.get(kind)
     check(evidence and evidence.get(slot_flow.route(profile).field), "R02_FLOW_MISSING")
-    proof = trade_proof(verifier, index, mode)
+    proof = trade_proof(verifier, index, mode, prefix)
     check(proof["opening_pin"] == opening_pin and proof["reviewer"] == reviewer, "R02_FLOW_PROOF")
     return dict(evidence=evidence, proof=proof)
 
 
-def confirm_trade(verifier, index, proof, mode):
-    check(canonical(trade_proof(verifier, index, mode)) == canonical(proof), "R02_FLOW_CHANGED")
+def confirm_trade(verifier, index, proof, mode, prefix=""):
+    check(canonical(trade_proof(verifier, index, mode, prefix)) == canonical(proof), "R02_FLOW_CHANGED")
 
 
 def trade_observation(row, index, rows, end, sampled, packet):
@@ -717,7 +751,7 @@ def trade_observation(row, index, rows, end, sampled, packet):
     check(
         len(rows) == (end - opening) // MINUTE
         and instant(rows[-1]["end"]) == end
-        and rows[-1].get("flow_evidence") == packet["evidence"],
+        and rows[-1].get(switch.topic(row)) == packet["evidence"],
         "R02_FLOW_CHANGED",
     )
     reset = max((k + 1 for k, b in enumerate(rows) if restrictions.interrupted(b)), default=0)
@@ -738,7 +772,7 @@ def trade_observation(row, index, rows, end, sampled, packet):
 def next_supplement(feed, row, rec, after, deadline):
     """Only a clock can advance this check. No future payload reaches the model."""
     clock = feed.db.execute(
-        "SELECT min(ready) FROM inputs WHERE kind IN ('flow_evidence','cost_evidence') "
+        "SELECT min(ready) FROM inputs WHERE kind IN ('flow_evidence','cost_evidence','proxy_flow_evidence') "
         "AND symbol=? AND day=? AND stop=? AND ready>? AND ready<=?",
         (row["symbol"], row["day"], utc(rec["end"]), utc(after), utc(deadline.isoformat())),
     ).fetchone()[0]
@@ -750,7 +784,9 @@ def check_review_flow(feed, rec, at):
     if "primary_flow" in rec:
         check(
             not feed.changed_supplement(
-                "flow_evidence",
+                switch.PROXY_INPUT
+                if rec.get("flow_choice", {}).get("branch") == switch.PROXY
+                else switch.PRIMARY_INPUT,
                 rec["symbol"],
                 rec["day"],
                 rec["end"],
@@ -767,18 +803,18 @@ def checked_trade(feed, row, rec, *, at=None, verifier=None):
     cutoff = at or rec["input_cutoff"]
     end = instant(rec["end"])
     rows = feed.minutes(row["settings"], cutoff, row["day"], rec["end"])[row["symbol"]]
-    check(rows and rows[-1].get("flow_evidence"), "R02_FLOW_CHANGED")
+    check(rows and rows[-1].get(switch.topic(row)), "R02_FLOW_CHANGED")
     raw = trade_observation(
         row,
         rec["slot"],
         rows,
         end,
         rec["features"]["received_at"],
-        dict(evidence=rows[-1]["flow_evidence"], proof=obs["proof"]),
+        dict(evidence=rows[-1][switch.topic(row)], proof=obs["proof"]),
     )
     check(canonical(raw) == canonical(obs), "R02_FLOW_CHANGED")
     if verifier:
-        confirm_trade(verifier, rec["slot"], raw["proof"], feed.book.mode)
+        confirm_trade(verifier, rec["slot"], raw["proof"], feed.book.mode, switch.prefix(row))
 
 
 def reversals_from_feed(feed, row, rec):

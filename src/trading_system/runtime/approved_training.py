@@ -9,6 +9,7 @@ from .approved_feedback import REVIEW, PANEL
 from .approved_settlement import check_day
 from .approved_shadow import DAY
 from .outcomes import bind
+from . import flow_switch as switch
 from .signal_checks import validate_trials
 from .signal_factors import scope
 from .signal_kernel import branch, drift
@@ -33,6 +34,15 @@ def _batch(day, panel, session, cutoff):
     duration = (close - opening) // MINUTE
     selection = scope(day["settings"])
     check(selection[3] == 2 and close <= instant(panel["at"]) <= cutoff, "SHADOW_TRAIN_CLOCK")
+    first = day
+    if day.get("flow_pair"):
+        summary = switch.review_scope(day, panel["points"])
+        check(
+            summary == panel.get("flow_scope") and day["model_digest"] == panel["activation"],
+            "R09_MODEL_SCOPE",
+        )
+        day = switch.fitting_branch(day, summary)
+        check(day["model_digest"] == panel["model"], "R09_MODEL_SCOPE")
     plan = day.get("opening_plan")
     check(panel.get("opening_plan") == plan, "SHADOW_TRAIN_PLAN")
     if plan:
@@ -75,7 +85,20 @@ def _batch(day, panel, session, cutoff):
                 "SHADOW_TRAIN_FLOW",
             )
         end, issued, ready = (instant(row[k]) for k in ("end", "issued", "ready"))
-        state = slot_opening.application(plan, p, end) if plan else None
+        issued_model = day["model_digest"]
+        current_plan = plan
+        current_names = panel["factors"]
+        if first.get("flow_pair"):
+            actual = day if i else first
+            issued_model = actual["model_digest"]
+            current_plan = actual["opening_plan"]
+            current_names = sorted(current_plan["starts"])
+            check(
+                row["model_used_digest"] == actual["model_digest"]
+                and (slot_flow._hash(row["flow_choice_ref"]) if i else row["flow_choice_ref"] is None),
+                "R09_MODEL_SCOPE",
+            )
+        state = slot_opening.application(current_plan, p, end) if plan else None
         waiting = state["waiting"] if state else []
         check(
             row.get("application") == state
@@ -83,7 +106,7 @@ def _batch(day, panel, session, cutoff):
             and opening + (i + 1) * 2 * MINUTE == end
             and end <= issued < end + HORIZON <= close
             and end + HORIZON <= ready <= instant(panel["at"])
-            and sorted([*row["z"], *waiting]) == panel["factors"]
+            and sorted([*row["z"], *waiting]) == current_names
             and (
                 not row["terms"] and row["mean"] == row["drift"]
                 if waiting
@@ -111,7 +134,7 @@ def _batch(day, panel, session, cutoff):
             mean_bps=row["mean"],
             sigma_bps=row["sigma"],
             features_digest=row["feature_ref"],
-            model_version=day["model_digest"],
+            model_version=issued_model,
             contributions=row["terms"],
             **(dict(model_used=state["model_used"], plan_digest=state["plan_digest"]) if state else {}),
             forecast_id=row["forecast"],
@@ -151,7 +174,14 @@ def _current_inputs(feed, day, doc, points, cutoff, reference):
         if row.get("primary_flow_ref"):
             check(
                 not feed.changed_supplement(
-                    "flow_evidence", symbol, day["day"], row["end"], row["issued"], cutoff
+                    switch.PROXY_INPUT
+                    if row.get("flow_branch") == switch.PROXY
+                    else switch.PRIMARY_INPUT,
+                    symbol,
+                    day["day"],
+                    row["end"],
+                    row["issued"],
+                    cutoff,
                 ),
                 "R02_FLOW_CHANGED",
             )
@@ -200,6 +230,13 @@ def _panels(b, settings, dates, through, cutoff, root):
             check_day(row)
             doc = b.read(PANEL, r["panel"])
             check(
+                doc.get("flow_scope") == r.get("flow_scope") and row["model_digest"] == r["model"],
+                "R09_MODEL_SCOPE",
+            )
+            branch = switch.fitting_branch(row, doc.get("flow_scope"))
+            if row.get("flow_pair"):
+                switch.training_refs(b, row, doc)
+            check(
                 bind(doc) == r["panel"]
                 and doc["day"] == row["day"] == r["day"] == d
                 and doc["symbol"] == row["symbol"] == r["symbol"] == settings["symbol"]
@@ -207,9 +244,9 @@ def _panels(b, settings, dates, through, cutoff, root):
                 and row["settings"] == settings
                 and doc["prior"] == row["prior"]["prior_card_id"]
                 and doc["at"] == r["at"]
-                and doc["model"] == row["model_digest"] == r["model"]
+                and doc["model"] == branch["model_digest"]
                 and doc["feeds"] == bind(row["feeds"]) == bind(root["feeds"])
-                and doc["rule"] == row["rule_version"] == root["rule_version"]
+                and doc["rule"] == branch["rule_version"] == root["rule_version"]
                 and doc.get("opening_plan") == root.get("opening_plan")
                 and doc.get("reversal_profile") == root.get("reversal_profile")
                 and slot_flow.matches_panel(root, doc)
@@ -334,6 +371,14 @@ def prepare(e, task):
         )
         days = {d: s for d, s in days.items() if d >= first}
         check(last.get("frozen_model"), "NO_FROZEN_COMPARISON")
+        if last.get("flow_pair"):
+            observed = e.b.read(REVIEW, previous)
+            if observed and instant(observed["at"]) <= task.when:
+                status = observed.get("flow_scope")
+                note["flow_scope"] = status
+                if status and status["fit_branch"] and observed.get("panel"):
+                    last = switch.fitting_branch(last, status)
+                    note["fit_model"] = last["model_digest"]
         names = sorted(x["factor_id"] for x in last["frozen_model"]["coefficients"]["trend"])
         panel, versions, excluded = _panels(e.b, settings, days, previous, task.when, last)
         stats = _learn(panel, days, names, settings, task.when, weekly)
@@ -345,7 +390,11 @@ def prepare(e, task):
             )
         reasons = []
         if previous not in versions:
-            reasons.append("NO_COMPLETE_SESSION")
+            reasons.append(
+                "R09_MIXED_FLOW_DAY"
+                if excluded.get(previous) == "R09_MIXED_FLOW_DAY"
+                else "NO_COMPLETE_SESSION"
+            )
         if len(versions) < train.TRAIN + train.EMBARGO + train.OOS:
             reasons.append("S31_S34_WARMUP")
         if not proposals:

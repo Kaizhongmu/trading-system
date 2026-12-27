@@ -427,7 +427,7 @@ class HistoryPanel(NamedTuple):
         return _historical(frozen, end, self.raw)
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _historical(frozen, end, raw):
     """Only one scheduled close and exact frozen originals. No current prices or permissions."""
     context, history = decode(frozen), decode(raw)

@@ -9,7 +9,7 @@ from ..desk import dispatch_slot, ReviewedSlot
 from ..health import Guard, Signal, stopped
 from ..slots import MINUTE
 from .. import slot_volume, slot_opening, slot_residual, slot_flow, slot_reversal
-from . import approved_source as source, guard, restrictions
+from . import approved_source as source, guard, restrictions, flow_switch as switch
 from .outcomes import bind
 
 DAY = "approved_day"
@@ -51,6 +51,7 @@ def _envelope(row, issued, *, code):
             bind(issued["residual"]) if "residual" in issued else None,
             bind(issued["reversals"]) if "reversals" in issued else None,
             bind(issued["primary_flow"]) if "primary_flow" in issued else None,
+            bind(issued["flow_choice"]) if "flow_choice" in issued else None,
             bind(issued["application"]) if "application" in issued else None,
             bind(issued["flags"]) if "flags" in issued else None,
             bind(issued["validity"]) if "validity" in issued else None,
@@ -155,24 +156,32 @@ class Session:
 
         self.home = home
         self.code = code_version()
+        self._alternate = None
+        self._clear_pending()
+        self.produce = produce
+        self._history_attempt = None
+        self._history_ready = None
+        self.loaded = None
+
+    def _clear_pending(self):
         self.prepared = None
+        self.last_error = None
         self.attempted = None
         self.flow_gap = None
         self.primary_gap = None
         self._flow_warm = None
         self.last_execution_poll = None
         self._schemas = None
-        self.produce = produce
-        self._history_attempt = None
-        self._history_ready = None
+        self._bar_phase = None
         self.delivery = None
-        self.loaded = None
 
     def _activate(self, e, day, settings, at):
         session = e.dates[day]
         row = _base(day, settings, session, at)
         row["code"] = self.code
         self.loaded = None
+        self._alternate = None
+        self._clear_pending()
         try:
             status = _unavailable(e, settings, at)
             check(not status or status == ["HOLD_PART2"], status[0] if status else "HOLD")
@@ -206,6 +215,9 @@ class Session:
             # A Part 2 incident blocks activation of the minute model only.
             check(not status, "HOLD_PART2")
             ctx.bind(self.home, settings, at, e.b.mode)
+            if ctx.pair:
+                check(self.produce, "R09_DUAL_APPROVAL")
+                row["flow_pair"] = ctx.pair
             params = ctx.model
             model = params["model"]
             row.update(
@@ -273,7 +285,8 @@ class Session:
             ctx.bind(self.home, settings, row["at"], e.b.mode)
             check(
                 row["prior"] == ctx.daily["prior"]
-                and row["model_digest"] == ctx.model["verified_digest"],
+                and row["model_digest"] == ctx.model["verified_digest"]
+                and row.get("flow_pair") == ctx.pair,
                 "SHADOW_RESTART",
             )
             self.loaded = (day, ctx)
@@ -311,7 +324,7 @@ class Session:
         row = e.b.read(DAY, task.target)
         if not row or not row["slot_ready"]:
             return
-        from .feature_producer import PRODUCER, panel
+        from .feature_producer import PRODUCER, panel, idle_bars
 
         try:
             ctx = self._restore(e, row, now.isoformat())
@@ -320,7 +333,14 @@ class Session:
             end = instant(task.when.isoformat()) - timedelta(seconds=8)
             with _slot_validation(task.key)(task.key, final=True):
                 panel(ctx, 2 * int(task.part) % 30, end)
+                if int(task.part) and ctx.alternate:
+                    panel(ctx.alternate, 2 * int(task.part) % 30, end)
             self._history_ready = task.key
+            key = task.target + "/" + task.part
+            phase = e.restored_minutes.validation_phase(key)
+            with phase(key):
+                idle_bars(e, ctx, row["settings"], end, now)
+            self._bar_phase = (key, phase)
         except source.ERRORS:
             # A missing or late delivery is retried and classified at the real
             # close. Preparation alone cannot qualify or disqualify a slot.
@@ -360,7 +380,7 @@ class Session:
             row["settings"], day, end, now.isoformat()
         ):
             return
-        if self.attempted == key and not row.get("controls"):
+        if self.attempted == key and not row.get("controls") and not row.get("flow_pair"):
             return
         if e.restored_minutes.gap(
             row["settings"],
@@ -379,62 +399,35 @@ class Session:
                 from .approved_flow import capture
 
                 self.flow_gap = (key, capture(e, ctx, row, index, end, now.isoformat()))
-            if self.attempted == key:
+            if not row.get("flow_pair") or not index:
+                self._prime_one(e, ctx, row, key, index, end, now)
                 return
-            if self.produce:
-                from .feature_producer import produce, PRODUCER
-
-                check(ctx.plan["producer"] == PRODUCER, "FEATURE_MODE")
-                name = str(index) + ".json"
-                if not (ctx.delivery / name).exists() and not (ctx.verifier / name).exists():
-                    # Only use the actual current minute after its imported receipt.
-                    if not self.delivery or self.delivery[0] != key:
-                        try:
-                            # The two callers re-read every byte and all permissions.
-                            # Reuse only exact schema successes for this single slot.
-                            phase = e.restored_minutes.validation_phase(key)
-                            with phase(key):
-                                result = produce(e, ctx, row["settings"], index, end, now.isoformat())
-                            self._schemas = (key, end, phase)
-                        except source.ERRORS as exc:
-                            fault = source.reason(exc)
-                            if fault in ("R02_FLOW_MISSING", "R02_FLOW_REVIEW", "R02_FLOW_PENDING"):
-                                self.primary_gap = (key, fault)
-                                return
-                            if fault in (
-                                "SHADOW_MINUTE_GAP",
-                                "MARKET_MINUTE_EVIDENCE",
-                                "SYMBOL_MINUTE_GUARD",
-                                "MARKET_MINUTE_GUARD",
-                            ):
-                                return
-                            result = dict(status="WITHHELD", reason=fault, slot=index, day=day)
-                        self.primary_gap = None
-                        self.delivery = (key, result)
-                    return
-            if not (ctx.verifier / (str(index) + ".json")).is_file():
+            # Each route owns its own proposal, witness, panels and prepared
+            # calculation. An early proxy cannot occupy the book's slot file.
+            if not self._alternate:
+                self._alternate = copy(self)
+                self._alternate._clear_pending()
+            limit = end + switch.GATE
+            reference = e.b.read(switch.CHOICE, key)
+            if reference:
                 return
-            settings = row["settings"]
-            at = now.isoformat()
-            ctx.current(self.home, settings, at, e.b.mode)
-            signal, inputs, proof, anchors, prefix, panel, expiries = ctx.slot(
-                e.feed, settings, index, end, at
-            )
-            self.attempted = key
-            circuit = Guard({})
-            phase = (
-                self._schemas[2] if self._schemas and self._schemas[0] == key else _slot_validation(key)
-            )
-            self._schemas = None
-            with phase(key, final=True):
-                ready = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
-            self.prepared = (
-                key,
-                bind([row["opening_pin"], proof, anchors, prefix, expiries]),
-                ready,
-                circuit,
-                panel,
-            )
+            shared = {}
+            for branch, primer, context in (
+                (switch.QUOTE, self, ctx),
+                (switch.PROXY, self._alternate, ctx.alternate),
+            ):
+                observed = e.clock() if e.clock else now
+                if observed > limit:
+                    break
+                if e.b.read(switch.READY, key + "/" + branch):
+                    continue
+                primer._bar_phase = self._bar_phase
+                primer._prime_one(
+                    e, context, switch.model(row, branch), key, index, end, observed, shared=shared
+                )
+            latest = e.clock() if e.clock else now
+            if latest >= limit:
+                switch.lock(e.b, row, key, index, end, latest.isoformat(), self._causes(key))
         except source.ERRORS:
             # The single scheduled decision always reopens the source, including
             # after incomplete transport or a verifier that was not yet ready.
@@ -455,8 +448,134 @@ class Session:
                     if snapshot:
                         self._flow_warm = (key, snapshot)
 
+    def lock_due(self, e, task, at):
+        """A poll may jump from t+6 to t+8. Preserve that actual lock across a restart."""
+        index = int(task.part)
+        if not index or not self.produce:
+            return
+        row = e.b.read(DAY, task.target)
+        if not row or not row.get("flow_pair") or not row["slot_ready"] or row["code"] != self.code:
+            return
+        key = task.target + "/" + str(index)
+        end = instant(task.when.isoformat()) - timedelta(seconds=8)
+        try:
+            switch.lock(e.b, row, key, index, end, at, self._causes(key))
+        except source.ERRORS:
+            # Keep the ordinary study available. The reviewed consumer
+            # independently demands an intact lock and both readiness records.
+            return
+
+    def _causes(self, key):
+        reasons = {}
+        for branch, p in ((switch.QUOTE, self), (switch.PROXY, self._alternate)):
+            if p is None:
+                continue
+            if p.primary_gap and p.primary_gap[0] == key:
+                reasons[branch] = p.primary_gap[1]
+            if p.delivery and p.delivery[0] == key and p.delivery[1].get("reason"):
+                reasons[branch] = p.delivery[1]["reason"]
+            if p.last_error and p.last_error[0] == key:
+                reasons[branch] = p.last_error[1]
+        return reasons
+
+    def _prime_one(self, e, ctx, row, key, index, end, now, *, shared=None):
+        try:
+            if self.attempted == key:
+                return
+            if self.produce:
+                from .feature_producer import produce, PRODUCER
+
+                check(ctx.plan["producer"] == PRODUCER, "FEATURE_MODE")
+                name = ctx.filename(index)
+                if not (ctx.delivery / name).exists() and not (ctx.verifier / name).exists():
+                    # Only use the actual current minute after its imported receipt.
+                    if not self.delivery or self.delivery[0] != key:
+                        try:
+                            # The two callers re-read every byte and all permissions.
+                            # Reuse only exact schema successes for this single slot.
+                            phase = (
+                                self._bar_phase[1]
+                                if self._bar_phase and self._bar_phase[0] == key
+                                else e.restored_minutes.validation_phase(key)
+                            )
+                            with phase(key):
+                                try:
+                                    result = produce(
+                                        e,
+                                        ctx,
+                                        row["settings"],
+                                        index,
+                                        end,
+                                        now.isoformat(),
+                                        shared=shared,
+                                    )
+                                except source.ERRORS as exc:
+                                    # Missing supplemental ticks should not consume the idle
+                                    # schema work of either estimator. Keep no failed result.
+                                    fault = source.reason(exc)
+                                    if fault in (
+                                        "R02_FLOW_MISSING",
+                                        "R02_FLOW_REVIEW",
+                                        "R02_FLOW_PENDING",
+                                    ):
+                                        self.primary_gap = (key, fault)
+                                        return
+                                    raise
+                            self._schemas = (key, end, phase)
+                        except source.ERRORS as exc:
+                            fault = source.reason(exc)
+                            if fault in (
+                                "SHADOW_MINUTE_GAP",
+                                "MARKET_MINUTE_EVIDENCE",
+                                "SYMBOL_MINUTE_GUARD",
+                                "MARKET_MINUTE_GUARD",
+                            ):
+                                return
+                            result = dict(status="WITHHELD", reason=fault, slot=index, day=row["day"])
+                        self.primary_gap = None
+                        self.delivery = (key, result)
+                    return
+            if not (ctx.verifier / ctx.filename(index)).is_file():
+                return
+            settings = row["settings"]
+            at = now.isoformat()
+            ctx.current(self.home, settings, at, e.b.mode)
+            signal, inputs, proof, anchors, prefix, panel, expiries = ctx.slot(
+                e.feed, settings, index, end, at
+            )
+            self.attempted = key
+            circuit = Guard({})
+            phase = (
+                self._schemas[2] if self._schemas and self._schemas[0] == key else _slot_validation(key)
+            )
+            self._schemas = None
+            with phase(key, final=not row.get("flow_pair")):
+                ready = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
+            self.prepared = (
+                key,
+                bind([row["opening_pin"], proof, anchors, prefix, expiries]),
+                ready,
+                circuit,
+                panel,
+            )
+            if row.get("flow_pair") and index:
+                if ready.stop:
+                    self.last_error = (key, (ready.stop.get("reason_codes") or ["R09_MODEL_REJECTED"])[0])
+                    return
+                finished = e.clock() if e.clock else now
+                check(finished >= now, "SHADOW_CLOCK")
+                if finished > end + switch.GATE:
+                    self.last_error = (key, "R09_LATE_REVIEW")
+                    return
+                switch.register(e.b, row, key, index, end, finished, inputs, proof, self.prepared[1])
+        except source.ERRORS as exc:
+            self.last_error = (key, source.reason(exc))
+            self.prepared = None
+
     def _slot(self, e, task, settings, at):
-        self._schemas = None
+        self._schemas = self._bar_phase = None
+        if self._alternate:
+            self._alternate._schemas = self._alternate._bar_phase = None
         day, index = task.target, int(task.part)
         end = instant(task.when.isoformat()) - timedelta(seconds=8)
         key = day + "/" + str(index)
@@ -510,28 +629,44 @@ class Session:
                     state.append("SHADOW_MINUTE_GAP")
                 raise ValueError(state[0])
             ctx = self._restore(e, row, at)
-            if self.produce:
+            chosen = self
+            choice = None
+            if row.get("flow_pair") and index:
+                choice = switch.locked(e.b, key)
+                check(instant(choice["at"]) <= instant(at), "R09_CHOICE_CHANGED")
+                rec["flow_choice"] = choice
+                fallback["flow_choice"] = choice
+                switch.verify_record(e.b, key, rec)
+                check(choice["branch"], "R09_NO_READY_FLOW")
+                row = switch.model(row, choice["branch"])
+                if choice["branch"] == switch.PROXY:
+                    ctx = ctx.alternate
+                    chosen = self._alternate
+                    ctx.current(self.home, settings, at, e.b.mode)
+                check(ctx.model["verified_digest"] == choice["model"], "R09_MODEL_SCOPE")
+            if self.produce and chosen:
                 from .feature_producer import PRODUCER
 
                 check(ctx.plan["producer"] == PRODUCER, "FEATURE_MODE")
                 if (
-                    self.primary_gap
-                    and self.primary_gap[0] == key
-                    and not (ctx.delivery / (str(index) + ".json")).exists()
+                    chosen.primary_gap
+                    and chosen.primary_gap[0] == key
+                    and not (ctx.delivery / ctx.filename(index)).exists()
                 ):
-                    raise ValueError(self.primary_gap[1])
-                if self.delivery and self.delivery[0] == key:
-                    rec["feature_delivery"] = self.delivery[1]
+                    raise ValueError(chosen.primary_gap[1])
+                if chosen.delivery and chosen.delivery[0] == key:
+                    rec["feature_delivery"] = chosen.delivery[1]
                     check(
-                        self.delivery[1]["status"] == "AWAITING_REVIEW",
-                        self.delivery[1].get("reason", "FEATURE_NOT_READY"),
+                        chosen.delivery[1]["status"] == "AWAITING_REVIEW",
+                        chosen.delivery[1].get("reason", "FEATURE_NOT_READY"),
                     )
-                    private_payload = source.private_read(ctx.delivery / (str(index) + ".json"))
+                    private_payload = source.private_read(ctx.delivery / ctx.filename(index))
                     check(
-                        source.digest(private_payload) == self.delivery[1]["payload"], "FEATURE_CHANGED"
+                        source.digest(private_payload) == chosen.delivery[1]["payload"], "FEATURE_CHANGED"
                     )
-            warm = self.prepared if self.prepared and self.prepared[0] == key else None
-            self.prepared = None
+            warm = chosen.prepared if chosen and chosen.prepared and chosen.prepared[0] == key else None
+            if chosen:
+                chosen.prepared = None
             signal, inputs, proof, anchors, prefix, panel, expiries = ctx.slot(
                 e.feed, settings, index, end, at, warmed_panel=warm[4] if warm else None
             )
@@ -544,6 +679,14 @@ class Session:
                 )
             else:
                 prepared = ReviewedSlot(signal, copy(ctx.calculation), inputs, circuit)
+            if choice:
+                grant = choice["qualified"][choice["branch"]]
+                check(
+                    grant["binding"] == bind([row["opening_pin"], proof, anchors, prefix, expiries])
+                    and not prepared.stop
+                    and grant["witness"] == bind(proof),
+                    "R09_CHOICE_CHANGED",
+                )
             validity = dict(
                 schema="minute-validity/1",
                 minute=ctx.current(self.home, settings, now(), e.b.mode),

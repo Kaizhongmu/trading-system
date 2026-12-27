@@ -51,7 +51,7 @@ def absent_index_volume(row):
     )
 
 
-BOOK_SUPPLEMENTS = ("flow_evidence", "cost_evidence")
+BOOK_SUPPLEMENTS = ("flow_evidence", "cost_evidence", "proxy_flow_evidence")
 
 
 def validate_supplement(kind, row, ready):
@@ -67,7 +67,14 @@ def validate_supplement(kind, row, ready):
         and record["verified_ref"].strip(),
         "SUPPLEMENT",
     )
-    if kind == "flow_evidence":
+    if kind in ("flow_evidence", "proxy_flow_evidence"):
+        if kind == "proxy_flow_evidence":
+            check(
+                record.get("trades")
+                and "quotes" not in record
+                and set(record.get("manifests", {})) == {"trade"},
+                "R09_PROXY_INPUT",
+            )
         check(
             type(record.get("manifests")) is dict
             and any(type(record.get(k)) is list and record[k] for k in ("quotes", "trades")),

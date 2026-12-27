@@ -160,3 +160,12 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
   .used-reversals>.scroll+.scroll td:nth-child(6)::before{content:"方向倍率"}
   .used-reversals>.scroll+.scroll td:nth-child(7)::before{content:"贡献 bp"}
 }
+
+.fill-values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:13px 0;margin:10px 0;border-block:1px solid var(--line);font-variant-numeric:tabular-nums}
+.fill-values small,.fill-values b{display:block;overflow-wrap:anywhere}
+.fill-values b{font-size:17px;margin-top:4px}
+@media(max-width:620px){
+  .fill-values{grid-template-columns:minmax(0,1fr);gap:6px}
+  .fill-values>div{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+  .fill-values b{margin:0}
+}
