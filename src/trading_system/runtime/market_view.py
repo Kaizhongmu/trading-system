@@ -99,6 +99,13 @@ def snapshot(book, settings, at):
             if ix >= n and all(bars[ix - n : ix + 1]) and not any(map(raw_action, bars[ix - n : ix + 1])):
                 base["return_" + str(n)] = log_bps(bars[ix - n]["close"], bar["close"])
         if index == 0:
+            # The display may overlay today's regular-session prices only on
+            # exactly the same price basis and venue as the closed series.
+            base.update(
+                currency=bar.get("currency"),
+                venue_scope=bar.get("venue_scope"),
+                edition=bar.get("adjustment_version"),
+            )
             base["prices"] = [
                 dict(
                     day=d,

@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack, closing
 from datetime import date, timedelta
 from functools import lru_cache
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import secrets
@@ -25,6 +26,8 @@ WEB = REPO / "web"
 FILES = {
     "/": ("console.html", "text/html"),
     "/console.js": ("console.js", "text/javascript"),
+    "/day-canvas.js": ("day-canvas.js", "text/javascript"),
+    "/day-tape.js": ("day-tape.js", "text/javascript"),
     "/price-board.js": ("price-board.js", "text/javascript"),
     "/agent-flow.js": ("agent-flow.js", "text/javascript"),
     "/agent-flow.css": ("agent-flow.css", "text/css"),
@@ -107,17 +110,21 @@ def _slot_status(book, day, at, requested, settings, daily, current, first):
         ),
         None,
     )
-    result["next_end"] = next(
-        ((j.when - timedelta(seconds=8)).isoformat() for j in jobs if j.when > now), None
-    )
+    next_due = next((j.when for j in jobs if j.when > now), None)
+    result["next_end"] = (next_due - timedelta(seconds=8)).isoformat() if next_due else None
+    result["next_due"] = next_due.isoformat() if next_due else None
     if not due:
         return dict(result, state="BEFORE" if now < instant(opening) else "FIRST_SLOT")
     end = due.when - timedelta(seconds=8)
     result.update(slot=int(due.part), end=end.isoformat(), due=due.when.isoformat())
     if current and current["symbol"] == symbol and current["slot"] == result["slot"]:
-        return dict(
-            result, state="ISSUED" if current["prediction"].get("mean_bps") is not None else "STOPPED"
-        )
+        prediction = current["prediction"]
+        if prediction.get("mean_bps") is None:
+            return dict(result, state="STOPPED")
+        from .signal_kernel import verified
+
+        ref = prediction.get("digest") if verified(prediction) else None
+        return dict(result, state="ISSUED", issue_ref=ref)
     task = book.read("task", due.key)
     if task and instant(task["at"]) <= now and task.get("status") in ("MISSED", "FAULT"):
         return dict(result, state=task["status"], error=task.get("error"))
@@ -888,7 +895,7 @@ def study_key(name):
     return digest(name.encode("utf-8"))[:24]
 
 
-def display(home, params, archive, clock, mode, *, approved=False, runtime=None):
+def display(home, params, archive, clock, mode, *, approved=False, runtime=None, tape=None):
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
     # Research, intraday and log pages need the current journal and the menu,
     # not a second verification of the last historical simulation at startup.
@@ -990,6 +997,7 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
                     value["as_of"],
                     current=not run and not day and slot is None,
                     market=value.get("market"),
+                    tape=tape,
                 )
             except (ValueError, TypeError, KeyError, OSError, OverflowError, sqlite3.Error):
                 # A failed display feed must not hide or create a model result.
@@ -1031,6 +1039,10 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
 
 
 def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies=None):
+    from .day_tape import Tape
+
+    tape = Tape()
+
     def service_snapshot():
         data = runtime.copy()
         data.pop("_agent_activity", None)
@@ -1038,6 +1050,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
             data["workspace"] = digest(str(home.resolve()).encode())
         if mode in ("local", "fixture"):
             data["current_view"] = True
+            data["day_tape"] = True
         return data
 
     class Handler(BaseHTTPRequestHandler):
@@ -1048,10 +1061,18 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
             super().setup()
             self.connection.settimeout(5)
 
-        def reply(self, status, body, mime="application/json"):
+        def reply(self, status, body, mime="application/json", *, compress=False):
             data = body if type(body) is bytes else canonical(body)
+            headers = {}
+            if compress and len(data) >= 8192:
+                headers["Vary"] = "Accept-Encoding"
+                encodings = self.headers.get("Accept-Encoding", "").lower().split(",")
+                if any(enc.strip() == "gzip" for enc in encodings):
+                    data = gzip.compress(data, compresslevel=1, mtime=0)
+                    headers["Content-Encoding"] = "gzip"
             self.send_response_only(status)
             for key, value in {
+                **headers,
                 "Content-Type": mime + "; charset=utf-8",
                 "Content-Length": str(len(data)),
                 "Cache-Control": "no-store",
@@ -1142,6 +1163,23 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                             clock,
                         ),
                     )
+                if self.path == "/api/day-quote" and mode in ("local", "fixture"):
+                    if self.headers.get_all("X-Desk-Token") != [token]:
+                        return self.reply(403, dict(error="DAY_TOKEN"))
+                    try:
+                        result = tape.delta(
+                            home,
+                            mode,
+                            clock().astimezone(ET).isoformat(),
+                            day=self.headers.get("X-Session-Day"),
+                            symbol=self.headers.get("X-Desk-Symbol"),
+                            revision=self.headers.get("X-Selection-Revision"),
+                        )
+                    except ValueError as exc:
+                        if str(exc) == "DAY_SCOPE":
+                            return self.reply(409, dict(error="DAY_SCOPE"))
+                        raise
+                    return self.reply(200, result)
                 if url.path == "/api/desk":
                     params = parse_qs(
                         url.query, max_num_fields=4, keep_blank_values=True, strict_parsing=True
@@ -1162,6 +1200,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         mode,
                         approved=runtime.get("approved_shadow") is True,
                         runtime=runtime,
+                        tape=tape,
                     )
                     return self.reply(
                         200,
@@ -1171,6 +1210,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                             service=observed_service,
                             replay_available=bool(studies) and mode == "local",
                         ),
+                        compress=True,
                     )
                 return self.reply(404, dict(error="NOT_FOUND"))
             except (ValueError, TypeError, KeyError, sqlite3.Error, OSError):

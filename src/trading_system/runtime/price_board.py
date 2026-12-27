@@ -143,6 +143,8 @@ def _preview(book, symbol, opening, closing, now):
             and item["purpose"] == "display_only",
             "CHART_SCOPE",
         )
+        if "trade" in item and "start" not in item:
+            return dict(state="not_configured", source=source)
         point = instant(item["as_of"])
         check(opening <= point < closing and start <= point <= seen <= now, "CHART_CLOCK")
         begin = point.replace(second=0, microsecond=0)
@@ -213,8 +215,16 @@ def _minutes(book, settings, at, day, opening, end):
         hourly = dict(
             source=newest["source"],
             basis=adjustment_kind(newest),
+            currency=newest.get("currency"),
+            venue_scope=newest.get("venue_scope"),
+            edition=newest.get("adjustment_version"),
             observed=newest["end"],
-            received=newest.get("archive_received_at", newest["available_at"]),
+            received=newest.get("archive_received_at")
+            or newest.get("received_at")
+            or newest["available_at"],
+            receipt_kind="received"
+            if newest.get("archive_received_at") or newest.get("received_at")
+            else "known",
             known=newest["available_at"],
         )
     return dict(
@@ -222,7 +232,7 @@ def _minutes(book, settings, at, day, opening, end):
     )
 
 
-def project(book, settings, at, *, current, market=None):
+def project(book, settings, at, *, current, market=None, tape=None):
     symbol = ticker(settings["symbol"])
     day = date_at(at)
     now = instant(at)
@@ -251,7 +261,10 @@ def project(book, settings, at, *, current, market=None):
     opening, closing = instant(session["open_at"]), instant(session["close_at"])
     end = min(now.replace(second=0, microsecond=0), closing)
     if opening < end:
-        chart["minute"] = _minutes(book, settings, at, day, opening, end)
+        try:
+            chart["minute"] = _minutes(book, settings, at, day, opening, end)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            chart["minute"] = dict(bars=[], gaps=(end - opening) // MINUTE, invalid=True)
     if not historical and opening <= now < closing and book.mode in {"local", "fixture"}:
         preview = _preview(book, symbol, opening, closing, now)
         last = chart["minute"]
@@ -260,4 +273,20 @@ def project(book, settings, at, *, current, market=None):
         ):
             preview = dict(state="source_conflict")
         chart["preview"] = preview
+        from .day_tape import Tape
+
+        try:
+            latest = (tape or Tape()).project(book, symbol, opening, closing, now, minutes=last)
+            if latest["state"] == "not_configured":
+                if last.get("invalid"):
+                    latest = dict(state="source_conflict")
+                elif preview["state"] not in ("forming", "not_configured"):
+                    latest = {
+                        k: v
+                        for k, v in preview.items()
+                        if k in ("state", "source", "delay_seconds", "observed", "received")
+                    }
+            chart["today"] = latest
+        except (KeyError, TypeError, ValueError, OSError, OverflowError):
+            chart["today"] = dict(state="rejected")
     return chart

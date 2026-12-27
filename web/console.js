@@ -152,7 +152,7 @@ let expiryTimer,updateTimer;
 let openingStudy=studyLocation(location.search),deskSearch=location.search;
 const body=$("body");
 function message(txt=""){$("notice").textContent=txt;$("notice").hidden=!txt;}
-function screen(s){if(typeof PriceBoard!=="undefined")PriceBoard.hide();body.replaceChildren(s);}
+function screen(s,keepBoard=false){if(!keepBoard&&typeof PriceBoard!=="undefined")PriceBoard.hide();body.replaceChildren(s);}
 function selectOptions(select,options,value){
   select.replaceChildren(...options.map(([v,t])=>new Option(t,v,false,v===value)));
 }
@@ -874,7 +874,7 @@ function daily(d){
     p("使用本页截止时已登记的标签。市场 "+r.event_tracking.market+" · 板块 "+r.event_tracking.sector+"。","note"),
     eventWindows(r.event_tracking.events,r.event_tracking.windows)));
   out.append(eventLedger(r));
-  screen(out);
+  screen(out,true);
 }
 
 function draw(canvas,series){
@@ -1091,7 +1091,7 @@ function studyShelf(open){
 }
 function live(d,poll=false){
   const root=body.firstElementChild;
-  const revision=mode?null:liveRevision(d,Date.now());
+  const revision=mode?null:liveRevision(d,d.mode==="fixture"?Date.parse(d.as_of):Date.now());
   const openStudy=!!root?.querySelector?.("details[data-studies][open]");
   const historyReady=d.mode!=="local"||(archivedPoint?.node.isConnected&&(!openStudy||pastPanel?.isConnected));
   if(poll&&!mode&&!postingRefresh&&!awaitingRefresh&&historyReady&&livePanels.get(root)===revision){
@@ -1105,8 +1105,7 @@ function live(d,poll=false){
     return;
   }
   const a=d.live, model=currentCost(a,d.mode==="local"&&!mode,Date.now());
-  const valid=Boolean(mode||d.mode==="fixture"||currentLocal(a,Date.now()));
-  let show=valid&&model?.mean_bps!=null;
+  const show=model?.mean_bps!=null&&Boolean(boardContext(d).prediction);
   const s=d.active_settings||d.selection;
   let out=box("liveEvidence",title("03　盘中预测",s.symbol+" · 未来六分钟",s.minutes+" 分钟一格，使用已经结束的行情柱。"+(mode?"仅展示隔离回放中写入的预测。":"过期或必需行情缺失时停止展示数值。")));
   const approved=shadowArea(d,true);
@@ -1154,7 +1153,7 @@ function live(d,poll=false){
   }
   if(d.series.length)out.append(panel(s.symbol+" · "+d.day+" 最近时格 · 历史",table(["格末","预测","上涨概率","波动","状态"],d.series.slice(-12).reverse().map(x=>[hm(x[1]),ret(x[2]),pct(x[4]),bp(x[3]),x[2]==null?"停报":"研究记录"]))));
   if(!mode&&!postingRefresh&&!awaitingRefresh)livePanels.set(out,revision);
-  screen(out);
+  screen(out,true);
 }
 function assessment(d){
   const r=d.report;
@@ -1377,8 +1376,12 @@ function checkClock(){
   const changed=refreshTrial(now);
   if(state&&(changed||expired||rollback||["day","research","live"].includes(page)&&!mode&&!dayFresh(state,now))){
     resetPast();forgetPoint();
-    screen(empty("正在核对时效…"));
-    if(!reading||rollback)reload();
+    const sameSession=expired&&!changed&&!rollback&&state.chart&&!state.chart.error&&dayFresh(state,now);
+    if(sameSession){
+      showBoard(state);
+      if(page==="live")body.replaceChildren(empty("正在核对当前时格…"));
+    }else screen(empty("正在核对时效…"));
+    if(!reading||rollback)reload(sameSession);
     return true;
   }
   return false;
@@ -1624,6 +1627,20 @@ function beforeSelection(d,poll){
   }
   screen(out);
 }
+let nextSlotTimer;
+function armNextSlot(d){
+  clearTimeout(nextSlotTimer);
+  if(mode||d.run||d.mode!=="local"||d.chart?.historical||d.chart?.phase!=="during"||!d.slot_status||
+      !["#day","#live"].includes(location.hash)||d.slot_status?.symbol!==d.selection?.symbol)return;
+  const slot=d.slot_status,now=Date.now(),due=Date.parse(slot.next_due);
+  // Read the same journal as regular refresh. The price cursor never advances this timer.
+  const delay=slot.state==="PROCESSING"?550:Number.isFinite(due)?Math.max(150,due-now+180):null;
+  if(delay===null)return;
+  const ticket=epoch;
+  nextSlotTimer=setTimeout(()=>{
+    if(ticket===epoch&&!reading&&!mode&&!document.hidden&&!postingRefresh)reload(true);
+  },delay);
+}
 function boardContext(d){
   const symbol=d.selection.symbol,archived=d.mode==="replay";
   const now=d.mode==="local"?Date.now():Date.parse(d.as_of);
@@ -1633,15 +1650,31 @@ function boardContext(d){
   const card=pending?.card||(archived||phase==="during"||phase==="before"?active:null);
   const label=pending?.label||(archived?"历史先验":active&&card?"当日已锁定":"等待下一版");
   const issue=d.live?.symbol===symbol&&d.live.day===d.day?d.live:null;
-  const eligible=issue&&(archived||d.mode==="fixture"&&Date.parse(issue.at)<=now&&now<Date.parse(issue.prediction?.expires_at)||d.mode==="local"&&currentLocal(issue,now));
-  const prediction=eligible&&active&&d.slot_status?.state!=="STOPPED"&&issue.prediction?.status!=="NO_PREDICTION"&&issue.prediction?.card_version===active.version
-      ?currentCost(issue,d.mode==="local",now):null;
+  const slot=d.slot_status,m=issue?.prediction,issuedAt=Date.parse(issue?.at);
+  const eligible=issue&&(archived||phase==="during"&&
+    (d.mode==="fixture"&&issuedAt<=now&&now<Date.parse(m?.expires_at)||d.mode==="local"&&currentLocal(issue,now)));
+  const bound=issue&&active&&slot?.state==="ISSUED"&&slot.day===d.day&&slot.symbol===symbol&&
+    slot.slot===issue.slot&&m?.slot===issue.slot&&m.day===d.day&&m.card_version===active.version&&
+    m.model_version&&m.digest&&(!("issue_ref" in slot)&&!("next_due" in slot)||slot.issue_ref===m.digest)&&
+    Date.parse(slot.end)===Date.parse(issue.end)&&Date.parse(m.slot_end)===Date.parse(issue.end)&&
+    Date.parse(m.issued_at)===issuedAt&&issuedAt<=Date.parse(d.as_of)&&
+    Date.parse(m.horizon_end)===Date.parse(issue.end)+360000;
+  const prediction=eligible&&bound&&m.status!=="NO_PREDICTION"?currentCost(issue,d.mode==="local",now):null;
   const issueReasons=[...(issue?.prediction?.gaps||[]),...(d.day_gaps||[])];
   const stopped=issue&&(issue.prediction?.status==="NO_PREDICTION"||d.slot_status?.state==="STOPPED");
   const reason=d.active_settings?.symbol&&d.active_settings.symbol!==symbol?"选股已切换，等待下一次准备。当前标的尚未签发。":
     d.price_study?"本次仅回放日线。":
+    !archived&&phase==="closed"?"今日休市。":
+    !archived&&phase==="after"?"已收盘，过往时格请在历史区查看。":
+    !archived&&phase==="before"?"盘前准备，等待常规交易开始。":
+    slot?.state==="PROCESSING"?"正在核对本格签发回执。":
+    slot?.state==="MISSED"?"本格停报 · 已错过签发时间，不补发。":
+    slot?.state==="FAULT"?"本格停报 · 计算失败，请查看运行记录。":
+    slot?.state==="NO_RECEIPT"?"本格停报 · 未收到签发回执。":
+    slot?.state==="FIRST_SLOT"?"等待首个时格闭合并完成核验。":
     stopped?"本格停报 · "+([...new Set(issueReasons)].slice(0,3).map(tr).join(" · ")||"尚无合格预测。"):
     issue&&!eligible?"上一格已失效，等待下一次合格签发。":
+    issue&&!bound?"本格停报 · 时格、先验或模型版本不符。":
     issueReasons.length?"本格停报 · "+[...new Set(issueReasons)].slice(0,3).map(tr).join(" · "):
     phase==="closed"?"今日休市。":phase==="after"?"已收盘，过往时格请在历史区查看。":
     active&&card?"日卡已锁定，等待合格的闭合分钟行情。":"等待日卡和已闭合行情。";
@@ -1691,7 +1724,7 @@ function render(poll=false){
   if(!d.selection&&page!=="report"){beforeSelection(d,poll);return;}
   const mismatch=d.active_settings&&d.selection&&d.active_settings.symbol!==d.selection.symbol;
   if(mismatch&&["live","day"].includes(page)){
-    screen(panel(d.selection.symbol+" · 等待下一次准备",p("选股已切换。盘前锁定的其他标的预测仅保留在历史区，不与当前行情并列。")));
+    body.replaceChildren(panel(d.selection.symbol+" · 等待下一次准备",p("选股已切换。盘前锁定的其他标的预测仅保留在历史区，不与当前行情并列。")));
   }else if(page==="live")live(d,poll);
   else ({research,day:daily,report:assessment,log:logPage})[page](d);
   showBoard(d);
@@ -1706,7 +1739,15 @@ function render(poll=false){
     page==="day"||page==="live"?d.approved?.daily?.valid_until:null];
   const deadline=deadlines.filter(t=>Date.parse(t)>Date.now()).sort((a,b)=>Date.parse(a)-Date.parse(b))[0];
   if(deadline&&Date.parse(deadline)>Date.now()){
-    expiryTimer=setTimeout(()=>{refreshTrial();if($("settings").open)trial();screen(empty("正在核对时效…"));reload()},Math.min(2147483600,Date.parse(deadline)-Date.now()+10));
+    expiryTimer=setTimeout(()=>{
+      refreshTrial();if($("settings").open)trial();
+      if(!mode&&d.mode==="local"&&d===state&&d.live?.valid&&
+        [d.live.prediction?.expires_at,d.live.quality?.cost_receipt?.valid_until].includes(deadline)&&dayFresh(d,Date.now())){
+        showBoard(d);
+        if(page==="live")body.replaceChildren(empty("正在核对当前时格…"));
+        if(!reading)reload(true);
+      }else{screen(empty("正在核对时效…"));reload();}
+    },Math.min(2147483600,Date.parse(deadline)-Date.now()+10));
   }
 }
 function retryDay(id,delay){
@@ -1771,6 +1812,7 @@ async function reload(quietDay=false){
     }
     let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(mode||opening?145000:endpoint?.current_view?10000:25000)});
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
+    if(!mode&&!opening&&(d.run||!["local","fixture"].includes(d.mode)))throw Error("cursor");
     if(current){
       if(d.mode!==endpoint.mode||d.token!==endpoint.token||d.service?.workspace!==endpoint.workspace||
         d.service?.current_view!==endpoint.current_view||"run" in d||!d.research||typeof d.research!=="object"||Array.isArray(d.research))
@@ -1810,9 +1852,10 @@ async function reload(quietDay=false){
     if(unchanged){
       $("time").textContent=local(d.as_of)+" ET";
       if(typeof PriceBoard!=="undefined")showBoard(d);
+      armNextSlot(d);
       return;
     }
-    message();render(quietDay===true&&page==="live");syncStudyAddress(d);
+    message();render(quietDay===true&&page==="live");armNextSlot(d);syncStudyAddress(d);
   }catch(err){
     if(id!==epoch)return;
     globalThis.AgentFlow?.unavailable();
@@ -1840,7 +1883,7 @@ window.addEventListener("popstate",e=>{
 window.addEventListener("hashchange",()=>{slot="";reload()});
 // A full navigation aborts outgoing fetches. Retire their request ids
 // before an abort can mark the departing workspace as unavailable.
-window.addEventListener("pagehide",()=>{epoch++;reading=0;clearTimeout(expiryTimer);clearTimeout(updateTimer)});
+window.addEventListener("pagehide",()=>{clearTimeout(nextSlotTimer);epoch++;reading=0;clearTimeout(expiryTimer);clearTimeout(updateTimer)});
 window.addEventListener("pageshow",e=>{if(e.persisted){refreshTrial();resetPast();forgetPoint();screen(empty("正在重新核验资料…"));reload();}});
 document.addEventListener("visibilitychange",()=>{if(checkClock())return;if(!document.hidden&&!mode&&page==="research"&&!reading&&!$("settings").open)reload(true);else if(!document.hidden&&!mode&&["live","day"].includes(page)){resetPast();forgetPoint();screen(empty("正在重新核验时段和版本…"));reload();}});
 setInterval(()=>{
