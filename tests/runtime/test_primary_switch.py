@@ -334,6 +334,150 @@ class DualModel(TestCase):
         self.assertEqual(s.slot(1), r)
         self.assertEqual(self.b.read(sw.CHOICE, key), before)
 
+    def _dual_withdrawal(self, quote, *, cold, during_current=False):
+        s, day = self._active()
+        end = stage(s, 1, quote_done=6 if quote else None)
+        key = DAY + "/1"
+        choice = self.b.read(sw.CHOICE, key)
+        expected = sw.QUOTE if quote else sw.PROXY
+        self.assertEqual(choice["branch"], expected)
+        if during_current:
+            issued = s.slot(1)
+            self.assertEqual(issued["forecast"]["kind"], "PREDICTION")
+            self.assertTrue(approved_view.current(self.b, issued["at"], enabled=True)["live"])
+        unused = s.delivery / ("proxy-model.json" if quote else "model.json")
+        unused.rename(s.delivery / "withdrawn-model")
+        if cold:
+            self.b.close()
+            self.b = Book(self.path, "fixture")
+            s.reopen(self.b)
+        if during_current:
+            view = approved_view.current(self.b, (end + 9 * SEC).isoformat(), enabled=True)
+            self.assertFalse(view.get("live"))
+            self.assertTrue(view.get("daily"))
+            self.assertEqual(view["gaps"], ["NO_VALIDATED_SLOT_MODEL"])
+            r = issued
+        else:
+            r = s.slot(1)
+            self.assertEqual(r["forecast"]["reason_codes"], ["NO_VALIDATED_SLOT_MODEL"])
+        self.assertEqual(r["flow_choice"], choice)
+        self.assertEqual(self.b.read(sw.CHOICE, key), choice)
+        self.assertEqual(r["envelope"]["versions"]["model"], sw.model(day, expected)["model_version"])
+        self.assertEqual(project(self.b, 1)["issue"]["forecast"], r["forecast"])
+
+    def test_unselected_proxy_model_is_still_required_warm(self):
+        self._dual_withdrawal(True, cold=False)
+
+    def test_unselected_proxy_model_is_still_required_cold(self):
+        self._dual_withdrawal(True, cold=True)
+
+    def test_unselected_quote_model_is_still_required_warm(self):
+        self._dual_withdrawal(False, cold=False)
+
+    def test_unselected_quote_model_is_still_required_cold(self):
+        self._dual_withdrawal(False, cold=True)
+
+    def test_current_quote_reacts_to_unselected_proxy_withdrawal_but_history_is_frozen(self):
+        self._dual_withdrawal(True, cold=False, during_current=True)
+
+    def test_current_proxy_reacts_to_unselected_quote_withdrawal_after_restart(self):
+        self._dual_withdrawal(False, cold=True, during_current=True)
+
+    def _expiry(self, expire, *, skip=False):
+        from trading_system.core import decode
+        from trading_system.shadow_exchange import private_read
+
+        s, _ = self._active()
+        ordinary = sf.witness_proposal
+
+        def witness(sample, i, m, ev, **kw):
+            original = ordinary(sample, i, m, ev, **kw)
+            if kw.get("prefix"):
+                return original
+            path = sample.verifier / (str(i) + ".json")
+            raw = decode(private_read(path))
+            raw["valid_until"] = (instant(ev["features"]["slot_end"]) + SEC * expire).isoformat()
+            path.rename(path.with_suffix(".unissued"))
+            return sf.store_new(path, canonical(raw))
+
+        with patch.object(sf, "witness_proposal", side_effect=witness):
+            stage(s, 1, lock_at=6 if skip else 7)
+        self.b.close()
+        self.b = Book(self.path, "fixture")
+        s.reopen(self.b)
+        rec = s.slot(1)
+        self.assertEqual(project(self.b, 1)["issue"]["forecast"], rec["forecast"])
+        self.assertEqual(rec["flow_choice"], self.b.read(sw.CHOICE, DAY + "/1"))
+        return rec
+
+    def _proxy_after_veto(self, rec, reason):
+        c = rec["flow_choice"]
+        self.assertEqual(c["branch"], sw.PROXY)
+        self.assertEqual(c["gaps"][sw.QUOTE], reason)
+        self.assertEqual(c["excluded"][sw.QUOTE], self.b.read(sw.READY, DAY + "/1/" + sw.QUOTE))
+        self.assertIsNone(c["qualified"][sw.QUOTE])
+        self.assertEqual(rec["forecast"]["kind"], "PREDICTION", rec["forecast"])
+        self.assertEqual(rec["primary_flow"]["raw"], -10)
+        self.assertEqual(
+            approved_view.current(self.b, rec["at"], enabled=True)["live"]["forecast"], rec["forecast"]
+        )
+        self.assertEqual(project(self.b, 1)["issue"]["flow_choice"], c)
+
+    def test_quote_expiry_is_exclusive_even_at_the_exact_cutoff(self):
+        self._proxy_after_veto(self._expiry(7), "R09_GATE_EXPIRED")
+
+    def test_late_poll_uses_known_deadline_not_discovery_time(self):
+        self._proxy_after_veto(self._expiry(7, skip=True), "R09_GATE_EXPIRED")
+
+    def test_quote_expires_after_cutoff_cannot_replace_with_proxy(self):
+        r = self._expiry(7.5, skip=True)
+        self.assertEqual(r["flow_choice"]["branch"], sw.QUOTE)
+        self.assertEqual(r["forecast"]["reason_codes"], ["SHADOW_RECEIPT_CLOCK"])
+
+    def test_original_withdrawn_before_choice_qualifies_only_proxy(self):
+        s, _ = self._active()
+        end = stage(s, 1, lock_at=6)
+        proof = s.verifier / "primary-flow-1.json"
+        proof.rename(s.verifier / "withdrawn")
+        s.e.shadow.prime(s.e, end + 7 * SEC)
+        (s.verifier / "withdrawn").rename(proof)
+        self._proxy_after_veto(s.slot(1), "R09_GATE_WITHDRAWN")
+
+    def test_unknown_file_removal_time_cannot_promote_the_other_route_on_late_poll(self):
+        s, _ = self._active()
+        stage(s, 1, lock_at=6)
+        (s.verifier / "primary-flow-1.json").rename(s.verifier / "withdrawn")
+        r = s.slot(1)
+        c = r["flow_choice"]
+        self.assertIsNone(c["branch"])
+        self.assertEqual(c["gaps"][sw.QUOTE], "R09_GATE_UNCERTAIN")
+        self.assertEqual(r["forecast"]["kind"], "NO_PREDICTION")
+        self.assertEqual(project(self.b, 1)["issue"]["flow_choice"], c)
+
+    def _conflict(self, delta):
+        s, _ = self._active()
+        end = stage(s, 1, lock_at=6)
+        recorded = self.b.read(sw.READY, DAY + "/1/" + sw.QUOTE)
+        s.e.feed.put(
+            dict(
+                kind="flow_evidence",
+                fixture=True,
+                minute_ref=recorded["minute"],
+                available_at=(end + SEC * delta).isoformat(),
+                record=tf.evidence(end, quantity=8, dual=False, quotes=True),
+            )
+        )
+        return s.slot(1)
+
+    def test_timed_quote_conflict_at_cutoff_allows_previously_ready_proxy_on_late_poll(self):
+        self._proxy_after_veto(self._conflict(7), "R09_GATE_CONFLICT")
+
+    def test_later_timed_quote_conflict_stops_release_without_changing_winner(self):
+        r = self._conflict(7.000001)
+        self.assertEqual(r["flow_choice"]["branch"], sw.QUOTE)
+        self.assertEqual(r["forecast"]["reason_codes"], ["R02_FLOW_CONFLICT"])
+        self.assertEqual(project(self.b, 1)["issue"]["flow_choice"], r["flow_choice"])
+
     def test_revoking_the_selected_quote_cannot_resurrect_the_valid_proxy(self):
         s, _ = self._active()
         stage(s, 1)

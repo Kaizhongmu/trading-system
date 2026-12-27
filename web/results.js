@@ -834,7 +834,11 @@ const shadowReasons={
   R09_NOT_VERIFIED_BY_CUTOFF:"七秒内未完成独立复核，等待下一格。",
   R09_PROXY_INPUT:"代理原件须为单独收件的逐笔成交，不能混用盘口。",
   R09_MODEL_REJECTED:"该路模型未通过本格就绪核验。",
-  R09_NO_READY_FLOW:"两路均未在七秒内完成核验，本格停报，等待下一格。",
+  R09_GATE_EXPIRED:"这一路已核验，但凭据在第七秒或更早到期。",
+  R09_GATE_CONFLICT:"截至第七秒，同一根分钟柱已收到相矛盾的订单流。",
+  R09_GATE_WITHDRAWN:"第七秒核对时，原件或其复核已缺失或变更。",
+  R09_GATE_UNCERTAIN:"跨过选择时点后发现原件有变，无法确认第七秒的状态。",
+  R09_NO_READY_FLOW:"第七秒未能确定可用模型，本格停报，等待下一格。",
   R09_MIXED_FLOW_DAY:"两套模型分格使用，保留组合表现，分开估计。",
   R02_FLOW_AUTHORITY:"主模型缺少独立核准的逐笔来源或训练版本。日卡仍可核对。",
   R02_FLOW_SOURCE:"逐笔来源、场所或对应的分钟原件不符，待同口径新格。",
@@ -1227,12 +1231,16 @@ function flowSelection(r,d){
      !policy.primary||!policy.proxy||policy.proxy===policy.primary)return fail();
   if(Object.keys(c.qualified).length!==2||![book,ticks].every(k=>Object.hasOwn(c.qualified,k))||
      Object.keys(c.gaps).some(k=>!Object.hasOwn(labels,k)||c.qualified[k]))return fail();
-  const winner=c.qualified[book]?book:c.qualified[ticks]?ticks:null;
+  const excluded=c.excluded===undefined?{}:c.excluded;
+  if(!excluded||Array.isArray(excluded)||typeof excluded!=="object"||
+     Object.keys(excluded).some(k=>!Object.hasOwn(labels,k)||!excluded[k]||c.qualified[k]!==null||!c.gaps[k]))return fail();
+  const unknown=!!excluded[book]&&c.gaps[book]==="R09_GATE_UNCERTAIN";
+  const winner=c.qualified[book]?book:!unknown&&c.qualified[ticks]?ticks:null;
   if(winner!==c.branch||c.degraded!==(winner===ticks)||
     (winner?c.model!==(winner===book?policy.primary:policy.proxy):c.model!==null))return fail();
   const rows=[];
   for(const k of [book,ticks]){
-    const q=c.qualified[k];
+    const veto=excluded[k],q=c.qualified[k]||veto;
     if(!q){
       if(!c.gaps[k])return fail();
       rows.push([labels[k],"—","—","未就绪"]);
@@ -1242,17 +1250,26 @@ function flowSelection(r,d){
        q.model!==(k===book?policy.primary:policy.proxy)||!q.witness||!q.binding||!q.minute||!q.series||
        !(end<=stamp(q.arrival)&&stamp(q.arrival)<=stamp(q.approved)&&end<=stamp(q.flow_review)&&
          stamp(q.flow_review)<=stamp(q.approved)&&stamp(q.approved)<=stamp(q.at)&&stamp(q.at)<=gate))return fail();
-    rows.push([labels[k],clock(q.arrival),clock(q.at),k===winner?"已锁定":"未采用"]);
+    if(veto||Object.hasOwn(q,"valid_until")){
+      const cause=c.gaps[k],limit=stamp(q.valid_until);
+      if(!Number.isFinite(limit)||!q.factor_pin||!q.panel_pin||
+         ((cause==="R09_GATE_EXPIRED")!==(limit<=gate))||
+         (veto&&!["R09_GATE_EXPIRED","R09_GATE_CONFLICT",locked===gate?"R09_GATE_WITHDRAWN":"R09_GATE_UNCERTAIN"].includes(cause)))return fail();
+    }
+    rows.push([labels[k],clock(q.arrival),clock(q.at),veto?"已排除":k===winner?"已锁定":"未采用"]);
   }
   if(issued){
     const q=c.qualified[winner],o=r.primary_flow;
     if(!q||!o||c.model!==d.model_digest||q.minute!==o.minute||q.series!==o.series||
+       (q.valid_until&&!(stamp(q.valid_until)===stamp(r.expires_at)&&stamp(f.issued_at)<stamp(q.valid_until)))||
        q.payload!==r.proof?.payload||stamp(q.approved)!==stamp(r.proof?.verified_at)||
        stamp(q.arrival)!==stamp(o.received_at)||stamp(q.flow_review)!==stamp(o.proof?.verified_at)||
        c.prior!==f.prior_card_id||!(locked<=stamp(r.input_cutoff)&&stamp(r.input_cutoff)<=stamp(f.issued_at))||
        o.factor_id!==winner||o.mode!==f.ofi_mode)return fail();
   }
-  const title=winner===book?"优先使用最优盘口":winner?"L2 未及时就绪，锁定成交量代理":"两路均未就绪";
+  const title=winner===book?"优先使用最优盘口":winner?
+    excluded[book]?"盘口在选择时不可用，锁定成交量代理":"L2 未及时就绪，锁定成交量代理":
+    unknown?"盘口撤件时间不明，本格停报":Object.keys(excluded).length?"两路均不可用":"两路均未就绪";
   const out=box("block flow-choice",node("h4",title),
     p("核验截止 "+clock(c.gate)+" ET　·　实际锁定 "+clock(c.at)+" ET","note"),
     table(["来源","收件 ET","核验完成 ET","选择"],rows));

@@ -539,7 +539,7 @@ class Session:
                 return
             settings = row["settings"]
             at = now.isoformat()
-            ctx.current(self.home, settings, at, e.b.mode)
+            minute_limit = ctx.current(self.home, settings, at, e.b.mode)
             signal, inputs, proof, anchors, prefix, panel, expiries = ctx.slot(
                 e.feed, settings, index, end, at
             )
@@ -567,7 +567,20 @@ class Session:
                 if finished > end + switch.GATE:
                     self.last_error = (key, "R09_LATE_REVIEW")
                     return
-                switch.register(e.b, row, key, index, end, finished, inputs, proof, self.prepared[1])
+                validity = dict(schema="minute-validity/1", minute=minute_limit, anchors=expiries)
+                switch.register(
+                    e.b,
+                    row,
+                    key,
+                    index,
+                    end,
+                    finished,
+                    inputs,
+                    proof,
+                    self.prepared[1],
+                    source.expires_at(end, row, proof, validity),
+                    panel[1],
+                )
         except source.ERRORS as exc:
             self.last_error = (key, source.reason(exc))
             self.prepared = None
@@ -628,7 +641,7 @@ class Session:
                 if any(not rows or instant(rows[-1]["end"]) != end for rows in prices.values()):
                     state.append("SHADOW_MINUTE_GAP")
                 raise ValueError(state[0])
-            ctx = self._restore(e, row, at)
+            opening = row
             chosen = self
             choice = None
             if row.get("flow_pair") and index:
@@ -639,10 +652,11 @@ class Session:
                 switch.verify_record(e.b, key, rec)
                 check(choice["branch"], "R09_NO_READY_FLOW")
                 row = switch.model(row, choice["branch"])
+            ctx = self._restore(e, opening, at)
+            if choice:
                 if choice["branch"] == switch.PROXY:
                     ctx = ctx.alternate
                     chosen = self._alternate
-                    ctx.current(self.home, settings, at, e.b.mode)
                 check(ctx.model["verified_digest"] == choice["model"], "R09_MODEL_SCOPE")
             if self.produce and chosen:
                 from .feature_producer import PRODUCER

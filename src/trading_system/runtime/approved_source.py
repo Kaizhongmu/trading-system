@@ -149,6 +149,16 @@ def _profile(home, day, mode):
     return delivery, verifier, pin, plan
 
 
+def confirm_models(delivery, plan):
+    """Both grants are needed for the frozen quote-first rule, including after a restart."""
+    try:
+        private_read(delivery / "model.json", plan["model_pin"])
+        if "flow_pair" in plan:
+            private_read(delivery / "proxy-model.json", plan["flow_pair"]["model_pin"])
+    except FileNotFoundError:
+        raise ValueError("NO_VALIDATED_SLOT_MODEL") from None
+
+
 @dataclass
 class Opening:
     delivery: Path
@@ -251,7 +261,7 @@ class Opening:
             "SHADOW_EXPIRED",
         )
         private_read(self.delivery / "daily.json", self.plan["daily_pin"])
-        private_read(self.delivery / (self.prefix + "model.json"), self.model_pin)
+        confirm_models(self.delivery, self.plan)
         return self.check_minute(home, settings, at, self.model["factor_review"]["feeds"])
 
     def slot(self, feed, settings, index, end, at, *, warmed_panel=None):

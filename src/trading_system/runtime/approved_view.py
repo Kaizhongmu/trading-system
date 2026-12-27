@@ -426,7 +426,7 @@ def current(b, at, *, enabled):
         result["daily"] = _day_view(b, row)
         if not row["slot_ready"]:
             return result
-        src.private_read(delivery / "model.json", plan["model_pin"])
+        src.confirm_models(delivery, plan)
         check(not guard.outstanding(b, at, row["symbol"], "PART2"), "HOLD_PART2")
         if not today or not today["slots"]:
             return dict(result, gaps=["WAITING_FOR_SLOT"])
@@ -439,7 +439,6 @@ def current(b, at, *, enabled):
         row = switch.selected(row, rec)
         prefix = switch.prefix(row)
         if prefix:
-            src.private_read(delivery / (prefix + "model.json"), row["model_pin"])
             result["daily"] = _day_view(b, row)
         check(instant(rec["at"]) <= instant(at) < instant(rec["expires_at"]), "SHADOW_SLOT_EXPIRED")
         check(

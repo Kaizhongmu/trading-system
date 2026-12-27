@@ -1173,6 +1173,16 @@ test("the historical slot binds the seven-second decision and the first issue se
     {qualified:{...c.qualified,[proxy]:{...q,arrival:t(1)}}},{qualified:{...c.qualified,[proxy]:{...q,flow_review:t(4)}}}]){
     assert.ok(ctx.flowSelection({...issue,flow_choice:{...c,...change}},d).error);
   }
+  const expired={...pair,at:t(6),valid_until:t(7),factor_pin:"primary",panel_pin:"history"};
+  const veto={...c,excluded:{[quote]:expired},gaps:{[quote]:"R09_GATE_EXPIRED"}};
+  assert.ok(ctx.flowSelection({...issue,flow_choice:veto},d).body);
+  assert.ok(ctx.flowSelection({...issue,flow_choice:{...veto,at:t(7),gaps:{[quote]:"R09_GATE_WITHDRAWN"},
+    excluded:{[quote]:{...expired,valid_until:t(9)}}}},d).body);
+  for(const change of [{gaps:{}},{gaps:{[quote]:"R09_GATE_UNCERTAIN"}},{excluded:{[proxy]:expired}},
+    {excluded:{[quote]:{...expired,valid_until:t("7.000001")}}},
+    {qualified:{[quote]:null,[proxy]:{...q,valid_until:t(7),factor_pin:"f",panel_pin:"p"}}}]){
+    assert.ok(ctx.flowSelection({...issue,flow_choice:{...veto,...change}},d).error);
+  }
   assert.ok(ctx.flowSelection({...issue,flow_choice:null},d).error);
   const first={slot:0,model_used:"WARMUP_DRIFT",flow_branch:null,end:t(0),model_digest:"book",forecast_id:"first",
     prior_card_id:prior,flow_policy_ref:policy.digest};

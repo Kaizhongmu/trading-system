@@ -142,7 +142,7 @@ def _read(b, topic, key):
     return obj
 
 
-def register(b, row, key, index, end, at, inputs, proof, binding):
+def register(b, row, key, index, end, at, inputs, proof, binding, limit, panel_pin):
     """Store actual completion only. Reading a newly found file cannot backdate readiness."""
     if not row.get("flow_pair") or not index or at > end + GATE:
         return
@@ -167,6 +167,9 @@ def register(b, row, key, index, end, at, inputs, proof, binding):
         payload=proof["payload"],
         witness=bind(proof),
         binding=binding,
+        valid_until=limit.isoformat(),
+        factor_pin=bind(flow["proof"]),
+        panel_pin=panel_pin,
     )
     name = key + "/" + branch
     old = _read(b, READY, name)
@@ -174,6 +177,47 @@ def register(b, row, key, index, end, at, inputs, proof, binding):
         check(old == dict(data, at=old["at"]), "R09_CHOICE_CHANGED")
     else:
         _put(b, READY, name, data)
+
+
+def gate_reason(book, row, record, index, end, at):
+    """Do not infer file withdrawal time from a later poll or use post-gate tape revisions."""
+    from . import approved_source as src
+    from .inputs import Feed
+
+    limit = end + GATE
+    if instant(record["valid_until"]) <= limit:
+        return "R09_GATE_EXPIRED"
+    branch = model(row, record["branch"])
+    if Feed(book).changed_supplement(
+        topic(branch),
+        row["symbol"],
+        row["day"],
+        end.isoformat(),
+        record["arrival"],
+        limit.isoformat(),
+        minute=record["minute"],
+    ):
+        return "R09_GATE_CONFLICT"
+    try:
+        delivery, verifier, pin, _ = src._profile(book.root.parent, row["day"], book.mode)
+        check(pin == row["opening_pin"], "SHADOW_APPROVAL_CHANGED")
+        pre = prefix(branch)
+        name = pre + str(index) + ".json"
+        src.private_read(verifier / name, record["witness"])
+        src.private_read(delivery / name, record["payload"])
+        src.private_read(verifier / (pre + "primary-flow-" + str(index) + ".json"), record["factor_pin"])
+        src.confirm_history(delivery, index, record["panel_pin"], pre)
+    except src.ERRORS:
+        return "R09_GATE_WITHDRAWN" if instant(at) == limit else "R09_GATE_UNCERTAIN"
+
+
+def completed(choice):
+    """First completion remains independently durable even if it cannot win."""
+    result = choice["qualified"].copy()
+    for name, record in choice.get("excluded", {}).items():
+        check(name in result and not result[name] and record, "R09_CHOICE_CHANGED")
+        result[name] = record
+    return result
 
 
 def decision(day, index, end, at, records, reasons):
@@ -192,6 +236,7 @@ def decision(day, index, end, at, records, reasons):
     )
     check(index > 0 and instant(at) >= end + GATE, "R09_EARLY_LOCK")
     check(set(records) == {QUOTE, PROXY}, "R09_CHOICE_CHANGED")
+    qualified, excluded = records.copy(), {}
     for key, value in records.items():
         if not value:
             continue
@@ -212,8 +257,29 @@ def decision(day, index, end, at, records, reasons):
             and end <= instant(value["flow_review"]) <= instant(value["approved"]),
             "R09_CHOICE_CHANGED",
         )
-    chosen = next((k for k in (QUOTE, PROXY) if records[k]), None)
-    gaps = {k: reasons.get(k, "R09_NOT_VERIFIED_BY_CUTOFF") for k, v in records.items() if not v}
+        if "valid_until" in value:
+            reason = reasons.get(key)
+            check(
+                slot_flow._hash(value["factor_pin"])
+                and slot_flow._hash(value["panel_pin"])
+                and (reason == "R09_GATE_EXPIRED") == (instant(value["valid_until"]) <= end + GATE)
+                and reason
+                in (
+                    None,
+                    "R09_GATE_EXPIRED",
+                    "R09_GATE_CONFLICT",
+                    "R09_GATE_WITHDRAWN" if instant(at) == end + GATE else "R09_GATE_UNCERTAIN",
+                ),
+                "R09_CHOICE_CHANGED",
+            )
+            if reason:
+                qualified[key] = None
+                excluded[key] = value
+    gaps = {k: reasons.get(k, "R09_NOT_VERIFIED_BY_CUTOFF") for k, v in qualified.items() if not v}
+    chosen = next((k for k in (QUOTE, PROXY) if qualified[k]), None)
+    if QUOTE in excluded and gaps[QUOTE] == "R09_GATE_UNCERTAIN":
+        # An indeterminate higher-priority withdrawal cannot promote a lower-priority grant.
+        chosen = None
     return dict(
         method=METHOD,
         day=day["day"],
@@ -222,7 +288,8 @@ def decision(day, index, end, at, records, reasons):
         at=at,
         gate=(end + GATE).isoformat(),
         branch=chosen,
-        qualified=records,
+        qualified=qualified,
+        **({"excluded": excluded} if excluded else {}),
         gaps=gaps,
         policy=pair["digest"],
         prior=day["prior"]["prior_card_id"],
@@ -236,8 +303,17 @@ def lock(b, row, key, index, end, at, reasons):
     old = _read(b, CHOICE, key)
     if old:
         return old
-    qualified = {k: _read(b, READY, key + "/" + k) for k in (QUOTE, PROXY)}
-    result = decision(row, index, end, at, qualified, reasons)
+    records = {k: _read(b, READY, key + "/" + k) for k in (QUOTE, PROXY)}
+    gaps = {}
+    for name, record in records.items():
+        if record:
+            check("valid_until" in record, "R09_CHOICE_CHANGED")
+            veto = gate_reason(b, row, record, index, end, at)
+            if veto:
+                gaps[name] = veto
+        elif name in reasons:
+            gaps[name] = reasons[name]
+    result = decision(row, index, end, at, records, gaps)
     _put(b, CHOICE, key, result)
     return result
 
@@ -261,7 +337,7 @@ def selected(day, rec):
     end = instant(rec["end"])
     check(
         instant(choice["at"]) <= instant(rec["at"])
-        and choice == decision(day, rec["slot"], end, choice["at"], choice["qualified"], choice["gaps"]),
+        and choice == decision(day, rec["slot"], end, choice["at"], completed(choice), choice["gaps"]),
         "R09_CHOICE_CHANGED",
     )
     key = choice["branch"]
@@ -269,7 +345,14 @@ def selected(day, rec):
         check(key and instant(choice["at"]) <= instant(rec["input_cutoff"]), "R09_CHOICE_REQUIRED")
         observation = choice["qualified"][key]
         check(
-            observation["payload"] == rec["proof"]["payload"]
+            (
+                "valid_until" not in observation
+                or (
+                    observation["factor_pin"] == bind(rec["primary_flow"]["proof"])
+                    and instant(observation["valid_until"]) == instant(rec["expires_at"])
+                )
+            )
+            and observation["payload"] == rec["proof"]["payload"]
             and observation["witness"] == bind(rec["proof"])
             and observation["minute"] == rec["primary_flow"]["minute"]
             and observation["arrival"] == rec["primary_flow"]["received_at"]
@@ -294,7 +377,7 @@ def verify_record(b, key, rec):
     if choice := rec.get("flow_choice"):
         check(
             choice == _read(b, CHOICE, key)
-            and choice["qualified"] == {k: _read(b, READY, key + "/" + k) for k in (QUOTE, PROXY)},
+            and completed(choice) == {k: _read(b, READY, key + "/" + k) for k in (QUOTE, PROXY)},
             "R09_CHOICE_CHANGED",
         )
 
@@ -345,7 +428,7 @@ def training_refs(b, row, panel):
             and choice["model"] == p["model_used_digest"]
             and choice["policy"] == row["flow_pair"]["digest"]
             and decision(
-                row, p["slot"], instant(p["end"]), choice["at"], choice["qualified"], choice["gaps"]
+                row, p["slot"], instant(p["end"]), choice["at"], completed(choice), choice["gaps"]
             )
             == choice,
             "R09_CHOICE_CHANGED",
