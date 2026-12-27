@@ -205,6 +205,8 @@ main.wrap:has(.chartOpen){width:min(1690px,95%)}
 .pairTop h2{font-size:18px;font-weight:650}
 .pairTop small{font-size:12px;padding:3px 8px;color:#1f6154;background:#eaf5f1;border-radius:6px}
 .pairStamp{margin-top:4px}
+.trialPair{margin-top:13px;padding-top:13px;border-top:1px solid var(--line)}
+.trialPair .pairWarning{margin-top:5px}
 .pairSources{margin-top:6px}
 .pairWarning{color:#89521b}
 .modelMetrics{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:10px;margin:13px 0 9px}

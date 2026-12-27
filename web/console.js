@@ -546,6 +546,19 @@ function pendingView(d){
     return {...d,provisional:null,provisional_basis:null,provisional_missing:[],provisional_holds:[]};
   return d;
 }
+// A new trial can fill its own card alongside a pre-upgrade preparation.
+// Never append its probabilities to the saved version or pass it to Part 2.
+function separateDayTrial(d,card){
+  if(d.mode!=="local"||d.run||!card||card.day_slot||d.provisional_holds?.length)return null;
+  const reviewed=pendingView(d),trial=reviewed.provisional,slot=trial?.day_slot;
+  if(!slot||trial===card||reviewed.prepared?.card!==card||reviewed.prepared?.holds?.length||
+     !trial.version||trial.version===card.version||trial.symbol!==card.symbol||trial.symbol!==d.selection?.symbol||
+     trial.target!==card.target||trial.target!==d.market?.next_market||slot.target!==trial.target||
+     slot.through!==trial.window_end||!slot.parameters?.ref||slot.status==="lagged"||
+     !(slot.through<slot.target&&trial.sigma_day>0&&Number.isFinite(trial.mu_close))||
+     !(Date.parse(card.at)<Date.parse(trial.at)&&Date.parse(trial.at)<=Date.parse(d.as_of)))return null;
+  return trial;
+}
 function marketBlock(d,expanded=false){
   d=pendingView(d);
   const m=d.market;if(!m||mode)return box("");
@@ -630,7 +643,9 @@ function studyPanel(d){
     volumeEffect(c.risk),details("估计使用的价格与缺项",gaps(c.gaps)),
     c!==d.provisional&&d.provisional?.target===c.target&&d.provisional?.symbol===c.symbol&&d.provisional.sigma_day>0?
       details("比较最新非定时试算",box("",p("最近读取于 "+local(d.provisional.at)+" ET，未覆盖已登记的准备版本。"),studyVersions(d.provisional),
-        table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]),volumeEffect(d.provisional.risk),trialInputs(d.provisional,d.provisional_basis))):box(""),
+        table(["日线截至","隔夜预期","日内预期","日内波动"],[[d.provisional.window_end,ret(d.provisional.mu_on),ret(d.provisional.mu_id),bp(d.provisional.sigma_day)]]),
+        dayCandleView(d.provisional.day_slot,d.provisional.implied_close,d.provisional.mu_close,d.provisional.version),
+        volumeEffect(d.provisional.risk),trialInputs(d.provisional,d.provisional_basis))):box(""),
     p("缺少合格的新闻或盘前数据时，只使用已核实的输入。试算不计入回放或影子日。","note"));
 }
 
@@ -1595,7 +1610,7 @@ function boardContext(d){
     issueReasons.length?"本格停报 · "+[...new Set(issueReasons)].slice(0,3).map(tr).join(" · "):
     phase==="closed"?"今日休市。":phase==="after"?"已收盘，过往时格请在历史区查看。":
     active&&card?"日卡已锁定，等待合格的闭合分钟行情。":"等待日卡和已闭合行情。";
-  return {symbol,card,label,prediction,issue:issue?.end,modelAt:issue?.at,page,reason,
+  return {symbol,card,label,trial:separateDayTrial(d,card),prediction,issue:issue?.end,modelAt:issue?.at,page,reason,
     authority:archived?"历史模拟":d.mode==="fixture"?"隔离测试":"本机研究"};
 }
 function showBoard(d){

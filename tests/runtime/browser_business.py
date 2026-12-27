@@ -5,9 +5,71 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
-def exercise(page, width, destination, port):
+def request_history(page, archived):
+    if archived:
+        page.get_by_role("button", name="取回历史样本", exact=True).click()
+
+
+def check_new_trial(page, data):
+    """During a legacy weekend, read both versions without changing the selection."""
+    from playwright.sync_api import expect
+
+    first = data.get("prepared") or {}
+    saved, trial = first.get("card") or {}, data.get("provisional") or {}
+    slot = trial.get("day_slot") or {}
+    if not (
+        data.get("mode") == "local"
+        and (data.get("market") or {}).get("phase") == "closed"
+        and first.get("revision") == "friday"
+        and not saved.get("day_slot")
+        and not first.get("holds")
+        and not data.get("provisional_holds")
+        and saved.get("symbol") == data["selection"]["symbol"] == trial.get("symbol")
+        and saved.get("target")
+        == data["market"]["next_market"]
+        == trial.get("target")
+        == slot.get("target")
+        and slot.get("p_up") is not None
+        and saved.get("at", "") < trial.get("at", "")
+    ):
+        return
+    area = page.locator("#modelPair article").last
+    preview = area.locator(".trialPair")
+    assert saved["version"] != trial["version"]
+    expect(area).to_have_attribute("data-prior", saved["version"])
+    expect(preview).to_have_attribute("data-trial", trial["version"])
+    p = 0.5 * math.erfc(-trial["mu_close"] / slot["sigma_close"] / math.sqrt(2))
+    assert math.isclose(p, slot["p_up"], abs_tol=1e-9)
+    expect(preview).to_contain_text(f"{p * 100:.1f}%")
+    if slot["heat"]["status"] == "ready":
+        expect(preview).to_contain_text(f"{slot['heat']['probability'] * 100:.1f}%")
+    expect(preview).to_contain_text("未启用")
+    print("independent trial, original Friday version and close probability verified", flush=True)
+
+
+def archived_day(page, symbol, report):
+    """The home page loads no old journals. Explicitly choose the sealed daily result."""
+    trigger = page.get_by_role("button", name=f"按日期核对 {symbol} 的结果", exact=True)
+    trigger.wait_for()
+    trigger.click()
+    versions = page.get_by_label(f"{symbol} 的回放版本", exact=True)
+    if versions.input_value() != report["run"]:
+        versions.select_option(report["run"])
+    target = next(
+        d
+        for d in reversed(report["days"])
+        if d.get("symbol") == symbol and d.get("daily") and d.get("settled")
+    )
+    page.get_by_label(f"{symbol} 的历史结果日期", exact=True).select_option(target["day"])
+    expected = target["actual_id"] - target["mu_id"]
+    assert f"{expected:.2f} bp" in page.locator(".company-days").inner_text()
+    page.get_by_role("button", name="打开当日日卡", exact=True).click()
+    page.get_by_role("button", name="查看事后结果与后续模型", exact=True).first.click()
+
+
+def exercise(page, width, destination, port, archived=False):
     failures = []
-    page.set_default_timeout(25000)
+    page.set_default_timeout(180000 if archived else 25000)
     page.on("pageerror", lambda error: failures.append(error.name))
     page.on(
         "console", lambda msg: failures.append(msg.type) if msg.type in ("error", "warning") else None
@@ -18,14 +80,19 @@ def exercise(page, width, destination, port):
     assert current["view"] == "current" and current["report"] is None
     assert current["mode"] == "local" and current["selection"] and current["research"]
     page.get_by_label("历史研究方向", exact=True).wait_for()
-    with page.expect_response(lambda r: "/api/desk?" in r.url) as checked:
+    report_query = "/api/desk?view=report" if archived else "/api/desk?"
+    with page.expect_response(lambda r: report_query in r.url) as checked:
         page.locator('nav a[href="#report"]').click()
     report = checked.value.json()["report"]
     assert report and report["run"] in current["runs"]
     page.get_by_label("评估目标", exact=True).wait_for()
     print(width, "first page and sealed replay independent", flush=True)
     with page.expect_response(lambda r: "/api/result?" in r.url) as pending:
-        page.locator('nav a[href="#day"]').click()
+        with page.expect_response(lambda r: "/api/desk?" in r.url) as today:
+            page.locator('nav a[href="#day"]').click()
+        if archived:
+            check_new_trial(page, today.value.json())
+            archived_day(page, current["selection"]["symbol"], report)
     row = pending.value.json()
     assert pending.value.ok and row["run"] == report["run"] and row["status"] == "mature"
     group = page.locator(".outcome").first
@@ -74,6 +141,9 @@ def exercise(page, width, destination, port):
     print(width, "daily adjusted for exact issue, observed price and follow-up", flush=True)
     with page.expect_response(lambda r: "/api/history-point?" in r.url) as pending:
         page.locator('nav a[href="#live"]').click()
+        if archived:
+            page.locator("#environment").select_option(value="")
+            request_history(page, archived)
     source = pending.value.json()
     assert source["status"] == "verified" and source["history_only"] and not source["eligible"]
     p = source["point"]
@@ -168,6 +238,7 @@ def exercise(page, width, destination, port):
     def revisit(previous):
         with page.expect_response(lambda r: "/api/history-point?" in r.url) as response:
             page.reload()
+            request_history(page, archived)
         readback = response.value.json()
         field("时格").wait_for()
         for k in ("day", "symbol", "slot", "point", "day_review", "follow_up", "status", "reason"):
@@ -189,6 +260,7 @@ def exercise(page, width, destination, port):
     page.route("**/api/history-point?*", lambda r: r.fulfill(json={"status": "missing"}), times=1)
     with page.expect_response(lambda r: "/api/history-point?" in r.url):
         page.locator("#refresh").click()
+        request_history(page, archived)
     panel.get_by_text("本机缺完整研究原件。", exact=True).wait_for()
     assert not panel.locator(".history-day").count()
     revisit(end)
@@ -200,6 +272,7 @@ def exercise(page, width, destination, port):
     assert not panel.locator(".history-day").count()
     with page.expect_response(lambda r: "/api/history-point?" in r.url) as retried:
         page.reload()
+        request_history(page, archived)
     preheat = retried.value.json()
     assert preheat["symbol"] == end["symbol"] and preheat["day"] == end["day"]
     assert preheat["slot"] == 0 and preheat["status"] == "gap"
@@ -248,13 +321,13 @@ def exercise(page, width, destination, port):
     assert not failures, failures
 
 
-def exercise_address(page, width, destination, port, unselected=False):
+def exercise_address(page, width, destination, port, unselected=False, archived=False):
     from urllib.parse import urlsplit, parse_qs
     from playwright.sync_api import expect
 
     failures = []
     page.on("pageerror", lambda error: failures.append(str(error)))
-    page.set_default_timeout(32000)
+    page.set_default_timeout(180000 if archived else 32000)
     base = f"http://127.0.0.1:{port}"
     query = lambda response: "/api/history-point?" in response.url
     writes = []
@@ -267,6 +340,7 @@ def exercise_address(page, width, destination, port, unselected=False):
             page.get_by_role("link", name="查看历史六分钟结果").click()
         else:
             page.goto(base + "/#live")
+        request_history(page, archived)
     initial = opened.value.json()
     p = initial["point"]
     assert initial["status"] == "verified" and p["actual_bps"] is not None
@@ -303,6 +377,7 @@ def exercise_address(page, width, destination, port, unselected=False):
         page.screenshot(path=str(destination / f"point-link-{width}.png"))
     with page.expect_response(query) as restored:
         page.get_by_role("link", name="返回盘中预测，改选历史时格").click()
+        request_history(page, archived)
     assert restored.value.json()["point"] == p and not urlsplit(page.url).query
     if unselected:
         expect(page.get_by_role("button", name="设置股票", exact=True)).to_be_visible()
@@ -314,6 +389,7 @@ def exercise_address(page, width, destination, port, unselected=False):
             page.screenshot(path=str(destination / f"empty-ledger-{width}.png"))
         with page.expect_response(query) as reread:
             page.reload()
+            request_history(page, archived)
         assert reread.value.json()["point"] == p and not writes
     with page.expect_response(query) as unissued:
         page.get_by_label("复盘时格", exact=True).select_option("0")
@@ -340,17 +416,28 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--address", action="store_true")
     parser.add_argument("--unselected", action="store_true")
+    parser.add_argument(
+        "--archived",
+        action="store_true",
+        help="Select a sealed remote study and opt into temporary history reads",
+    )
     parser.add_argument("--port", type=int, default=8769)
     args = parser.parse_args()
     with sync_playwright() as c:
         browser = c.chromium.launch(channel="chrome", headless=True)
         for w, h in ((1360, 920), (390, 844)):
             screen = browser.new_page(viewport=dict(width=w, height=h), locale="zh-CN")
+            # This verifier may be pointed at the owner's working desk.
+            # Only the explicit one-shot refresh mock below handles a POST.
+            screen.route(
+                "**/api/**",
+                lambda route: route.continue_() if route.request.method == "GET" else route.abort(),
+            )
             try:
                 if args.address or args.unselected:
-                    exercise_address(screen, w, args.output, args.port, args.unselected)
+                    exercise_address(screen, w, args.output, args.port, args.unselected, args.archived)
                 else:
-                    exercise(screen, w, args.output, args.port)
+                    exercise(screen, w, args.output, args.port, args.archived)
             finally:
                 screen.close()
         browser.close()

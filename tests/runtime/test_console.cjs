@@ -1390,3 +1390,36 @@ test("daily can open a company's named study without a default report and never 
   assert.doesNotMatch(text(),/按日期核对/);
   assert.equal(calls,0);
 });
+
+test("a legacy Friday prior and an independent day forecast stay separate until preparation",()=>{
+  const ctx=vm.createContext({page:"live"});
+  const slice=(first,last)=>code.slice(code.indexOf(first),code.indexOf(last));
+  vm.runInContext(slice("function study(","function marketBlock(")+slice("function boardContext(","function showBoard("),ctx);
+  const day="2026-01-11",target="2026-01-12";
+  const card={symbol:"AAA",target,version:"older",sigma_day:90,mu_close:8,implied_close:41,
+    at:"2026-01-09T23:59:00-05:00"};
+  const draft={...card,version:"fresh",mu_close:6,implied_close:40.9,at:day+"T04:10:00-05:00",window_end:"2026-01-09",
+    day_slot:{target,through:"2026-01-09",parameters:{ref:"preset"},status:"ready",p_up:.527,
+      heat:{status:"ready",probability:.14},contribution_bps:-2}};
+  const d={mode:"local",market:{next_market:target,phase:"closed"},day,as_of:day+"T06:00:00-05:00",
+    selection:{symbol:"AAA"},prepared:{target,revision:"friday",card,holds:[]},provisional:draft};
+  const original=JSON.stringify(d);
+  const board=ctx.boardContext(d);
+  assert.equal(board.card,card);
+  assert.equal(board.label,"周五预估");
+  assert.equal(board.trial,draft);
+  assert.equal(board.prediction,null);
+  assert.equal(JSON.stringify(d),original);
+  for(const patch of [{mode:"replay"},{mode:"fixture"},{run:"old"},{selection:{symbol:"BBB"}},
+    {market:{...d.market,phase:"during"}},{provisional_holds:["PRIOR_INPUTS_UNAVAILABLE"]},
+    {prepared:{...d.prepared,holds:["INACTIVE_MEMBER"]}},
+    {prepared:{...d.prepared,revision:"v2"}},{prepared:{...d.prepared,card:{...card,day_slot:draft.day_slot}}},
+    ...[{target:day},{at:day+"T07:00:00-05:00"},{at:card.at},{version:card.version},{symbol:"BBB"},
+      {day_slot:null},{day_slot:{...draft.day_slot,target:day}},{day_slot:{...draft.day_slot,status:"lagged"}}]
+    .map(fields=>({provisional:{...draft,...fields}}))]){
+    assert.equal(ctx.boardContext({...d,...patch}).trial,null,JSON.stringify(patch));
+  }
+  const only=ctx.boardContext({...d,prepared:null});
+  assert.equal(only.card,draft);
+  assert.equal(only.trial,null);
+});

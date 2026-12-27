@@ -170,6 +170,21 @@ window.PriceBoard=(()=>{
     add(block,"small",label);
     add(block,"strong",value,negative===true?"fall":negative===false?"rise":"");
   }
+  function dayMetrics(group,c){
+    const slot=c.day_slot;
+    if(!slot){
+      add(group,"p","推算收盘价 "+price(c.implied_close)+"　·　预期收益 "+bp(c.mu_close),"pairSources");
+      add(group,"p","该版本未计算上涨和放量概率。","pairSources");
+      return;
+    }
+    const strip=add(group,"div",undefined,"modelMetrics");
+    metric(strip,"推算收盘价",price(c.implied_close));
+    metric(strip,"上涨概率",pct(slot.p_up));
+    metric(strip,"放量概率",slot.heat?.status==="ready"?pct(slot.heat.probability):"—");
+    add(group,"p","预期收益 "+bp(c.mu_close)+(Number.isFinite(slot.contribution_bps)?"　日线蜡烛 "+bp(slot.contribution_bps):"")+(Number.isFinite(c.implied_close)?"　·　按前收换算":"　·　缺前收，仅收益诊断"),"pairSources");
+    if(slot.status==="lagged")add(group,"p","缺上一交易日行情，暂不计算上涨和放量概率。","pairWarning");
+    else if(slot.heat?.status!=="ready")add(group,"p","可比成交量不足，暂不计算放量概率。","pairWarning");
+  }
   function modelPair(d,context){
     const {card,label,prediction:m,symbol,issue,modelAt,reason,authority}=context;
     const first=el("article"),second=el("article");
@@ -200,10 +215,17 @@ window.PriceBoard=(()=>{
       second.dataset.prior=card.version;
       const made=card.at&&Number.isFinite(Date.parse(card.at))?"　·　生成于 "+dateTime(card.at):"";
       add(second,"p","目标 "+card.target+"　·　先验 "+short(card.version)+made,"pairStamp");
-      const strip=add(second,"div",undefined,"modelMetrics");
-      metric(strip,"推算收盘价",price(card.implied_close));metric(strip,"上涨概率",pct(card.day_slot?.p_up));
-      metric(strip,"放量概率",pct(card.day_slot?.heat?.probability));
-      add(second,"p","预期收益 "+bp(card.mu_close)+(Number.isFinite(card.day_slot?.contribution_bps)?"　日线蜡烛 "+bp(card.day_slot.contribution_bps):"")+(Number.isFinite(card.implied_close)?"　·　按前收换算":"　·　缺前收，仅收益诊断"),"pairSources");
+      dayMetrics(second,card);
+      const trial=context.trial;
+      if(trial){
+        const preview=add(second,"section",undefined,"trialPair");
+        preview.dataset.trial=trial.version;
+        head(preview,"日线模型试算","单独研究 · 未启用");
+        add(preview,"p","目标 "+trial.target+"　·　试算 "+short(trial.version)+"　·　"+dateTime(trial.at),"pairStamp");
+        dayMetrics(preview,trial);
+        const gaps=(trial.gaps||[]).filter(k=>["AGENT3_INCOMPLETE","INSUFFICIENT_CALIBRATION_CLOSE"].includes(k));
+        add(preview,"p",[...gaps.map(tr),"不替换已登记的先验卡"].join(" · "),"pairWarning");
+      }
     }else add(second,"p","尚无该交易日可用的先验卡。"+(d.day_gaps||[]).slice(0,2).map(tr).join(" · "),"pairMissing");
     right.replaceChildren(first,second);
   }
