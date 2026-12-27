@@ -347,7 +347,10 @@ def evaluate(
         check(
             (
                 (opening_market is True and probability_mode is None)
-                or (opening_market is False and probability_mode in ("diagnose", "residual-offset"))
+                or (
+                    opening_market is False
+                    and probability_mode in ("diagnose", "residual-offset", "residual-profile")
+                )
             )
             and type(settings["minutes"]) is int
             and settings["minutes"] == 2
@@ -359,6 +362,7 @@ def evaluate(
         probe = []
     diagnose = probability_mode == "diagnose"
     offset = probability_mode == "residual-offset"
+    profiled = probability_mode == "residual-profile"
     dates = {
         s["session_date"]: s
         for s in calendar_rows(
@@ -373,7 +377,7 @@ def evaluate(
         return _opening_check(book, plan, dates, first, last)
     core, pairs = _variants(("residual",) if offset else groups, probe)
     cutoff = et(first, "09:00").isoformat()
-    spec = None if diagnose else minute_residual.freeze_parameters()
+    spec = None if diagnose or profiled else minute_residual.freeze_parameters()
     declaration = dict(
         model=horizon_offset.VERSION if offset else model.VERSION,
         training_cutoff=cutoff,
@@ -400,6 +404,16 @@ def evaluate(
         )
     if diagnose:
         declaration.update(probability_mode=probability_mode, assessment_labels=False, w6_source=None)
+    if profiled:
+        from . import horizon_profile
+
+        curves = {}
+        declaration.update(
+            probability_mode=probability_mode,
+            residual_scale=horizon_profile.VERSION,
+            controls=[*declaration["controls"], "uniform"],
+            w6_source=None,
+        )
     feed = Feed(book)
     decomposition = {}
     training, predictions, frozen, decisions, checks = [], [], {}, [], []
@@ -412,16 +426,23 @@ def evaluate(
         at = (instant(session["close_at"]) + MINUTE).astimezone(ET).isoformat()
         check(instant(at) <= instant(plan["as_of"]), "HORIZON_NOT_CLOSED")
         train = day < first
-        fits = None
+        fits = scale_fits = None
         if not train:
-            if offset:
+            if profiled:
+                scale_fits = horizon_profile.fit(training, day, settings["symbol"], cutoff)
+                trial, uniform, full = scale_fits
+                frozen[day] = _model_summary({6: (trial, {})})
+                for key, control in (("uniform", uniform), ("uniform_all", full)):
+                    frozen[day]["6"][key] = _model_summary({6: (control, {})})["6"]
+            elif offset:
                 base = horizon_offset.fit(training, day=day, symbol=settings["symbol"], cutoff=cutoff)
                 fits = {6: (base, {})}
             else:
                 fits = {
                     h: _estimate(training, h, day, settings["symbol"], cutoff, core, pairs) for h in horizons
                 }
-            frozen[day] = _model_summary(fits)
+            if fits:
+                frozen[day] = _model_summary(fits)
         active, issued = _day(
             book,
             day,
@@ -432,9 +453,18 @@ def evaluate(
             spec,
             training_gaps if train else gaps,
             offset=offset,
+            verify_warmup=profiled,
         )
+        if profiled:
+            scaled, curves[day] = horizon_profile.apply(
+                feed, active, session, issued, _receipt, scale_fits, (training_gaps if train else gaps)["6"]
+            )
         if train:
-            training.extend(_mature(feed, active, issued, at, training_gaps))
+            samples = _mature(feed, active, issued, at, training_gaps)
+            if profiled:
+                for sample in samples:
+                    sample["scaled"] = scaled.get(sample["features"]["digest"])
+            training.extend(samples)
         else:
             decisions.append(pin([cell for cell, *_ in issued]))
             if diagnose:
@@ -463,6 +493,9 @@ def evaluate(
         _mature(feed, active, issued, at, gaps)
         predictions.extend(cell for cell, *_ in issued)
     scores = horizon_scores.summarize(predictions, horizons=horizons, offset=offset)
+    if profiled:
+        horizon_profile.compare(scores, predictions)
+        report["profiles"] = curves
     return dict(
         report,
         scores=scores,

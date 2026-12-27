@@ -108,8 +108,8 @@ def _options():
     parser.add_argument("--probe", nargs="+", help="逐一加入或删除的因子组")
     parser.add_argument(
         "--probability-mode",
-        choices=("diagnose", "residual-offset"),
-        help="仅原 2→6 网格。拆解固定权重或比较单项残差修正",
+        choices=("diagnose", "residual-offset", "residual-profile"),
+        help="仅原 2→6 网格。拆解权重、比较残差修正或单独比较残差的日内波动尺度",
     )
     parser.add_argument(
         "--opening-market", action="store_true", help="只核对尾盘六分钟窗口能否使用已收市场指数的隔夜与开盘收益"
