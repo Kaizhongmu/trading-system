@@ -1149,6 +1149,25 @@ test("a reversal is bound to the formation, next close, current use and signed e
   assert.match(ctx.reversalReadings(r,{}).error,/无法对应/);
 });
 
+test("the conditional gate shows the approved multiplier and rejects inconsistent priors",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>x.join("|"),node:(_,x)=>x,num:(x,n)=>x.toFixed(n),
+    pct:(x,n)=>(100*x).toFixed(n)+"%",details:x=>x,view:x=>x};
+  vm.runInNewContext(source.slice(source.indexOf("function conditionalReading("),source.indexOf("function verifiedIssue(")),ctx);
+  const table={trend_strong:1.5,extreme_trend_strong:1.5*.8,event:.6};
+  const d={prior:{q_sigma:.9,prior_card_id:"p"},conditional:{table,grant:{
+    mode:"LOOKUP",table_version:"conditional-lookup/1",table_ref:"t",validation_ref:"v"}}};
+  const f={prior_card_id:"p",g:1.5*.8,g_branch:"extreme_trend_strong"};
+  assert.match(ctx.conditionalReading(f,d,false).body,/高波动[\s\S]*1\.200000/);
+  assert.match(ctx.conditionalReading(f,d,true).body,/只用漂移/);
+  assert.match(ctx.conditionalReading({...f,g:.6,g_branch:"event"},d).body,/事件优先/);
+  assert.equal(ctx.conditionalReading(f,{}),null);
+  for(const change of [{g:1},{g:1.5,g_branch:"trend_strong"},{g_branch:"extreme"},{g_branch:8},{prior_card_id:"x"}]){
+    assert.ok(ctx.conditionalReading({...f,...change},d).error);
+  }
+  assert.ok(ctx.conditionalReading(f,{...d,prior:{...d.prior,q_sigma:.89}}).error);
+});
+
 test("the historical slot binds the seven-second decision and the first issue separately",()=>{
   const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
   const ctx={p:x=>x,box:(...x)=>({x,append(){}}),table:(_,rows)=>rows,node:(_,x)=>x,details:(...x)=>x,

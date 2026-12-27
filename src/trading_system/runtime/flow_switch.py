@@ -16,18 +16,29 @@ PROXY_INPUT = "proxy_flow_evidence"
 PRIMARY_INPUT = "flow_evidence"
 
 
+def frozen_model(ctx):
+    from .. import conditional_gate
+
+    m = ctx.model
+    model = m["model"]
+    frozen = dict(
+        coefficients=model["coefficients"],
+        threshold=m["threshold"],
+        normal=list(ctx.calculation.gates[False]),
+        news=list(ctx.calculation.gates[True]),
+    )
+    if model["g"].get("table_version") == conditional_gate.VERSION:
+        frozen["conditional"] = dict(grant=model["g"], table=m["table"])
+    return frozen
+
+
 def fields(ctx):
     """Freeze the actual independently evaluated parameters of this branch."""
     m = ctx.model
     model = m["model"]
     r = m["factor_review"]
     return dict(
-        frozen_model=dict(
-            coefficients=model["coefficients"],
-            threshold=m["threshold"],
-            normal=list(ctx.calculation.gates[False]),
-            news=list(ctx.calculation.gates[True]),
-        ),
+        frozen_model=frozen_model(ctx),
         rule_version=model["rule_version"],
         model_version=model["candidate_model_version"],
         model_digest=m["verified_digest"],

@@ -5,7 +5,7 @@ from datetime import timedelta
 from types import MappingProxyType
 
 from .core import canonical, check, digest, instant, validate
-from . import slot_opening
+from . import conditional_gate, slot_opening
 from .costs import checked_cost, cost_display
 from .factor_delivery import (RULE, SampleGap, checked_values, delivery_hash, freeze_review,
                               inspect_minutes)
@@ -128,9 +128,11 @@ class Replay:
         self.windows = MappingProxyType(variance_table(
             open_at=session["open_at"], close_at=session["close_at"], slot_minutes=slot_minutes,
             shares=prior["variance_shares"], sigma_day_bps=prior["sigma_day_bps"]))
+        selector = (conditional_gate.branch if conditional_gate.approved(table, model, factor_review)
+                    else gate_branch)
         gates = {}
         for major in (False, True):
-            branch = gate_branch(prior["regime"], major_news=major, q_sigma=prior["q_sigma"],
+            branch = selector(prior["regime"], major_news=major, q_sigma=prior["q_sigma"],
                                  mu_id_bps=self.mu, sigma_day_bps=prior["sigma_day_bps"])
             gates[major] = lookup(table, branch, validated=True,
                                   beats_unit=model["g"]["mode"] == "LOOKUP")

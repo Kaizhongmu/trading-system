@@ -114,6 +114,20 @@ def _checked(row, rec):
     features, proof = rec["features"], rec["proof"]
     validate("predictions.features", features)
     start, notice = instant(rec["end"]), instant(rec["at"])
+    if "conditional" in row.get("frozen_model", {}):
+        from .. import conditional_gate, realtime
+
+        frozen = row["frozen_model"]
+        conditional_gate.check_frozen(frozen, row["prior"])
+        major = realtime._new_event(
+            features["flag_updates"],
+            rec["flags"],
+            opening=et(row["day"], "09:30"),
+            end=start,
+            minutes=2,
+            threshold=frozen["threshold"],
+        )
+        check([f["g_branch"], f["g"]] == frozen["news" if major else "normal"], "SHADOW_FIT_CHANGED")
     check("validity" not in rec or rec["validity"] is not None, "SHADOW_VALIDITY")
     signal = {
         k: f[k] for k in ("instrument_id", "target_session", "slot_minutes", "slot_end", "quality_ref")

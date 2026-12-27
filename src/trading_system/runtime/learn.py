@@ -1,7 +1,7 @@
 """Nightly Learning. Evidence-bound cards only, never labels or model writes."""
 from __future__ import annotations
 
-from .. import learning
+from .. import conditional_gate, learning
 from ..core import check, instant
 from .signal_factors import pin, scope
 from .study_map import templates
@@ -78,13 +78,13 @@ TEMPLATES = {
     "gate_lookup": (
         "combination_changes",
         "D183-194 conditional gate",
-        "clip(sum(signal*residual/sigma^2)/sum(signal^2/sigma^2),branch_min,branch_max)",
+        conditional_gate.VERSION,
         "Test conditional attenuation relative to g=1",
         "Shares posterior regime flags",
         ("regime", "q_sigma", "event"),
-        "0.7",
-        "0.6",
-        "0.5",
+        "regime p >= 0.5",
+        "regime p >= 0.6",
+        "regime p >= 0.7",
     ),
 }
 
@@ -170,9 +170,13 @@ def _dates(calendar, at):
     ]
 
 
-def _card(source, dates, at, prior):
+def _card(source, dates, at, prior, *, settings=None):
     key = source["factor"]
     group, name, formula, mechanism, correlation, data, loose, base, strict = TEMPLATES[key]
+    if key == "gate_lookup":
+        from .signal_training import parameters
+
+        formula = conditional_gate.formula(parameters(settings or {})["gate_pseudocount"])
     citation = {k: source[k] for k in ("work", "year", "chapter_or_page", "applicability")}
     check(
         type(citation["year"]) is int
@@ -252,7 +256,7 @@ def propose(*, settings, at, previous, calendar, sources=()):
         return []
     for source in sources:
         try:
-            card = _card(source, dates, at, prior)
+            card = _card(source, dates, at, prior, settings=settings)
             old = pool.get(card["candidate_id"], {})
             if old.get("status") in ("PENDING", "QUEUED", "SHADOW", "VALIDATED_RESEARCH"):
                 continue
@@ -264,7 +268,7 @@ def propose(*, settings, at, previous, calendar, sources=()):
     return list(selected.values())
 
 
-def review_candidates(candidates, dates, at, prior):
+def review_candidates(candidates, dates, at, prior, *, settings=None):
     """Rebuild the proposal without labels, including its cooldown and definition."""
     check(type(candidates) in (list, tuple) and len(candidates) <= 3, "CANDIDATE_LIMIT")
     already = prior.get("proposal_counts", {}).get(dates[-1], 0) if dates else 0
@@ -276,7 +280,7 @@ def review_candidates(candidates, dates, at, prior):
             check(
                 instant(proposed) <= instant(at)
                 and dates
-                and _card(item["source"], dates, proposed, prior) == item,
+                and _card(item["source"], dates, proposed, prior, settings=settings) == item,
                 "CANDIDATE_SCOPE",
             )
             check(item["rule_key"] not in seen, "DUPLICATE_PROPOSAL")

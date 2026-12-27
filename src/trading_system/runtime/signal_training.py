@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from math import fsum, sqrt
 
-from .. import training
+from .. import conditional_gate, training
 from ..core import check, instant
 from ..history_fit import _solve
 from ..slots import HORIZON, MINUTE, latency_status
@@ -30,13 +30,7 @@ SEED = ("c2_doji_body_ratio", "c2_upper_long", "c2_lower_long")
 DEFAULTS = dict(
     ridge=0.1, other_penalty=2.0, gate_pseudocount=10.0, evening_ratio=EVENING_RULE["default"]
 )
-GATE_RANGES = dict(
-    trend_strong=(1.5, 2.0),
-    trend_weak=(1.1, 1.4),
-    range_bound=(0.5, 0.8),
-    event=(0.5, 0.7),
-    no_dominant=(0.9, 1.1),
-)
+GATE_RANGES = conditional_gate.RANGES
 
 
 def parameters(settings):
@@ -429,7 +423,7 @@ def _gate(rows, coefs, names, params):
         x = signal / p["win"].sigma_bps
         numerator[key] += x * (p["y"] - p["drift"]) / p["win"].sigma_bps
         denominator[key] += x * x
-    table_ = {}
+    table_ = dict.fromkeys(conditional_gate.UNIT, 1.0)
     for key, (lo, hi) in GATE_RANGES.items():
         if denominator[key]:
             a = params["gate_pseudocount"]

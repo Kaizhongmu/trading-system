@@ -57,6 +57,8 @@ def _day_view(book, row):
             "opening_pin",
         )
     }
+    if gate := row.get("frozen_model", {}).get("conditional"):
+        d["conditional"] = gate
     if "flow_pair" in row:
         pair = row["flow_pair"]
         d["flow_policy"] = dict(

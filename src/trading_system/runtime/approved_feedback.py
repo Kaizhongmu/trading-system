@@ -24,6 +24,10 @@ def _frozen(row, session):
     if not model:
         return None
     p = row["prior"]
+    if "conditional" in model:
+        from .. import conditional_gate
+
+        conditional_gate.check_frozen(model, p)
     windows = variance_table(
         open_at=session["open_at"],
         close_at=session["close_at"],

@@ -805,6 +805,11 @@ function journalPicker(rows,intraday,approved=false){
 }
 
 const shadowReasons={
+  GATE_VALIDATION:"门控复核与模型评估无法对应，等待核准原件。",
+  GATE_TABLE_PIN:"门控表与批准版本不一致，等待完整原件。",
+  UNMAPPED_GATE:"条件门控表缺少状态档位，本次无法加载模型。",
+  GATE_VALUE:"门控倍率超出该档范围，需要重新复核。",
+  GATE_EXTREME:"高波动倍率与基础档不相符，本次无法加载模型。",
   PRIOR_INPUT_REVOKED:"该版输入已撤回，需重新核定",PRIOR_DRAFT_MISSING:"待复核原件缺失",PRIOR_DRAFT_CONFLICT:"待核草案或原始输入已更改，已撤下",
   PRIOR_CONFIG:"日卡原件或保管目录配置不合格",PRIOR_PROFILE_MISSING:"缺少盘前授权输入配置",
   PRIOR_DATE_MISSING:"当日尚无盘前输入",PRIOR_V1_MISSING:"缺少当日 v1 的原件配置",PRIOR_CLOCK:"原件尚不可用或超过时限",
@@ -1280,11 +1285,34 @@ function flowSelection(r,d){
     details("核对两个模型版本和选择回执",view({盘前:policy,本格:c})));
   return {body:out};
 }
+function conditionalReading(f,d,warm){
+  const m=d?.conditional;
+  if(!m)return null;
+  const fail=()=>({error:p("日卡状态、门控表和本格倍率无法对应，已撤下该预测。","warn")});
+  const tags={trend_strong:"趋势较强",trend_weak:"趋势较弱",event:"事件优先",range_bound:"震荡",
+    no_dominant:"无主导状态",unclassified:"未分类"};
+  const g=m.grant,table=m.table,key=f.g_branch,q=d.prior?.q_sigma;
+  if(typeof key!=="string")return fail();
+  const high=key.startsWith("extreme_"),base=high?key.slice(8):key;
+  if(g?.mode!=="LOOKUP"||g.table_version!=="conditional-lookup/1"||!g.table_ref||!g.validation_ref||
+     f.prior_card_id!==d.prior?.prior_card_id||!Object.hasOwn(tags,base)||!table||
+     typeof f.g!=="number"||!(f.g>=0.5&&f.g<=2)||table[key]!==f.g||
+     !Number.isFinite(q)||q<0||q>1||high!==(q>=.9&&base!=="event")||
+     (high&&!((table[base]===1&&f.g===1)||Math.max(.5,.8*table[base])===f.g)))return fail();
+  const effect=warm?"因子仍在预热，本格只用漂移。":f.g===1?"倍率为一，保留原因子贡献。":
+      "因子贡献按本格倍率计算，日卡漂移保持不变。";
+  const highNote=high&&f.g!==1?"　·　基础倍率 "+num(table[base],5)+" × 0.8，下限 0.5":"";
+  return {body:box("block conditional-gate",node("h4","状态门控　"+(high?"高波动 · ":"")+tags[base]),
+    p("波动率分位 "+pct(q,2)+highNote+"　·　本格倍率 "+num(f.g,6)),
+    p(effect,"note"),details("核对盘前门控表及验证版本",view({本格档位:key,批准:g,门控表:table})))};
+}
 function verifiedIssue(r,d){
   const f=r.forecast,choice=flowSelection(r,d);
   if(choice?.error)return choice.error;
   if(f.kind!=="PREDICTION")return choice?box("block",shadowGaps(f.reason_codes),choice.body):shadowGaps(f.reason_codes);
   const opening=openingUse(r,d);
+  const mapping=conditionalReading(f,d,opening?.warm);
+  if(mapping?.error)return mapping.error;
   const trade=opening?.warm?null:tradeReadings(r,d);
   if(trade?.error)return trade.error;
   const reversals=opening?.warm?null:reversalReadings(r,d);
@@ -1304,6 +1332,7 @@ function verifiedIssue(r,d){
     details("核对三路行情、特征和回执",box("",table(["标的","格末","收盘","来源","实收 ET","原件"],Object.values(r.anchors).map(
        a=>[a.symbol,hm(a.end),money(a.close),a.source,hm(a.available_at),short(a.bar_hash)])),
        view({输入截至:r.input_cutoff,分钟有效期:r.validity,特征:r.features,动量波动率:r.momentum,待核特征:r.feature_delivery,市场基准:r.market_control,历史成本依据:r.cost_proof,权重门控:f.g,模型:d.model_digest,预测:f.forecast_id,交付:r.envelope,独立读取:r.proof}))));
+  if(mapping)out.append(mapping.body);
   if(choice)out.append(choice.body);
   if(opening)out.append(opening.info);
   if(opening?.warm)return out;

@@ -77,7 +77,7 @@ def train(
     days, target, rows, failures = collect(samples, calendar, settings, at)
     dates = list(days)
     latest = dates[-1] if dates else None
-    proposals, decisions = review_candidates(candidates, dates, at, old)
+    proposals, decisions = review_candidates(candidates, dates, at, old, settings=settings)
     pending = deepcopy(old.get("candidate_pool", {}))
     for card in proposals:
         pending[card["candidate_id"]] = dict(card=deepcopy(card), status="PENDING", reasons=[])

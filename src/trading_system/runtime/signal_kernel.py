@@ -6,7 +6,7 @@ from datetime import date
 from functools import lru_cache
 from math import erfc, expm1, fsum, isclose, sqrt
 
-from .. import kernel
+from .. import conditional_gate, kernel
 from ..core import check, instant
 from ..costs import cost_display
 from ..slots import HORIZON, MINUTE, Window
@@ -75,15 +75,9 @@ def branch(card, probs, major):
     q = card.get("q_sigma")
     if q is None:
         return "no_quantile"
-    key = kernel.gate_branch(
+    return conditional_gate.branch(
         probs, major_news=major, q_sigma=q, mu_id_bps=card["mu_id"], sigma_day_bps=card["sigma_day"]
     )
-    if key == "extreme":
-        base = kernel.gate_branch(
-            probs, major_news=False, q_sigma=0, mu_id_bps=card["mu_id"], sigma_day_bps=card["sigma_day"]
-        )
-        return "extreme_" + base
-    return key
 
 
 def drift(win, mu, realized):

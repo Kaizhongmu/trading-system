@@ -223,12 +223,7 @@ class Session:
             row.update(
                 slot_ready=True,
                 controls=source.control_sources(ctx.plan),
-                frozen_model=dict(
-                    coefficients=model["coefficients"],
-                    threshold=params["threshold"],
-                    normal=list(ctx.calculation.gates[False]),
-                    news=list(ctx.calculation.gates[True]),
-                ),
+                frozen_model=switch.frozen_model(ctx),
                 rule_version=model["rule_version"],
                 model_version=model["candidate_model_version"],
                 model_digest=params["verified_digest"],
