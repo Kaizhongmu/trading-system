@@ -82,6 +82,20 @@
 - 成熟标签取同一交易日收盘后一分钟前已收的原始分钟序列，逐分钟检查来源、口径、中断和缺失。六分钟还须与原账标签匹配。冻结日卡、预测和全部增删试验后才读取评估结果。跨收盘不计应发，停牌或缺标签不计可评分，分钟平盘排除，中性只计概率。
 - 读 `scores.common.horizons` 的共同样本和 `scores.daily` 的逐日表现。看 `prior.gain`、`half.gain` 和 `factors`，正数表示候选或含该组的版本使 Brier 下降。日均差标准误按交易日计算。分母为零则缺失。对照各自 `planned`、`issued`、`labeled`、`probability_n` 与 `votes`，不能按各自裸命中挑跨度。先比较相对基准的稳定增量，再看覆盖，相当时优先短且空窗少的方案。此次只供探索，不选胜者。新日期留给冻结版本一次独立确认。
 
+## 按已闭时格的方差缩放残差
+
+```sh
+./trade horizon-study --run "$DEV_RUN" --first "$FIRST" --last "$LAST" --horizons 6 --probability-mode residual-profile
+```
+
+[Andersen、Thyrsgaard 和 Todorov 的研究](https://www.kellogg.northwestern.edu/faculty/todorov/htm/papers/tod.pdf)在第 5 节及图 1、图 4 展示了 E-mini 标普 500 期货的日内波动形态，以及不同开盘波动状态下的尾盘差异。研究排除了短交易日。它支持检查等时长尺度是否合适，未证明个股残差服从相同曲线或方向更准。
+
+`residual-profile/1` 只改 [原研究模型](../src/trading_system/runtime/horizon_model.py)中三路残差的分母。每两分钟仍预测未来六分钟。用已闭输入格的原始残差重新计算一次 tanh。个股收益、时段、日卡、拟合规则和签发时刻不变。只读封存回放，不叠加尾盘开盘信息、残差修正或其他因子试验。
+
+- 用基线训练截止时已经收到的日线重建方差曲线，核对基线、盘前日卡及激活回执。普通日和早收日分别使用 195 格和 105 格。09:58–10:00 用第一桶，10:00–10:02 用第二桶。只累加已闭输入格覆盖的份额，不取未来六分钟。平坦曲线与等时长变换相同。
+- `profiles` 按日期显示来源、版本、可用格数和实际改变残差值的格数 `changed_residual`。`u_prior` 只用了冻结的 U 型先验，`rv_shrinkage` 加入同长度交易日的完整已实现方差，`rv_days` 为使用天数。缺回执、覆盖不全或来源不符时，按 `reason` 或 `missing` 列原因，候选概率为空。
+- 训练只用两边都有输入的相同成熟标签。读 `scores.paired.uniform` 的同格票数、覆盖和按日等权 Brier 差，`scores.daily` 列逐日结果。`uniform_all_issued` 单列等时长模型使用全部可用训练记录时的发出量，便于识别缺曲线造成的损失。无配对则增益为空。尚无新独立日期，保留正式模型。
+
 ## 隔夜与开盘收益能否用于尾盘
 
 ```sh

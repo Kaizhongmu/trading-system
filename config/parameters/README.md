@@ -30,6 +30,8 @@
 
 [opening-market/1](../../docs/drift-comparison.md#隔夜与开盘收益能否用于尾盘) 只核对原六分钟目标与开收盘各 30 分钟的时间关系。隔夜、开盘及复合简单收益分别列出，尚无拟合权重，不进入默认模型。
 
+[residual-profile/1](../../docs/drift-comparison.md#按已闭时格的方差缩放残差) 仅用于 2→6 分钟隔离研究。令 m 为盘前日卡中已闭输入格的方差份额之和。残差特征为 `tanh(residual_bps / (sigma_day * sqrt(m)))`，m 必须为正。对照取 m = 2 / 当日交易分钟数。沿用 Part 1 冻结的 `profile_curvature`、`prior_days`、`cohort_days` 和原逻辑回归参数，不新增可调系数。
+
 ## 日线和盘中蜡烛图参数
 
 [运行配置](candle-v1.json) · [日频与盘中交接](../../docs/day-slot.md) · 版本 `candle-slot/1`。这里登记本机研究和历史回放的开发初值。随先验卡冻结当次取值，历史结果保留当时的规则。正式参数不变。
