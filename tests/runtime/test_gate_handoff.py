@@ -179,6 +179,9 @@ class Acceptance(TestCase):
     def test_reviewer_matches_then_opening_first_issue_reload_and_label(self):
         with TemporaryDirectory() as tmp, closing(Book(Path(tmp).resolve() / "fixture", "fixture")) as b:
             draft, ps, versions = history(b)
+            submitted = b.read(approved_candidates.TRAINING, "fixture/weekly")
+            self.assertEqual(submitted["decision"], "RETAIN")
+            self.assertEqual(submitted["conditional_candidate"]["status"], "REVIEW_REQUIRED")
             m = reviewed(draft)
             with patch.object(approved_training, "_panels", return_value=(ps, versions, {})):
                 s, day = activate(b, m)
@@ -197,6 +200,13 @@ class Acceptance(TestCase):
             used = r["gate_adoptions"][0]
             self.assertEqual(used["first"]["forecast_id"], first["forecast"]["forecast_id"])
             self.assertEqual(used["first"]["model_digest"], entry["model_digest"])
+            self.assertEqual(entry["base"], submitted["model"])
+            self.assertNotEqual(entry["model_digest"], entry["base"])
+            times = [instant(entry[k]) for k in ("submitted_at", "fit_at", "reviewed_at", "approved_at")]
+            times.append(instant(used["first"]["issued_at"]))
+            times.append(instant(r["label"]["available_at"]))
+            self.assertTrue(all(earlier < later for earlier, later in zip(times, times[1:])))
+            self.assertEqual(b.read(approved_candidates.TRAINING, "fixture/weekly"), submitted)
             self.assertEqual(used["first"]["g"], first["forecast"]["g"])
             self.assertEqual(first["forecast"]["g"], draft["fit"]["gate"]["range_bound"])
             self.assertNotEqual(first["forecast"]["g"], 1)
