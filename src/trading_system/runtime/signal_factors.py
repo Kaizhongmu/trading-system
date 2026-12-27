@@ -418,7 +418,13 @@ def features(*, settings, at, session, minutes, card, model=None):
             at,
             ratio=evening_ratio(settings),
         )
-        if card.get("previous_close") is not None:
+        if "day_slot" in card:
+            from .candle_signal import minute
+
+            spec = card["day_slot"]["parameters"]
+            check(spec["ref"] == pin({k: v for k, v in spec.items() if k != "ref"}), "CANDLE_PARAMETERS")
+            result["candle"] = minute(trio[2], reset, opening, width, spec)
+        if card.get("previous_close") is not None and not trio[2][0].get("bar_clock"):
             raw["overnight_gap_bps"] = log_bps(card["previous_close"], trio[2][0]["open"])
         if model is not None:
             check(model["scope"] == symbols and _clock(model["fit_at"]) < opening, "MODEL_SCOPE")

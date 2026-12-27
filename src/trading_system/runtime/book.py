@@ -32,6 +32,7 @@ def selection(
     signal=None,
     research=None,
     safety=None,
+    candle=None,
 ):
     names = [ticker(x) for x in (symbol, market, sector)]
     check(len(set(names)) == 3 and type(peers) in (list, tuple) and len(peers) <= 50, "UNIVERSE")
@@ -55,6 +56,10 @@ def selection(
         from .signal_training import parameters
 
         parameters({"signal": signal})
+    if candle is not None:
+        from .candle_signal import parameters as candle_parameters
+
+        candle_parameters({"candle": candle})
     if research is not None:
         from .research_policy import ResearchPolicy
 
@@ -79,7 +84,12 @@ def selection(
         daily=daily or {},
         **{
             k: v
-            for k, v in (("signal", signal), ("research", research), ("safety", safety))
+            for k, v in (
+                ("signal", signal),
+                ("candle", candle),
+                ("research", research),
+                ("safety", safety),
+            )
             if v is not None
         },
     )
@@ -316,6 +326,31 @@ class Book:
             (topic, t, limit),
         )
         return [decode(row[0]) for row in rows]
+
+    def selection_revision(self, at=None):
+        sql = "SELECT id FROM messages WHERE topic='selection'"
+        params = ()
+        if at is not None:
+            sql += " AND at<=?"
+            params = (instant(at).isoformat(timespec="microseconds"),)
+        row = self.conn.execute(sql + " ORDER BY at DESC,seq DESC LIMIT 1", params).fetchone()
+        return row[0] if row else "empty"
+
+    def select_if_current(self, at, config, expected):
+        """Compare against the cursor inside BEGIN IMMEDIATE, including same-clock A→B→A."""
+        check(self.mode in ("local", "fixture"), "LOCAL_SELECTION_ONLY")
+        data = selection(**config)
+        key = digest(canonical(["selection/2", expected, at, data]))
+
+        def save():
+            check(
+                self.selection_revision() == expected == self.selection_revision(at), "SELECTION_CHANGED"
+            )
+            self.send("selection", key, data)
+
+        self.once("select/" + key, at, save)
+        check(self.selection_revision() == key, "SELECTION_CHANGED")
+        return key
 
     def select(self, at, **settings):
         config = selection(**settings)

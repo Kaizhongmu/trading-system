@@ -7,6 +7,7 @@ from math import sqrt
 from ..core import check, instant
 from ..trading_clock import calendar_rows
 from .clock import SCHEDULE_NOTICE
+from . import day_slot
 from .daily import _market, estimate
 from .daily_data import history, pin, premarket, sessions, verify
 from .daily_factors import profile
@@ -72,6 +73,27 @@ def breakdown(feed, settings, card, baseline, *, panel=None):
         and group == card["sector_forecast"],
         "PRIOR_BENCHMARKS",
     )
+    if "day_slot" in card:
+        detail = day_slot.prepare(
+            settings,
+            data,
+            cal,
+            target,
+            card["har"]["sigma_bps"],
+            lag,
+            params=card["day_slot"]["parameters"],
+        )
+        delta = detail["contribution_bps"]
+        check(
+            card["day_slot"]
+            == day_slot.complete(detail, card["mu_close"], card["sigma_on"], card["sigma_day"])
+            and (
+                delta is None
+                or card["weak"]["candle_bps"] == 2 * delta
+                and card["weak"]["id"] == card["weak"]["id_before_candle"] + 2 * delta
+            ),
+            "PRIOR_CANDLE",
+        )
     projection = estimate(baseline, broad, group, card["events"], card["weak"], with_terms=True)
     terms = projection["terms"]
     check(
@@ -104,6 +126,7 @@ def breakdown(feed, settings, card, baseline, *, panel=None):
         pre=pre,
         inputs={s: [_input(d, day[s]) for d, day in data.items()] for s in keys},
         terms=terms,
+        day_slot=card.get("day_slot"),
         close=card["mu_close"],
         lag=lag,
         session=cal[target]["open_at"],

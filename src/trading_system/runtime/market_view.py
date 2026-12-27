@@ -83,6 +83,7 @@ def snapshot(book, settings, at):
         base.update(
             state="current" if ix == len(days) - 1 else "late",
             received=bar["available_at"],
+            closed_at=closed[ix]["close_at"],
             source=bar["source"],
             basis=adjustment_kind(bar) or "unknown",
             edition_missing=missing_adjustment_version(bar),

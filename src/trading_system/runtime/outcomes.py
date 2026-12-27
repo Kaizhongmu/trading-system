@@ -364,6 +364,9 @@ def settle_daily(book, feed, dates, at):
             observed_at=bar["available_at"],
             available_at=at,
         )
+        from .day_slot import settle
+
+        outcome.update(settle(row.get("card") or {}, bar, dates[day], outcome["close"]))
         _record(book, "daily", key, outcome)
         n += 1
     return n

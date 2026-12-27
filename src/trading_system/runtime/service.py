@@ -333,7 +333,8 @@ def serve(
                         notify.clear()
                     current = now()
                     at = current.isoformat()
-                    settings = book.latest("selection", at)
+                    revision = book.selection_revision(at)
+                    settings = book.read("selection", revision)
                     if not settings:
                         runtime.update(status="select", error=None, refreshed_at=at)
                         notify.wait(1)
@@ -444,7 +445,14 @@ def serve(
                                 continue
                             runtime.update(status="working", job=role)
                             try:
-                                run(book, settings, role, stop=stop.is_set)
+                                run(
+                                    book,
+                                    settings,
+                                    role,
+                                    stop=stop.is_set,
+                                    runtime=runtime,
+                                    selection_revision=revision,
+                                )
                             except (ValueError, OSError, TimeoutError) as exc:
                                 gap = dict(
                                     at=stamp(),

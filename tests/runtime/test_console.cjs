@@ -1265,3 +1265,21 @@ test("a reviewed gate load and its first eligible use require the same branch, c
   }
   assert.match(show(a,{tableRef:"other"}),/无法/);
 });
+
+test("four independent denominators and missing controls stay visible",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const same=value=>value??"—",list=(...args)=>args;
+  const cx={box:list,panel:list,table:list,p:list,details:list,pct:same,short:same,local:same,num:same,bp:same};
+  vm.runInNewContext(src,cx);
+  const empty={days:0,n:0,delta:null,se:null};
+  const day={planned:10,issued:9,labeled:8,paired:7,model:{n:8},pairs:{},common_deltas:{}};
+  const minute={...day,planned:194,issued:3,labeled:2,model:{n:1},paired:0,pairs:{ofi:empty},common_deltas:{ofi:empty},slices:{},warmup:1,warmup_labeled:1};
+  const data={daily:[],close:day,up:day,heat:{...day,issued:0,labeled:0,model:{n:0},paired:0},six_minutes:minute};
+  let text=cx.accuracyPanel({accuracy:data}).flat(Infinity).join(" ");
+  assert.match(text,/次日放量 10 0 0 0 0/);
+  assert.match(text,/未来六分钟 194 3 2 1 0/);
+  assert.match(text,/没有共同样本/);
+  assert.match(text,/真实订单流 0 0 — —/);
+  assert.doesNotMatch(cx.accuracyPanel({accuracy:data,initialization:{price_study:{}}}).flat(Infinity).join(" "),/未来六分钟 194/);
+  assert.doesNotMatch(cx.accuracyPanel({}).join(" "),/次日收盘/);
+});

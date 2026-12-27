@@ -1,0 +1,271 @@
+"use strict";
+// The display cursor is the same checked snapshot as the model pane. It has no write APIs.
+window.PriceBoard=(()=>{
+  const by=id=>document.getElementById(id);
+  const wrap=by("deskLayout"),left=by("tape"),right=by("modelPair"),grip=by("deskGrip");
+  let active=null,frame="minute",explicit=false,scope="",listener=null,expiry=null,viewIndex=null;
+  const price=x=>Number.isFinite(x)?x.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:4}):"—";
+  const vol=x=>Number.isFinite(x)?x.toLocaleString("zh-CN",{maximumFractionDigits:0}):"—";
+  const bp=x=>Number.isFinite(x)?(x>=.005?"+":"")+(Math.abs(x)<.005?"0.00":x.toFixed(2))+" bp":"—";
+  const pct=x=>Number.isFinite(x)?(x*100).toFixed(1)+"%":"—";
+  const fmt=new Intl.DateTimeFormat("zh-CN",{hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit",timeZone:"America/New_York"});
+  const time=t=>Number.isFinite(Date.parse(t))?fmt.format(new Date(t)):"—";
+  const dateTime=t=>Number.isFinite(Date.parse(t))?local(t)+" ET":"—";
+  const phase={closed:"休市",before:"盘前",during:"交易中",after:"已收盘"};
+  const status={historical:"历史回看",closed:"未开市",not_configured:"未接通盘中显示源",permission:"无有效查看许可",
+    offline:"显示源断线",rejected:"快照时间或标的不符",stale:"快照已过时",delayed:"延迟行情",forming:"本机快照 · 未闭柱",source_conflict:"来源冲突或停牌"};
+  function el(tag,txt,cls){
+    const x=document.createElement(tag);
+    if(txt!==undefined)x.textContent=txt;
+    if(cls)x.className=cls;
+    return x;
+  }
+  function add(parent,tag,txt,cls){const x=el(tag,txt,cls);parent.append(x);return x;}
+  function duration(seconds){
+    if(!Number.isFinite(seconds)||seconds<0)return "未核";
+    if(seconds<60)return Math.round(seconds)+" 秒";
+    if(seconds<3600)return Math.floor(seconds/60)+" 分 "+Math.floor(seconds%60)+" 秒";
+    if(seconds<86400)return Math.floor(seconds/3600)+" 小时";
+    return Math.floor(seconds/86400)+" 天";
+  }
+  function draw(canvas,items,dayMode,readout,chart){
+    const box=canvas.getBoundingClientRect(),w=box.width,h=box.height;
+    if(w<1||h<1)return;
+    const dpr=Math.min(3,window.devicePixelRatio||1);
+    canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+    const ctx=canvas.getContext("2d");
+    ctx.scale(dpr,dpr);
+    const all=items.filter(x=>Number.isFinite(x.close));
+    if(!all.length)return;
+    const last=all.at(-1),label=x=>dayMode?x.day.slice(5):time(x.start).slice(0,5);
+    const padding=9,left=padding,width=w-78,right=width+left,top=14,bottom=h*.696;
+    const lo=Math.min(...all.map(x=>x.low)),hi=Math.max(...all.map(x=>x.high));
+    const span=Math.max(hi-lo,last.close*.001,.002),min=lo-span*.08,max=min+span*1.16;
+    const y=v=>bottom-(v-min)/(max-min)*(bottom-top);
+    const ix=a=>dayMode?items.indexOf(a):(Date.parse(a.start)-Date.parse(chart.opening))/60000;
+    const count=dayMode?items.length:Math.max(ix(last)+1,Math.min(30,(Date.parse(chart.closing)-Date.parse(chart.opening))/60000));
+    const step=width/count,x=b=>left+(ix(b)+.5)*step;
+    const up="#007760",down="#bd443e",ink="#27494d",line="#e2e9e7",dim="#657d7e";
+    function stroke(a,b,c,d,color,dash=[]){
+      ctx.strokeStyle=color;ctx.beginPath();ctx.setLineDash(dash);
+      ctx.moveTo(a,b);ctx.lineTo(c,d);ctx.stroke();ctx.setLineDash([]);
+    }
+    ctx.font='11px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textAlign="left";ctx.textBaseline="middle";
+    for(let i=0;i<5;i++){
+      const v=min+(max-min)*i/4,T=y(v);
+      stroke(left,T,right,T,line);
+      ctx.fillStyle=dim;
+      if(Math.abs(T-y(last.close))>15)ctx.fillText(price(+v.toFixed(span>.4?2:4)),right+5,T);
+    }
+    const vb=h-25,vt=bottom+27,highest=Math.max(...all.map(x=>x.volume||0),1);
+    stroke(left,vb,right,vb,line);
+    ctx.fillStyle=dim;ctx.fillText("成交量",left,bottom+16);
+    const bw=Math.max(.6,Math.min(18,step*.68));
+    for(const a of all){
+      const X=x(a),col=a.forming?"#9a650c":a.close>a.open?up:a.close<a.open?down:ink;
+      stroke(X,y(a.low),X,y(a.high),col);
+      ctx.fillStyle=col;
+      const Y=Math.min(y(a.open),y(a.close)),H=Math.max(1,Math.abs(y(a.close)-y(a.open)));
+      if(a.forming){ctx.strokeStyle=col;ctx.strokeRect(X-bw/2,Y,bw,H);}
+      else ctx.fillRect(X-bw/2,Y,bw,H);
+      if(a.volume>0){
+        const vh=Math.max(.75,a.volume/highest*(vb-vt));
+        ctx.globalAlpha=.43;ctx.fillRect(X-bw/2,vb-vh,bw,vh);ctx.globalAlpha=1;
+      }
+    }
+    const mark=y(last.close),col=last.forming?"#9a650c":last.close>=last.open?up:down;
+    stroke(left,mark,right,mark,col,[4,4]);
+    ctx.fillStyle=col;ctx.fillRect(right,mark-10,65,20);ctx.fillStyle="white";
+    ctx.fillText(price(last.close),right+4,mark);
+    ctx.fillStyle=dim;ctx.textAlign="center";
+    const n=w>550?5:3;
+    for(let i=0;i<n;i++){
+      const index=Math.round((count-1)*i/(n-1)),x0=Math.max(22,Math.min(right-14,left+step*(index+.5)));
+      const text=dayMode?label(items[index]):time(new Date(Date.parse(chart.opening)+index*60000).toISOString()).slice(0,5);
+      ctx.fillText(text,x0,h-10);
+    }
+    const selected=viewIndex===null?last:all[Math.min(viewIndex,all.length-1)];
+    if(viewIndex!==null)stroke(x(selected),top,x(selected),vb,ink,[3,3]);
+    readout.textContent=(dayMode?selected.day:time(selected.start).slice(0,5))+(selected.forming?" 未闭":"")+"　开 "+price(selected.open)+"　高 "+price(selected.high)+"　低 "+price(selected.low)+"　收 "+price(selected.close)+"　量 "+vol(selected.volume);
+    function pick(i){
+      const changed=i!==viewIndex;viewIndex=i;
+      if(changed)draw(canvas,items,dayMode,readout,chart);
+    }
+    canvas.onpointermove=e=>{
+      const goal=e.clientX-canvas.getBoundingClientRect().left;
+      let closest=0;
+      for(let i=1;i<all.length;i++)if(Math.abs(goal-x(all[i]))<Math.abs(goal-x(all[closest])))closest=i;
+      pick(closest);
+    };
+    canvas.onpointerleave=()=>pick(null);
+    canvas.onkeydown=e=>{
+      if(e.key==="Escape"){pick(null);return;}
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
+      e.preventDefault();
+      const i=(viewIndex??all.length-1)+(e.key==="ArrowLeft"?-1:1);
+      pick(e.key==="Home"?0:e.key==="End"?all.length-1:Math.max(0,Math.min(all.length-1,i)));
+    };
+  }
+  function renderPlot(){
+    listener?.disconnect();clearTimeout(expiry);
+    if(!active)return;
+    const {d,chart}=active;
+    const pane=by("plotFrame"),bar=by("tapeMeta");
+    if(!pane||!bar)return;
+    const daily=frame==="daily",live=chart.preview,minutes=chart.minute;
+    for(const button of left.querySelectorAll("[data-cadence]"))button.setAttribute("aria-pressed",String(button.dataset.cadence===frame));
+    const forming=!daily&&live.state==="forming"&&
+      (d.mode==="fixture"||Date.parse(live.until)>Date.now());
+    const view=daily?chart.daily:minutes;
+    const list=daily?[...(view.prices||[])]:[...minutes.bars];
+    if(forming)list.push(live.bar);
+    const newest=list.findLast(x=>Number.isFinite(x.close));
+    by("lastPrice").textContent=price(newest?.close);
+    by("barTag").textContent=daily?(newest?.day?newest.day+" 收盘":"无日线"):
+      forming?"形成中":newest?time(newest.start).slice(0,5)+" 已闭":"无分钟柱";
+    pane.replaceChildren();bar.replaceChildren();
+    const state=live.state==="forming"&&!forming?"stale":live.state;
+    const subject=chart.historical?(d.bar_study?"历史 K 线模拟":"历史回放"):d.mode==="fixture"?"隔离测试":"本机研究";
+    const badge=daily?({current:"收盘价已收",missing:"缺日线",late:"日线迟到",unusable:"行情未通过核对",halted:"停牌"}[view.state]||"未取得日线"):
+      minutes.halted?"停牌或复牌待核":status[state]||"未接通";
+    const phaseName=phase[chart.phase]||"时段未知";
+    by("tapePhase").textContent=subject+" · "+phaseName+(chart.session_type==="early_close"?" · 早收":"");
+    const missing=minutes.gaps||0;
+    if(newest){
+      const quote=add(pane,"p","","barReading");
+      const canvas=add(pane,"canvas",undefined,"priceCanvas");
+      canvas.setAttribute("role","img");canvas.tabIndex=0;
+      canvas.setAttribute("aria-label",chart.symbol+(daily?" 日 K 线":" 1 分钟 K 线")+"与成交量，可用左右方向键查看");
+      const redraw=()=>{if(canvas.isConnected)draw(canvas,list,daily,quote,chart);};
+      listener=new ResizeObserver(redraw);listener.observe(canvas);
+      requestAnimationFrame(redraw);
+    }else{
+      add(pane,"p",daily?"当前可见时点还没有合格的日线。":
+         chart.phase==="closed"?"今日休市，切到日 K 可查看此前收盘。":
+         chart.phase==="before"?"常规交易尚未开始。":chart.historical?"此日截至当前时点没有可核的分钟行情。":"尚未收到该股票的有效分钟行情。","plotEmpty");
+    }
+    add(bar,"b",badge+(!daily&&missing?" · 缺 "+missing+" 根":""));
+    const received=forming?live.received:daily?(d.bar_study?.sources?.find(x=>x.kind==="daily"&&x.symbol===chart.symbol)?.received||view.received):minutes.received;
+    const observed=forming?live.observed:daily?view.closed_at:minutes.observed;
+    const origin=forming?live.source:view.source;
+    const lag=(Date.parse(received)-Date.parse(observed))/1000;
+    let source=origin||(!daily&&live.source)||"未接入";
+    try{if(/^https?:/.test(source))source=new URL(source).hostname;}catch{source="来源未核";}
+    add(bar,"p","来源 "+source+"　·　"+(daily?"日线":"分钟线")+"　·　美东时间");
+    add(bar,"p","数据 "+(daily?view.as_of||"—":time(observed))+"　实收 "+dateTime(received));
+    if(chart.historical&&d.bar_study){
+      add(bar,"p","按闭柱后 1 秒模拟可见。实际下载较晚，实时延迟未知。");
+    }else{
+      add(bar,"p","收件延时 "+duration(lag)+(!daily&&live.delay_seconds?"　源声明延迟 "+duration(live.delay_seconds):"")+
+        (!daily&&!chart.historical?"　·　全市场实时覆盖未核":""));
+    }
+    if(!daily&&forming&&live.quote){
+      add(bar,"p","买一 "+price(live.quote.bid)+"　卖一 "+price(live.quote.ask)+"　·　"+live.quote.source+"，仅供查看");
+    }
+    if(!daily&&forming&&d.mode==="local")expiry=setTimeout(renderPlot,Math.max(0,Date.parse(live.until)-Date.now()+5));
+  }
+  function metric(group,label,value,negative){
+    const block=add(group,"div");
+    add(block,"small",label);
+    add(block,"strong",value,negative===true?"fall":negative===false?"rise":"");
+  }
+  function modelPair(d,context){
+    const {card,label,prediction:m,symbol,issue,modelAt,reason,authority}=context;
+    const first=el("article"),second=el("article");
+    const head=(group,title,stamp)=>{
+      const line=add(group,"div",undefined,"pairTop");
+      add(line,"h2",title);add(line,"small",stamp);
+    };
+    head(first,"未来 6 分钟",authority);
+    if(Number.isFinite(m?.mean_bps)){
+      first.dataset.model=m.model_version||"";
+      first.dataset.prior=m.card_version||"";
+      add(first,"p",time(modelAt)+" 发出　"+time(issue)+" – "+time(m.horizon_end)+" ET","pairStamp");
+      const strip=add(first,"div",undefined,"modelMetrics");
+      metric(strip,"预期收益",bp(m.mean_bps),m.mean_bps===0?undefined:m.mean_bps<0);
+      metric(strip,"上涨概率",pct(m.p_up));metric(strip,"波动 σ",bp(m.sigma_bps).replace(/^\+/,""));
+      const contributions=Object.entries(m.contributions||{}).filter(x=>Number.isFinite(x[1]));
+      if(Number.isFinite(m.candle_bps))contributions.push(["分钟蜡烛",m.candle_bps]);
+      contributions.sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]));
+      const main=contributions.slice(0,2).map(([k,v])=>tr(k)+" "+bp(v));
+      if(Number.isFinite(m.drift))main.unshift("漂移 "+bp(m.drift));
+      if(main.length)add(first,"p",main.join("　"),"pairSources");
+      const costs=!Number.isFinite(m.cost_bps)?"成本未知，不给方向建议":Math.abs(m.mean_bps)<=m.cost_bps?"未覆盖往返成本，不给方向建议":"估计往返成本 "+bp(m.cost_bps)+" · 仅供研究";
+      add(first,"p",costs,"pairWarning");
+      add(first,"p","模型 "+short(m.model_version)+"　先验 "+short(m.card_version),"pairSources");
+    }else add(first,"p",reason||"等待有效日卡和已核验的三路行情。","pairMissing");
+    head(second,card?.target>d.day?"下一交易日预测":"交易日预测",label);
+    if(card&&card.symbol===symbol&&card.target&&Number.isFinite(card.mu_close)){
+      second.dataset.prior=card.version;
+      const made=card.at&&Number.isFinite(Date.parse(card.at))?"　·　生成于 "+dateTime(card.at):"";
+      add(second,"p","目标 "+card.target+"　·　先验 "+short(card.version)+made,"pairStamp");
+      const strip=add(second,"div",undefined,"modelMetrics");
+      metric(strip,"推算收盘价",price(card.implied_close));metric(strip,"上涨概率",pct(card.day_slot?.p_up));
+      metric(strip,"放量概率",pct(card.day_slot?.heat?.probability));
+      add(second,"p","预期收益 "+bp(card.mu_close)+(Number.isFinite(card.day_slot?.contribution_bps)?"　日线蜡烛 "+bp(card.day_slot.contribution_bps):"")+(Number.isFinite(card.implied_close)?"　·　按前收换算":"　·　缺前收，仅收益诊断"),"pairSources");
+    }else add(second,"p","尚无该交易日可用的先验卡。"+(d.day_gaps||[]).slice(0,2).map(tr).join(" · "),"pairMissing");
+    right.replaceChildren(first,second);
+  }
+  function hide(){
+    listener?.disconnect();clearTimeout(expiry);active=null;
+    wrap.classList.remove("chartOpen");left.hidden=grip.hidden=right.hidden=true;
+    left.replaceChildren();right.replaceChildren();
+  }
+  function layout(percent){
+    const share=Math.max(34,Math.min(63,Math.round(percent)));
+    wrap.style.setProperty("--chart-share",share+"%");
+    grip.setAttribute("aria-valuenow",String(share));
+  }
+  let moving=false;
+  grip.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();moving=true;grip.setPointerCapture(e.pointerId);};
+  grip.onpointermove=e=>{if(moving){const r=wrap.getBoundingClientRect();layout(100*(e.clientX-r.left)/r.width);}};
+  grip.onlostpointercapture=()=>{moving=false;};
+  grip.ondblclick=()=>layout(49);
+  grip.onkeydown=e=>{
+    if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
+    e.preventDefault();
+    layout(e.key==="Home"?34:e.key==="End"?63:Number(grip.getAttribute("aria-valuenow"))+(e.key==="ArrowRight"?2:-2));
+  };
+  function show(d,context){
+    const chart=d.chart;
+    if(!chart||chart.error||chart.symbol!==context.symbol||chart.day!==d.day||chart.cutoff!==d.as_of||
+       chart.daily?.symbol!==context.symbol||!Array.isArray(chart.minute?.bars)){
+      hide();return;
+    }
+    const next=[d.mode,d.run||"",chart.symbol,chart.day].join("/");
+    if(next!==scope){scope=next;viewIndex=null;explicit=false;}
+    if(!explicit)frame=context.page==="day"||!chart.minute.bars.length&&chart.preview.state!=="forming"?"daily":"minute";
+    const before=active;active={chart,d};
+    wrap.classList.add("chartOpen");left.hidden=grip.hidden=right.hidden=false;
+    if(!before||before.chart.symbol!==chart.symbol||!by("plotFrame")){
+      left.replaceChildren();
+      const head=add(left,"div",undefined,"boardHead");
+      const title=add(head,"div");add(title,"h2",chart.symbol);add(title,"small").id="tapePhase";
+      const choices=add(head,"div",undefined,"frameSwitch");
+      for(const [key,text] of [["minute","1 分钟"],["daily","日 K"]]){
+        const b=add(choices,"button",text);b.type="button";b.dataset.cadence=key;
+        b.onclick=()=>{explicit=true;frame=key;viewIndex=null;renderPlot();};
+      }
+      const row=add(left,"div",undefined,"lastTrade");
+      add(row,"strong").id="lastPrice";add(row,"small").id="barTag";add(row,"small","美东 "+chart.day).id="tapeDay";
+      add(left,"div").id="plotFrame";add(left,"div").id="tapeMeta";
+      const actions=add(left,"div",undefined,"boardActions");
+      const copy=add(actions,"button","复制 "+chart.symbol);copy.type="button";
+      copy.onclick=async()=>{
+        if(active?.chart.symbol!==chart.symbol)return;
+        try{await navigator.clipboard.writeText(chart.symbol);copy.textContent="已复制 "+chart.symbol;}
+        catch{copy.textContent="请手动复制 "+chart.symbol;}
+      };
+      const a=add(actions,"a","在 Fidelity 看盘 ↗");
+      a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";
+      a.href="https://www.fidelity.com/trading/trader-desktop-user-guide/introduction/";
+      add(left,"p","打开 Fidelity 官方桌面版指南。请在独立应用粘贴代码，本工作台不连接账户。","boardHint");
+    }
+    by("tapeDay").textContent="美东 "+chart.day;
+    if(!before||before.chart.cutoff!==chart.cutoff||before.d.run!==d.run||before.chart.symbol!==chart.symbol||before.chart.preview?.state!==chart.preview.state||before.d.mode!==d.mode||context.page!==before.page)renderPlot();
+    active.page=context.page;
+    modelPair(d,context);
+  }
+  return {show,hide};
+})();

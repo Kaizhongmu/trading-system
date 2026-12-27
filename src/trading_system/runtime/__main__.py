@@ -19,6 +19,7 @@ from .workspace import (
     ARCHIVE,
     DEFAULT_PORT,
     HOME,
+    REPO,
     child,
     now,
     private,
@@ -98,6 +99,7 @@ def _options():
     parser.add_argument("--role", choices=("agent1", "agent2", "agent3", "learning"))
     parser.add_argument("--reader", action="store_true", help="仅读取本机已保存的 Apple News 卡片")
     parser.add_argument("--run", help="回放名称")
+    parser.add_argument("--bar-study", metavar="SYMBOL", help="仅回放已登记的历史 K 线组。闭柱后 1 秒的模拟时钟不计入实钟。")
     parser.add_argument("--file", type=Path, action="append", default=[])
     parser.add_argument("--lead", help="新闻档案或研究队列中显示的完整来源摘要")
     parser.add_argument("--published-at", help="原文精确发布时间，须含时区")
@@ -143,9 +145,84 @@ def config(args):
     return None
 
 
+def _managed_workspace(home, action):
+    """An owner may pin a sibling recovery tool for the default desktop only."""
+    if home.resolve() != HOME.resolve():
+        return
+    required = os.environ.get("TRADING_MANAGED_HOME") == "1"
+    if not (REPO / ".git").exists():
+        check(not required, "RESTORE_CONFIG")
+        return
+    config = subprocess.run(
+        ["git", "config", "--local", "--get", "trading.recoveryDigest"],
+        cwd=REPO,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    if config.returncode == 1:
+        check(not required, "RESTORE_CONFIG")
+        return
+    check(
+        config.returncode == 0 and re.fullmatch(r"[a-f0-9]{64}", config.stdout.strip()), "RESTORE_CONFIG"
+    )
+    if action in ("start", "restart"):
+        tool = REPO.with_name(REPO.name + "-data")
+        check(
+            tool.resolve() == tool
+            and tool.is_dir()
+            and tool.stat().st_uid == os.getuid()
+            and not tool.stat().st_mode & 0o077,
+            "RESTORE_CONFIG",
+        )
+        files = [tool / n for n in ("restore_workspace.py", "delivery.py", "snapshot.py")]
+        check(
+            all(
+                f.resolve() == f
+                and f.is_file()
+                and f.stat().st_uid == os.getuid()
+                and not f.stat().st_mode & 0o022
+                for f in files
+            ),
+            "RESTORE_CONFIG",
+        )
+        check(
+            digest(b"".join(bytes.fromhex(digest(f.read_bytes())) for f in files))
+            == config.stdout.strip(),
+            "RESTORE_CONFIG",
+        )
+        # The helper validates any interrupted install first. No shell command,
+        # account, data location, or executable name comes from Git config.
+        result = subprocess.run(
+            [sys.executable, "-B", "-E", "-s", str(files[0])], stdout=sys.stderr, cwd=tool
+        )
+        check(result.returncode == 0, "WORKSPACE_RESTORE")
+    check(
+        (home / "local" / "journal.sqlite3").is_file()
+        and not (REPO.parent / ".desk-install.json").exists(),
+        "WORKSPACE_RESTORE",
+    )
+
+
 def main():
     os.umask(0o077)
     args = _options()
+    if args.bar_study is not None:
+        check(
+            args.action == "replay"
+            and args.bar_study
+            and not (
+                args.reader
+                or args.file
+                or args.config
+                or args.symbol
+                or args.market
+                or args.sector
+                or args.peers
+                or args.weights
+            ),
+            "BAR_MODE",
+        )
     if args.action == "brief-schema":
         from .brief_schema import report_schema, instructions
 
@@ -157,9 +234,13 @@ def main():
         from .streak_view import summarize
 
         return show(summarize(args.root.expanduser().absolute(), at=stamp()))
-    home = private(args.root.expanduser().absolute())
+    home = args.root.expanduser().absolute()
     action, port, archive = args.action, args.port, args.archive.absolute()
     check(1024 <= port < 65536, "PORT")
+    # Querying or stopping an absent workspace must not create a partial one.
+    if action not in ("status", "stop"):
+        _managed_workspace(home, action)
+        home = private(home)
     if action == "serve":
         serve(
             home,
@@ -300,6 +381,22 @@ def main():
             check(
                 not (args.reader or args.first or args.last or args.file or choose), "SEALED_OPTIONS_ONLY"
             )
+        bar = None
+        if args.bar_study:
+            from . import bar_replay
+
+            candidates = [x["ref"] for x in bar_replay.available(home) if x["symbol"] == args.bar_study]
+            check(len(candidates) == 1, "BAR_GROUP_CHANGED")
+            bar = candidates[0]
+            saved = None
+            if (home / "local" / "journal.sqlite3").is_file():
+                book = Book(home / "local", "local", readonly=True)
+                try:
+                    book.verify()
+                    saved = book.latest("selection", stamp())
+                finally:
+                    book.close()
+            choose = bar_replay.choose(home, args.bar_study, bar, saved)
         if action == "replay" and not choose:
             check((home / "local" / "journal.sqlite3").is_file(), "SELECT_FIRST")
             book = Book(home / "local", "local", readonly=True)
@@ -321,6 +418,8 @@ def main():
             start=args.first,
             end=args.last,
             resume=action == "resume",
+            bar_study=bar,
+            publish=bar is None,
         )
         from .evaluation import export
 
@@ -581,6 +680,8 @@ def failure(exc):
     else:
         code = "IO_ERROR" if isinstance(exc, OSError) else "INVALID_INPUT"
     guidance = {
+        "RESTORE_CONFIG": "默认工作区的恢复程序与本机登记版本不符，未创建新账本。请检查私有恢复工具。",
+        "WORKSPACE_RESTORE": "此工作区需要先恢复原有数据。请从桌面启动入口取回，勿新建空账本。",
         "LOCAL_SERVICE_ACCESS_DENIED": "当前环境禁止访问本机端口。请在允许访问本机回环地址的终端重试 ./trade status，服务状态未知。",
         "LOCAL_SERVICE_TIMEOUT": "工作台未及时响应。请检查本机 service.log，稍后重试 ./trade status。",
         "DESK_UNAVAILABLE": "服务端口已连接，首页未能读取结果。请检查本机 service.log，核对原启动选项，避开正在签发的时格后用 ./trade restart 加原选项重启。",

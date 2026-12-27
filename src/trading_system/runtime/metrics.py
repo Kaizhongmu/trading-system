@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from math import erfc, hypot, sqrt
-from statistics import mean
+from math import erfc, fsum, hypot, sqrt
+from statistics import mean, stdev
 
 from ..calibration import log_score
 from ..core import instant
@@ -76,6 +76,257 @@ def _point(card, k):
     if k == "on":
         return card["mu_on"], card["sigma_on"]
     return card["mu_close"], hypot(card["sigma_day"], card["sigma_on"])
+
+
+def _binary(samples):
+    """Use the stored binary target, including unchanged closes in P(close > prior)."""
+    bins = defaultdict(list)
+    losses = []
+    for outcome, probability in samples:
+        error = probability - int(outcome)
+        bins[min(int(10 * probability), 9)].append(error)
+        losses.append(error**2)
+    return dict(
+        n=len(samples),
+        brier=mean(losses) if losses else None,
+        ece=sum(abs(fsum(errors)) for errors in bins.values()) / len(samples) if samples else None,
+    )
+
+
+def _contrast(rows, key, *, binary=False):
+    def score(y, forecast):
+        return -((forecast - int(y)) ** 2) if binary else log_score(y, *forecast)
+
+    groups = defaultdict(list)
+    for day, y, forecasts in rows:
+        if forecasts.get(key) is not None:
+            groups[day].append(score(y, forecasts["model"]) - score(y, forecasts[key]))
+    values = [mean(group) for group in groups.values()]
+    return dict(
+        n=sum(map(len, groups.values())),
+        days=len(values),
+        delta=mean(values) if values else None,
+        se=stdev(values) / sqrt(len(values)) if len(values) > 1 else None,
+    )
+
+
+def _comparison(points, controls, *, binary=False):
+    """Pair within one issue first. Only then average differences within each trading day."""
+
+    def summary(rows, key):
+        if binary:
+            return _binary([(y, forecasts[key]) for _, y, forecasts in rows])
+        return scores([(y, *forecasts[key]) for _, y, forecasts in rows])
+
+    common = [row for row in points if all(row[2].get(key) is not None for key in controls)]
+    return dict(
+        model=summary(points, "model"),
+        paired=len(common),
+        pairs={key: _contrast(points, key, binary=binary) for key in controls},
+        common={key: summary(common, key) for key in ("model", *controls)},
+        common_deltas={key: _contrast(common, key, binary=binary) for key in controls},
+    )
+
+
+def minute_point(row, y, mu, sigma, controls):
+    """A proxy or an absent receipt cannot enter the true order-flow comparison."""
+    available = {
+        key: value
+        for key, value in controls.items()
+        if value and value[0] is not None and value[1] and value[1] > 0
+    }
+    feature = row["features"]
+    receipt = feature.get("quality", {}).get("flow_receipt") or {}
+    if (
+        row["prediction"].get("ofi_mode") != "TRUE_OFI"
+        or feature.get("ofi_mode") != "TRUE_OFI"
+        or not all(receipt.get(k) for k in ("version", "reference", "venue", "source"))
+    ):
+        available.pop("ofi", None)
+    if trial := row.get("drift_comparison"):
+        available["d1"] = (trial["mean_bps"], sigma)
+    return row.get("slot"), (row["day"], y, dict(available, model=(mu, sigma)))
+
+
+def _direction(points):
+    votes = defaultdict(list)
+    nonzero_up = predicted_up = neutral = flat = 0
+    for day, y, forecasts in points:
+        mu = forecasts["model"][0]
+        if not y:
+            flat += 1
+        elif not mu:
+            neutral += 1
+        else:
+            votes[day].append(int((mu > 0) == (y > 0)))
+            nonzero_up += int(y > 0)
+            predicted_up += int(mu > 0)
+    rates = [mean(rows) for rows in votes.values()]
+    n = sum(map(len, votes.values()))
+    return dict(
+        flat=flat,
+        neutral=neutral,
+        days=len(rates),
+        daily=mean(rates) if rates else None,
+        se=stdev(rates) / sqrt(len(rates)) if len(rates) > 1 else None,
+        predicted_up=predicted_up,
+        predicted_down=n - predicted_up,
+        always_up=nonzero_up,
+        always_down=n - nonzero_up,
+    )
+
+
+def _alternative(points):
+    """One paired comparator. Cases without a time-of-issue receipt stay missing."""
+    trial = []
+    for day, y, forecasts in points:
+        if "d1" not in forecasts:
+            continue
+        f = dict(forecasts)
+        f["original"], f["model"] = f["model"], f.pop("d1")
+        trial.append((day, y, f))
+    if not trial:
+        return None
+    info = _comparison(trial, ("original", "zero", "market", "ofi", "frozen"))
+    return dict(info, version="SV120-D1", direction_stats=_direction(trial))
+
+
+def _slices(lines, records, minutes):
+    """Descriptive splits based only on the opening risk rank and scheduled slot clock."""
+    planned, available, risks = Counter(), defaultdict(list), {}
+    periods = {}
+    for line in lines:
+        n, day = line["planned"], line["day"]
+        if not n:
+            continue
+        card = records.get(day, {}).get("card") or {}
+        rank = card.get("q_sigma")
+        risk = "unknown" if rank is None else "low" if rank < 0.5 else "high"
+        risks[day] = risk
+        planned[risk] += n
+        duration = 210 if line["session"] == "early_close" else 390
+        step = (duration - 6) // n
+        for slot in range(n):
+            offset = (slot + 1) * step
+            period = "open" if offset < 90 else "close" if offset >= duration - 60 else "middle"
+            periods[day, slot] = period
+            planned[period] += 1
+    for slot, point in minutes:
+        day = point[0]
+        if (day, slot) in periods:
+            available[periods[day, slot]].append(point)
+            available[risks[day]].append(point)
+    result = {}
+    for key, n in planned.items():
+        group = available[key]
+        stats = scores([(y, *f["model"]) for _, y, f in group])
+        result[key] = dict(planned=n, model=stats, zero=_contrast(group, "zero"))
+    return result
+
+
+def accuracy(feed, counts, sessions, records, labels, minutes, lines):
+    """Read-only supplemental statistics. Never enter a model, guard, or live-day ledger."""
+    issued = Counter()
+    points = defaultdict(list)
+    daily = []
+    controls = ("zero", "market", "yesterday", "frozen")
+    for day in sorted(sessions):
+        row = records.get(day)
+        if not row or not row["issued"]:
+            continue
+        card = row["card"]
+        detail = card.get("day_slot") or {}
+        heat = detail.get("heat") or {}
+        label = labels.get(day) or {}
+        outcome = label.get("day_slot") or {}
+        anchor = card.get("previous_close")
+        price = card.get("implied_close")
+        p = detail.get("p_up")
+        h = heat.get("probability") if heat.get("status") == "ready" else None
+        issued["close"] += price is not None
+        issued["up"] += p is not None
+        issued["heat"] += h is not None
+        trace = dict(
+            day=day,
+            symbol=row["symbol"],
+            version=card["version"],
+            issued_at=row["at"],
+            label_at=label.get("available_at"),
+            parameters=detail.get("parameters", {}).get("ref"),
+            price=price,
+            p_up=p,
+            up_brier=None,
+            heat=h,
+            heat_samples=heat.get("samples"),
+            heat_events=heat.get("events"),
+            heat_all=heat.get("all_samples"),
+            pooled=heat.get("pooled_probability"),
+            heat_brier=outcome.get("heat_brier"),
+            ratio=outcome.get("ratio"),
+            hot=outcome.get("hot"),
+        )
+        daily.append(trace)
+        if h is not None and "hot" in outcome:
+            points["heat"].append((day, outcome["hot"], dict(model=h, pooled=trace["pooled"])))
+        if label.get("close") is None or anchor is None:
+            continue
+        old, bar = feed.daily_pair(
+            row,
+            sessions[day]["previous_session"],
+            label.get("input_cutoff", label["available_at"]),
+            label=label,
+        )
+        # A revision frozen before issue may differ from the first print underlying the label.
+        # Do not infer a price from a return on another anchor or silently change the target.
+        if not old or not bar or old["close"] != anchor:
+            trace["gap"] = "CLOSE_ANCHOR_MISMATCH"
+            continue
+        trace["actual_price"] = bar["close"]
+        frozen = row.get("frozen") or {}
+        same = frozen.get("previous_close") == anchor
+        mu, sigma = _point(card, "close")
+        yesterday = card.get("sigma_yesterday")
+        forecasts = dict(
+            model=(mu, sigma),
+            zero=(0.0, sigma),
+            market=(card["market_on"] + card["market_id"], sigma),
+            yesterday=(0.0, yesterday) if yesterday else None,
+            frozen=_point(frozen, "close") if same else None,
+        )
+        if price is not None:
+            points["close"].append((day, label["close"], forecasts))
+            trace["price_error"] = bar["close"] - price
+        if p is not None and "up" in outcome:
+            trace["up_brier"] = outcome["up_brier"]
+            probabilities = {k: erfc(-v[0] / (sqrt(2) * v[1])) / 2 for k, v in forecasts.items() if v}
+            probabilities["model"] = p
+            probabilities["frozen"] = (frozen.get("day_slot") or {}).get("p_up") if same else None
+            points["up"].append((day, outcome["up"], probabilities))
+
+    result = dict(daily=daily)
+    for key in ("close", "up", "heat"):
+        group = _comparison(
+            points[key], ("pooled",) if key == "heat" else controls, binary=key != "close"
+        )
+        result[key] = dict(
+            group, planned=counts["sessions"], issued=issued[key], labeled=len(points[key])
+        )
+    errors = [abs(d["price_error"]) for d in daily if "price_error" in d]
+    result["close"]["mae_price"] = mean(errors) if errors else None
+    result["close"]["direction_stats"] = _direction(points["close"])
+    scored = [point for _, point in minutes]
+    result["six_minutes"] = dict(
+        _comparison(scored, ("zero", "market", "ofi", "frozen")),
+        direction_stats=_direction(scored),
+        drift_comparison=_alternative(scored),
+        slices=_slices(lines, records, minutes),
+        planned=counts["planned"],
+        issued=counts["issued"],
+        labeled=counts["labeled"],
+        warmup=counts.get("clock_warmup", 0),
+        warmup_labeled=counts.get("clock_warmup_labeled", 0),
+    )
+    return result
 
 
 def _coverage_snapshot(book, closed, records, labels, at):
@@ -181,6 +432,8 @@ def report(book, first, last, at):
         for s in sessions.values()
     }
     daily, windows = defaultdict(list), []
+    supplement = book.mode in ("fixture", "replay") and not book.job
+    minutes = []
     conformal = defaultdict(list)
     after = et(first, "00:00").isoformat()
     for day, line in rows.items():
@@ -329,6 +582,8 @@ def report(book, first, last, at):
             controls["unit_gate"] = (pred["g_equal_one"], sigma)
             line["minute_controls"].update(k for k, v in controls.items() if v[0] is not None)
             windows.append((label["actual_bps"], pred["mean_bps"], sigma, controls))
+            if supplement:
+                minutes.append(minute_point(r, *windows[-1]))
     stats = {
         k: sum(x[k] for x in rows.values())
         for k in ("planned", "checked", "issued", "labeled", "daily", "settled")
@@ -383,4 +638,10 @@ def report(book, first, last, at):
             )
         result[name]["conformal"] = intervals
         result[name]["T16"] = monitors[name]
+    if supplement:
+        from .inputs import Feed
+
+        result["accuracy"] = accuracy(
+            Feed(book), stats, sessions, daily_records, daily_labels, minutes, result["days"]
+        )
     return result

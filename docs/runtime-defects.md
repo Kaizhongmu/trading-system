@@ -283,3 +283,9 @@ PYTHONPATH=src:tests/m6:tests/m1 .venv/bin/python -B -m unittest test_live_polic
 | RT82-A | 口径均填未知时算出了估值中位数，没有增长年数也把 PEG 纳入比较 | 识别明确期间，增长率年数与方向单独绑定 PEG。未识别值照常展示。test_research_runtime 的 valuation_requires_period |
 | RT83 | 旧日实测晚核，撤销新日重评。已取消的预定事项被晚审旧稿或依据换版重新激活 | 按观测期、声明时钟和可用时钟分别处理。同日冲突、撤件和取消不派生数值或日卡标记。每日页对照重评、补核、日程及采用卡号。test_research_runtime、test_company_handoff 和 browser_ranking |
 | RT83-A | 最近一期实测依据失效，借用较早值误撤重评。跨日更新又被初版日期拒收 | 只保留曾核实的观测期边界。当前无依据时不显示旧值，通知指标补核。已核更新版可支持更新日实测，不改原首发和一致预期截止。test_research_runtime、test_company_handoff、browser_ranking |
+| RT84 | 按历史档案预热时，早期整日缺柱可能持续压住后面已有完整数据的交易日 | 只在隔离 K 线模式按会话解除前一日明确的归档缺口。实钟与未知原因保持停止。test_day_slot、test_approved_shadow |
+| RT85 | 盘中改选后旧读、旧写和已锁定的另一标的结果可能混在一起 | 服务端按选择版本原子更新，页面校验标的、时格与响应次序。browser_price_board、test_price_board |
+| RT86 | 只看保留的预测就会漏掉停报、预热、平盘、缺标签、恒方向和共同覆盖差异 | 按时格、目标与日期分别算分母和配对，候选和原版同刻封存。test_accuracy、test_signal_review |
+| RT87 | 后台预约或过往交接可能被解释为当前调用，成熟标签易被看作新预测的实绩 | 实际调用有短时有效期，旧标签标明对应的较早窗口。test_agent_activity、test_agent_flow、browser_agent_flow |
+| RT88 | 重启可能在事务确认前重复发送或提前回填 | 以同一作业和预测键跨提交两侧断点复验。test_commit_recovery |
+| RT89 | 缺失工作区时状态查询可能产生残缺目录，恢复入口必须先核程序 | 空目录只读查询，双击入口与默认启动先核登记再执行，拒绝未登记或被替换的受管程序。test_desktop_recovery |

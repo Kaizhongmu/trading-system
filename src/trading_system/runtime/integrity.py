@@ -84,6 +84,13 @@ def _inspect_tape(bundle, stack):
 
 def require_environment(row, mode):
     check(type(row) is dict and row.get("fixture", False) is (mode == "fixture"), "MIXED_DATA")
+    if {"bar_clock", "archive_received_at", "bar_catalog"}.intersection(row):
+        check(
+            mode == "replay"
+            and row.get("bar_clock") == "research-bars/1"
+            and row.get("kind") in ("daily", "minute"),
+            "BAR_MODE",
+        )
     if mode == "fixture":
         return
     stack = [row]

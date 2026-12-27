@@ -128,7 +128,15 @@ def daily_deltas(rows):
 
 
 def _issued(p, model):
-    return estimate(p["win"], p["card"], p["realized"], p["z"], model, major=p.get("major", False))
+    return estimate(
+        p["win"],
+        p["card"],
+        p["realized"],
+        p["z"],
+        model,
+        major=p.get("major", False),
+        candle=p.get("candle"),
+    )
 
 
 def issued_under_rule(p, allowed, factors):

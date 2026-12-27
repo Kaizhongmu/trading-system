@@ -362,7 +362,7 @@ def web_lead(item, role, start, finished):
     return lead
 
 
-def run(book, settings, role, *, stop=None):
+def run(book, settings, role, *, stop=None, runtime=None, selection_revision=None):
     """At most one reserved low-frequency research call per role and ET date."""
     check(book.mode == "local" and role in ROLES, "MODEL_SCOPE")
     start = _now()
@@ -384,6 +384,18 @@ def run(book, settings, role, *, stop=None):
         token_status="unmeasured_until_complete",
         production=False,
     )
+    context = None
+    if role != "learning":
+        from .briefs import research_context
+
+        context = research_context(book, role, settings, start)
+        request.update(method=brief_schema.method(role), context_ref=digest(canonical(context)))
+    if (
+        runtime is not None
+        and selection_revision
+        and book.read("selection", selection_revision) == settings
+    ):
+        request["activity_scope"] = digest(canonical(["agent-activity/1", selection_revision, settings]))
     # Another client may have reserved the same role during preflight.
     try:
         reserved = book.once("request/" + key, start, lambda: book.send("model_request", key, request))
@@ -398,7 +410,10 @@ def run(book, settings, role, *, stop=None):
     entry = dict(request, tokens=None, status="failed", reason=None, search_actions=0)
     output = None
     try:
-        output = _invoke(prompt, entry, stop)
+        from .agent_activity import track
+
+        with track(book, runtime, request, entry, _now):
+            output = _invoke(prompt, entry, stop)
         entry["status"] = "leads" if output["items"] else "no_evidence"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         entry["reason"] = str(exc)[:60] if type(exc) is ValueError else type(exc).__name__
@@ -451,9 +466,18 @@ def run(book, settings, role, *, stop=None):
                 output["items"],
                 origin=key,
                 symbol=settings["symbol"],
+                context=context,
             )
             output["drafts"] = routing["drafts"]
             output["gaps"].extend(routing["gaps"])
+        if not pending and not output["gaps"]:
+            output["gaps"].append("NO_PUBLIC_EVIDENCE")
+        elif role == "agent1" and not output.get("research", {}).get("trend") and not output["gaps"]:
+            output["gaps"].append("NO_TREND_PROPOSAL")
+        if context:
+            output.update(method=entry["method"], context=context)
+            if context.get("gap"):
+                output["gaps"].append(context["gap"])
         book.send(
             "research_notes",
             key,

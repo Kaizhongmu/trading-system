@@ -169,3 +169,81 @@ details{border-top:1px solid var(--line);padding:11px 0}details:first-of-type{ma
   .fill-values>div{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
   .fill-values b{margin:0}
 }
+
+/* A single quote pane shared by intraday and daily views. */
+#deskLayout,#deskDetail,#deskGrip,#tape,#modelPair{min-width:0}
+#deskLayout [hidden]{display:none!important}
+#deskLayout.chartOpen{display:grid;grid-template-columns:minmax(0,var(--chart-share,49%)) 20px minmax(0,1fr);align-items:start}
+main.wrap:has(.chartOpen){width:min(1690px,95%)}
+#deskGrip{align-self:stretch;cursor:col-resize;touch-action:none;position:relative;min-height:100%;display:flex;justify-content:center}
+#deskGrip::before{content:"";width:4px;border-radius:4px;height:64px;background:#bdcfca;position:sticky;top:44vh;margin-top:min(36vh,340px)}
+#deskGrip:hover::before,#deskGrip:focus-visible::before{background:var(--teal)}
+#tape,.chartOpen #modelPair article{border:1px solid var(--line);border-radius:15px;background:#fff;overflow:hidden}
+#tape{position:sticky;top:14px;padding:clamp(15px,1.5vw,24px);box-shadow:0 5px 20px #17453206}
+.boardHead,.frameSwitch,.lastTrade,.boardActions,.pairTop{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.boardHead,.pairTop{justify-content:space-between}
+.boardHead h2{font-size:25px;letter-spacing:.03em}
+.frameSwitch{gap:2px;background:#edf3f1;padding:3px;border-radius:9px}
+.frameSwitch button{border:0;min-height:30px;padding:4px 12px;background:transparent;font-weight:550}
+.frameSwitch button[aria-pressed=true]{background:var(--ink);color:white}
+.lastTrade{margin:10px 0 0;align-items:baseline}
+#lastPrice{font-size:30px;letter-spacing:-.025em;line-height:1.2}
+#tapeDay{margin-left:auto}#barTag{color:var(--teal);font-weight:600}
+#plotFrame,.modelMetrics,.lastTrade,#tapeMeta,.pairStamp{font-variant-numeric:tabular-nums}
+.priceCanvas{display:block;width:100%;height:clamp(245px,40vh,446px);padding:0;margin:0;cursor:crosshair;touch-action:pan-y}
+.barReading,#tapeMeta,.boardHint,.pairSources,.pairStamp,.pairWarning{font-size:12.5px;overflow-wrap:anywhere;line-height:1.7;color:var(--dim)}
+.barReading{margin:8px 0;min-height:42px;line-height:1.6}
+.plotEmpty{min-height:212px;display:grid;place-items:center;text-align:center;color:var(--dim);font-size:14px;padding:20px}
+#tapeMeta{border-top:1px solid var(--line);padding-top:10px;margin-top:6px}
+#tapeMeta b{color:#244c4b;font-size:13px}
+.boardActions{margin:14px 0 6px}
+.boardActions a{color:var(--teal);text-decoration:none;font-weight:600;font-size:14px;padding:6px}
+.boardActions a:hover{text-decoration:underline}
+#modelPair{display:grid;gap:12px;margin-bottom:23px}
+.chartOpen #modelPair article{padding:17px 21px}
+.chartOpen #modelPair article:first-child{border-top:3px solid #08715d}
+.pairTop h2{font-size:18px;font-weight:650}
+.pairTop small{font-size:12px;padding:3px 8px;color:#1f6154;background:#eaf5f1;border-radius:6px}
+.pairStamp{margin-top:4px}
+.pairSources{margin-top:6px}
+.pairWarning{color:#89521b}
+.modelMetrics{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:10px;margin:13px 0 9px}
+.modelMetrics div{min-width:0}
+.modelMetrics small,.modelMetrics strong{display:block}
+.modelMetrics strong{font-size:clamp(17px,1.45vw,22px);font-weight:620;line-height:1.45;overflow-wrap:anywhere}
+.modelMetrics .rise{color:#006b55}.modelMetrics .fall{color:#af3933}
+.pairMissing{margin-top:12px;color:var(--dim);font-size:14px;overflow-wrap:anywhere}
+.chartOpen #deskDetail{container:detail / inline-size}
+.chartOpen #deskDetail :is(.panel,.stats,.split,.cols,.block){max-width:100%;min-width:0}
+.chartOpen #body{overflow-wrap:anywhere}
+.chartOpen #body .title h2{font-size:22px}
+@container detail (max-width:760px){
+ #body :is(.split,.cols,.grid2){grid-template-columns:minmax(0,1fr)}
+ #body .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #body :is(.stats,.stats>div){min-width:0;overflow-wrap:anywhere}
+ #body .panel{padding:15px}
+}
+@container detail (max-width:445px){
+ #modelPair article{padding:13px}
+ .modelMetrics{gap:6px}
+ .modelMetrics small{font-size:12px}
+ .modelMetrics strong{font-size:16px}
+}
+@media(max-width:925px){
+ #deskLayout.chartOpen{display:block}
+ #deskGrip{display:none}
+ #tape{position:relative;top:auto;margin-bottom:15px}
+ .priceCanvas{height:clamp(220px,34vh,308px)}
+ .barReading{min-height:37px}
+}
+@media(max-width:540px){
+ main.wrap:has(.chartOpen){width:94%}
+ #tape{padding:13px}
+ .boardHead h2{font-size:21px}
+ .boardHead small,#tapeMeta,.barReading,.boardHint{font-size:12px}
+ .frameSwitch button{padding:5px 8px}
+ #lastPrice{font-size:26px}
+ .priceCanvas{height:225px}
+ .boardActions{margin-top:9px}
+ #tapeDay{margin-left:0}
+}

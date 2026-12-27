@@ -10,6 +10,7 @@ from ..core import ET, canonical, check, digest, instant
 from .book import Book
 from .clock import calendar, et
 from .inputs import Feed
+from .metrics import accuracy, minute_point
 from .workspace import child, read_report, save
 
 NAMES = dict(intraday="开盘至收盘", overnight="前收至开盘", close="前收至收盘", six_minutes="未来六分钟")
@@ -23,7 +24,8 @@ def _same(value, expected, name):
         check(value is None, name)
     elif isinstance(expected, float):
         check(
-            type(value) in (int, float) and isclose(value, expected, abs_tol=1.0e-8, rel_tol=1.0e-9), name
+            type(value) in (int, float) and isclose(value, expected, abs_tol=1.0e-8, rel_tol=1.0e-9),
+            name,
         )
     else:
         check(value == expected, name)
@@ -136,6 +138,13 @@ def _daily(feed, book, row, label, session, values):
         and label["source"] == digest(canonical([old, bar])),
         "AUDIT_LABEL_ORIGIN",
     )
+    if "day_slot" in card:
+        from .day_slot import settle
+
+        check(
+            settle(card, bar, session, label["close"])["day_slot"] == label.get("day_slot"),
+            "DAY_SLOT_OUTCOME",
+        )
     if label["on"] is not None or label["close"] is not None:
         check(
             scope_ok(old, row["symbol"], session["previous_session"])
@@ -229,6 +238,25 @@ def _primary_minute(feed, book, row, label, values):
     _same(label["actual_bps"], y, "AUDIT_SLOT_VALUE")
     s = p["sigma_bps"]
     controls = {k: ((v, s) if v is not None else None) for k, v in p["controls"].items()}
+    trial = row.get("drift_comparison")
+    if trial is not None:
+        card = book.read("daily", row["day"])["card"]
+        check(
+            book.mode in ("fixture", "replay")
+            and trial["version"] == "SV120-D1"
+            and trial["primary"] == p["digest"]
+            and trial["issued_at"] == row["at"]
+            and trial["card"] == p["card_version"]
+            and trial["sigma_bps"] == s
+            and p.get("model_used") != "WARMUP_DRIFT",
+            "AUDIT_DRIFT_BINDING",
+        )
+        v = card["mu_id"] * s * s / (card["sigma_day"] ** 2)
+        drift = min(s / 2, max(-s / 2, v))
+        mu = (p["mean_bps"] - p["drift"]) + drift
+        _same(trial["drift"], drift, "AUDIT_DRIFT")
+        _same(trial["mean_bps"], mu, "AUDIT_DRIFT")
+        _same(trial["p_up"], NormalDist().cdf(mu / s), "AUDIT_DRIFT")
     controls["unit_gate"] = p["g_equal_one"], s
     f = row.get("frozen")
     if p.get("model_used") == "WARMUP_DRIFT":
@@ -265,14 +293,23 @@ def audit(book, result):
         jobs[task["task"]] += 1
         if task.get("status") in ("FAULT", "MISSED"):
             failures[task["status"]] += 1
+    records = {day: r for day, r, _ in book.rows("daily", at, after=after) if day in dates}
+    labels, minutes = {}, []
     for _, r, y in book.rows("daily", at, labeled=True, after=after):
         if r["day"] in dates:
             _daily(feed, book, r, y, dates[r["day"]], values)
+            labels[r["day"]] = y
     for _, r, y in book.rows("slot", at, labeled=True, after=after):
         if r["day"] in dates:
             _minute(feed, book, r, y, values)
+            if r["prediction"].get("model_used") != "WARMUP_DRIFT":
+                _, mu, sigma, controls = values["six_minutes"][-1]
+                minutes.append(minute_point(r, y["actual_bps"], mu, sigma, controls))
     for k in NAMES:
         _crosscheck(result[k], values[k])
+    supplement = accuracy(feed, result["counts"], dates, records, labels, minutes, result["days"])
+    if "accuracy" in result:
+        check(canonical(result["accuracy"]) == canonical(supplement), "AUDIT_ACCURACY")
     times = sorted(
         row["seconds"] for _, row, _ in book.rows("timing", limit, after=after) if row["task"] == "slot"
     )
@@ -291,6 +328,7 @@ def audit(book, result):
         )
     }
     return dict(
+        accuracy=supplement,
         jobs=dict(jobs),
         failures=dict(failures),
         messages=messages,
@@ -368,16 +406,235 @@ def _shortfalls(row):
     return "、".join(results) or "见原账质量项"
 
 
+def _accuracy_tables(data):
+    names = dict(close="次日收盘", up="次日上涨概率", heat="次日放量概率", six_minutes="未来六分钟")
+    control = dict(CONTROLS, pooled="未分状态历史频率", model="更新版")
+    counts, pairs, common = [], [], []
+    for key, title in names.items():
+        info = data[key]
+        m = info["model"]
+        counts.append(
+            [
+                title,
+                info["planned"],
+                info["issued"],
+                info["labeled"],
+                m["n"],
+                info["paired"],
+                percent(info["issued"] / info["planned"] if info["planned"] else None),
+                number(m["brier"]),
+                percent(m["ece"]),
+            ]
+        )
+        for code, pair in info["pairs"].items():
+            all_pair = info["common_deltas"][code]
+            pairs.append(
+                [
+                    title,
+                    control[code],
+                    pair["n"],
+                    pair["days"],
+                    number(pair["delta"], 6),
+                    number(pair["se"], 6),
+                    all_pair["days"],
+                    number(all_pair["delta"], 6),
+                    number(all_pair["se"], 6),
+                ]
+            )
+        if info["paired"]:
+            for code, stats in info["common"].items():
+                common.append(
+                    [
+                        title,
+                        control[code],
+                        stats["n"],
+                        percent(stats.get("direction")),
+                        stats.get("votes", "—"),
+                        number(stats.get("mae_bps"), 3),
+                        number(stats.get("log_score"), 6),
+                        stats.get("probability_n", stats["n"]),
+                        number(stats["brier"]),
+                        percent(stats["ece"]),
+                    ]
+                )
+    parts = [
+        "## 准确性与覆盖",
+        table(["目标", "应发", "实发", "有标签", "可评分", "全对照交集", "发出率", "Brier", "ECE"], counts),
+        "日频按目标交易日计，缺前收或缺量各自留空。收盘点估计按前收与对数收益换算，"
+        f"价格绝对误差均值为 {number(data['close']['mae_price'])}（报价单位）。"
+        "上涨概率按日卡的严格上涨事件结算，平盘计未涨。收益分布表沿用排除平盘的概率口径。"
+        f"盘中实发含预热纯漂移 {data['six_minutes']['warmup']} 格，其中已成熟 "
+        f"{data['six_minutes']['warmup_labeled']} 格，均不计因子成绩。",
+        table(
+            ["目标", "对照", "逐项配对", "日数", "日均改善", "标准误", "交集日数", "交集日均改善", "交集标准误"],
+            pairs,
+        ),
+        "收盘与六分钟报告 log score 的增加，上涨与放量概率报告 Brier 的降低。"
+        "先按同一交易日内配对样本平均，再对交易日等权。标准误用日均差的样本标准差除以日数平方根，"
+        "少于两日留空，未校正跨日相关，仅作描述。逐项比较与全交集分开，缺真实 OFI 时仍可核其他对照。"
+        "空交集不能判定共同胜负。已阅回放不构成新的独立留出。",
+    ]
+    if common:
+        parts += [
+            "### 全部适用对照共同可用的样本",
+            table(
+                ["目标", "版本", "样本", "方向命中", "方向票数", "MAE bp", "log score", "概率数", "Brier", "ECE"],
+                common,
+            ),
+        ]
+    target_rows = []
+    comparison = data["six_minutes"].get("drift_comparison")
+    for name, block in [("次日收盘", data["close"]), ("未来六分钟", data["six_minutes"]), ("六分钟漂移候选", comparison)]:
+        if not block or "direction_stats" not in block:
+            continue
+        group, stats = block["direction_stats"], block["model"]
+        target_rows.append(
+            [
+                name,
+                stats["n"],
+                stats["hits"],
+                stats["votes"],
+                percent(stats["direction"]),
+                group["flat"],
+                group["neutral"],
+                group["predicted_up"],
+                group["predicted_down"],
+                group["always_up"],
+                group["always_down"],
+                group["days"],
+                percent(group["daily"]),
+                percent(group["se"]),
+            ]
+        )
+    if target_rows:
+        parts += [
+            "### 方向票与对照",
+            table(
+                [
+                    "目标",
+                    "可评分",
+                    "命中",
+                    "票数",
+                    "命中率",
+                    "实平",
+                    "预测中性",
+                    "看涨票",
+                    "看跌票",
+                    "恒涨命中",
+                    "恒跌命中",
+                    "日数",
+                    "日均命中",
+                    "日均标准误",
+                ],
+                target_rows,
+            ),
+            "实际为零先归平盘。其余预测均值为零归中性。两类均不投票。恒涨、恒跌在相同投票行比较。" "按有票交易日等权平均。日均标准误未校正跨日相关，不足两日留空。",
+        ]
+    if comparison:
+        table_names = dict(control, original="原模型")
+        votes = comparison["direction_stats"]
+        one_way = comparison["model"]["votes"] > 0 and not (
+            votes["predicted_up"] and votes["predicted_down"]
+        )
+        parts += [
+            "### 隔离对照 " + comparison["version"],
+            "只替换漂移，与主预测一同封存。以原格实发时间、同一到期标签复算，预热纯漂移不计。没有改变正在使用的模型。",
+            table(
+                ["对照", "配对数", "交易日", "日均 log score 改善", "标准误"],
+                [
+                    [
+                        table_names[code],
+                        pair["n"],
+                        pair["days"],
+                        number(pair["delta"], 6),
+                        number(pair["se"], 6),
+                    ]
+                    for code, pair in comparison["pairs"].items()
+                ],
+            ),
+            f"全对照交集 {comparison['paired']} 格。已阅模拟只作开发诊断。"
+            + ("候选所有方向票相同，等同单向基准，不能据此认定有择向能力。" if one_way else ""),
+        ]
+    slices = data["six_minutes"]["slices"]
+    if slices:
+        labels = dict(open="开盘", middle="日中", close="尾盘", low="低波动", high="高波动", unknown="风险分位未知")
+        parts += [
+            "### 六分钟预测分组",
+            table(
+                ["分组", "应发", "可评分", "方向命中", "MAE bp", "Brier", "对零配对格", "对零日均改善", "标准误"],
+                [
+                    [
+                        label,
+                        row["planned"],
+                        row["model"]["n"],
+                        percent(row["model"]["direction"]),
+                        number(row["model"]["mae_bps"], 3),
+                        number(row["model"]["brier"]),
+                        row["zero"]["n"],
+                        number(row["zero"]["delta"], 6),
+                        number(row["zero"]["se"], 6),
+                    ]
+                    for key, label in labels.items()
+                    if (row := slices.get(key))
+                ],
+            ),
+            "时段按预测格末划分，11 点前为开盘，距实际收盘一小时内为尾盘。"
+            "按已发日卡的历史波动分位分组，低于中位为低波动，其余已知分位为高波动。"
+            "时段与波动分组分别统计，不可相加。分组只用于诊断。",
+        ]
+    if data["daily"]:
+        parts += [
+            "### 次日预测与成熟标签",
+            table(
+                [
+                    "目标日",
+                    "日卡",
+                    "收盘估计",
+                    "实收",
+                    "上涨概率",
+                    "上涨 Brier",
+                    "放量概率",
+                    "同状态 / 全部",
+                    "实际量比",
+                    "放量 Brier",
+                    "标签时间 ET",
+                ],
+                [
+                    [
+                        d["day"],
+                        d["version"][:12],
+                        number(d["price"]),
+                        number(d.get("actual_price")),
+                        percent(d["p_up"]),
+                        number(d["up_brier"]),
+                        percent(d["heat"]),
+                        f"{d['heat_samples']} / {d['heat_all']}"
+                        if d["heat_samples"] is not None
+                        else "—",
+                        number(d["ratio"]),
+                        number(d["heat_brier"]),
+                        timestamp(d["label_at"]),
+                    ]
+                    for d in data["daily"]
+                ],
+            ),
+            "量比按交易时长折算。同状态样本与全部样本是发卡前的历史转移次数，另按成熟目标日计算放量分数。",
+        ]
+    return parts
+
+
 def render(r, context, plan):
     settings = plan["settings"]
     c, w = r["counts"], r["initialization"]
     progress = context["messages"]
     study = w.get("price_study")
+    bars = w.get("bar_study")
     parts = [
         f"# {settings['symbol']} · 隔离历史评估",
         f"{r['first']} 至 {r['last']}，美国东部时间。收件与标签核验截至 {timestamp(r['as_of'])}。"
         f"市场输入 {settings['market']}，板块输入 {settings['sector']}，固定同业 {', '.join(settings['peers']) or '未指定'}。"
         "这组设置固定用于诊断，不表示在部署日前已完成择股或交易资格复核。"
+        + ("按历史 K 线闭合后 1 秒模拟可见。真实收件较晚，缺当时发布延迟与版本链，不能证明实钟表现。日线为原价，分钟仅作拆股调整，不计算跨口径隔夜缺口。" if bars else "")
         + (
             f"本次只研究日线。名单 {study['version']} 核验于 {timestamp(study['available_at'])}，"
             "不使用试阅评分或事件增量，未安排六分钟预测。"
@@ -398,7 +655,12 @@ def render(r, context, plan):
         f"配置所需窗口 {w['required_sessions']} 日。日期跨度不说明每路有数据，初始化不计分。",
         table(
             ["部署前接收版本", "日线", "分钟", "盘前", "新闻"],
-            [["按当时可见时间", *(w["receipts"].get(k, 0) for k in ("daily", "minute", "pre", "news"))]],
+            [
+                [
+                    "按闭合时间模拟" if bars else "按当时可见时间",
+                    *(w["receipts"].get(k, 0) for k in ("daily", "minute", "pre", "news")),
+                ]
+            ],
         ),
         f"评估期 Agent 3 复核 {progress['agent3_review']} 次，基线估计检查 {progress['fit_review']} 次，"
         f"学习 {progress['learning']} 次，训练或记录拒因 {progress['training']} 次，"
@@ -416,6 +678,8 @@ def render(r, context, plan):
         "方向统计排除真实或预测为零的样本。Brier 与按十等分概率箱加权的绝对校准误差 ECE 越小越好。"
         "空项没有有效分母。正态参考区间与基于历史误差的校准区间分开统计。",
     ]
+    if "accuracy" in r:
+        parts.extend(_accuracy_tables(context["accuracy"]))
     rows = []
     for k, label in NAMES.items():
         for level, data in r[k].get("conformal", {}).items():

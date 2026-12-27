@@ -334,6 +334,7 @@ def replay(
     on_day=None,
     publish=True,
     price_study=None,
+    bar_study=None,
 ):
     if not resume:
         as_of = as_of or stamp()
@@ -352,6 +353,8 @@ def replay(
         )
         check(settings, "SETTINGS_REQUIRED")
         check_study(run, settings, end)
+        if bar_study is not None:
+            check(not publish and not reader and not files and price_study is None, "BAR_MODE")
         if price_study is not None:
             check(
                 not publish
@@ -391,28 +394,36 @@ def replay(
                 anchor = et(start, "00:00").isoformat()
                 book.select(anchor, **settings)
                 feed = Feed(book)
-                inputs = sources(
-                    feed,
-                    settings,
-                    as_of,
-                    market=archive / "行情探测" if archive else None,
-                    news=archive / "本期新闻" if archive else None,
-                    reader=reader,
-                    floor=direction_start(anchor, settings["weeks"]).isoformat(),
-                )
-                if (home / "received").is_dir():
-                    inputs["daily"].extend(feed.archive(home / "received", settings, as_of=as_of))
-                if (home / "local" / "journal.sqlite3").is_file():
-                    local = Book(home / "local", "local", readonly=True)
-                    try:
-                        inputs["observations"] = feed.copy_observed(
-                            local, settings, as_of, daily_only=price_study is not None
-                        )
-                    finally:
-                        local.close()
-                for f in files:
-                    feed.load(f, received=as_of)
+                if bar_study is not None:
+                    from .bar_replay import ingest
+
+                    bundle = ingest(feed, home, settings, bar_study, as_of=as_of, last=end)
+                    inputs = dict(daily=[], news=[], gaps=["RECEIPT_TIME_UNAVAILABLE"], bar_study=bundle)
+                else:
+                    inputs = sources(
+                        feed,
+                        settings,
+                        as_of,
+                        market=archive / "行情探测" if archive else None,
+                        news=archive / "本期新闻" if archive else None,
+                        reader=reader,
+                        floor=direction_start(anchor, settings["weeks"]).isoformat(),
+                    )
+                    if (home / "received").is_dir():
+                        inputs["daily"].extend(feed.archive(home / "received", settings, as_of=as_of))
+                    if (home / "local" / "journal.sqlite3").is_file():
+                        local = Book(home / "local", "local", readonly=True)
+                        try:
+                            inputs["observations"] = feed.copy_observed(
+                                local, settings, as_of, daily_only=price_study is not None
+                            )
+                        finally:
+                            local.close()
+                    for f in files:
+                        feed.load(f, received=as_of)
                 warm = initialization(feed, settings, start, end)
+                if bar_study is not None:
+                    warm["bar_study"] = inputs["bar_study"]
                 if price_study is not None:
                     warm["price_study"] = price_study
                 if warm["first"]:
@@ -466,7 +477,7 @@ def replay(
                 check(path.read_bytes() == raw, "RESULT_CHANGED")
             else:
                 save(path, raw)
-            if publish and not warm.get("price_study"):
+            if publish and not (warm.get("price_study") or warm.get("bar_study")):
                 save(home / "latest.json", canonical(dict(run=run, sha=digest(raw))), replace=True)
             return result
         finally:

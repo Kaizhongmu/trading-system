@@ -404,6 +404,14 @@ def assemble(book, draft, at):
         production=False,
         orders=False,
     )
+    if "context" in draft:
+        from .engine import Engine
+
+        context = draft["context"]
+        if context.get("assessment"):
+            check(context["scope"] == Engine.research_scope(settings), "SELECTION_CHANGED")
+        check(instant(context["cutoff"]) <= instant(draft["at"]) <= instant(at), "FUTURE_DRAFT")
+        packet.update(context=context, method=draft["method"])
     for slot in draft["references"]:
         idx, key = slot["index"], slot["lead"]
         original, _ = source(book, key, at)
@@ -435,10 +443,12 @@ def assemble(book, draft, at):
         packet["articles"].append(row)
         evidence[digest] = dict(row, reviewed_at=at)
     job = _subject(kind, draft["proposal"], mapping)
-    if kind in ("company", "event"):
+    bound = draft.get("context", {}).get("originals", [])
+    if kind in ("company", "event") or bound:
         _, active, _, jobs, _, _ = register(
             feed.records("news", at), at=at, start=instant(at) - timedelta(weeks=52)
         )
+        check(all(key in active for key in bound), "RESEARCH_CONTEXT_SUPERSEDED")
         for key in evidence:
             if key in active:
                 evidence[key] = active[key]

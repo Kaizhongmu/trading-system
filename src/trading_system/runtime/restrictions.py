@@ -196,9 +196,12 @@ def next_veto_clock(feed, after, deadline):
     row = feed.db.execute(
         """
         SELECT min(clock) FROM (
-          SELECT min(ready) AS clock FROM inputs WHERE kind IN ('minute','interruption','news','source_gap')
+          SELECT min(ready) AS clock FROM inputs WHERE kind IN
+            ('minute','interruption','news','source_gap','learning','execution',
+             'flow_evidence','proxy_flow_evidence','cost_evidence')
           AND ready>? AND ready<=?
-          UNION ALL SELECT min(at) AS clock FROM messages WHERE topic='incident' AND at>? AND at<=?
+          UNION ALL SELECT min(at) AS clock FROM messages
+          WHERE topic IN ('incident','minute_veto') AND at>? AND at<=?
         )""",
         (start, stop, start, stop),
     ).fetchone()

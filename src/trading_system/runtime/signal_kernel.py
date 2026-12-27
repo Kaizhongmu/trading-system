@@ -10,6 +10,7 @@ from .. import conditional_gate, kernel
 from ..core import check, instant
 from ..costs import cost_display
 from ..slots import HORIZON, MINUTE, Window
+from .candle_signal import component
 from .signal_factors import REGIMES, _volume, normalize, number, pin, scope, shares, slot_clock
 from .signal_plan import check_warmup, first_slot, frozen_plan, slot_fields
 
@@ -92,7 +93,7 @@ def factor_mix(probs, regimes):
     )
 
 
-def estimate(win, card, realized, z, fit, *, major=False):
+def estimate(win, card, realized, z, fit, *, major=False, candle=None):
     probs = probabilities(card)
     key = branch(card, probs, major)
     weights = factor_mix(probs, fit.get("regimes"))
@@ -105,7 +106,14 @@ def estimate(win, card, realized, z, fit, *, major=False):
     baseline, terms, mean = kernel.kernel(win, card["mu_id"], realized, weights, g, z)
     check(number(mean) and number(realized), "MODEL_OVERFLOW")
     unit = kernel.kernel(win, card["mu_id"], realized, weights, 1.0, z)[2] if g != 1 else mean
+    adjustment = {}
+    if candle is not None:
+        check(number(candle), "CANDLE_SCORE")
+        mean += g * candle
+        unit += candle
+        adjustment["candle_bps"] = g * candle
     return dict(
+        **adjustment,
         mean_bps=mean,
         drift=baseline,
         gate=g,
@@ -115,6 +123,32 @@ def estimate(win, card, realized, z, fit, *, major=False):
         sigma_bps=win.sigma_bps,
         p_up=0.5 * erfc(-mean / win.sigma_bps / sqrt(2)),
         percent=100 * expm1(mean / 10000),
+    )
+
+
+def drift_comparison(mode, prediction, card, *, at):
+    """A frozen research comparator. It never enters the incumbent, training or live journal."""
+    if (
+        mode not in ("fixture", "replay")
+        or not card
+        or not card.get("day_slot")
+        or prediction.get("mean_bps") is None
+        or prediction.get("model_used") == "WARMUP_DRIFT"
+    ):
+        return None
+    risk = prediction["sigma_bps"]
+    prior = card["mu_id"] * (risk / card["sigma_day"]) ** 2
+    delta = min(0.5 * risk, max(-0.5 * risk, prior))
+    mu = delta + (prediction["mean_bps"] - prediction["drift"])
+    return dict(
+        version="SV120-D1",
+        issued_at=at,
+        primary=prediction["digest"],
+        card=card["version"],
+        sigma_bps=risk,
+        drift=delta,
+        mean_bps=mu,
+        p_up=0.5 * erfc(-mu / risk / sqrt(2)),
     )
 
 
@@ -194,7 +228,9 @@ def paired_issue(prediction, trial, *, card=None, features=None):
         return False
     # The kernel adds terms in sorted factor order, with the gate already applied.
     terms = [paired["contributions"][k] for k in sorted(paired["contributions"])]
-    if paired["mean_bps"] != paired["drift"] + sum(terms):
+    if not number(paired.get("candle_bps", 0)) or paired["mean_bps"] != paired["drift"] + sum(
+        terms
+    ) + paired.get("candle_bps", 0):
         return False
     if card is not None and features is not None and "duration" in features:
         try:
@@ -207,13 +243,14 @@ def paired_issue(prediction, trial, *, card=None, features=None):
                 prediction["standardized"],
                 trial["fit"],
                 major=major_event(prediction.get("event"), end),
+                candle=component(features, win.sigma_bps),
             )
             return all(paired.get(k) == v for k, v in expected.items())
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, ZeroDivisionError):
             return False
     return isclose(
         paired["g_equal_one"],
-        paired["drift"] + sum(terms) / paired["gate"],
+        paired["drift"] + (sum(terms) + paired.get("candle_bps", 0)) / paired["gate"],
         abs_tol=1e-10,
         rel_tol=1e-12,
     )
@@ -331,7 +368,18 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         news = major_event(event, end)
         if warming:
             check_warmup(features, raw, z, plan, slot)
-        result = estimate(win, card, features["r_sofar_bps"], z, {} if warming else fit, major=news)
+        if "day_slot" in card:
+            check(
+                features.get("candle", {}).get("ref") == card["day_slot"]["parameters"]["ref"],
+                "CANDLE_SCOPE",
+            )
+        else:
+            check("candle" not in features, "CANDLE_SCOPE")
+        # Retain the original explicit opening-drift contract of a fitted model.
+        candle = None if warming else component(features, win.sigma_bps)
+        result = estimate(
+            win, card, features["r_sofar_bps"], z, {} if warming else fit, major=news, candle=candle
+        )
         cost = features["cost_bps"]
         receipt = features["quality"]["cost_receipt"]
         if cost is not None and (not receipt or instant(at) >= instant(receipt["valid_until"])):
@@ -367,7 +415,9 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
         elif shadow:
             try:
                 check(not plan["shadow"] or shadow["fit"].get("regimes"), "SHADOW_FACTOR_SET")
-                candidate = estimate(win, card, features["r_sofar_bps"], z, shadow["fit"], major=news)
+                candidate = estimate(
+                    win, card, features["r_sofar_bps"], z, shadow["fit"], major=news, candle=candle
+                )
                 candidate["version"] = shadow["version"]
             except ValueError:
                 extra.append("SHADOW_FACTOR_NOT_READY")
@@ -377,6 +427,8 @@ def predict(*, settings, at, session, slot, features, card, model, event=None):
             used, status = ("VALIDATED" if plan["factors"] else "DRIFT"), "VALIDATED_RESEARCH"
         elif plan["factors"]:
             used, status = "STUDY", "RESEARCH_FIT"
+        elif candle is not None and features["candle"]["weight"]:
+            used, status = "CANDLE", "RESEARCH_CANDLE"
         else:
             used, status = "DRIFT", "RESEARCH_DRIFT"
         result.update(

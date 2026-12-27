@@ -31,14 +31,21 @@ function replayDialog(d,openResult,requested=null){
     }catch{return null;}
   }
   function lock(busy){
-    const disabled=busy||(!saved&&!extra.pin);
+    const disabled=busy||(!saved&&!extra.pin&&!Object.keys(bars).length);
     symbol.disabled=end.disabled=disabled;
     run.disabled=disabled||Boolean(unavailable&&unavailable===symbol.value);
   }
-  let mostRecent=null,catalog=d.studies||[];
+  let mostRecent=null,catalog=d.studies||[],bars={};
+  const itemFor=()=>bars[symbol.value], stock=()=>itemFor()?.symbol||symbol.value;
   function selectionText(){
     if(unavailable&&symbol.value===unavailable){
       scope.textContent=unavailable+" 未在当前本机组或有效研究名单中。可查询已保存结果，无法新建该股回放。";
+      return;
+    }
+    const info=itemFor();
+    if(info){
+      scope.textContent="历史 K 线模拟 · "+info.symbol+" / "+info.market+" / "+info.sector+
+        "。分钟样本范围 "+info.first+" 至 "+info.last+"，缺格保留。每根 K 线闭合后 1 秒模拟可见。原始收件较晚，无实钟计日。";
       return;
     }
     const other=extra.choices?.[symbol.value];
@@ -57,6 +64,10 @@ function replayDialog(d,openResult,requested=null){
       (extra.gap?"原研究名单不可核实或已过期，仅显示本机组别。":"");
   }
   const errors={
+    BAR_GROUP_CHANGED:"历史样本组已变动，请重新打开回放。",
+    INVALID_SPLIT_SAMPLE:"分钟文件与来源回执不一致，请恢复对应版本。",
+    BAR_DAILY_RECEIPT:"日线文件与来源回执不一致，请恢复对应版本。",
+    NO_ARCHIVE_MINUTES:"所选日期之前没有可用的分钟行情。",
     RESTART_REQUIRED:"本机程序已更新。请重启工作台后再运行。",
     SELECTION_CHANGED:"本机选股已改变，请重新读取后再确认。",
     PRICE_LIST_CHANGED:"原研究名单已变动、过期或无法核实，请重新读取。",
@@ -71,7 +82,7 @@ function replayDialog(d,openResult,requested=null){
     lock(false);
     progress.textContent=errors[code]||"暂时无法核实回放。请重新读取进度，已保存的记录不会覆盖。";
     actions.replaceChildren(button("重新读取进度",()=>poll(true)));
-    if(!saved&&!extra.pin||["PRICE_LIST_CHANGED","SELECTION_CHANGED","REPLAY_BUSY"].includes(code))lock(true);
+    if(!saved&&!extra.pin&&!Object.keys(bars).length||["PRICE_LIST_CHANGED","SELECTION_CHANGED","REPLAY_BUSY"].includes(code))lock(true);
   }
   function navigate(job,tab){
     dialog.close();openResult(job,tab);
@@ -99,7 +110,8 @@ function replayDialog(d,openResult,requested=null){
       lastRun(null);
       progress.textContent="最近完成　"+prefix+(job.daily?job.observed?"当日日卡已结算":job.interrupted?"日卡已保留，窗口中断未计分":"已有日卡，等待实际值":"当日没有可用日卡")+
           (job.daily_only?"。本次只研究日线。":"，盘中发出 "+job.issued+" 格。");
-      const label=job.symbol===symbol.value&&job.last===end.value?"":job.symbol+" · "+job.last+" · ";
+      if(job.bar_study)progress.textContent+=" 两周内按 K 线闭合时刻模拟 "+job.total_issued+" 格，已结算 "+job.total_labeled+" 格。";
+      const label=job.symbol===stock()&&job.last===end.value?"":job.symbol+" · "+job.last+" · ";
       actions.append(button(label+(job.daily?"查看当日日卡":"查看当日缺项"),()=>navigate(job,"day")));
       if(!job.daily_only)actions.append(button(label+"查看盘中时格",()=>navigate(job,"live")));
       actions.append(button(label+"查看回放评估",()=>navigate(job,"report")));
@@ -112,7 +124,7 @@ function replayDialog(d,openResult,requested=null){
   function updateSaved(){
     const savedButton=$("reuseReplay"),hint=$("reuseHint");
     // A resumed job is not a new save. The current inventory owns date ties.
-    const item=matchingStudy(catalog,symbol.value,end.value);
+    const item=matchingStudy(catalog.filter(x=>!!x.bar_study===!!itemFor()),stock(),end.value);
     savedButton.hidden=hint.hidden=!item;
     savedButton.onclick=null;
     if(!item)return;
@@ -120,7 +132,7 @@ function replayDialog(d,openResult,requested=null){
     savedButton.textContent="查 "+item.symbol+" 已存结果";
     hint.textContent="打开截至 "+item.last+" 的原回放，查看 "+selected+"。沿用该次设置，核验后显示。";
     savedButton.onclick=()=>{
-      if(!active||item.symbol!==symbol.value||selected!==end.value)return;
+      if(!active||item.symbol!==stock()||selected!==end.value)return;
       navigate({...item,selectedDay:selected},"day");
     };
   }
@@ -129,7 +141,7 @@ function replayDialog(d,openResult,requested=null){
     selectionText();
     updateSaved();
     if(mostRecent?.status==="done"){
-      if(mostRecent.symbol===symbol.value&&mostRecent.last===end.value)show(mostRecent);
+      if(mostRecent.symbol===stock()&&!!mostRecent.bar_study===!!itemFor()&&mostRecent.last===end.value)show(mostRecent);
       else{
         progress.textContent="已切换查询条件。可查已有结果，或重新运行。";
         actions.replaceChildren();
@@ -148,12 +160,15 @@ function replayDialog(d,openResult,requested=null){
         saved=options.settings; version=options.version; extra=options.price_list||{};
         const choices=saved?[saved.symbol,...saved.peers].map(x=>[x,x]):[];
         for(const x of Object.keys(extra.choices||{}))choices.push([x,x+" · 名单日线"]);
-        const task=options.task;
-        const restore=!requested&&task&&lastRun()===task.run&&choices.some(([s])=>task.symbol===s);
+        bars=Object.fromEntries((options.bar_groups||[]).map(x=>["bar/"+x.symbol,x]));
+        for(const [key,x] of Object.entries(bars))choices.push([key,x.symbol+" · 历史分钟模拟"]);
+        const task=options.task, prev=task?.bar_study?"bar/"+task.symbol:task?.symbol;
+        const restore=!requested&&task&&lastRun()===task.run&&choices.some(([s])=>prev===s);
+        if(requested&&bars["bar/"+requested]&&!choices.some(([s])=>requested===s))requested="bar/"+requested;
         unavailable=requested&&!choices.some(([s])=>requested===s)?requested:null;
         if(unavailable)choices.unshift([unavailable,unavailable+" · 当前不可新建"]);
-        selectOptions(symbol,choices,requested||(restore?task.symbol:saved?.symbol||choices[0]?.[0]||""));
-        end.max=options.latest; end.value=restore?task.last:options.latest;
+        selectOptions(symbol,choices,requested||(restore?prev:saved?.symbol||choices[0]?.[0]||""));
+        end.max=options.latest; end.value=restore?task.last:itemFor()?.last||options.latest;
         selectionText();
       }
       catalog=options.studies||d.studies||[];
@@ -183,14 +198,15 @@ function replayDialog(d,openResult,requested=null){
   form.onsubmit=event=>{
     event.preventDefault();
     if(!run.disabled&&symbol.value&&symbol.value!==unavailable){
-      const body={symbol:symbol.value,last:end.value,version};
+      const body={symbol:stock(),last:end.value,version};
+      if(itemFor())body.bar_study=itemFor().ref;
       if(extra.choices?.[symbol.value])body.price_list=extra.pin;
       submit(body);
     }
   };
   $("closeReplay").onclick=()=>dialog.close();
   dialog.onclose=()=>{active=false;clearTimeout(timer);};
-  symbol.onchange=changed;
+  symbol.onchange=()=>{end.value=itemFor()?.last||end.max;changed()};
   end.oninput=end.onchange=changed;
   $("reuseReplay").hidden=$("reuseHint").hidden=true;
   lock(true);scope.textContent="";actions.replaceChildren();symbol.replaceChildren();

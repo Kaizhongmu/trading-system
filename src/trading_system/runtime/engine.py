@@ -887,6 +887,12 @@ class Engine:
             prediction=prediction,
             frozen=frozen,
         )
+        if self.b.mode in ("replay", "fixture") and row and row["issued"]:
+            from .signal_kernel import drift_comparison
+
+            trial = drift_comparison(self.b.mode, prediction, row["card"], at=completed)
+            if trial is not None:
+                rec["drift_comparison"] = trial
         self.b.send("slot", key, rec)
         if prediction.get("mean_bps") is not None and not features["gaps"] and features.get("close"):
             due = utc((end + HORIZON).isoformat())

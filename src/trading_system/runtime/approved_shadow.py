@@ -902,6 +902,10 @@ class Session:
                                 e.feed, settings[leg], release, settings["peers"]
                             )
                         )
+                        # The evidence supporting the selected gate can be
+                        # retired between confirmation and the issue stamp.
+                        if opening.get("gate_links"):
+                            current(e.b, opening, release)
                     if new_input is not None and actual >= new_input:
                         if (
                             rec.get("cost_proof")

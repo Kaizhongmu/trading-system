@@ -21,6 +21,45 @@ def thresholds(settings):
     return candidate
 
 
+def _applies(book, issue, at):
+    # A research-only bar archive has no continuously operating upstream
+    # producer to recover. Expiry is explicit on *new* such records only.
+    if book.mode == "replay" and issue.get("archive_session") and issue["part"] == "PART2":
+        from .clock import date_at
+
+        return date_at(at) == issue["archive_session"]
+    return True
+
+
+def _coverage_session(book, at, part, reasons):
+    if book.mode != "replay" or part != "PART2":
+        return None
+    transient = {"T18_DAILY_MISSING"}
+    transient.update(
+        leg + "_" + code
+        for leg in ("SYMBOL", "MARKET", "SECTOR")
+        for code in ("MISSING_OR_DUPLICATE_MINUTE", "NO_MINUTES")
+    )
+    if not reasons or not set(reasons) <= transient:
+        return None
+    plan = book.read("plan", "plan") or {}
+    archive = plan.get("initialization", {}).get("bar_study")
+    if not archive or plan.get("scope") != "isolated" or plan.get("production") is not False:
+        return None
+    from .bar_replay import VERSION
+    from .clock import date_at
+
+    if (
+        archive.get("version") == VERSION
+        and archive.get("coverage_scope") == "session"
+        and archive.get("actual_latency") is False
+        and archive.get("shadow_credit") == 0
+        and archive == plan.get("sources", {}).get("bar_study")
+    ):
+        return date_at(at)
+    return None
+
+
 def outstanding(book, at, symbol, part):
     return [
         (key, r)
@@ -28,6 +67,7 @@ def outstanding(book, at, symbol, part):
         if r["scope"] in ("ALL", symbol)
         and instant(r["at"]) <= instant(at)
         and r["part"] == part
+        and _applies(book, r, at)
         and r["initialization"] == getattr(book, "initializing", False)
     ]
 
@@ -75,7 +115,8 @@ def _issues(book, at, symbol):
             and issue["scope"] in ("ALL", symbol)
             and instant(issue["at"]) <= instant(at)
         ):
-            active[key] = dict(issue, ref=key, requires_mu=_hard(issue["reasons"]))
+            if _applies(book, issue, at):
+                active[key] = dict(issue, ref=key, requires_mu=_hard(issue["reasons"]))
     for key, issue, result in book.rows("incident", at, labeled=True, descending=True):
         used.update(result[k] for k in ("review_ref", "health_ref", "mu_approval_ref") if result.get(k))
         if (
@@ -169,6 +210,8 @@ def trip(book, at, part, scope, reasons):
             production=False,
             initialization=getattr(book, "initializing", False),
         )
+        if session := _coverage_session(book, at, part, new):
+            data["archive_session"] = session
         key = digest(canonical(data))
         if not book.read("incident", key):
             book.send("incident", key, data)

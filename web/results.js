@@ -137,6 +137,56 @@ function lockedGap(d){
     missingDaily(d.day_missing,d.day_cutoff),
     d.day_gaps?.length?gaps(d.day_gaps):box(""));
 }
+function candleContext(c){
+  if(!c||c.status!=="ready")return c?.status==="flat"?"高低同价，方向不可测":"等待完整 K 线";
+  const names={hammer:"锤子线",hanging_man:"上吊线",inverted_hammer:"倒锤子线",shooting_star:"流星线",
+    dragonfly_doji:"蜻蜓十字",gravestone_doji:"墓碑十字",bullish_engulfing:"看涨吞没",
+    bearish_engulfing:"看跌吞没",dark_cloud:"乌云盖顶",piercing:"刺穿",morning_star:"早晨之星",evening_star:"黄昏之星",
+    long_body:"长实体",long_lower:"长下影",long_upper:"长上影",doji:"十字",high_wave:"高浪",
+    spinning_top:"纺锤",harami:"包孕",three_white_soldiers:"三白兵",three_black_crows:"三只乌鸦"};
+  const states={pending:"待确认",confirmed:"已确认",invalidated:"反向失效",expired:"未确认到期"};
+  const flags=(c.flags||[]).map(x=>names[x]||x);
+  const turns=(c.turns||[]).map(v=>(names[v.name]||v.name)+"（"+states[v.state]+"）");
+  if(c.window)flags.push(c.window.direction>0?"上升窗口":"下降窗口");
+  return [...turns,...flags].join("、")||"未见特定形态";
+}
+function dayCandleView(x,price,mu,version,y=null){
+  if(!x)return box("");
+  const h=x.heat, c=x.candle, spec=x.parameters;
+  if(!spec?.ref||!x.target||!x.through||x.through>=x.target||
+     (y&&(y.version!==version||y.parameters!==spec.ref)))return p("日线版本不一致，暂不显示该项。","warn");
+  const out=box("day-terms",box("row",node("h4",x.target+" · 下一交易日"),pill(spec.version)));
+  if(x.status==="lagged"){
+    out.append(p("缺上一交易日行情。暂不计算收盘方向和交易热度。","note"));
+    return out;
+  }
+  const hot=h?.status==="ready";
+  out.append(stats([["预期收盘价",money(price),"前收至收盘 "+ret(mu)],
+     ["收盘上涨概率",pct(x.p_up,2),"波动 "+bp(x.sigma_close)],
+     ["放量概率",hot?pct(h.probability,2):"缺成交量",hot?"每分钟量达到前五日均量的 "+num(h.threshold,2)+" 倍":"等待可比样本"],
+     ["日线蜡烛图贡献",bp(x.contribution_bps),"计入日内一次 · 权重 "+num(spec.daily_weight,2)]]));
+  if(c?.status==="ready"){
+    const trend=c.trend==null?"趋势未就绪":c.trend===1?"此前上涨":c.trend===-1?"此前下跌":"此前横盘";
+    out.append(p(x.through+" · "+trend+" · "+candleContext(c)+" · 方向分 "+num(c.score,4)),
+      p("开 "+money(c.open)+"　高 "+money(c.high)+"　低 "+money(c.low)+"　收 "+money(c.close)+"　·　基础波动 "+bp(x.scale_bps),"note"));
+  }else out.append(p(candleContext(c),"note"));
+  if(hot)out.append(p("最近量比 "+num(h.last_ratio,2)+"。此前相同状态出现 "+h.samples+" 次，随后放量 "+h.events+" 次。按 "+h.all_samples+" 次可比转移的总体频率收缩。","note"));
+  if(y)out.append(table(["成熟结果","实际","核对"],[
+    ["收盘方向",y.up==null?"缺前收":y.up?"上涨":"未上涨","实际减预测 "+bp(y.error_bps)],
+    ["交易热度",y.hot==null?"缺量比":(y.hot?"放量":"未放量")+" · "+num(y.ratio,2)+" 倍","概率平方误差 "+num(y.heat_brier,4)]]));
+  out.append(details("日线形态、输入和参数版本",view({日卡版本:version,交易日:x.target,截至:x.through,形态:c,成交:h,参数:spec,实际:y})));
+  return out;
+}
+function minuteCandleView(x,contribution,dayTerm){
+  if(!x?.periods)return box("");
+  const rows=Object.entries(x.periods).map(([k,v])=>[k+" 分钟",v.end?hm(v.end):"预热中",pct(v.weight,0),num(v.score,4),candleContext(v)]);
+  return box("day-terms",
+    p((Number.isFinite(contribution)?"分钟蜡烛图贡献 "+num(contribution,5)+" bp":"分钟蜡烛图尚未计入")+
+      "　·　方向分 "+num(x.score,4)+"　·　权重 "+num(x.weight,2)),
+    Number.isFinite(dayTerm)?p("日线贡献 "+num(dayTerm,4)+" bp 已在日卡内，由漂移传入，不再相加。","note"):box(""),
+    table(["周期","最后闭合 ET","占比","方向分","形态与确认"],rows),
+    details("查看已闭合 K 线与参数引用",view(x)));
+}
 function dailyTerms(r){
   const a=r.attribution;
   if(!a||a.version!==r.card_version||a.symbol!==r.symbol||a.target!==r.day)
@@ -153,7 +203,10 @@ function dailyTerms(r){
       ["板块 β × 隔夜板块估计",b(on.sector),"不适用"],
       ["隔夜预期 × −"+num(phi,3),"不适用",b(id.overnight)],
       ["事件已计入量",eventTerm("on",on.event),eventTerm("id",id.event)],
-      ["弱信号已计入量","不适用",b(id.weak)],
+      ...(Number.isFinite(a.day_slot?.contribution_bps)?[
+        ["其余弱信号","不适用",b(id.weak-2*a.day_slot.contribution_bps)],
+        ["日线蜡烛图","不适用",b(2*a.day_slot.contribution_bps)]
+      ]:[["弱信号已计入量","不适用",b(id.weak)]]),
       ["本股模型合计",b(on.raw),b(id.raw)],
       ["市场 β 基准",b(on.benchmark),b(id.benchmark)],
       ["合并后预期",b(on.final),b(id.final)]
@@ -322,9 +375,10 @@ function issueDetails(r,model){
       p("样本截至 "+local(f.as_of)+" ET　·　收件 "+local(e.available_at)+" ET　·　有效至 "+local(e.valid_until)+" ET","note"),
       view({成本版本:f.cost_version,时段:f.time_bucket,来源:e.source,核对引用:e.verified_ref,样本摘要:e.digest}))));
   }
+  if(r.candle)span.append(minuteCandleView(r.candle,r.candle_bps,r.daily_candle_bps));
   const parts=Object.entries(r.contributions||{}).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]));
   span.append(p("日卡漂移 "+bp(r.drift)+"　·　门控 "+num(r.gate)+"　·　"+
-    (parts.length?"主要因子贡献（含门控）":r.model_used==="WARMUP_DRIFT"?"因子预热中，本格只用漂移":"本格仅有漂移贡献"),"note"));
+    (parts.length?"主要因子贡献（含门控）":r.model_used==="WARMUP_DRIFT"?"因子预热中，本格只用漂移" :Number.isFinite(r.candle_bps)?"本格采用漂移和蜡烛图贡献":"本格仅有漂移贡献"),"note"));
   if(parts.length)span.append(table(["因子","贡献"],parts.slice(0,5).map(([k,v])=>[candidateName(k),bp(v)])));
   return span;
 }
@@ -420,16 +474,18 @@ function pricingResult(r){
   const [sign,whyPending]=r.status==="mature"?["已核实际值"]:pendingWindow(r);
   const name=r.symbol+"　"+r.day+(isSlot?"　"+hm(r.start)+" – "+hm(r.end):"　"+r.revision);
   const out=box("outcome",box("row",node("h4",name),pill(sign,r.status!=="mature")));
+  if(r.bar_study)out.append(p("历史 K 线模拟 · 每根闭合后 1 秒进入回放。真实收件较晚，不代表当时能够收到。","note"));
   out.append(stats([[isSlot?"六分钟估计":"日内估计",ret(item.model.mean_bps),bp(item.model.mean_bps)],
       ["实际",ret(item.actual_bps),bp(item.actual_bps)],
       ["实际减预测",bp(item.model.error_bps),item.actual_bps==null?"未计分":hitText(item.model.hit)],
       ["上涨概率",pct(item.model.p_up,2),"预测波动 "+bp(item.model.sigma_bps)]]));
+  if(!isSlot&&r.day_slot)out.append(dayCandleView(r.day_slot,r.implied_close,r.points.find(v=>v.target==="close")?.model?.mean_bps,r.card_version,r.day_outcome));
   const cols=["目标或基准","预测","上涨概率","波动","实际","实际减预测","方向","对数得分"];
   out.append(table(cols,r.points.map(v=>scoreLine(v.target,v.model,v.actual_bps))));
   if(r.prices){
     const z=r.prices;
-    out.append(p(isSlot?"起点 "+money(z.base)+"　终点 "+money(z.last.close)+"　于 "+local(z.last.available_at)+" ET 收到终点":
-      "参考前收 "+money(z.previous?.close)+"　开盘 "+money(z.session.open)+"　收盘 "+money(z.session.close)+"　于 "+local(z.session.available_at)+" ET 收到当日日线"));
+    out.append(p(isSlot?"起点 "+money(z.base)+"　终点 "+money(z.last.close)+"　于 "+local(z.last.archive_received_at||z.last.available_at)+" ET 收到终点":
+      "参考前收 "+money(z.previous?.close)+"　开盘 "+money(z.session.open)+"　收盘 "+money(z.session.close)+"　于 "+local(z.session.archive_received_at||z.session.available_at)+" ET 收到当日日线"));
     if(r.label_cutoff&&Date.parse(r.label_cutoff)!==Date.parse(r.label_at)){
       out.append(p("结算行情截至 "+local(r.label_cutoff)+" ET，标签在 "+(Date.parse(r.label_at)-Date.parse(r.label_cutoff))+" 毫秒后登记。","note"));
     }
@@ -1664,4 +1720,55 @@ function shadowArea(d,intraday){
   const journal=journalPicker(x.history||[],intraday,true);
   if(journal)out.append(journal);
   return out;
+}
+
+function accuracyPanel(r){
+  const data=r.accuracy;
+  if(!data)return box("");
+  const rows=[],differences=[];
+  const names={close:"次日收盘",up:"次日上涨",heat:"次日放量",six_minutes:"未来六分钟"};
+  const min=data.six_minutes;
+  for(const [key,name] of Object.entries(names)){
+    const info=data[key];
+    if(!info||key==="six_minutes"&&r.initialization?.price_study)continue;
+    const m=info.model;
+    rows.push([name,info.planned,info.issued,info.labeled,m.n,info.paired,
+      info.planned?pct(info.issued/info.planned):"—",num(m.brier,4),pct(m.ece)]);
+    for(const [kind,x] of Object.entries(info.pairs)){
+      const a=info.common_deltas[kind];
+      const label=kind==="pooled"?"历史放量频率":kind==="ofi"?"真实订单流":scoreLabels[kind]||tr(kind);
+      differences.push([name,label,x.n,x.days,num(x.delta,5),num(x.se,5),a.days,num(a.delta,5),num(a.se,5)]);
+    }
+  }
+  const splits={open:"开盘",middle:"日中",close:"尾盘",low:"低波动",high:"高波动",unknown:"风险分位未知"};
+  const list=Object.entries(min.slices).map(([key,row])=>[splits[key]||key,row.planned,row.model.n,
+    pct(row.model.direction),bp(row.model.mae_bps),num(row.model.brier,4),row.zero.n,num(row.zero.delta,5),num(row.zero.se,5)]);
+  const trial=min.drift_comparison;
+  const direction=[["次日收盘",data.close],["未来六分钟",min],["六分钟候选",trial]]
+    .filter(([,v])=>v?.direction_stats&&v.model.n).map(([key,v])=>{
+      const s=v.direction_stats, m=v.model;
+      return [key,m.hits+" / "+m.votes,pct(m.direction),s.flat,s.neutral,s.predicted_up,s.predicted_down,s.always_up,s.always_down,s.days,pct(s.daily),pct(s.se)];
+    });
+  const change=trial?details("隔离候选 · "+trial.version,box("",
+    p("只改变原模型的漂移项。两份预测同格保存，使用同一到期标签，预热期单列。未替换当前模型。"),
+    trial.model.votes&&!(trial.direction_stats.predicted_up&&trial.direction_stats.predicted_down)
+      ? p("全部方向票相同，等同于"+(trial.direction_stats.predicted_up?"恒涨":"恒跌")+"。无法证明能分辨涨跌。","callout"):box(""),
+    table(["同窗对照","配对数","交易日","日均 log score 改善","标准误"],
+      Object.entries(trial.pairs).map(([key,x])=>[key==="original"?"原模型":scoreLabels[key]||tr(key),x.n,x.days,num(x.delta,5),num(x.se,5)])),
+    p("全对照交集 "+trial.paired+" 格。开发回放不能证明未来效果。","note"))):box("");
+  return panel("按预测目标核对",
+    p("次日收盘价格平均绝对误差 "+num(data.close.mae_price,3)+"（报价单位）。次日上涨按收盘严格高于前收计算。放量按当次日卡门槛结算。"),
+    table(["目标","应发","实发","有标签","可评分","全对照交集","发出率","Brier","校准误差"],rows),
+    min.planned?p("预热期只发漂移 "+min.warmup+" 格，成熟 "+min.warmup_labeled+" 格，不计因子成绩。"+
+      (min.paired?"":(min.pairs.ofi.n?"":"缺可配对的真实订单流。")+"六分钟对照没有共同样本，无法判断整体胜负。"),"note"):box(""),
+    direction.length?details("方向命中与日间差异",box("",
+      p("按未四舍五入的预测与实际收益同号计命中。平盘优先排除，其余零预测不投票。恒涨与恒跌用相同票。按日等权的标准误仅描述日间差异。"),
+      table(["预测","命中 / 票","命中率","平盘","中性","看涨票","看跌票","恒涨命中","恒跌命中","交易日","日均命中","日均标准误"],direction))):box(""),
+    change,
+    details("逐项配对与日均差",box("",
+      p("同股同窗逐项配对，先日内平均，再按日等权。正值表示收盘和六分钟的 log score 上升，或上涨和放量的 Brier 降低。标准误未校正跨日相关，不足两天留空。"),
+      table(["目标","对照","配对数","日数","日均改善","标准误","交集日数","交集改善","交集标准误"],differences))),
+    list.length?details("六分钟分时与波动分组",table(["分组","应发","可评分","方向命中","MAE","Brier","对零配对","日均改善","标准误"],list)):box(""),
+    details("次日结果与版本",table(["目标日","版本","签发 ET","预期收盘","实际收盘","上涨概率","放量概率","实际量比","标签可用 ET"],
+      data.daily.map(x=>[x.day,short(x.version),local(x.issued_at),num(x.price,3),num(x.actual_price,3),pct(x.p_up),pct(x.heat),num(x.ratio),local(x.label_at)]))));
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Skill 2 趋势与需求研判"
+  short_description: "基于已核新闻做趋势研判，区分近期热度与结构需求，保留可追踪证据和证伪条件。"
+  default_prompt: "用 $skill2-trend-research 为 Agent 1 形成带证据与失效条件的趋势卡。"

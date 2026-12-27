@@ -33,6 +33,10 @@ def _bar(b):
             "open",
             "close",
             "volume",
+            "high",
+            "low",
+            "archive_received_at",
+            "bar_clock",
             "source",
             "available_at",
             "adjustment",
@@ -1030,6 +1034,9 @@ def _daily(book, row, at, feed, base):
         end=session["close_at"],
         input_bars=source,
         attribution=attribution,
+        implied_close=row["card"].get("implied_close"),
+        day_slot=row["card"].get("day_slot"),
+        day_outcome=label.get("day_slot") if label else None,
         downstream=_usage(book, row, at, base),
         **_post(book, row, label, at),
     )
@@ -1076,6 +1083,7 @@ def _shadow_forecast(model, p, label, *, card=None, features=None):
         issued_at=shadow["issued_at"],
         point=_line("candidate", (shadow["mean_bps"], shadow["sigma_bps"]), actual),
         contributions=shadow["contributions"],
+        candle_bps=shadow.get("candle_bps"),
         gate=shadow["gate"],
         forecast_digest=shadow["digest"],
     )
@@ -1247,6 +1255,9 @@ def _minute(book, row, at, feed, base, slot):
         prediction_ref=p["digest"],
         candidate=candidate,
         contributions=p["contributions"],
+        candle=features.get("candle"),
+        candle_bps=p.get("candle_bps"),
+        daily_candle_bps=(row["card"].get("day_slot") or {}).get("contribution_bps"),
         gate=p["gate"],
         drift=p["drift"],
         points=[_forecast("six_minutes", (p["mean_bps"], p["sigma_bps"]), values["six_minutes"])],
@@ -1384,6 +1395,11 @@ def historical(home, params, mode, clock):
             check(book.read("result", "final")["report"] == digest(canonical(summary)), "REPORT_CHANGED")
         else:
             book.verify()
-        return dict(project(book, at, symbol=symbol, day=day, slot=slot), run=run)
+        scope = (summary.get("initialization") or {}).get("bar_study") if run else None
+        return dict(
+            project(book, at, symbol=symbol, day=day, slot=slot),
+            run=run,
+            **({"bar_study": scope} if scope else {}),
+        )
     finally:
         book.close()

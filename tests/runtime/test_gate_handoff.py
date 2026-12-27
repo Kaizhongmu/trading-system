@@ -273,6 +273,58 @@ class Acceptance(TestCase):
             )
             self.assertEqual(b.verify()["pending"], 0)
 
+    def test_source_retraction_crossed_during_final_check_vetoes_through_the_issue_clock(self):
+        from datetime import timedelta
+        from trading_system.runtime import approved_source, restrictions
+
+        for step, delay in (("confirmation", 1), ("stamp", 2), ("stamp", 3)):
+            with self.subTest(step=step, delay=delay), TemporaryDirectory() as tmp, closing(
+                Book(Path(tmp).resolve() / "fixture", "fixture")
+            ) as b:
+                draft, ps, versions = history(b)
+                m = reviewed(draft)
+                with patch.object(approved_training, "_panels", return_value=(ps, versions, {})):
+                    s, day = activate(b, m)
+                self.assertTrue(day["slot_ready"], day["gaps"])
+                start = s.jobs["slot", "0"].when
+                now = [start]
+                retired = (start + timedelta(milliseconds=delay)).isoformat()
+                notice = dict(
+                    kind="edition_notice",
+                    retired_papers=[bind(learning.evidence("gate_lookup"))],
+                    available_at=retired,
+                )
+                s.e.feed.put(dict(kind="news", record=notice, fixture=True, available_at=retired))
+                s.e.clock = lambda: now[0]
+                owner, name = (
+                    (approved_source, "confirm_slot")
+                    if step == "confirmation"
+                    else (restrictions, "next_veto_clock")
+                )
+                original = getattr(owner, name)
+
+                def shift(*args, **kwargs):
+                    value = original(*args, **kwargs)
+                    now[0] = start + timedelta(milliseconds=2)
+                    return value
+
+                with patch.object(owner, name, side_effect=shift):
+                    item = deliver(s, m, 0)
+                self.assertEqual(instant(item["at"]), now[0])
+                view = approved_view.project(
+                    b, max(retired, item["at"], key=instant), symbol="AA", day=DAY, slot=0
+                )
+                if delay <= 2:
+                    self.assertIn("GATE_SOURCE_RETIRED", item["forecast"]["reason_codes"])
+                    self.assertEqual(view["uses"], 0)
+                    self.assertIsNone(view["gate_adoptions"][0]["first"])
+                else:
+                    self.assertEqual(item["forecast"]["kind"], "PREDICTION")
+                    self.assertEqual(view["uses"], 1)
+                    self.assertEqual(
+                        approved_view.current(b, retired, enabled=True)["gaps"], ["GATE_SOURCE_RETIRED"]
+                    )
+
     def test_an_orphan_reference_rejects_before_loading(self):
         with TemporaryDirectory() as tmp, closing(Book(Path(tmp).resolve() / "fixture", "fixture")) as b:
 

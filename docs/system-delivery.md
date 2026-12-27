@@ -1,0 +1,38 @@
+# 设计覆盖与实际入口
+
+工作台使用同一套本机服务。启动、数据与历史时钟见[运行说明](runtime.md)，参数入口见[集中参数表](../config/parameters/README.md)。以下段落号按设计原稿的段落顺序，旧原件及私人数据留在授权范围内。下表里的文件默认在 `src/trading_system/runtime/`，测试在 `tests/runtime/`。隔离结果说明程序能完成交接，实钟许可、真实覆盖及模型效果另计。
+
+| 设计位置 | 谁触发及依赖 | 落盘和下游读取 | 可复跑证据与尚缺项 |
+|---|---|---|---|
+| 手绘总图、构建指令、`84–99` 总控 | `./trade start` 启动 `service.serve`。`clock` 按美东日历排程，`Engine.run` 消费选股和当时已收材料 | `calendar → task → timing`，重启检查作业键。`desk` 的运行记录和首页实况读取原账本 | `test_application`、`test_service_handoff`、`test_slot_clock`、`smoke_product`。隔离闭环通过。未开启新的实钟能力 |
+| `84–99` Communicate | 每个任务通过 `book.Book.once/send` 和带版本的消息接力。入口对主题、身份、资料范围及版本分别核对 | SQLite 的 `jobs/messages/inputs/labels/seals` 共用事务和唯一键。`agent_flow.project` 只认当前范围的发送、复核和消费回执 | `test_commit_recovery` 在提交前及提交后未确认时中断，预测和标签各重启两次。`test_agent_flow` 以待件、到件、复核和实际消费区分连线 |
+| `1–14` Agent 1，Skill 1 与 2 | `apple_intake`、`apple_material`、`search_index` 分开收取阅读材料和公开检索。`subscription.run` 在获准夜间调用时加载 `brief_schema.method/instructions` | `model_request → usage → research_draft`。`brief_build.assemble` 与 `brief_review` 核来源、首次可知时间、观点与事实。`research_visible` 向方向页交付 | `test_role_methods`、`test_search_index`、`test_apple_intake`、`test_html_proof`。已测空检索、换版和停用。七刊原文逐篇覆盖未验，标题不可替代正文 |
+| `16–46` Agent 2，Skill 3 | 已审趋势或独立公司研究进入 `research_companies`。`financials` 和 `sec_facts` 提供时点化材料 | 六分项和权重进入公司排序，版本被 Agent 3 引用。暂定评分保留出处与未知项，不能用作正式评分 | `test_financials`、`test_company_handoff`、`smoke_product`。隔离调权使排名从第六变为第一。真实评分批准待核 |
+| `51–82` Agent 3 | `briefs`、`research_events` 合并新增信息、近期观察与相关公司。仅新增研究对象按条件承接 Skill 3 | `research_submission → research_packet → agent3_review`。`engine.prepare` 读同一有效版本，事件按修订和首次可知时点去重。`outcomes` 另记成熟结果 | `test_role_methods`、`test_event_sources`、`test_agent_flow`、`browser_agent_flow.py`。后审旧稿和证据失效均不能倒改早期结果 |
+| `100–114` Part 1 同类 | 周度 `daily_train.fit` 只取可用的成熟记录。`daily_curves.fit_curves` 按同类事件估计曲线 | 同类响应、同类覆盖和回退原因随周度输出交下一阶段 | `test_daily`、`test_daily_diagnostics`。合格历史事件不足时逐类留缺 |
+| `115–124` Part 1 个股 | 同类结果和个股面板触发分层估计，冻结上一版并保留候选 | `baseline → fit_review`，新旧风险、市场系数和曲线按版本给日卡。个股 50 条旧门槛按已批准 R01 改为 30 条。成熟 0 至 10 日曲线和缺估计时的三日回退分开 | `test_daily.test_frozen_and_reestimated_next_week_keep_asof_data` 按方法名定位。缺正式系数先验、授权评分或幅度证据时只保留研究估计 |
+| `126–133` Part 1 每日与新增日频 | `daily.prior → day_slot.prepare/complete`。周日 23:59 的 v1、08:30 的 v2 独立。09:00 核验、锁定，盘中选股延至下次准备 | `prior → daily`，给出下一交易日的收盘、方向、放量概率、风险和状态。`day_slot.settle` 以原卡和真实交易时长回填。`daily_result` 在每日跟踪展示 | `test_day_slot`、`test_daily_volume`、`test_opening`、`test_daily_result`。缺前收时不能换算价格、方向概率或据此评分 |
+| `144–173` Part 2 预测 | `minute_stream → minute_producer → minute_bridge` 分别读取、生成、核收。`signal_factors → signal_kernel` 使用已闭合、先于截止的同格三路输入及冻结日卡 | `slot` 记录时点、六分钟目标、概率、收益、波动、成本和模型版本。`result.project` 及盘中预测读同一原件。档位 1、2、3、6 分钟，默认 2 | `test_minute_stream`、`test_minute_producer`、`test_approved_shadow`、`test_issue_detail`。真实个股、市场指数、板块指数、独立核收和持续延迟仍待验 |
+| `174–217` 门控与因子 | `feature_producer` 和 `signal_checks` 核时点、来源、盘口、覆盖和档位。`approved_flow` 与 `approved_execution` 独立核对真实流、代理和成本 | `approved_shadow` 仅在权限和原件齐全时生成隔离测试所见的正向路径。`signal_review` 按同样本配对，真实 OFI 与代理分开 | `test_gate_handoff`、`test_approved_flow`、`test_approved_cost`、`test_signal_review`。未核报价不生成可执行方向，ETF 代理不满足真实指数要求 |
+| `219–232` Learning Agent | `Engine.settle` 在标签可知后推进。`learn` 从原预测误差、事件与成熟样本提出候选 | `settlement → learning`，候选、等待池和理由给训练模块。账本可重读，迟到不得回填为早知 | `test_learn`、`test_accuracy`、`test_interruption`。样本不足保留原因，订阅角色仅在授权时提供低频材料 |
+| `233–246` Training 与 Review | `daily_train/daily_review`、`signal_training/signal_review` 按允许参数拟合并独立核定。`gate_handoff` 核查签发前的版本关系 | `training → review → model`，后续周期才可加载。`result` 输出下一次实际使用及不采用理由，日内不改参数 | `test_daily_shadow`、`test_gate_handoff`、`test_signal_pairs`、`smoke_product`。已测装载和保留原版两条路径。没有正式晋级 |
+| `249–297` 蜡烛图及日频扩展 | `candle_signal` 处理闭柱、前趋势、形态、窗口和确认。`day_slot` 和 `signal_factors` 分别消费，按卡冻结参数 | 日线贡献进入日内分量，分时贡献随六分钟均值一起记账。未闭柱仅传给 `price_board`。规则和边界见[实现说明](day-slot.md) | `test_day_slot`、`test_closed_candles`、`test_candle_distances`。形态解释与交易建议分开，未声称实现书中每种手绘规则 |
+| 工作台与历史评估 | `desk.display` 按模式、运行、选股版本、日期和时格投影。`web/console.js` 同一次响应驱动价格、两张卡和 Agent 小框 | `web/price-board.js`、`web/agent-flow.js`、`web/results.js`。`metrics.accuracy` 独立列分母、共同样本和逐日差值。历史取当时可见归档 | `browser_price_board.py`、`browser_agent_flow.py`、`test_accuracy`。已验窄屏、迟到读写、停报、断线和恢复。真实全市场实时源未验 |
+| 运行状态与恢复 | `workspace.snapshot`、`__main__._managed_workspace`。可选登记的本机恢复器在标准启动前检查。`status/stop` 查询空目录不建库 | 已有账本优先。缺完整工作区才从私人已核版本恢复。缺件或恢复失败拒绝创建新账本。恢复不增加有效日 | `test_desktop_recovery`、`test_recovery`、`test_commit_recovery`。公仓不带原始样本、个人路径、凭据或私有安装信息 |
+
+## 用同一应用复验
+
+以下命令只使用临时目录、假时钟、匿名材料和本机回环地址。浏览器检查需提供已安装 Playwright 的 Python 解释器与本机 Chrome。`smoke_product` 启动工作台 HTTP 接口，按预定时钟推进，测试结束移除临时账本。
+
+```sh
+export PYTHONPATH=.:src:tests/runtime
+.venv/bin/python -B tests/runtime/smoke_product.py
+.venv/bin/python -B -m unittest test_role_methods test_agent_flow test_agent_activity test_commit_recovery test_day_slot test_accuracy
+node --test tests/runtime/test_agent_flow.js tests/runtime/test_console.cjs tests/runtime/test_collect.cjs
+.venv/bin/python -B tests/runtime/browser_agent_flow.py --driver "$(command -v python3)"
+.venv/bin/python -B tests/runtime/browser_price_board.py --driver "$(command -v python3)"
+```
+
+在匿名样例中，周五拟合、周日 v1、周一锁定之后，09:32:08 记录未来六分钟预测 −0.065943 基点。到 09:38:08 才记录实际 +16.345808 基点，以实际减预测得 +16.411751 基点。收盘后 192 个时格都有标签。未满足预热条件的候选保留旧版，下一交易日读取新日卡和原模型。核对 `/api/result` 的标的、日期、时格、卡版本、原预测摘要及成熟时间。重开账本不重复发送。匿名样例只验证接线和运算。
+
+真实授权、工程通过、历史复盘、有效影子日和正式放行分别登记。历史 K 线使用研究时钟和代理基准，严格收件回放使用实际可知时刻。两者不共享计数。用户自行操作券商，工作台没有登录或交易接口。

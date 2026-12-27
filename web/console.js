@@ -46,6 +46,7 @@ const words={
   estimate:"估计值",prior:"先验",posterior_variance:"后验方差",versions:"版本",parameters:"参数",forecast:"预测",
   zero:"零收益",market:"市场 β",yesterday:"昨日波动率",ofi:"仅真实 OFI",frozen:"冻结初始模型",unit_gate:"固定 g = 1",
   regular:"常规交易",early_close:"提前收盘",closed:"休市",UP:"向上",DOWN:"向下",NONE:"无方向建议",
+  CANDLE:"漂移与蜡烛图",RESEARCH_CANDLE:"蜡烛图研究估计",DRIFT:"仅漂移",WARMUP_DRIFT:"开盘漂移预热",STUDY:"研究拟合",
   RESEARCH_DRIFT:"仅漂移诊断",RESEARCH_FIT:"研究拟合",VALIDATED_RESEARCH:"研究验证版",NO_PREDICTION:"停报",
   INACTIVE_MEMBER:"指定同业停牌、退市或资格失效，需有效复核后重新制卡",INACTIVE_TARGET:"目标股停牌或资格失效，需有效复核后重新制卡",
   DAY_INTERRUPTED:"当日窗口包含停复牌或资格中断，保留原预测，不计入误差",
@@ -143,7 +144,7 @@ let expiryTimer,updateTimer;
 let openingStudy=studyLocation(location.search),deskSearch=location.search;
 const body=$("body");
 function message(txt=""){$("notice").textContent=txt;$("notice").hidden=!txt;}
-function screen(s){body.replaceChildren(s);}
+function screen(s){if(typeof PriceBoard!=="undefined")PriceBoard.hide();body.replaceChildren(s);}
 function selectOptions(select,options,value){
   select.replaceChildren(...options.map(([v,t])=>new Option(t,v,false,v===value)));
 }
@@ -623,6 +624,7 @@ function studyPanel(d){
       pct(c.regime?.trend),pct(c.regime?.range),pct(c.regime?.event),money(c.previous_close),money(c.implied_close)]]),
     unavailable?box("",p("同日定时准备尚未通过。当前仅为非定时试算。","warn"),missing()):
       openingHistory(scheduled?.opening,scheduled?.opening?.picked?c.version:null),
+    dayCandleView(c.day_slot,c.implied_close,c.mu_close,c.version),
     trialInputs(c,trial.evidence||(c===d.provisional?d.provisional_basis:scheduled?.evidence)),
     scheduled?.fallback&&scheduled.card?details("盘前 v2 未采用 · 查看候选版依据",trialInputs(scheduled.card,scheduled.evidence)):box(""),
     volumeEffect(c.risk),details("估计使用的价格与缺项",gaps(c.gaps)),
@@ -793,6 +795,7 @@ function daily(d){
     out.append(panel("先验卡 · "+d.revision,p(local(c.at)+"　/　版本 "+short(c.version)+"　/　数据截至 "+c.window_end),
       table(["趋势","震荡","事件","市场 β","板块 β","90% 日内区间"],[[pct(c.regime.trend),pct(c.regime.range),pct(c.regime.event),
       num(c.beta_market),num(c.beta_sector),c.bands?.id?.["90"]?.map(bp).join(" 至 ")||"样本不足"]]),gaps(c.gaps),
+      dayCandleView(c.day_slot,c.implied_close,c.mu_close,c.version),
       openingHistory(d.opening,c.version),
       volumeEffect(c.risk),details("估计与校准",view({风险:c.risk,响应:c.events,校准:c.calibration,波动份额:c.shares,弱项:c.weak})),
       details("周度基线与复核",view(d.baseline))));
@@ -1078,7 +1081,8 @@ function live(d,poll=false){
     out.append(stats([["预测涨跌",ret(model.mean_bps),bp(model.mean_bps)],["上涨概率",pct(model.p_up),"正态分布估计"],["预测 σ",bp(model.sigma_bps),"六分钟尺度"],["往返成本",bp(model.cost_bps),tr(model.status)]]),
       p(note,"callout"),panel("预测分解",p(hm(a.end)+" 至 "+hm(model.horizon_end)+"　·　先验卡 "+short(model.card_version)+"　·　模型 "+short(model.model_version)),
       table(["漂移","门控 g","市场基准","OFI 基准"],[[bp(model.drift),num(model.gate),bp(model.controls.market),bp(model.controls.ofi)]]),
-      model.model_used==="WARMUP_DRIFT"?p("首个完整因子格为第 "+(model.first_factor_slot+1)+" 格。等待 "+model.warmup_factors.join("、")+"，目前仅显示日卡漂移，本格不计因子胜负。","note"):Object.keys(model.contributions).length?table(["因子","贡献"],Object.entries(model.contributions).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).map(([k,v])=>[k,bp(v)])):p("尚无通过检验的因子权重，当前只含漂移。"),
+      minuteCandleView(a.candle,model.candle_bps,d.card?.day_slot?.contribution_bps),
+      model.model_used==="WARMUP_DRIFT"?p("首个完整因子格为第 "+(model.first_factor_slot+1)+" 格。等待 "+model.warmup_factors.join("、")+"，目前仅显示日卡漂移，本格不计因子胜负。","note"):Object.keys(model.contributions).length?table(["因子","贡献"],Object.entries(model.contributions).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).map(([k,v])=>[k,bp(v)])):Number.isFinite(model.candle_bps)?p("当前采用漂移和分钟蜡烛图贡献。","note"):p("尚无通过检验的因子权重，当前只含漂移。"),
       gaps(model.limitations),factors));
   }else out.append(slotNotice(d,s,model));
   if(!mode&&typeof d.service?.minute_bridge==="boolean")out.append(minutePanel(d));
@@ -1138,6 +1142,7 @@ function assessment(d){
         details("窗口需求、分折及缺口",view({需求:warm.breakdown,分折:warm.folds,至少缺少:warm.shortfall_at_least}))):p(""),
       p("三路完整特征 "+(c.observed_days??"—")+" 日，六分钟三对照完整配对 "+(c.paired_days??"—")+" 日。"),
       p("研究影子计天 "+r.live_shadow_days+" / 10。回放状态与本机研究账本隔离。"))),
+    accuracyPanel(r),
     scope?box(""):details("六分钟成交与成本核验",view(r.execution)),
     panel("同样本比较",p("每行仅用双方均有预测和结果的记录。Δ 为更新版减去该对照的平均 log score，正值表示更新版较高。"),
       p(first?"冻结对照从首个可用版本 "+local(first.initial_at)+" ET 开始，此前缺失不补算。":"本期未得到可冻结的模型。","note"),
@@ -1226,9 +1231,16 @@ const expertFields=[
   ["daily","prior_days","日线先验样本",30,20,120,1],["daily","pre_loading","盘前系数",.1,0,.5,.01],
   ["daily","iv_weight","IV 权重",.2,0,.5,.01],["daily","pead_threshold","财报漂移阈值",2,1.5,2.5,.01]
 ];
+function editableFields(){
+  const labels={daily_weight:"日线蜡烛图权重",minute_weight:"盘中蜡烛图权重",unconfirmed:"未确认形态倍率",
+    body_weight:"实体权重",wick_weight:"影线权重",window_weight:"窗口权重",pattern_weight:"反转形态权重",
+    heat_ratio:"放量门槛（倍）",heat_prior:"放量率收缩样本数"};
+  const fields=Object.entries(state?.candle_controls||{}).map(([k,range])=>["candle",k,labels[k]||k,...range,.01]);
+  return [...expertFields,...fields];
+}
 function expertValues(form){
   const current=state.selection||{},result={};
-  for(const [group,key] of expertFields){
+  for(const [group,key] of editableFields()){
     if(!(group in result))result[group]={...(current[group]||{})};
     const v=form.get(group+"."+key);
     if(v==="")delete result[group][key];else result[group][key]=Number(v);
@@ -1367,7 +1379,7 @@ function setup(company=null){
     minutes:s.minutes||2,weeks:s.weeks||3,cohort:s.daily?.cohort_days||21};
   for(const [k,v] of Object.entries(fields))f.elements[k].value=v??"";
   $("expert").replaceChildren();
-  for(const [g,k,label,def,min,max,step] of expertFields){
+  for(const [g,k,label,def,min,max,step] of editableFields()){
     const field=node("label",label),n=node("input");n.type="number";n.name=g+"."+k;
     n.value=s[g]?.[k]??"";n.min=min;n.max=max;n.step=step;n.placeholder="默认 "+def;
     field.append(n);$("expert").append(field);
@@ -1395,20 +1407,37 @@ function trial(){
     return true;
   }catch{target.replaceChildren(p("六项权重须合计 100%，当前合计 "+num(Object.values(w).reduce((x,y)=>x+y,0))+"%。","warn"));return false;}
 }
-async function post(path,body){
-  const reply=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Desk-Token":state.token},body:JSON.stringify(body),signal:path==="/api/refresh"?AbortSignal.timeout(25000):undefined});
-  if(!reply.ok)throw Error("请求未通过检查");return reply.json();
+async function post(path,body,extraHeaders={},token=state.token){
+  const reply=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Desk-Token":token,...extraHeaders},body:JSON.stringify(body),signal:path==="/api/refresh"?AbortSignal.timeout(25000):undefined});
+  if(!reply.ok)throw Error(reply.status===409?"SELECTION_CHANGED":"请求未通过检查");return reply.json();
+}
+// One writer per desk tab. The server compares the previous durable selection
+// as well, so a delayed request cannot replace a newer choice after a refresh.
+let selectionTail=Promise.resolve(),selectionIntent=0;
+function saveSelection(data){
+  const intent=++selectionIntent,owner=state.token;
+  const write=selectionTail.then(async()=>{
+    if(intent!==selectionIntent||state?.token!==owner)return null;
+    const version=state.selection_revision;
+    const reply=await post("/api/selection",data,version?{"X-Selection-Revision":version}:{},owner);
+    if(state?.token!==owner)return null;
+    if(reply.selection_revision)state.selection_revision=reply.selection_revision;
+    return intent===selectionIntent?reply:null;
+  });
+  selectionTail=write.catch(()=>null);
+  return write;
 }
 $("setup").onsubmit=async e=>{
   e.preventDefault();if(!trial())return;
   const f=new FormData(e.target),symbol=k=>f.get(k).trim().toUpperCase();
   try{
     const extra=expertValues(f);
-    const saved=await post("/api/selection",{...extra,symbol:symbol("symbol"),market:symbol("market"),sector:symbol("sector"),category:f.get("category").trim(),
+    const saved=await saveSelection({...extra,symbol:symbol("symbol"),market:symbol("market"),sector:symbol("sector"),category:f.get("category").trim(),
       peers:symbol("peers").split(/[,，\s]+/).filter(Boolean),minutes:+f.get("minutes"),weeks:+f.get("weeks"),weights:weights(),
       daily:{...(extra.daily||{}),cohort_days:+f.get("cohort")}});
+    if(!saved)return;
     $("settings").close();day="";slot="";trackRefresh(saved,"已保存。选股和权重将用于下一次准备，已锁定的版本不变。");
-  }catch{$("error").textContent="保存失败。请检查代码是否重复、参数是否在范围内，或重新读取页面。";}
+  }catch(error){if(error.message==="SELECTION_CHANGED"){$("error").textContent="选股已在另一页面更新，未覆盖。请重读后再保存。";reload();return;}$("error").textContent="保存失败。请检查代码是否重复、参数是否在范围内，或重新读取页面。";}
 };
 $("resetExpert").onclick=()=>{for(const n of $("expert").querySelectorAll("input"))n.value=""};
 $("weights").oninput=trial;
@@ -1468,7 +1497,7 @@ function studySelect(d){
   const choice=$("studySymbol"),list=latestStudies(d.studies);
   choice.hidden=!list.length;
   if(!list.length)return;
-  selectOptions(choice,[["","按股票查回放"],...list.map(x=>[x.symbol,"最新 · "+x.symbol+(x.daily_only?" · 仅日线":"")])],
+  selectOptions(choice,[["","按股票查回放"],...list.map(x=>[x.symbol,"最新 · "+x.symbol+(x.daily_only?" · 仅日线":x.bar_study?" · 分钟模拟":"")])],
     list.find(x=>x.run===mode)?.symbol||"");
   choice.onchange=()=>{
     const item=list.find(x=>x.symbol===choice.value);
@@ -1520,6 +1549,30 @@ function beforeSelection(d,poll){
   }
   screen(out);
 }
+function boardContext(d){
+  const symbol=d.selection.symbol,archived=d.mode==="replay";
+  const now=d.mode==="local"?Date.now():Date.parse(d.as_of);
+  const pending=!archived&&study(d);
+  const active=d.activated&&d.card?.target===d.day&&d.card.symbol===symbol?d.card:null;
+  const card=pending?.card||(archived||d.chart?.phase==="during"?active:null);
+  const label=pending?.label||(archived?"历史先验":active&&card?"当日已锁定":"等待下一版");
+  const issue=d.live?.symbol===symbol&&d.live.day===d.day?d.live:null;
+  const eligible=issue&&(archived||d.mode==="fixture"&&Date.parse(issue.at)<=now&&now<Date.parse(issue.prediction?.expires_at)||d.mode==="local"&&currentLocal(issue,now));
+  const prediction=eligible&&active&&issue.prediction?.card_version===active.version
+      ?currentCost(issue,d.mode==="local",now):null;
+  const issueReasons=[...(issue?.prediction?.gaps||[]),...(d.day_gaps||[])];
+  const reason=d.price_study?"本次仅回放日线。":issue&&!eligible?"上一格已失效，等待下一次合格签发。":
+    issueReasons.length?"本格停报 · "+[...new Set(issueReasons)].slice(0,3).map(tr).join(" · "):
+    d.chart?.phase==="closed"?"今日休市。":d.chart?.phase==="after"?"已收盘，过往时格请在历史区查看。":"等待日卡和已闭合行情。";
+  return {symbol,card,label,prediction,issue:issue?.end,modelAt:issue?.at,page,reason,
+    authority:archived?"历史模拟":d.mode==="fixture"?"隔离测试":"本机研究"};
+}
+function showBoard(d){
+  if(typeof PriceBoard==="undefined")return;
+  if(!["day","live"].includes(page)||!d.selection||!d.chart||d.chart.error){PriceBoard.hide();return;}
+  const ctx=boardContext(d);
+  PriceBoard.show(d,ctx);
+}
 function render(poll=false){
   const d=state;page=location.hash.slice(1);
   if(!["research","day","live","report","log"].includes(page))page="research";
@@ -1527,10 +1580,10 @@ function render(poll=false){
   progressRefresh(d);
   document.querySelectorAll("nav a").forEach(a=>{if(a.hash==="#"+page)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
   $("health").textContent=tr(d.service.status)||"已连接";
-  $("mode").textContent=page==="report"?"隔离回放":tr(d.mode);
+  $("mode").textContent=d.bar_study?"历史 K 线模拟":page==="report"?"隔离回放":tr(d.mode);
   $("time").textContent=local(page==="report"&&d.report?d.report.as_of:d.as_of)+" ET";
   studySelect(d);
-  const titles=new Map((d.studies||[]).map(x=>[x.run,x.symbol+(x.daily_only?" · 仅日线":"")+" · "+x.last+" · "+x.run.slice(-6)]));
+  const titles=new Map((d.studies||[]).map(x=>[x.run,x.symbol+(x.daily_only?" · 仅日线":x.bar_study?" · 分钟模拟":"")+" · "+x.last+" · "+x.run.slice(-6)]));
   const runs=(d.runs||[]).map(run=>[run,titles.get(run)||"回放 · "+run]);
   const noDefault=page==="report"&&!d.report&&runs.length>0;
   const opts=page!=="report"?[["","本机研究"],...runs]:noDefault?[["","选择已保存的回放"],...runs]:runs;
@@ -1551,15 +1604,26 @@ function render(poll=false){
     return;
   }
   if(!d.selection&&page!=="report"){beforeSelection(d,poll);return;}
-  if(page==="live")live(d,poll);
+  const mismatch=d.active_settings&&d.selection&&d.active_settings.symbol!==d.selection.symbol;
+  if(mismatch&&["live","day"].includes(page)){
+    screen(panel(d.selection.symbol+" · 等待下一次准备",p("选股已切换。盘前锁定的其他标的预测仅保留在历史区，不与当前行情并列。")));
+  }else if(page==="live")live(d,poll);
   else ({research,day:daily,report:assessment,log:logPage})[page](d);
+  showBoard(d);
+  const study=mode&&(d.bar_study||d.report?.initialization?.bar_study);
+  if(study){
+    const note=box("panel",p("按历史 K 线闭合后 1 秒模拟可见，实际收件较晚。日线为原价，分钟线仅作拆股调整。不计实钟影子日。","note"),
+      details("来源与实际收件时间",table(["标的","频率","收件 ET","原件版本"],study.sources.map(v=>[
+        v.symbol,v.kind==="daily"?"日线":"分钟",local(v.received),short(v.digest)]))));
+    body.prepend(note);
+  }
   clearTimeout(expiryTimer);
-  const deadlines=[["day","research","live"].includes(page)&&!mode?d.market?.refresh_at:null,page==="live"&&d.live?.valid?d.live.prediction.expires_at:null,
+  const deadlines=[["day","research","live"].includes(page)&&!mode?d.market?.refresh_at:null,["live","day"].includes(page)&&d.live?.valid?d.live.prediction.expires_at:null,
     ...(d.prior_drafts||[]).map(x=>x.valid_until),
     d.research.archive?.valid_until,...(d.research.old_changes||[]).map(x=>x.valid_until),
     page==="live"?d.approved?.live?.expires_at:null,
     page==="live"?d.approved?.live?.cost_proof?.valid_until:null,
-    page==="live"?d.live?.quality?.cost_receipt?.valid_until:null,
+    ["day","live"].includes(page)?d.live?.quality?.cost_receipt?.valid_until:null,
     page==="day"||page==="live"?d.approved?.daily?.valid_until:null];
   const deadline=deadlines.filter(t=>Date.parse(t)>Date.now()).sort((a,b)=>Date.parse(a)-Date.parse(b))[0];
   if(deadline&&Date.parse(deadline)>Date.now()){
@@ -1595,6 +1659,8 @@ async function reload(quietDay=false){
     if(mode||location.hash!=="#live")resetPast();
     else pastCurrent(Date.now());
   }
+  if(!quietDay)globalThis.AgentFlow?.begin(!state||!!openingStudy);
+  if(!quietDay&&typeof PriceBoard!=="undefined")PriceBoard.hide();
   let id=++epoch,params=new URLSearchParams();
   reading=id;
   const opening=openingStudy;
@@ -1646,17 +1712,23 @@ async function reload(quietDay=false){
       if(id!==epoch)return;
     }
     if(!mode&&["","#day","#research","#live"].includes(location.hash)&&!dayFresh(d,Date.now())){
+      globalThis.AgentFlow?.unavailable("状态已过期");
       screen(empty("当日资料已过时，等待本机时钟与版本重新对齐。"));
       $("health").textContent="重新核验";
       retryDay(id,1000);
       return;
     }
     const unchanged=quietDay===true&&["day","research"].includes(page)&&state&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&frontVersion(state)===frontVersion(d);
+    if(globalThis.AgentFlow){
+      if(location.hash==="#report"||(!mode&&location.hash==="#live"&&d.mode==="local"&&sampleLocation(location.search)))AgentFlow.begin(true);
+      else AgentFlow.show(d,!d.run&&!params.has("day")&&!params.has("slot"));
+    }
     state=d;refreshTrial();if($("settings").open)trial();
-    if(unchanged)return;
+    if(unchanged){if(typeof PriceBoard!=="undefined")showBoard(d);return;}
     message();render(quietDay===true&&page==="live");syncStudyAddress(d);
   }catch(err){
     if(id!==epoch)return;
+    globalThis.AgentFlow?.unavailable();
     resetPast();forgetPoint();$("refresh").disabled=false;
     if(state)currentTrial(state.research,0,1);
     $("categories").replaceChildren();$("trial").replaceChildren();
@@ -1689,10 +1761,12 @@ setInterval(()=>{
   if(pastPanel)pastCurrent(Date.now());
   if(archivedPoint)pointCurrent(Date.now());
   if(reading)return;
+  // Refresh real provider activity before its short lease expires, including off-hours.
+  const activeAgent=state?.agent_flow?.expires_at || state?.service?.subscription;
   if(!document.hidden&&!mode&&page==="research"&&!$("refresh").disabled&&!$("settings").open){
-    if(!state||Date.now()-Date.parse(state.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
+    if(!state||activeAgent||Date.now()-Date.parse(state.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
   }else if(!document.hidden&&!mode&&page==="day"&&!$("refresh").disabled){
-    if(state?.prior_drafts?.length||state?.market?.phase==="before"||Date.now()-Date.parse(state?.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
+    if(activeAgent||state?.chart?.phase==="during"||state?.prior_drafts?.length||state?.market?.phase==="before"||Date.now()-Date.parse(state?.as_of)>30000||["重新核验","读取失败"].includes($("health").textContent))reload(true);
   }else if(!$("settings").open&&!document.hidden&&!mode&&!$("refresh").disabled&&["live","log"].includes(page))reload(page==="live");
 },5000);
 reload();

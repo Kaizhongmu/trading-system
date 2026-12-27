@@ -13,16 +13,91 @@ from ..core import check, decode, instant
 from . import brief_review as review
 from .brief_build import assemble, material_sources, pending_papers
 from .brief_material import read_private, source
-from .brief_schema import STREAMS, misplaced_host, validate
+from .brief_schema import STREAMS, method, misplaced_host, validate
 from .inputs import Feed
-from .research_evidence import ERRORS, ref, register, text
+from .research_evidence import ERRORS, direction_start, ref, register, text
 
 
-def dispatch(book, role, at, research, lead_refs, items, *, origin, symbol):
+def research_context(book, role, settings, at):
+    """Keep reviewed references local, frozen at request time. Never read a UI preview."""
+    from .engine import Engine
+
+    check(role in ("agent1", "agent2", "agent3"), "RESEARCH_ROLE")
+    scope = Engine.research_scope(settings)
+    context = dict(cutoff=at, scope=scope, weeks=settings["weeks"])
+    if role == "agent1":
+        return dict(context, window_start=direction_start(at, settings["weeks"]).isoformat())
+    previous = book.latest("assessment/" + scope, at)
+    if previous:
+        snapshot = book.read("research", previous["ref"])
+        check(
+            snapshot
+            and ref(snapshot) == previous["ref"]
+            and snapshot["at"] == previous["at"]
+            and instant(snapshot["at"]) <= instant(at)
+            and snapshot["symbol"] == settings["symbol"]
+            and snapshot["category"] == settings["category"]
+            and snapshot["weeks"] == settings["weeks"],
+            "RESEARCH_CONTEXT",
+        )
+        # Withdrawn originals cannot supply a new work order. A weight change
+        # leaves the evidence scope intact, and never rewrites the prior scores.
+        _, evidence, _, jobs, _, _ = register(
+            Feed(book).records("news", at), at=at, start=direction_start(at, settings["weeks"])
+        )
+        if role == "agent2":
+            trends = [
+                t
+                for t in snapshot["trends"]
+                if t["category"] == settings["category"]
+                and t["assessed"]
+                and instant(snapshot["next_assessment_at"]) > instant(at)
+                and t["article_refs"]
+                and all(k in evidence for k in t["article_refs"])
+            ]
+            if trends:
+                return dict(
+                    context,
+                    assessment=previous["ref"],
+                    category_ref=ref(settings["category"]),
+                    directions=[t["ref"] for t in trends],
+                    originals=sorted({k for t in trends for k in t["article_refs"]}),
+                )
+        elif role == "agent3":
+            current = {j["ref"]: j for j in jobs["company"] if not j.get("start")}
+            company = next((r for r in snapshot["companies"] if r["symbol"] == settings["symbol"]), None)
+            if company and company.get("source_version") in current:
+                source = company["source_version"]
+                return dict(
+                    context,
+                    assessment=previous["ref"],
+                    company=source,
+                    originals=current[source]["article_refs"],
+                )
+    return dict(context, gap="NO_REVIEWED_DIRECTION" if role == "agent2" else "NO_FROZEN_COMPANY")
+
+
+def _for_proposal(context, symbol, route, proposal):
+    """An unrelated subject must neither inherit an assessment nor be blocked by its withdrawal."""
+    base = {k: context[k] for k in ("cutoff", "scope", "weeks")}
+    if route == "article":
+        return base
+    if context.get("directions") and ref(proposal.get("category")) != context["category_ref"]:
+        return dict(base, gap="NO_REVIEWED_DIRECTION")
+    if context.get("company") and proposal.get("related_to", proposal.get("symbol")) != symbol:
+        return dict(base, gap="NO_FROZEN_COMPANY")
+    return context
+
+
+def dispatch(book, role, at, research, lead_refs, items, *, origin, symbol, context=None):
     """Only the application assigns the author, route, operation and submission time."""
     check(book.mode in ("local", "fixture") and book.job and role in STREAMS, "DRAFT_MODE")
     check(len(lead_refs) == len(items), "BRIEF_LINKS")
     validate(role, research, len(items))
+    if role != "learning" and context is None:
+        settings = book.latest("selection", at)
+        check(settings and settings["symbol"] == symbol, "DRAFT_SCOPE")
+        context = research_context(book, role, settings, at)
     readings = {r["item"]: r for r in research.get("readings", [])}
     output = {"drafts": [], "gaps": []}
     used = {
@@ -60,6 +135,11 @@ def dispatch(book, role, at, research, lead_refs, items, *, origin, symbol):
                 proposal=proposal,
                 mode=book.mode,
             )
+            if context:
+                draft.update(
+                    method=method(role, route),
+                    context=_for_proposal(context, symbol, route, proposal),
+                )
             key = ref(draft)
             if not book.read("research_draft", key):
                 book.send("research_draft", key, draft)
@@ -104,7 +184,15 @@ def submit(book, role, path, *, clock):
 
     def work():
         sent = dispatch(
-            book, role, arrived, data["research"], refs, items, origin=ident, symbol=settings["symbol"]
+            book,
+            role,
+            arrived,
+            data["research"],
+            refs,
+            items,
+            origin=ident,
+            symbol=settings["symbol"],
+            context=research_context(book, role, settings, at) if role != "learning" else None,
         )
         check(sent["drafts"] and not sent["gaps"], "INCOMPLETE_DRAFT")
         book.send("research_submission", ident, dict(sent, at=arrived, role=role))
@@ -212,6 +300,8 @@ def declared_at(book, draft):
             and edge["previous"] == old
             and edge["replacement"] == key
             and edge["at"] == draft["at"]
+            and parent.get("method") == draft.get("method")
+            and parent.get("context") == draft.get("context")
             and instant(parent["at"]) <= instant(draft["at"])
             and all(
                 parent[field] == draft[field]
@@ -709,6 +799,11 @@ def queue(book, at, limit=100, *, lead_refs=(), show_readings=False):
                     **detail,
                     draft=key,
                     role=draft["role"],
+                    **(
+                        {"method": draft["method"], "context": draft["context"]}
+                        if "method" in draft
+                        else {}
+                    ),
                     kind=draft["kind"],
                     symbol=draft["symbol"],
                     lead_refs=refs,

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>交易研究 · 本机工作台</title>
-<link rel="stylesheet" href="/console.css"><script defer src="/rank.js"></script><script defer src="/results.js"></script><script defer src="/research-evidence.js"></script><script defer src="/replay-dialog.js"></script><script defer src="/console.js"></script>
+<link rel="stylesheet" href="/console.css"><script defer src="/rank.js"></script><script defer src="/results.js"></script><script defer src="/research-evidence.js"></script><script defer src="/replay-dialog.js"></script><script defer src="/price-board.js"></script><link rel="stylesheet" href="/agent-flow.css"><script defer src="/agent-flow.js"></script><script defer src="/console.js"></script>
 </head>
 <body>
 <header><div class="line wrap"><h1><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10"/><path d="M9 25V12m0 3v7m9 6V8m0 4v6m9 4V6m0 4v6"/></svg>交易研究</h1>
@@ -15,13 +15,20 @@
 <div class="buttons"><select id="studySymbol" aria-label="按股票查回放" hidden></select><select id="environment" aria-label="切换运行环境"></select><select id="day" aria-label="选择观察日" hidden></select>
 <button id="openReplay" hidden>按日回放</button><button id="refresh">重新读取</button><button id="change" class="primary">选股与设置</button></div></div>
 <p id="notice" role="alert" hidden></p>
+<section id="agentFlow" aria-label="Agent 实况" hidden></section>
+<div id="deskLayout">
+<aside id="tape" aria-label="所选股票 K 线和成交量" hidden></aside>
+<div id="deskGrip" role="separator" aria-label="拖动或用左右键调整图表宽度" aria-controls="tape deskDetail" aria-orientation="vertical" tabindex="0" aria-valuemin="34" aria-valuemax="63" aria-valuenow="49" hidden></div>
+<div id="deskDetail">
+<section id="modelPair" aria-label="六分钟与日线预测对照" hidden></section>
 <section id="body" aria-live="off"><h2>正在读取本机记录</h2></section>
+</div></div>
 <footer>本机隔离研究 · 所有时间为美东时间 · 收益单位为对数基点（bp） · 不连接交易账户</footer>
 </main>
 <dialog id="replayDialog" aria-labelledby="replayHeading">
 <form id="replayForm">
 <div class="row"><h2 id="replayHeading">按股票和日期回放</h2><button id="closeReplay" type="button" aria-label="关闭回放窗口">关闭</button></div>
-<p>选择已收盘的美股交易日。系统会按当时可知资料重算截至该日的 14 个自然日，单独保存结果。不会改动本机选股或累计影子天数。</p>
+<p>选择股票和已收盘的交易日，回放截至该日的 14 个自然日。默认按实际收件时间运行。选「历史分钟模拟」可使用事后取得的 K 线。结果独立保存，不改变本机选股或影子天数。</p>
 <div class="inputs"><label>研究股票<select id="replaySymbol" required></select></label>
 <label class="wide">回放结束日（美东）<input type="date" id="replayEnd" required min="2025-01-14"></label></div>
 <p class="note" id="replayScope"></p>

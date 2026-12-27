@@ -11,7 +11,7 @@ from ..calibration import next_error_rate, rank
 from ..core import check, instant
 from ..observations import log_bps
 from ..prior import means
-from . import daily_coverage
+from . import daily_coverage, day_slot
 from .daily_data import analysis, checkpoint, har, history, pin, premarket, sessions, verify, versioned
 from .daily_factors import news, profile, regime_scores, volatility_terms, weak
 from .daily_review import review
@@ -226,8 +226,6 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
     if rv_basis == "RANGE_PROXY":
         row["gaps"].append(rv_basis)
     terms = weak(research, settings, data, (bm, bs), p, estimates["sigma_id_bps"]["estimate"], cutoff)
-    forecast = estimate(baseline, market_forecast, sector_forecast, impact, terms)
-    mu_on, mu_id = forecast["mu_on_bps"], forecast["mu_id_bps"]
     risk = volatility_terms(
         data, symbol, pre[symbol], levels, impact["flags"], p, overlay, calendar=cal, pre_day=pre_day
     )
@@ -236,6 +234,14 @@ def _prepare(row, settings, at, target, calendar, panel, research, baseline, err
     if risk["pre_volume_window"] and risk["pre_volume_ratio"] is None:
         row["gaps"].append("PRE_VOLUME_WINDOW_INCOMPLETE")
     sigma_day = risk["sigma_day_bps"]
+    detail = day_slot.prepare(settings, data, cal, target, levels["sigma_bps"], lag)
+    delta = detail["contribution_bps"]
+    if delta is not None:
+        terms.update(id_before_candle=terms["id"], candle_bps=2 * delta)
+        terms["id"] += 2 * delta
+    forecast = estimate(baseline, market_forecast, sector_forecast, impact, terms)
+    mu_on, mu_id = forecast["mu_on_bps"], forecast["mu_id_bps"]
+    row["day_slot"] = day_slot.complete(detail, mu_on + mu_id, on_sigma, sigma_day)
     if risk["iv_mode"] == "OFF":
         row["gaps"].append("IV_OFF")
     previous, last = [d[symbol] for d in data.values()][-2:]

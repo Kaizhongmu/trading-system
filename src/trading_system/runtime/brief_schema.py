@@ -1,7 +1,7 @@
 """Closed research dialects. They cannot supply review, receipt or dispatch identities."""
 from __future__ import annotations
 
-from ..core import canonical, check
+from ..core import canonical, check, digest
 from ..events import _TIERS, _TYPES
 from .research_companies import _AMOUNTS, _BANDS, _FIELDS
 from .research_sources import WEB_TOPICS
@@ -224,7 +224,51 @@ def misplaced_host(domains):
     )
 
 
+# Product methods distilled for a public-only work order. Never interpolate the
+# developer files, local archive, selection notes, or untrusted news into it.
+INTAKE = "skill1-intake"
+TREND_METHOD = "skill2-trend-research"
+COMPANY_METHOD = "skill3-company-research"
+METHODS = {
+    INTAKE: "公开网页检索不能计作 Apple News 阅读。按原出版方、原件与修订分路，同源转载不能互证。"
+    "题卡、摘要和部分阅读只作线索，缺原件或时钟逐项写 gaps。事实、作者观点与研究推断分别记录。",
+    TREND_METHOD: "区分短期热度与结构需求，逐项写变化、驱动、期限、规模或未知、概率依据、反例和可观察的失效条件。"
+    "只提待审假设。独立核对原件及版本后才可交公司研究。没有可核趋势时留空并写明缺口。",
+    COMPANY_METHOD: "分列手选公司、同业与未上市标杆。核四季独立财报、竞争壁垒、风险与失效依据，"
+    "区分公司说法、事实和第三方观点。13F 是滞后季末持仓，拟售不作成交。"
+    "壁垒、增长、盈利、成熟度、需求契合和 Rule of 40 的依据缺项留空，不填零，不调权打分。",
+}
+ROLE_METHODS = {
+    "agent1": (INTAKE, TREND_METHOD),
+    "agent2": (INTAKE, COMPANY_METHOD),
+    "agent3": (INTAKE, COMPANY_METHOD),
+    "learning": (),
+}
+
+
+def method(role, route=None):
+    """Identify the exact compiled instructions and dialect, not a model execution or review."""
+    check(role in ROLE_METHODS, "RESEARCH_ROLE")
+    skills = ROLE_METHODS[role]
+    if route == "article" or (role == "agent3" and route and route != "related"):
+        skills = (INTAKE,)
+    return dict(
+        role=role,
+        skills=list(skills),
+        version=digest(canonical([role, instructions(role), report_schema(role)])),
+    )
+
+
 def instructions(role):
+    check(role in ROLE_METHODS, "RESEARCH_ROLE")
+    rules = []
+    for name in ROLE_METHODS[role]:
+        scope = "仅适用于 related 的名单外 start 候选。" if role == "agent3" and name == COMPANY_METHOD else ""
+        rules.append(f"【{name}】{scope}{METHODS[name]}")
+    return "".join(rules) + _fields(role)
+
+
+def _fields(role):
     lead = "用 items 的从零开始的编号作 source、sources 和 item。无原件或字段不确定，留空数组或 null，禁止推测。"
     if role == "learning":
         from .learn import TEMPLATES

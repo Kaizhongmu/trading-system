@@ -10,7 +10,7 @@ from ..core import canonical, check, decode, digest, instant
 from ..trading_clock import calendar_rows
 from .book import Book, selection
 from .clock import fortnight, SCHEDULE_NOTICE
-from . import workspace, price_universe
+from . import workspace, price_universe, bar_replay
 
 
 def _days(last, at):
@@ -55,6 +55,7 @@ class ReplayRequest:
             return dict(
                 settings=saved,
                 price_list=extra,
+                bar_groups=bar_replay.available(self.home),
                 version=digest(canonical(saved)) if saved else None,
                 latest=fortnight(at)[1],
                 task=self.task,
@@ -88,7 +89,7 @@ class ReplayRequest:
             check(digest(canonical(plan)) == result["plan"] and plan["code"] == self.code, "PLAN_CHANGED")
             at = self.clock().isoformat()
             index = self.home / "latest.json"
-            if not plan["initialization"].get("price_study") and (
+            if not any(plan["initialization"].get(k) for k in ("price_study", "bar_study")) and (
                 not index.exists()
                 or (self._selection(at) == plan["settings"] and fortnight(at)[1] == result["last"])
             ):
@@ -99,6 +100,9 @@ class ReplayRequest:
             self._update(
                 status="done",
                 daily_only=bool(plan["initialization"].get("price_study")),
+                bar_study=(plan["initialization"].get("bar_study") or {}).get("ref"),
+                total_issued=result["counts"]["issued"],
+                total_labeled=result["counts"]["labeled"],
                 daily=bool(target["daily"]),
                 issued=target["issued"],
                 observed=target.get("actual_id") is not None,
@@ -141,12 +145,17 @@ class ReplayRequest:
             options = dict(resume=True)
         else:
             required = {"version", "symbol", "last"}
-            check(set(body) in (required, required | {"price_list"}), "REPLAY_REQUEST")
+            check(
+                set(body) in (required, required | {"price_list"}, required | {"bar_study"}),
+                "REPLAY_REQUEST",
+            )
             saved = self._selection(at)
             check((digest(canonical(saved)) if saved else None) == body["version"], "SELECTION_CHANGED")
             symbol, last = body["symbol"], body["last"]
             study = None
-            if "price_list" in body:
+            if "bar_study" in body:
+                settings = bar_replay.choose(self.home, symbol, body["bar_study"], saved)
+            elif "price_list" in body:
                 settings, study = price_universe.choose(
                     self.archive, at, saved, body["price_list"], symbol
                 )
@@ -158,7 +167,8 @@ class ReplayRequest:
                 settings=settings,
                 archive=self.archive,
                 price_study=study,
-                reader=self.reader and not study,
+                bar_study=body.get("bar_study"),
+                reader=self.reader and not study and not body.get("bar_study"),
                 start=first,
                 end=last,
                 as_of=at,
@@ -172,6 +182,7 @@ class ReplayRequest:
                         not options.get("resume")
                         and self.task.get("version") == body["version"]
                         and self.task["price_list"] == body.get("price_list")
+                        and self.task.get("bar_study") == body.get("bar_study")
                         and self.task["symbol"] == symbol
                         and self.task["last"] == last
                     ),
@@ -185,6 +196,7 @@ class ReplayRequest:
                 last=last,
                 version=body.get("version"),
                 price_list=body.get("price_list"),
+                bar_study=body.get("bar_study"),
                 status="running",
                 day=None,
             )

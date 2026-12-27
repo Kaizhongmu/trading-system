@@ -24,6 +24,9 @@ WEB = REPO / "web"
 FILES = {
     "/": ("console.html", "text/html"),
     "/console.js": ("console.js", "text/javascript"),
+    "/price-board.js": ("price-board.js", "text/javascript"),
+    "/agent-flow.js": ("agent-flow.js", "text/javascript"),
+    "/agent-flow.css": ("agent-flow.css", "text/css"),
     "/replay-dialog.js": ("replay-dialog.js", "text/javascript"),
     "/results.js": ("results.js", "text/javascript"),
     "/research-evidence.js": ("research-evidence.js", "text/javascript"),
@@ -430,6 +433,8 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
     if live:
         live["quality"] = {} if price_gap else current["features"]["quality"]
         live["factors"] = {} if price_gap else current["features"]["raw"]
+        if live["prediction"].get("mean_bps") is not None:
+            live["candle"] = current["features"].get("candle")
         if book.mode == "local" and slot is None and live["prediction"].get("cost_bps") is not None:
             from ..costs import cost_display
             from .signal_factors import _get_cost
@@ -742,6 +747,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
                         )
                     )
             visible["old_changes"] = records
+    from .candle_signal import controls as candle_controls
     from .minute_resume import known_vetoes
 
     problems = {}
@@ -769,6 +775,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         study_card=study_card,
         study_fault=book.latest("part1_trial_error", at),
         weights=WEIGHTS,
+        candle_controls=candle_controls(),
         research=visible,
         card=card,
         baseline=baseline,
@@ -842,6 +849,8 @@ def _run_inventory(home):
                         )
                         # An option label only. The opened result still uses
                         # the checked report, never the menu's scope flag.
+                        if (plan.get("initialization") or {}).get("bar_study"):
+                            study["bar_study"] = True
                         scope = (plan.get("initialization") or {}).get("price_study")
                         if isinstance(scope, dict) and scope.get("daily_only") is True:
                             study["daily_only"] = True
@@ -857,7 +866,7 @@ def study_key(name):
     return digest(name.encode("utf-8"))[:24]
 
 
-def display(home, params, archive, clock, mode, *, approved=False):
+def display(home, params, archive, clock, mode, *, approved=False, runtime=None):
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
     # Research, intraday and log pages need the current journal and the menu,
     # not a second verification of the last historical simulation at startup.
@@ -894,10 +903,20 @@ def display(home, params, archive, clock, mode, *, approved=False):
     try:
         book.conn.execute("PRAGMA query_only=ON")
         book.conn.execute("BEGIN")
+        # A running fixture uses its supplied wall clock, including days off.
+        # A mounted historical replay still opens on its saved session.
+        cursor_day = day
+        if not day and slot is None:
+            if mode == "fixture":
+                cursor_day = date_at(at)
+            elif run:
+                last = book.latest("daily", at)
+                if not last or not summary["first"] <= last["day"] <= summary["last"]:
+                    cursor_day = summary["last"]
         value = project(
             book,
             at=at,
-            day=day,
+            day=cursor_day,
             slot=slot,
             archive=archive,
             first=summary["first"] if run else None,
@@ -906,6 +925,7 @@ def display(home, params, archive, clock, mode, *, approved=False):
         value["report"] = None if day or slot is not None else summary
         if run:
             value["price_study"] = (summary.get("initialization") or {}).get("price_study")
+            value["bar_study"] = (summary.get("initialization") or {}).get("bar_study")
         selected = summary["run"] if summary else None
         value["runs"] = sorted(inventory, key=lambda name: name != selected)
         value["studies"] = studies
@@ -918,10 +938,25 @@ def display(home, params, archive, clock, mode, *, approved=False):
         if current:
             value["view"] = "current"
         value["report_error"] = report_error
+        if value["selection"]:
+            from . import price_board
+
+            try:
+                value["chart"] = price_board.project(
+                    book,
+                    value["selection"],
+                    value["as_of"],
+                    current=not run and not day and slot is None,
+                    market=value.get("market"),
+                )
+            except (ValueError, TypeError, KeyError, OSError, OverflowError, sqlite3.Error):
+                # A failed display feed must not hide or create a model result.
+                value["chart"] = dict(symbol=value["selection"]["symbol"], error="CHART_UNAVAILABLE")
         if mode != "replay" and not day and slot is None:
             from .result import navigation
             from .prior_poll import current as draft_current
 
+            value["selection_revision"] = book.selection_revision(at)
             value["prior_drafts"] = draft_current(book, value["selection"], date_at(at), at)
             value["local_history"] = navigation(book, at)
             value["approved"] = shadow_current(book, at, enabled=approved)
@@ -930,6 +965,20 @@ def display(home, params, archive, clock, mode, *, approved=False):
 
             value["forward"] = summarize(home, at=at)
             value["shadow_days"] = value["forward"]["live_streak"]
+        from . import agent_activity, agent_flow
+
+        try:
+            value["agent_flow"] = agent_flow.project(
+                book, value, current=not run and not day and slot is None
+            )
+        except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError, OSError):
+            # No activity is a safer answer than unverified status. Preserve the desk itself.
+            value["agent_flow"] = None
+        # Strip private provider join fields even when the base flow cannot be shown.
+        try:
+            agent_activity.apply(book, value, runtime)
+        except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError, OSError):
+            value["agent_flow"] = None
         return value
     finally:
         book.close()
@@ -938,6 +987,7 @@ def display(home, params, archive, clock, mode, *, approved=False):
 def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies=None):
     def service_snapshot():
         data = runtime.copy()
+        data.pop("_agent_activity", None)
         if "workspace" not in data:
             data["workspace"] = digest(str(home.resolve()).encode())
         if mode in ("local", "fixture"):
@@ -1062,6 +1112,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         clock,
                         mode,
                         approved=runtime.get("approved_shadow") is True,
+                        runtime=runtime,
                     )
                     return self.reply(
                         200,
@@ -1112,12 +1163,33 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                     book = Book(home / mode, mode)
                     try:
                         at = clock().astimezone(ET).isoformat()
-                        book.select(at, **config)
+                        expected = self.headers.get("X-Selection-Revision")
+                        if expected is not None:
+                            check(
+                                len(self.headers.get_all("X-Selection-Revision")) == 1
+                                and re.fullmatch("empty|[0-9a-f]{64}", expected),
+                                "CURSOR",
+                            )
+                            try:
+                                revision = book.select_if_current(at, config, expected)
+                            except ValueError as exc:
+                                if str(exc) == "SELECTION_CHANGED":
+                                    return self.reply(409, dict(error="SELECTION_CHANGED"))
+                                raise
+                        else:
+                            book.select(at, **config)
+                            revision = book.selection_revision(at)
                     finally:
                         book.close()
                     notify.set()
                     return self.reply(
-                        200, dict(settings=config, effective="next_preparation", requested_at=at)
+                        200,
+                        dict(
+                            settings=config,
+                            effective="next_preparation",
+                            requested_at=at,
+                            selection_revision=revision,
+                        ),
                     )
                 if self.path == "/api/refresh" and not body:
                     requested_at = clock().astimezone(ET).isoformat()

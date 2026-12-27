@@ -21,6 +21,7 @@ from .signal_factors import (
     scope,
     table,
 )
+from .candle_signal import component
 from .signal_kernel import branch, check_transform, drift, major_event, probabilities, verified, window
 from .signal_plan import complete_day, first_slot, planned, verify_issue
 
@@ -137,7 +138,8 @@ def _check_sample(row, session, settings, now):
         check(f["quality"].get("cost_receipt"), "MISSING_COST_RECEIPT")
     check(
         verified(pred)
-        and pred.get("status") in ("RESEARCH_DRIFT", "RESEARCH_FIT", "VALIDATED_RESEARCH")
+        and pred.get("status")
+        in ("RESEARCH_DRIFT", "RESEARCH_CANDLE", "RESEARCH_FIT", "VALIDATED_RESEARCH")
         and number(pred.get("mean_bps"))
         and pred["cost_bps"] == row["cost_bps"]
         and pred["features_digest"] == f["digest"]
@@ -194,6 +196,7 @@ def _check_sample(row, session, settings, now):
         # values, using only the selected fields when observations are given.
         raw=f["raw"],
         drift=baseline,
+        candle=component(f, win.sigma_bps),
         cost=f["cost_bps"],
         market=card["beta_market"] * f["raw"]["market_bps"],
         probs=probs,
@@ -346,7 +349,7 @@ def _weighted_fit(rows, names, weights, params):
         return dict.fromkeys(names, 0.0), dict.fromkeys(names, None)
     weight = [w / total for w in weights]
     columns = [[p["z"][k] for p in rows] for k in names]
-    y = [p["y"] - p["drift"] for p in rows]
+    y = [p["y"] - p["drift"] - (p.get("candle") or 0.0) for p in rows]
     gram = []
     for j, (name, x) in enumerate(zip(names, columns)):
         penalty = params["ridge"] * (1 if name.startswith("c") else params["other_penalty"])
@@ -420,7 +423,7 @@ def _gate(rows, coefs, names, params):
         if key not in GATE_RANGES:
             continue
         signal = fsum(w * coefs[r][k] * p["z"][k] for r, w in zip(REGIMES, _weights(p)) for k in names)
-        x = signal / p["win"].sigma_bps
+        x = (signal + (p.get("candle") or 0.0)) / p["win"].sigma_bps
         numerator[key] += x * (p["y"] - p["drift"]) / p["win"].sigma_bps
         denominator[key] += x * x
     table_ = dict.fromkeys(conditional_gate.UNIT, 1.0)

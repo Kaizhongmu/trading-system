@@ -193,6 +193,22 @@ def verify_issue(pred, features, width, baseline):
         all(type(pred[k]) is type(v) and pred[k] == v for k, v in expected.items()), "INVALID_WARMUP_PLAN"
     )
     check(expected["pair_applicable"] or pred.get("shadow") is None, "EARLY_SHADOW")
+    from .candle_signal import component
+
+    candle = component(features, pred.get("sigma_bps")) if expected["factor_applicable"] else None
+    if candle is not None:
+        check(
+            number(pred.get("candle_bps"))
+            and pred["candle_bps"] == pred["gate"] * candle
+            and pred["drift"] == baseline
+            and pred["mean_bps"]
+            == baseline
+            + sum(pred["contributions"][k] for k in sorted(pred["contributions"]))
+            + pred["candle_bps"],
+            "INVALID_CANDLE_ISSUE",
+        )
+    else:
+        check("candle_bps" not in pred, "INVALID_CANDLE_ISSUE")
     if not expected["factor_applicable"]:
         check_warmup(features, features["raw"], pred["standardized"], plan, slot)
         check(
@@ -210,6 +226,14 @@ def verify_issue(pred, features, width, baseline):
             and set(pred["contributions"]) == set(plan["factors"])
             and all(number(pred["standardized"].get(k)) for k in plan["factors"]),
             "INVALID_FITTED_ISSUE",
+        )
+    elif candle is not None and features["candle"]["weight"]:
+        check(
+            pred["model_used"] == "CANDLE"
+            and pred["status"] == "RESEARCH_CANDLE"
+            and pred["gate"] == 1
+            and not pred["contributions"],
+            "INVALID_CANDLE_ISSUE",
         )
     else:
         check(pred["model_used"] == "DRIFT" and pred["contributions"] == {}, "INVALID_DRIFT_ISSUE")
