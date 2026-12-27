@@ -387,6 +387,11 @@ test("a company can read only a matching sealed 14-day report and distinguish ea
   const states=Array.from(result(),v=>v.state);
   assert.deepEqual(states.slice(0,6),["休市","窗口中断，未计分","已结算","等待日标签","等待日标签","无可用日卡"]);
   assert.equal(result().filter(v=>v.mature).length,1);
+  const recorded="2026-12-01T11:00:00-05:00";
+  data.report.initialization={bar_study:{sources:[{kind:"daily",symbol:"BBB",received:recorded}]}};
+  assert.throws(result);
+  data.report.initialization.bar_study.sources.push({kind:"daily",symbol:"AAA",received:recorded});
+  assert(result().every(v=>v.archiveReceived===recorded));
   data.report.initialization={price_study:true};
   assert(result().every(v=>v.onlyDaily));
   for(const f of [

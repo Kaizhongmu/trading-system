@@ -560,7 +560,7 @@ function resultBlock({symbol,day,run="",slot=null,choices=[],auto=false,stopped=
     if(run)params.set("run",run);
     if(slot!=null)params.set("slot",slot);
     try{
-      const resp=await fetch("/api/result?"+params,{cache:"no-store",signal:AbortSignal.timeout(18000)});
+      const resp=await fetch("/api/result?"+params,{cache:"no-store",signal:AbortSignal.timeout(run?145000:18000)});
       if(!resp.ok)throw Error();
       const value=await resp.json();
       if(stamp!==serial)return;

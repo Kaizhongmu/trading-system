@@ -1,6 +1,7 @@
 """Owner-pinned recovery and read-only, transient access to one sealed replay."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import file_digest
 import os
 import re
@@ -160,14 +161,15 @@ def release(expected=None):
             _clear()
 
 
-def connect(folder):
-    """One anonymous Mac file. SQLite retains its own descriptor during a concurrent switch."""
+@contextmanager
+def _lease(folder):
+    """The cache token belongs to this anonymous file, never to its persistent pointer."""
     global _active, _timer
     key = reference(folder)
     with LOCK:
         if not _active or _active[0] != key:
             _clear()
-            _active = (key, _take(key))
+            _active = (key, _take(key), object())
         if _timer:
             _timer.cancel()
         timer = Timer(IDLE_SECONDS, lambda: release(timer))
@@ -175,6 +177,18 @@ def connect(folder):
         _timer = timer
         timer.start()
         check(key == reference(folder), "ARCHIVE_CHANGED")
+        yield _active
+
+
+def token(folder, ref):
+    with _lease(folder) as (key, _, issue):
+        check(ref == key, "ARCHIVE_CHANGED")
+        return issue
+
+
+def connect(folder):
+    """SQLite retains its own descriptor during a concurrent switch."""
+    with _lease(folder) as (_, stream, _):
         # No WAL, writes, filesystem-visible database name, or persistent remote cache.
-        path = f"file:/dev/fd/{_active[1].fileno()}?mode=ro&immutable=1"
+        path = f"file:/dev/fd/{stream.fileno()}?mode=ro&immutable=1"
         return sqlite3.connect(path, uri=True, isolation_level=None, timeout=15)

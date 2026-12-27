@@ -219,6 +219,9 @@ function savedCompanyDays(item,data){
   const r=data?.report;
   if(data?.mode!=="replay"||data.run!==item.run||data.selection?.symbol!==item.symbol||
      r?.run!==item.run||r.last!==item.last||!Array.isArray(r.days)||r.days.length!==14)throw Error("study");
+  const study=r.initialization?.bar_study;
+  const source=study?.sources?.find(x=>x.kind==="daily"&&x.symbol===item.symbol);
+  if(study&&(!source||!Number.isFinite(Date.parse(source.received))))throw Error("source");
   const start=studyDate(r.first);
   if(!Number.isFinite(start)||r.days[13]?.day!==r.last)throw Error("range");
   const days=r.days.map((v,i)=>{
@@ -229,7 +232,7 @@ function savedCompanyDays(item,data){
     const interrupted=issued&&v.gaps?.includes("DAY_INTERRUPTED");
     const mature=issued&&!interrupted&&v.settled===true&&Number.isFinite(v.actual_id);
     const state=closed?"休市":!issued?"无可用日卡":interrupted?"窗口中断，未计分":mature?"已结算":"等待日标签";
-    return {v,state,closed,onlyDaily,issued,mature,interrupted};
+    return {v,state,closed,onlyDaily,issued,mature,interrupted,archiveReceived:source?.received};
   });
   return days.reverse();
 }
@@ -240,7 +243,7 @@ function companyDays(d,symbol){
   if(!runs.length)return null;
   const out=box("company-days"),versions=node("select"),content=box("");
   versions.setAttribute("aria-label",symbol+" 的回放版本");
-  selectOptions(versions,runs.map(x=>[x.run,"截至 "+x.last+" · "+x.run.slice(-6)]),runs[0].run);
+  selectOptions(versions,runs.map(x=>[x.run,"截至 "+x.last+(x.bar_study?" · 历史 K 线模拟":"")+" · "+x.run.slice(-6)]),runs[0].run);
   const choose=box("row",versions,p("只读已保存的回放。保留本机选股和权重。","note"));
   let sequence=0;
   const render=(item,row)=>{
@@ -251,6 +254,7 @@ function companyDays(d,symbol){
     }
     const boxTitle=node("h4",symbol+" · "+v.day+"　"+state);
     content.replaceChildren(boxTitle);
+    if(row.archiveReceived)content.append(p("历史 K 线模拟 · 闭合后 1 秒模拟可见。"+symbol+" 日线实际收件 "+local(row.archiveReceived)+" ET。不计实钟影子日。","note"));
     if(closed){
       content.append(p("休市日没有新的日卡或盘中时格。","note"));
       return;
@@ -261,7 +265,7 @@ function companyDays(d,symbol){
         stats([["预期收益",bp(v.mu_id),ret(v.mu_id)],["波动",bp(v.sigma_day),"日内估计"],
           ["实际收益",mature?bp(v.actual_id):"—",mature?ret(v.actual_id):state],
           ["误差",bp(error),"实际减预期"]]));
-      if(mature)content.append(p("实际值可用时间　"+local(v.label_at||v.observed)+" ET","note"));
+      if(mature)content.append(p((row.archiveReceived?"模拟标签时间　":"实际值可用时间　")+local(v.label_at||v.observed)+" ET","note"));
     }else{
       content.append(gaps(v.gaps||[]));
     }
@@ -281,7 +285,7 @@ function companyDays(d,symbol){
     content.replaceChildren(p("正在核对所选公司的回放…","note"));
     if(!item)return;
     try{
-      const response=await fetch("/api/desk?"+new URLSearchParams({run:item.run}),{cache:"no-store",signal:AbortSignal.timeout(25000)});
+      const response=await fetch("/api/desk?"+new URLSearchParams({run:item.run}),{cache:"no-store",signal:AbortSignal.timeout(145000)});
       if(!response.ok)throw Error("report");
       const rows=savedCompanyDays(item,await response.json());
       if(!ready())return;

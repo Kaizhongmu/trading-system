@@ -533,7 +533,7 @@ def read_report(home, run=None, *, defer_archive=False):
         check(not default or expected == ref[0], "REPORT_CHANGED")
         if default and defer_archive:
             raise ValueError("ARCHIVE_DEFERRED")
-        witness = _report_witness(folder, ref)
+        witness = _report_witness(folder, (ref, archived_replay.token(folder, ref)))
         check(ref == archived_replay.reference(folder), "ARCHIVE_CHANGED")
     else:
         check(db, "MISSING_JOURNAL")

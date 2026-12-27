@@ -78,6 +78,23 @@ class Remote(TestCase):
         with closing(Book(self.home / "local", "local", readonly=True)) as live:
             self.assertEqual(live.verify(), self.original)
 
+    def test_expired_witness_requires_a_new_fetch_on_default_page_and_cli(self):
+        self.assertEqual(self.page(view="report")["report"], self.record)
+        remote.release()
+        original = self.script.read_bytes()
+        self.script.write_text("raise SystemExit(3)")
+        page = self.page(view="report")
+        self.assertIsNone(page["report"])
+        self.assertEqual(page["report_error"], "REPORT_UNVERIFIED")
+        with self.assertRaisesRegex(ValueError, "ARCHIVE_UNAVAILABLE"):
+            workspace.read_report(self.home)
+        with self.assertRaisesRegex(ValueError, "ARCHIVE_UNAVAILABLE"):
+            self.page(run="sealed")
+        self.assertEqual(self.page(view="current")["selection"], SETTINGS)
+        self.script.write_bytes(original)
+        self.assertEqual(workspace.read_report(self.home), self.record)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+
     def test_no_network_or_silent_creation_on_rejected_scope(self):
         with patch.object(workspace, "HOME", self.home / "unmanaged"), self.assertRaisesRegex(
             ValueError, "ARCHIVE_SCOPE"
