@@ -22,7 +22,9 @@ async function collectWebTopics(search, topics, now=()=>new Date().toISOString()
       for(let i=0;i+1<lines.length;i++){
         // Only the host's result marker can introduce a heading. A quoted
         // URL followed by a bracketed section heading is ordinary body text.
-        if(!/^【turn\d+search\d+】(?:[ \t]+\[wordlim:?\s+\d+\](?:\s.*)?)?$/u.test(lines[i+1].trim()))continue;
+        const marker=/^【turn\d+(search|news)\d+】(?:[ \t]+(\[wordlim:?\s+\d+\])(?:\s.*)?)?$/u.exec(lines[i+1].trim());
+        // The news format includes a word limit. Keep accepting legacy bare search markers.
+        if(!marker || (marker[1]==="news" && !marker[2]))continue;
         const m=/^(.+?) \((https:\/\/[^\s]+)\)$/.exec(lines[i].trim());
         if(!m || !m[1].trim() || Array.from(m[1].trim()).length>1500 || m[2].length>8192){
           malformed=true;
