@@ -301,6 +301,11 @@ def desk_reads(book):
         saved.clear()
 
 
+def market_observation_ref(settings, row):
+    """Scope an observed import to the original trio and the exact market print."""
+    return digest(canonical(["observed-market/1", names(settings)[:3], row]))
+
+
 class Feed:
     """Only this adapter can see the archive. Jobs query a time-bounded projection."""
 
@@ -731,6 +736,42 @@ class Feed:
                 if type(item) is dict:
                     bar[kind] = dict(item, transport_at=seen, minute_ref=anchor)
 
+    def _copy_market_receipt(self, origin, settings, bar):
+        # A replay may mix copied observations and JSONL. Only the receiver's own
+        # three-way import can identify a market print as observed. Copy no grant.
+        from . import minute_bridge
+
+        check(
+            (origin.book.mode, self.book.mode) in (("local", "replay"), ("fixture", "fixture")),
+            "IMPORT_MODE",
+        )
+        ids = names(settings)[:3]
+        try:
+            end = instant(bar["end"])
+            when = date.fromisoformat(bar["day"])
+            (session,) = calendar_rows(when, when, available_at=bar["available_at"])
+            if (
+                end > instant(session["open_at"]) + timedelta(minutes=30)
+                and end != instant(session["close_at"])
+            ):
+                return
+            rows = minute_bridge._existing(
+                origin, ids, bar["approval"], bar["day"], end, as_of=bar["available_at"]
+            )
+            if rows.get(ids[1]) != bar or any(
+                row[k] != bar[k]
+                for row in rows.values()
+                for k in ("receipt", "decision", "available_at", "fixture")
+            ):
+                return
+        except (KeyError, ValueError, TypeError):
+            # Missing or conflicting evidence affects only this optional research input.
+            return
+        self.db.execute(
+            "INSERT INTO imports VALUES (?,?,?,?)",
+            (market_observation_ref(settings, bar), "observed_market", 1, None),
+        )
+
     def copy_observed(self, local, settings, at, *, daily_only=False):
         """Copy verified observations only. No model, permissions or picks."""
         check(self.book.mode == "replay" and local.mode == "local", "IMPORT_MODE")
@@ -739,7 +780,8 @@ class Feed:
         local.verify()
         from .briefs import legacy_statement_receipts
 
-        old = Feed(local)._envelopes("news", at)
+        origin = Feed(local)
+        old = origin._envelopes("news", at)
         clocks = legacy_statement_receipts(local, [r for _, r in old], at)
         count = {}
         with self.book.transaction():
@@ -775,6 +817,8 @@ class Feed:
                 if self.db.execute("SELECT 1 FROM inputs WHERE sha=?", (sha,)).fetchone():
                     continue
                 self.put(item, received=at)
+                if kind == "minute" and symbol == settings["market"] and is_index_bar(item):
+                    self._copy_market_receipt(origin, settings, item)
                 count[kind] = count.get(kind, 0) + 1
         return count
 
