@@ -1366,3 +1366,27 @@ test("archived historical inputs wait for an explicit read and stale replies can
   assert.equal(buttons.length,2);
   assert.equal(blocks[2].children.at(-1),"取回历史样本");
 });
+
+test("daily can open a company's named study without a default report and never auto-selects a different stock",()=>{
+  const replay=require("node:fs").readFileSync(require.resolve("../../web/replay-dialog.js"),"utf8");
+  const section=code.slice(code.indexOf("function daily(d)"),code.indexOf("function draw("));
+  const noop=()=>null;
+  let screen=[],calls=0;
+  const ctx=vm.createContext({
+    mode:"",pendingView:d=>d,study:noop,priorDrafts:noop,shadowArea:noop,studyPanel:noop,journalPicker:noop,
+    title:noop,empty:noop,dailyEvidence:noop,eventLedger:noop,p:noop,selectOptions:noop,screen:s=>{screen=s.nodes;},
+    fetch:()=>{calls++;},node:()=>({setAttribute(){}}),button:label=>label,
+    box:()=>({nodes:[],append(...items){this.nodes.push(...items);}})
+  });
+  vm.runInContext(replay.slice(replay.indexOf("function companyDays("))+section,ctx);
+  const d={mode:"local",selection:{symbol:"AAA"},day:"2026-01-14",research:{},
+    studies:[{symbol:"AAA",run:"example",last:"2026-01-12",bar_study:true}]};
+  const text=()=>JSON.stringify(screen);
+  ctx.daily(d);
+  assert.match(text(),/按日期核对 AAA 的结果/);
+  ctx.daily({...d,selection:{symbol:"BBB"},archived_default:true});
+  assert.doesNotMatch(text(),/按日期核对/);
+  ctx.daily({...d,studies:[]});
+  assert.doesNotMatch(text(),/按日期核对/);
+  assert.equal(calls,0);
+});

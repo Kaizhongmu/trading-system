@@ -826,7 +826,7 @@ function daily(d){
     if(journal)out.append(journal);
     else if(d.activated&&c)out.append(resultBlock({symbol:c.symbol,day:d.day,auto:true}));
     if(dates.length)out.append(resultBlock({run:d.report.run,symbol:d.selection.symbol,day:dates[0],choices:dates,auto:true}));
-    else if(d.archived_default){
+    if(!dates.length||d.studies?.some(x=>x.symbol===d.selection.symbol&&x.run!==d.report.run)){
       const saved=companyDays(d,d.selection.symbol);
       if(saved)out.append(saved);
     }
