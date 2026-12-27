@@ -94,6 +94,16 @@
 
 匿名复验见 `test_sec_event_handoff`。早收日公告按时收齐和复核后，次日隔夜、日内两项均发生变化。同一公告到次日 08:45 才收到时，盘前 v1 和 v2 均不得使用它。运行 `PYTHONPATH=.:src:tests/runtime .venv/bin/python -B tests/runtime/browser_journal.py --evidence --driver /path/to/python-with-playwright` 可检查两种屏宽下的合并事件和六分钟结果。测试不访问真实供应商。
 
+### 营收与管理层指引
+
+在仓库根目录运行 `./trade revenue-guidance --file "$QUARTER_JSON"`。只读取一份仓外、仅本人可读写的 JSON，结果输出到终端。无联网、收件或写入。输入须是已逐项核实的单季摘录，来源引用由提供者留在私有证据中，指令本身不验证原文真伪。可照[匿名例子](../tests/runtime/test_revenue_guidance.py)的 `example()` 组织字段。
+
+- 顶层给 `as_of, symbol, cik, quarter, rows`。每行重复主体和财季（`YYYYQ1` 至 `YYYYQ4`），写明 `period_start, period_end, metric=revenue, basis, currency, unit`。起止日期、会计及合并范围、汇率口径和量纲均须相同。币种用三个大写字母，单位选 `units, thousand, million, billion`。
+- 行内 `kind=actual` 用 `value`，`kind=management_guidance` 用同一版的 `bounds` 两端或 `midpoint, plus_minus_pct`。数字保留原精度，使用十进制字符串，百分之二填 `"2"`。不要跨公告补区间、用全年反推或把下一季展望当修订。
+- `source_kind` 为 `issuer` 或 `exhibit`。每份原件用各自的 `source_ref`，同版公告与 SEC 附件共用 `release_ref`。两种引用均为 64 位小写十六进制摘要。首发、实收、复核可用分别填 `published_at, received_at, available_at`，与截止同用带时区时间。只有日期、来源不足或冲突时留未知，不得补写历史收件。
+
+实绩在截止时已可用后，取其首次公布前已可用的最后一版管理层指引，按原公告时间排序。只返回一次比较，附来源和时刻。同一原件的时钟冲突时返回未知。`first_actual_available_at` 是实绩最早可用时刻，比较的 `available_at` 取所附证据中最晚的可用时刻。按 R9-02 报 `position` 和离最近端点的非负 `distance`，端点算区间内。缺件或冲突返回 `unknown` 和原因。此项不填写分析师共识 `surprise`，不计入日卡、命中率或训练。
+
 ## 独立复核与盲评
 
 1. 系统冻结 `research-packets/<摘要>.json`，同时生成 `research-reviews/<摘要>.template`。摘要是规范内容的 SHA-256。包内仅含来源版本、短评、结构化提案与数据依据。核实全文、时点与分析依据后，独立保管人将已填写的同名 `.json` 置于复核目录。模板保持不动。`reviewer` 是独立身份，`reviewed_at` 为实际带时区时刻，`decision` 为 `approved` 或 `rejected`，`note` 是必要的复核理由。批准还要求 `complete_originals` 和 `evidence_matches` 均为真。
