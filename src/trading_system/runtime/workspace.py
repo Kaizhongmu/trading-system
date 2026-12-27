@@ -532,6 +532,8 @@ def read_report(home, run=None):
     )
     report = decode(raw)
     check(report["run"] == run, "REPORT_CHANGED")
+    if expected:
+        check(not (report.get("initialization") or {}).get("bar_study"), "BAR_MODE")
     return report
 
 

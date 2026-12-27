@@ -220,6 +220,60 @@ class Activity(TestCase):
         self.assertEqual(node(view["agent_flow"])["state"], "delivered")
         self.assertTrue(set(view["usage"][0]).isdisjoint({"activity_scope", "invoked_at", "request_ref"}))
 
+    def test_reservation_rechecks_the_durable_version_after_context_and_a_b_a(self):
+        from trading_system.runtime import briefs
+
+        real = briefs.research_context
+        key = DAY + "/" + ROLE
+
+        def race(*args, **kwargs):
+            context = real(*args, **kwargs)
+            other = selection("OTHER", "MKT", "SECT")
+            first = self.book.select_if_current(NOW.isoformat(), other, self.revision)
+            self.book.select_if_current(NOW.isoformat(), SETTINGS, first)
+            return context
+
+        with patch.object(briefs, "research_context", side_effect=race), patch.object(
+            subscription, "_invoke"
+        ) as invoke:
+            self.assertEqual(self.run_once()["status"], "DEFERRED")
+            invoke.assert_not_called()
+        self.assertFalse(self.book.has("request/" + key))
+        self.assertFalse(self.book.has("provider_block/" + key))
+        self.assertIsNone(self.book.read("usage", key))
+        self.revision = self.book.selection_revision()
+        with patch.object(subscription, "_invoke", return_value=dict(overview="", items=[], gaps=[])):
+            self.assertEqual(self.run_once()["status"], "no_evidence")
+        self.book.verify()
+
+    def test_preflight_crossing_end_of_window_does_not_consume_a_role(self):
+        def late():
+            self.clock = et(DAY, "23:00")
+
+        with patch.object(subscription, "preflight", side_effect=late), patch.object(
+            subscription, "_invoke"
+        ) as invoke:
+            self.assertEqual(self.run_once()["status"], "DEFERRED")
+            invoke.assert_not_called()
+        self.assertFalse(self.book.has("request/" + DAY + "/" + ROLE))
+
+    def test_sleep_after_reservation_does_not_invoke_a_stale_provider(self):
+        original = Book.once
+
+        def suspend(book, key, *args, **kwargs):
+            done = original(book, key, *args, **kwargs)
+            if key.startswith("request/"):
+                self.clock = et(DAY, "23:00")
+            return done
+
+        with patch.object(Book, "once", suspend), patch.object(subscription, "_invoke") as invoke:
+            result = self.run_once()
+            self.assertEqual((result["status"], result["reason"]), ("failed", "DISPATCH_CHANGED"))
+            self.assertNotIn("invoked_at", result)
+            invoke.assert_not_called()
+        self.assertTrue(self.book.has("request/" + DAY + "/" + ROLE))
+        self.book.verify()
+
     def test_service_dispatch_owns_the_live_invocation(self):
         from unittest.mock import Mock
         from trading_system.runtime import service, workspace

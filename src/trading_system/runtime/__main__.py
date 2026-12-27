@@ -407,6 +407,20 @@ def main():
                 book.close()
             check(choose, "SELECT_FIRST")
         check(action != "resume" or args.run, "RUN_REQUIRED")
+        if action == "replay" and args.last and not args.first:
+            from .replay_request import _days
+
+            args.first = _days(args.last, stamp())
+        if bar and not args.run:
+            from uuid import uuid4
+            from .clock import fortnight
+            from .replay_request import _days
+
+            args.last = args.last or fortnight(stamp())[1]
+            args.first = args.first or _days(args.last, stamp())
+            args.run = (
+                "study-" + args.last.replace("-", "") + "-" + args.bar_study + "-" + uuid4().hex[:16]
+            )
         run = args.run or now().strftime("run-%Y%m%d-%H%M%S-%f")
         result = replay(
             home,
@@ -608,10 +622,11 @@ def main():
         if action == "research":
             from . import subscription
 
-            settings = book.latest("selection", stamp())
+            revision = book.selection_revision(stamp())
+            settings = book.read("selection", revision)
             check(settings and args.role, "SETTINGS_AND_ROLE_REQUIRED")
             book.verify()
-            return show(subscription.run(book, settings, args.role))
+            return show(subscription.run(book, settings, args.role, selection_revision=revision))
         if action == "library":
             from .library import register
             from .learn import propose

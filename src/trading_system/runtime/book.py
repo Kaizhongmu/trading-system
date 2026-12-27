@@ -340,7 +340,11 @@ class Book:
         """Compare against the cursor inside BEGIN IMMEDIATE, including same-clock A→B→A."""
         check(self.mode in ("local", "fixture"), "LOCAL_SELECTION_ONLY")
         data = selection(**config)
-        key = digest(canonical(["selection/2", expected, at, data]))
+        key = (
+            digest(canonical([at, data]))
+            if expected == "empty"
+            else digest(canonical(["selection/2", expected, at, data]))
+        )
 
         def save():
             check(
@@ -453,9 +457,18 @@ class Book:
             check(digest(canonical([topic, key, stamp, decode(data)])) == version, "MESSAGE_CHANGED")
         from .integrity import require_environment
 
+        bar_ref = None
+        if self.mode == "replay":
+            from .bar_replay import study_receipts, check_origin
+
+            plan = self.read("plan", "plan") or {}
+            bar_ref, origins = study_receipts(plan)
         for sha, raw in self.conn.execute("SELECT sha,data FROM inputs"):
             check(digest(raw) == sha, "INPUT_CHANGED")
-            require_environment(decode(raw), self.mode)
+            row = decode(raw)
+            require_environment(row, self.mode, bar_ref=bar_ref)
+            if bar_ref is not None:
+                check_origin(row, origins, plan["as_of"])
         counts = seals.verify(self.conn)
         if self.mode == "replay":
             seals.verify_terminal(self.conn, counts)

@@ -88,6 +88,51 @@ class Accuracy(TestCase):
         self.assertIn("未来六分钟 | 294 | 6 | 3 | 3 | 0", text)
         self.assertIn(first["version"][:12], text)
 
+    def test_audit_recounts_pending_issues_and_each_day_from_the_book(self):
+        book, engine = self.fixture()
+        at = stamp(t="09:44:09")
+        engine.run(through=at)
+        report = metrics.report(book, FIRST, FIRST, at)
+        self.assertEqual([report["counts"][k] for k in ("checked", "issued", "labeled")], [7, 6, 3])
+        self.assertEqual(evaluation.audit(book, report)["accuracy"], report["accuracy"])
+        corrupt = deepcopy(report)
+        corrupt["days"][0]["issued"] = corrupt["counts"]["issued"] = 3
+        corrupt["accuracy"]["six_minutes"]["issued"] = 3
+        with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+            evaluation.audit(book, corrupt)
+        corrupt["counts"]["no_prediction"] = 4
+        del corrupt["accuracy"]
+        with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+            evaluation.audit(book, corrupt)
+
+        for field in report["counts"]:
+            with self.subTest(field=field):
+                corrupt = deepcopy(report)
+                corrupt["counts"][field] += 1
+                with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+                    evaluation.audit(book, corrupt)
+
+        whole = metrics.report(book, FIRST, LAST, at)
+        self.assertEqual(evaluation.audit(book, whole)["accuracy"], whole["accuracy"])
+        whole["days"][0]["issued"] -= 1
+        whole["days"][-1]["issued"] += 1
+        with self.assertRaisesRegex(ValueError, "AUDIT_COUNTS"):
+            evaluation.audit(book, whole)
+
+    def test_audit_excludes_mature_labels_from_initialization(self):
+        book, _ = self.fixture()
+        engine = Engine(book, LAST, LAST, initialization=dict(first=FIRST, minute_from=FIRST))
+        at = stamp(LAST, "09:32:09")
+        engine.run(through=at)
+        self.assertEqual(len(list(book.rows("slot", at, labeled=True))), 3)
+        report = metrics.report(book, FIRST, LAST, at)
+        self.assertTrue(report["days"][0]["initialization"])
+        self.assertEqual(report["counts"]["sessions"], 1)
+        verified = evaluation.audit(book, report)["accuracy"]
+        self.assertEqual(verified["six_minutes"]["issued"], 1)
+        self.assertEqual(verified["six_minutes"]["labeled"], 0)
+        self.assertEqual(verified["close"]["labeled"], 0)
+
     def test_future_receipts_do_not_revise_prediction_or_score_prefix(self):
         def prefix(add_later):
             book, engine = self.fixture()

@@ -436,7 +436,13 @@ def serve(
                                 if task.when >= instant(selected) and not book.has(task.key):
                                     queue.append(task)
                         rebuild = False
-                    if subscription and 20 <= current.hour < 23 and not stop.is_set():
+                    dispatch_at = now() if subscription else current
+                    if (
+                        subscription
+                        and dispatch_at.date() == current.date()
+                        and 20 <= dispatch_at.hour < 23
+                        and not stop.is_set()
+                    ):
                         from .subscription import ROLES, run
 
                         for role in ROLES:

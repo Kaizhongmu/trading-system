@@ -362,18 +362,45 @@ def web_lead(item, role, start, finished):
     return lead
 
 
+class _Resample(Exception):
+    """The scheduled work order expired while waiting for local preflight or the write lock."""
+
+
 def run(book, settings, role, *, stop=None, runtime=None, selection_revision=None):
     """At most one reserved low-frequency research call per role and ET date."""
     check(book.mode == "local" and role in ROLES, "MODEL_SCOPE")
     start = _now()
     hour = instant(start).astimezone(ET).hour
+    deferred = dict(status="DEFERRED", role=role, tokens=None, reason="WORK_ORDER_CHANGED")
+    if runtime is not None and not 20 <= hour < 23:
+        return deferred
     check(hour >= 18 or hour < 7, "NIGHT_ONLY")
     key = start[:10] + "/" + role
     if book.has("request/" + key):
         return book.read("usage", key) or dict(
             status="INTERRUPTED", tokens=None, role=role, token_status="missing"
         )
+
+    def current(at):
+        point = instant(at).astimezone(ET)
+        window = 20 <= point.hour < 23 if runtime is not None else point.hour >= 18 or point.hour < 7
+        return (
+            window
+            and at[:10] == key[:10]
+            and instant(at) >= instant(start)
+            and not (stop and stop())
+            and book.selection_revision() == selection_revision == book.selection_revision(at)
+            and book.read("selection", selection_revision) == settings
+        )
+
+    if selection_revision is not None and not current(start):
+        return deferred
     preflight()
+    if selection_revision is not None:
+        checked = _now()
+        if not current(checked):
+            return deferred
+        start = checked
     prompt = _task(role, settings["symbol"], start, weeks=settings["weeks"])
     request = dict(
         role=role,
@@ -390,15 +417,25 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
 
         context = research_context(book, role, settings, start)
         request.update(method=brief_schema.method(role), context_ref=digest(canonical(context)))
-    if (
-        runtime is not None
-        and selection_revision
-        and book.read("selection", selection_revision) == settings
-    ):
+    if runtime is not None and selection_revision is not None:
         request["activity_scope"] = digest(canonical(["agent-activity/1", selection_revision, settings]))
+
+    def reserve():
+        # BEGIN IMMEDIATE has acquired the writer lock. Reject stale A→B→A edits
+        # and expired windows without consuming a role's only reservation for the day.
+        if selection_revision is not None:
+            at = _now()
+            if not current(at):
+                raise _Resample
+            book.advance(at)
+            request["requested_at"] = at
+        book.send("model_request", key, request)
+
     # Another client may have reserved the same role during preflight.
     try:
-        reserved = book.once("request/" + key, start, lambda: book.send("model_request", key, request))
+        reserved = book.once("request/" + key, start, reserve)
+    except _Resample:
+        return deferred
     except ValueError:
         if not book.has("request/" + key):
             raise
@@ -412,7 +449,12 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
     try:
         from .agent_activity import track
 
-        with track(book, runtime, request, entry, _now):
+        # A durable reservation is not proof the provider started. A process
+        # suspended just after commit must not launch a stale request on wake.
+        at = _now() if selection_revision is not None else start
+        if selection_revision is not None:
+            check(current(at), "DISPATCH_CHANGED")
+        with track(book, runtime, request, entry, lambda: at):
             output = _invoke(prompt, entry, stop)
         entry["status"] = "leads" if output["items"] else "no_evidence"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
@@ -437,7 +479,7 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
         feed = Feed(book)
         pending = []
         for item in output["items"]:
-            lead = web_lead(item, role, start, entry["finished_at"])
+            lead = web_lead(item, role, request["requested_at"], entry["finished_at"])
             ref = digest(canonical(lead))
             pending.append(
                 dict(

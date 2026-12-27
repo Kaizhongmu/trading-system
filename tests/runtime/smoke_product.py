@@ -97,10 +97,11 @@ class ProductChain(TestCase):
             self.web.shutdown()
             self.web.server_close()
 
-    def select(self, when, settings):
+    def select(self, when, settings, *, first=False):
         self.now = et(lab.DAY, when)
         headers = {
             "X-Desk-Token": self.request("/api/status")["token"],
+            "X-Selection-Revision": "empty" if first else self.request("/api/desk")["selection_revision"],
             "Content-Type": "application/json",
         }
         self.notify.clear()
@@ -243,7 +244,7 @@ class ProductChain(TestCase):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.now = et(lab.DAY, "13:00")
         with self.server(root):
-            self.select("13:00", old)
+            self.select("13:00", old, first=True)
             # The helper replays the same selection and supplies synthetic reviewed packets.
             with closing(from_reviewed_index(root, alerts=True).b) as book:
                 engine = Engine(book, first, NEXT)

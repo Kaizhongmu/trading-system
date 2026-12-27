@@ -80,6 +80,9 @@ class IssueDetails(TestCase):
                 label = book.recorded("slot", day + "/1", settled)
                 with self.assertRaisesRegex(ValueError, "AUDIT_SLOT_CLOCK"):
                     evaluation._minute(e.feed, book, rec, label, defaultdict(list))
+                # The whole report still rejects a stale binding on the separate drift comparison.
+                with self.assertRaisesRegex(ValueError, "AUDIT_DRIFT_BINDING"):
+                    evaluation._audit_drift(book, rec)
                 original_read = book.read
                 for edit in (
                     dict(day=app.LAST),

@@ -263,10 +263,13 @@ class Feed:
         self._slot_decoder = None
 
     def put(self, row, *, received=None):
+        return self._store(row, received=received, bar_ref=None)
+
+    def _store(self, row, *, received, bar_ref):
         if not self.db.in_transaction:
             with self.book.transaction():
-                return self.put(row, received=received)
-        require_environment(row, self.book.mode)
+                return self._store(row, received=received, bar_ref=bar_ref)
+        require_environment(row, self.book.mode, bar_ref=bar_ref)
         ready = utc(row["available_at"])
         if received:
             check(ready <= utc(received), "FUTURE_INPUT")

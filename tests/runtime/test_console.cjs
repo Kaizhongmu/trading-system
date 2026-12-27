@@ -1283,3 +1283,30 @@ test("four independent denominators and missing controls stay visible",()=>{
   assert.doesNotMatch(cx.accuracyPanel({accuracy:data,initialization:{price_study:{}}}).flat(Infinity).join(" "),/未来六分钟 194/);
   assert.doesNotMatch(cx.accuracyPanel({}).join(" "),/次日收盘/);
 });
+test("a day poll refreshes the active issue and withdraws it or its cost at the actual deadline",()=>{
+  for(const edge of ["prediction","cost"]){
+    const d={mode:"local",selection:{symbol:"AAA"},day:"2026-11-27",as_of:"2026-11-27T09:30:00-05:00",
+      market:{phase:"during",refresh_at:"2026-11-27T13:00:00-05:00"}};
+    let now=Date.parse(d.as_of),cleared=0,reloaded=0;
+    const ctx=vm.createContext({page:"day",mode:"",state:d,reading:0,lastSeen:now,
+      Date:class extends Date{static now(){return now;}},
+      refreshTrial(){ctx.lastSeen=now;return false;},resetPast(){},forgetPoint(){},
+      screen(){cleared++;},empty(){},reload(){reloaded++;}});
+    vm.runInContext(code.slice(code.indexOf("function dayFresh("),code.indexOf("function refreshTrial("))+
+      code.slice(code.indexOf("function checkClock("),code.indexOf("function companySelection(")),ctx);
+    const before=ctx.frontVersion(d);
+    d.as_of="2026-11-27T09:32:08-05:00";
+    d.live={valid:true,prediction:{expires_at:"2026-11-27T09:34:00-05:00"}};
+    const issued=ctx.frontVersion(d);
+    assert.notEqual(issued,before);
+    if(edge==="cost"){
+      d.live.quality={cost_receipt:{valid_until:"2026-11-27T09:33:10-05:00"}};
+      assert.notEqual(issued,ctx.frontVersion(d));
+    }
+    now=Date.parse(d.live.quality?.cost_receipt.valid_until||d.live.prediction.expires_at)-1;
+    assert.equal(ctx.checkClock(),false);
+    now++;
+    assert.equal(ctx.checkClock(),true);
+    assert.deepEqual([cleared,reloaded],[1,1]);
+  }
+});

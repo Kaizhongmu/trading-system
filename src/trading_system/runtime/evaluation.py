@@ -10,7 +10,7 @@ from ..core import ET, canonical, check, digest, instant
 from .book import Book
 from .clock import calendar, et
 from .inputs import Feed
-from .metrics import accuracy, minute_point
+from .metrics import accuracy, minute_point, report
 from .workspace import child, read_report, save
 
 NAMES = dict(intraday="开盘至收盘", overnight="前收至开盘", close="前收至收盘", six_minutes="未来六分钟")
@@ -238,6 +238,26 @@ def _primary_minute(feed, book, row, label, values):
     _same(label["actual_bps"], y, "AUDIT_SLOT_VALUE")
     s = p["sigma_bps"]
     controls = {k: ((v, s) if v is not None else None) for k, v in p["controls"].items()}
+    controls["unit_gate"] = p["g_equal_one"], s
+    f = row.get("frozen")
+    if p.get("model_used") == "WARMUP_DRIFT":
+        _same(p["mean_bps"], p["drift"], "AUDIT_WARMUP_DRIFT")
+        check(
+            not p.get("contributions")
+            and p.get("factor_applicable") is False
+            and p["slot"] < p["first_factor_slot"],
+            "AUDIT_WARMUP",
+        )
+        return
+    if f and f.get("mean_bps") is not None and f.get("model_used") != "WARMUP_DRIFT":
+        controls["frozen"] = f["mean_bps"], f["sigma_bps"]
+    values["six_minutes"].append((y, p["mean_bps"], s, controls))
+
+
+def _audit_drift(book, row):
+    """The historical drift comparator is consumed only by the full paired report."""
+    p = row["prediction"]
+    s = p["sigma_bps"]
     trial = row.get("drift_comparison")
     if trial is not None:
         card = book.read("daily", row["day"])["card"]
@@ -257,20 +277,29 @@ def _primary_minute(feed, book, row, label, values):
         _same(trial["drift"], drift, "AUDIT_DRIFT")
         _same(trial["mean_bps"], mu, "AUDIT_DRIFT")
         _same(trial["p_up"], NormalDist().cdf(mu / s), "AUDIT_DRIFT")
-    controls["unit_gate"] = p["g_equal_one"], s
-    f = row.get("frozen")
-    if p.get("model_used") == "WARMUP_DRIFT":
-        _same(p["mean_bps"], p["drift"], "AUDIT_WARMUP_DRIFT")
-        check(
-            not p.get("contributions")
-            and p.get("factor_applicable") is False
-            and p["slot"] < p["first_factor_slot"],
-            "AUDIT_WARMUP",
-        )
-        return
-    if f and f.get("mean_bps") is not None and f.get("model_used") != "WARMUP_DRIFT":
-        controls["frozen"] = f["mean_bps"], f["sigma_bps"]
-    values["six_minutes"].append((y, p["mean_bps"], s, controls))
+
+
+def _denominators(book, result):
+    """Replay coverage from the book, including withheld slots and pending labels."""
+    rebuilt = report(book, result["first"], result["last"], result["as_of"])
+    fields = (
+        "day session initialization symbol minute_scheduled planned checked issued labeled "
+        "daily settled clock_warmup clock_warmup_labeled comparison_planned missing_sources "
+        "halted_warmup observed_slots observed_complete paired_complete minute_modes "
+        "minute_controls reasons"
+    ).split()
+
+    def projection(rows):
+        return [[row.get(k) for k in fields] for row in rows]
+
+    check(
+        canonical(result.get("counts")) == canonical(rebuilt["counts"])
+        and isinstance(result.get("days"), list)
+        and all(isinstance(day, dict) for day in result["days"])
+        and canonical(projection(result["days"])) == canonical(projection(rebuilt["days"])),
+        "AUDIT_COUNTS",
+    )
+    return rebuilt["counts"], rebuilt["days"]
 
 
 def audit(book, result):
@@ -286,6 +315,8 @@ def audit(book, result):
         "AUDIT_MODE",
     )
     dates = {s["session_date"]: s for s in calendar(start, end) if start <= s["session_date"] <= end}
+    counts, lines = _denominators(book, result)
+    active = {row["day"] for row in lines if not row.get("initialization")}
     feed = Feed(book)
     values = defaultdict(list)
     jobs, failures, gaps = Counter(), Counter(), Counter()
@@ -293,27 +324,28 @@ def audit(book, result):
         jobs[task["task"]] += 1
         if task.get("status") in ("FAULT", "MISSED"):
             failures[task["status"]] += 1
-    records = {day: r for day, r, _ in book.rows("daily", at, after=after) if day in dates}
+    records = {day: r for day, r, _ in book.rows("daily", at, after=after) if day in active}
     labels, minutes = {}, []
     for _, r, y in book.rows("daily", at, labeled=True, after=after):
-        if r["day"] in dates:
+        if r["day"] in active:
             _daily(feed, book, r, y, dates[r["day"]], values)
             labels[r["day"]] = y
     for _, r, y in book.rows("slot", at, labeled=True, after=after):
-        if r["day"] in dates:
+        if r["day"] in active:
             _minute(feed, book, r, y, values)
+            _audit_drift(book, r)
             if r["prediction"].get("model_used") != "WARMUP_DRIFT":
                 _, mu, sigma, controls = values["six_minutes"][-1]
                 minutes.append(minute_point(r, y["actual_bps"], mu, sigma, controls))
     for k in NAMES:
         _crosscheck(result[k], values[k])
-    supplement = accuracy(feed, result["counts"], dates, records, labels, minutes, result["days"])
+    supplement = accuracy(feed, counts, dates, records, labels, minutes, lines)
     if "accuracy" in result:
         check(canonical(result["accuracy"]) == canonical(supplement), "AUDIT_ACCURACY")
     times = sorted(
         row["seconds"] for _, row, _ in book.rows("timing", limit, after=after) if row["task"] == "slot"
     )
-    for row in result["days"]:
+    for row in lines:
         gaps.update(row["reasons"])
     messages = {
         k: sum(1 for _ in book.rows(k, limit, after=after))

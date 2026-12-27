@@ -1292,6 +1292,8 @@ function dayVersion(d){
     (k,v)=>k==="as_of"?undefined:v);
 }
 function frontVersion(d){
+  if(page==="day")return JSON.stringify([dayVersion(d),d.live,d.slot_status?.state,
+    d.approved?.live?.expires_at,d.approved?.daily?.valid_until,d.selection_revision]);
   if(page==="log")return JSON.stringify([dayVersion(d),d.briefs?.papers,d.training?.model_ref]);
   if(page!=="research")return dayVersion(d);
   return JSON.stringify([dayVersion(d),d.research?.version,d.research?.updates_pending,
@@ -1309,8 +1311,10 @@ function refreshTrial(now=Date.now()){
 }
 function checkClock(){
   const now=Date.now(),rollback=now<lastSeen;
+  const expired=state?.mode==="local"&&!mode&&["day","live"].includes(page)&&state.live?.valid&&
+    [state.live.prediction?.expires_at,state.live.quality?.cost_receipt?.valid_until].some(t=>lastSeen<Date.parse(t)&&Date.parse(t)<=now);
   const changed=refreshTrial(now);
-  if(state&&(changed||rollback||["day","research","live"].includes(page)&&!mode&&!dayFresh(state,now))){
+  if(state&&(changed||expired||rollback||["day","research","live"].includes(page)&&!mode&&!dayFresh(state,now))){
     resetPast();forgetPoint();
     screen(empty("正在核对时效…"));
     if(!reading||rollback)reload();
@@ -1372,8 +1376,10 @@ function sameStudyGroup(f,s){
 }
 function setup(company=null){
   if(refreshTrial())company=null;
-  if(mode)return;
+  if(mode||!state)return;
   const f=$("setup"),s=state.selection||{weights:state.weights};
+  // Bind this edit to the state the user actually saw. Polls must not rebase an old form.
+  f.editBase={owner:state.token,revision:state.selection_revision,selection:JSON.stringify(state.selection)};
   editGroup(f,s,company);
   const fields={
     minutes:s.minutes||2,weeks:s.weeks||3,cohort:s.daily?.cohort_days||21};
@@ -1415,13 +1421,20 @@ async function post(path,body,extraHeaders={},token=state.token){
 // as well, so a delayed request cannot replace a newer choice after a refresh.
 let selectionTail=Promise.resolve(),selectionIntent=0;
 function saveSelection(data){
-  const intent=++selectionIntent,owner=state.token;
+  const form=$("setup"),base=form.editBase,intent=++selectionIntent;
   const write=selectionTail.then(async()=>{
-    if(intent!==selectionIntent||state?.token!==owner)return null;
-    const version=state.selection_revision;
-    const reply=await post("/api/selection",data,version?{"X-Selection-Revision":version}:{},owner);
-    if(state?.token!==owner)return null;
-    if(reply.selection_revision)state.selection_revision=reply.selection_revision;
+    if(intent!==selectionIntent||form.editBase!==base)return null;
+    if(!base||mode||state?.token!==base.owner||state.selection_revision!==base.revision||
+        JSON.stringify(state.selection)!==base.selection)throw Error("SELECTION_CHANGED");
+    const headers=base.revision?{"X-Selection-Revision":base.revision}:{};
+    const reply=await post("/api/selection",data,headers,base.owner);
+    if(form.editBase!==base||state?.token!==base.owner||mode)return null;
+    // Only this same dialog's acknowledged write may advance its own pending second edit.
+    if(reply.selection_revision&&state.selection_revision===base.revision){
+      base.revision=state.selection_revision=reply.selection_revision;
+      base.selection=JSON.stringify(reply.settings);
+      state.selection=reply.settings;
+    }
     return intent===selectionIntent?reply:null;
   });
   selectionTail=write.catch(()=>null);
@@ -1437,7 +1450,7 @@ $("setup").onsubmit=async e=>{
       daily:{...(extra.daily||{}),cohort_days:+f.get("cohort")}});
     if(!saved)return;
     $("settings").close();day="";slot="";trackRefresh(saved,"已保存。选股和权重将用于下一次准备，已锁定的版本不变。");
-  }catch(error){if(error.message==="SELECTION_CHANGED"){$("error").textContent="选股已在另一页面更新，未覆盖。请重读后再保存。";reload();return;}$("error").textContent="保存失败。请检查代码是否重复、参数是否在范围内，或重新读取页面。";}
+  }catch(error){if(error.message==="SELECTION_CHANGED"){$("error").textContent="选股或工作台版本已变化，未覆盖。请关闭设置，重新读取后再编辑。";reload();return;}$("error").textContent="保存失败。请检查代码是否重复、参数是否在范围内，或重新读取页面。";}
 };
 $("resetExpert").onclick=()=>{for(const n of $("expert").querySelectorAll("input"))n.value=""};
 $("weights").oninput=trial;
@@ -1554,14 +1567,18 @@ function boardContext(d){
   const now=d.mode==="local"?Date.now():Date.parse(d.as_of);
   const pending=!archived&&study(d);
   const active=d.activated&&d.card?.target===d.day&&d.card.symbol===symbol?d.card:null;
-  const card=pending?.card||(archived||d.chart?.phase==="during"?active:null);
+  const phase=d.chart?.phase??d.market?.phase;
+  const card=pending?.card||(archived||phase==="during"||phase==="before"?active:null);
   const label=pending?.label||(archived?"历史先验":active&&card?"当日已锁定":"等待下一版");
   const issue=d.live?.symbol===symbol&&d.live.day===d.day?d.live:null;
   const eligible=issue&&(archived||d.mode==="fixture"&&Date.parse(issue.at)<=now&&now<Date.parse(issue.prediction?.expires_at)||d.mode==="local"&&currentLocal(issue,now));
-  const prediction=eligible&&active&&issue.prediction?.card_version===active.version
+  const prediction=eligible&&active&&d.slot_status?.state!=="STOPPED"&&issue.prediction?.status!=="NO_PREDICTION"&&issue.prediction?.card_version===active.version
       ?currentCost(issue,d.mode==="local",now):null;
   const issueReasons=[...(issue?.prediction?.gaps||[]),...(d.day_gaps||[])];
-  const reason=d.price_study?"本次仅回放日线。":issue&&!eligible?"上一格已失效，等待下一次合格签发。":
+  const stopped=issue&&(issue.prediction?.status==="NO_PREDICTION"||d.slot_status?.state==="STOPPED");
+  const reason=d.price_study?"本次仅回放日线。":
+    stopped?"本格停报 · "+([...new Set(issueReasons)].slice(0,3).map(tr).join(" · ")||"尚无合格预测。"):
+    issue&&!eligible?"上一格已失效，等待下一次合格签发。":
     issueReasons.length?"本格停报 · "+[...new Set(issueReasons)].slice(0,3).map(tr).join(" · "):
     d.chart?.phase==="closed"?"今日休市。":d.chart?.phase==="after"?"已收盘，过往时格请在历史区查看。":"等待日卡和已闭合行情。";
   return {symbol,card,label,prediction,issue:issue?.end,modelAt:issue?.at,page,reason,
@@ -1724,7 +1741,11 @@ async function reload(quietDay=false){
       else AgentFlow.show(d,!d.run&&!params.has("day")&&!params.has("slot"));
     }
     state=d;refreshTrial();if($("settings").open)trial();
-    if(unchanged){if(typeof PriceBoard!=="undefined")showBoard(d);return;}
+    if(unchanged){
+      $("time").textContent=local(d.as_of)+" ET";
+      if(typeof PriceBoard!=="undefined")showBoard(d);
+      return;
+    }
     message();render(quietDay===true&&page==="live");syncStudyAddress(d);
   }catch(err){
     if(id!==epoch)return;

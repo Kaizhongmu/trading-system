@@ -952,11 +952,13 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None)
             except (ValueError, TypeError, KeyError, OSError, OverflowError, sqlite3.Error):
                 # A failed display feed must not hide or create a model result.
                 value["chart"] = dict(symbol=value["selection"]["symbol"], error="CHART_UNAVAILABLE")
+        if mode != "replay":
+            # An edit opened on a past day must never borrow the newest selection revision.
+            value["selection_revision"] = book.selection_revision(value["as_of"])
         if mode != "replay" and not day and slot is None:
             from .result import navigation
             from .prior_poll import current as draft_current
 
-            value["selection_revision"] = book.selection_revision(at)
             value["prior_drafts"] = draft_current(book, value["selection"], date_at(at), at)
             value["local_history"] = navigation(book, at)
             value["approved"] = shadow_current(book, at, enabled=approved)
@@ -1164,21 +1166,21 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                     try:
                         at = clock().astimezone(ET).isoformat()
                         expected = self.headers.get("X-Selection-Revision")
-                        if expected is not None:
+                        if expected is None:
+                            # A legacy client may initialize an empty book, never replace a choice.
+                            expected = "empty"
+                        else:
                             check(
                                 len(self.headers.get_all("X-Selection-Revision")) == 1
                                 and re.fullmatch("empty|[0-9a-f]{64}", expected),
                                 "CURSOR",
                             )
-                            try:
-                                revision = book.select_if_current(at, config, expected)
-                            except ValueError as exc:
-                                if str(exc) == "SELECTION_CHANGED":
-                                    return self.reply(409, dict(error="SELECTION_CHANGED"))
-                                raise
-                        else:
-                            book.select(at, **config)
-                            revision = book.selection_revision(at)
+                        try:
+                            revision = book.select_if_current(at, config, expected)
+                        except ValueError as exc:
+                            if str(exc) == "SELECTION_CHANGED":
+                                return self.reply(409, dict(error="SELECTION_CHANGED"))
+                            raise
                     finally:
                         book.close()
                     notify.set()

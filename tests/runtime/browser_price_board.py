@@ -19,6 +19,10 @@ def serve(driver):
         with TemporaryDirectory() as directory:
             home = Path(directory).resolve()
             b, at = setup(home)
+            from trading_system.runtime.engine import Engine
+
+            # The first twelve minutes are present. At 09:44 all three feeds cease.
+            Engine(b, "2026-11-27", "2026-11-30").run(through=et("2026-11-27", "09:44:09").isoformat())
             old = digest(canonical(b.read("slot", "2026-11-27/1")))
             snapshot(home, "AAA", at)
             snapshot(home, "ZZZ", at, close=75.5)
@@ -108,8 +112,17 @@ def browse(port, width, home):
             };
         })()"""
         )
+        for minute in (0, 15, 29):
+            advance(start.replace(hour=9, minute=minute, second=59 if minute == 29 else 0))
+            with page.expect_response(lambda r: "/api/desk" in r.url) as prepared:
+                page.goto(url + "/#live") if not minute else page.reload()
+            locked = prepared.value.json()
+            assert locked["activated"] and locked["chart"]["phase"] == "before"
+            expect(page.locator("#modelPair")).to_contain_text(locked["card"]["version"][:12])
+            expect(page.locator("#modelPair")).not_to_contain_text("尚无该交易日")
+        advance(start)
         with page.expect_response(lambda r: "/api/desk" in r.url) as initial:
-            page.goto(url + "/#live")
+            page.reload()
         data = initial.value.json()
         key = data["live"]["prediction"]["card_version"][:12]
         left = page.locator("#tape")
@@ -145,6 +158,13 @@ def browse(port, width, home):
             assert response.value.status == 200
             expect(left.locator("h2")).to_have_text(symbol)
 
+        # Simulate another tab editing at the same instant. A poll sees the new
+        # revision while the first tab's draft still contains the old choice.
+        stale = chrome.new_page(viewport=dict(width=width, height=900), locale="zh-CN")
+        stale.goto(url + "/#day")
+        expect(stale.locator("#tape h2")).to_have_text("AAA")
+        stale.locator("#change").click()
+        expect(stale.locator("#setup [name=symbol]")).to_have_value("AAA")
         defer(1)
         choose("ZZZ")
         expect(right).not_to_contain_text(key)
@@ -157,6 +177,17 @@ def browse(port, width, home):
             data=data["selection"],
         )
         assert response.status == 409
+        assert (
+            page.request.post(
+                url + "/api/selection", headers={"X-Desk-Token": data["token"]}, data=data["selection"]
+            ).status
+            == 409
+        )
+        stale.evaluate("()=>reload(true)")
+        stale.wait_for_function("()=>state.selection.symbol==='ZZZ'")
+        stale.locator("#setup button[type=submit]").click()
+        expect(stale.locator("#error")).to_contain_text("未覆盖")
+        stale.close()
         assert page.request.get(url + "/api/desk?view=current").json()["selection"]["symbol"] == "ZZZ"
         defer(2)
         choose("AAA")
@@ -174,11 +205,15 @@ def browse(port, width, home):
         expect(left).to_contain_text("快照已过时")
         expect(left).not_to_contain_text("75.40")
         expect(right).to_contain_text(key)
-        advance(start.replace(minute=36, second=10))
+        advance(start.replace(minute=36, second=2))
         page.reload()
         expect(right).to_be_visible()
         expect(right.locator("article").first).not_to_contain_text(key)
         expect(left).to_contain_text("09:35 已闭")
+        advance(start.replace(minute=44, second=9))
+        page.reload()
+        expect(right.locator("article").first).to_contain_text("本格停报")
+        expect(right.locator("article").first).not_to_contain_text("上一格已失效")
         advance(start.replace(hour=13, minute=0, second=0))
         page.reload()
         expect(left).to_contain_text("已收盘")

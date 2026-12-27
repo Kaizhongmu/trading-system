@@ -82,13 +82,20 @@ def _inspect_tape(bundle, stack):
             stack.append(event)
 
 
-def require_environment(row, mode):
+_BAR_ORIGIN = frozenset(("bar_clock", "archive_received_at", "bar_catalog"))
+
+
+def require_environment(row, mode, *, bar_ref=None):
     check(type(row) is dict and row.get("fixture", False) is (mode == "fixture"), "MIXED_DATA")
-    if {"bar_clock", "archive_received_at", "bar_catalog"}.intersection(row):
+    if bar_ref is not None or _BAR_ORIGIN.intersection(row):
         check(
             mode == "replay"
+            and type(bar_ref) is str
+            and re.fullmatch(r"[a-f0-9]{64}", bar_ref)
+            and row.get("bar_catalog") == bar_ref
             and row.get("bar_clock") == "research-bars/1"
-            and row.get("kind") in ("daily", "minute"),
+            and row.get("kind") in ("daily", "minute")
+            and type(row.get("archive_received_at")) is str,
             "BAR_MODE",
         )
     if mode == "fixture":
@@ -103,6 +110,8 @@ def require_environment(row, mode):
                 _inspect_tape(value, stack)
             for name, child in value.items():
                 key = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name).strip()).lower().replace("-", "_")
+                if key in _BAR_ORIGIN:
+                    check(value is row and name == key and bar_ref is not None, "BAR_MODE")
                 if key in _FLAGS:
                     check(child is False, "MIXED_DATA")
                 if key in _SOURCES and type(child) is str:

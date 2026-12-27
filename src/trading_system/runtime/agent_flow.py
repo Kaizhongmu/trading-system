@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from ..core import ET, decode, instant
+from .book import ticker
 from .clock import date_at, et
 from .engine import Engine
 from .inputs import utc
@@ -88,8 +89,9 @@ class _Flow:
         self.book, self.value = book, value
         self.day, self.at = value["day"], value["as_of"]
         self.settings = value.get("selection") or {}
-        self.symbol = self.settings.get("symbol")
-        if not re.fullmatch(r"[A-Z][A-Z0-9]{0,7}(?:\.[A-Z])?", self.symbol or ""):
+        try:
+            self.symbol = ticker(self.settings.get("symbol"))
+        except ValueError:
             self.symbol = None
         self.stamps = {}
         self.events = []

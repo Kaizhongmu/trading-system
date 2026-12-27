@@ -65,6 +65,14 @@ class Charts(TestCase):
     def read(self, at=None, params=None):
         return desk.display(self.home, params or {}, None, lambda: at or self.now, "fixture")
 
+    def test_share_class_has_one_symbol_across_flow_chart_and_selection(self):
+        at = self.now.isoformat()
+        for code in ("ABC-D", "ABC.D"):
+            self.book.select(at, **app.selection(code, "BBB", "CCC"))
+            view = self.read()
+            for section in ("selection", "chart", "agent_flow"):
+                self.assertEqual(view[section]["symbol"], code)
+
     def test_display_data_never_flows_into_prediction_and_historical_reads(self):
         before = self.read()
         count = self.book.verify()
