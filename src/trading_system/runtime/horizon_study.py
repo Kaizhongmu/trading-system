@@ -129,7 +129,9 @@ def _forecast(f, fitted):
     )
 
 
-def _day(book, day, dates, settings, horizons, fits, spec, gaps, *, offset=False):
+def _day(
+    book, day, dates, settings, horizons, fits, spec, gaps, *, offset=False, verify_warmup=False
+):
     """Freeze the full scheduled grid before asking for any evaluation labels."""
     active = _receipt(book, "daily", day)
     symbol = settings["symbol"]
@@ -151,7 +153,7 @@ def _day(book, day, dates, settings, horizons, fits, spec, gaps, *, offset=False
             failure = "PRIMARY_WITHHELD"
         else:
             warming = raw["prediction"].get("model_used") == "WARMUP_DRIFT"
-            if not warming or offset:
+            if not warming or offset or verify_warmup:
                 check(
                     raw["day"] == day
                     and raw["slot"] == index
@@ -161,7 +163,7 @@ def _day(book, day, dates, settings, horizons, fits, spec, gaps, *, offset=False
                     "HORIZON_GRID_BINDING",
                 )
             if warming:
-                if offset:
+                if offset or verify_warmup:
                     model.verify_warmup(raw, active)
                 failure = "WARMUP"
             elif fits:
@@ -283,7 +285,50 @@ def _effects(rows, pairs, horizons):
     return out
 
 
-def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None, probability_mode=None):
+def _opening_check(book, plan, dates, first, last):
+    """Separate from fitting, labels and development-sample selection."""
+    from . import horizon_opening
+
+    settings, feed = plan["settings"], Feed(book)
+    declaration = dict(
+        feature=horizon_opening.VERSION,
+        first=first,
+        last=last,
+        horizons=[6],
+        cadence=2,
+        assessment_labels=False,
+        source=pin(plan),
+        selection_ref=pin(settings),
+        scheduled="original_six_minute_grid",
+        returns="simple",
+        window="15:30-16:00 ET",
+    )
+    results = {}
+    for day, session in dates.items():
+        if day < first or not session["open_at"]:
+            continue
+        check(instant(session["close_at"]) + MINUTE <= instant(plan["as_of"]), "HORIZON_NOT_CLOSED")
+        active, issued = _day(
+            book, day, dates, settings, (6,), None, None, {"6": Counter()}, verify_warmup=True
+        )
+        results[day] = horizon_opening.summarize(feed, plan, session, active, issued)
+    return dict(
+        mode=book.mode,
+        use="feature_availability_only",
+        production=False,
+        orders=False,
+        published=False,
+        live_shadow_days=0,
+        promoted=False,
+        plan=declaration,
+        plan_ref=pin(declaration),
+        days=results,
+    )
+
+
+def evaluate(
+    book, plan, *, first, last, horizons, groups=None, probe=None, probability_mode=None, opening_market=False
+):
     """Training ends before the first assessment day. Never use evaluation outcomes for fitting."""
     check(
         book.mode in ("fixture", "replay") and book.conn.execute("PRAGMA query_only").fetchone()[0],
@@ -298,9 +343,12 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None, prob
     )
     check(plan["first"] <= first <= last <= plan["last"], "HORIZON_DATES")
     settings = plan["settings"]
-    if probability_mode is not None:
+    if probability_mode is not None or opening_market:
         check(
-            probability_mode in ("diagnose", "residual-offset")
+            (
+                (opening_market is True and probability_mode is None)
+                or (opening_market is False and probability_mode in ("diagnose", "residual-offset"))
+            )
             and type(settings["minutes"]) is int
             and settings["minutes"] == 2
             and horizons == (6,)
@@ -311,7 +359,6 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None, prob
         probe = []
     diagnose = probability_mode == "diagnose"
     offset = probability_mode == "residual-offset"
-    core, pairs = _variants(("residual",) if offset else groups, probe)
     dates = {
         s["session_date"]: s
         for s in calendar_rows(
@@ -322,6 +369,9 @@ def evaluate(book, plan, *, first, last, horizons, groups=None, probe=None, prob
         first in dates and last in dates and dates[first]["open_at"] and dates[last]["open_at"],
         "HORIZON_DATES",
     )
+    if opening_market:
+        return _opening_check(book, plan, dates, first, last)
+    core, pairs = _variants(("residual",) if offset else groups, probe)
     cutoff = et(first, "09:00").isoformat()
     spec = None if diagnose else minute_residual.freeze_parameters()
     declaration = dict(

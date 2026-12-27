@@ -111,6 +111,9 @@ def _options():
         choices=("diagnose", "residual-offset"),
         help="仅原 2→6 网格。拆解固定权重或比较单项残差修正",
     )
+    parser.add_argument(
+        "--opening-market", action="store_true", help="只核对尾盘六分钟窗口能否使用已收市场指数的隔夜与开盘收益"
+    )
     parser.add_argument("--bar-study", metavar="SYMBOL", help="仅回放已登记的历史 K 线组。闭柱后 1 秒的模拟时钟不计入实钟。")
     parser.add_argument("--file", type=Path, action="append", default=[])
     parser.add_argument("--lead", help="新闻档案或研究队列中显示的完整来源摘要")
@@ -185,7 +188,10 @@ def _managed_workspace(home, action):
 def main():
     os.umask(0o077)
     args = _options()
-    check(not args.probability_mode or args.action == "horizon-study", "HORIZON_PLAN")
+    check(
+        not (args.probability_mode or args.opening_market) or args.action == "horizon-study",
+        "HORIZON_PLAN",
+    )
     if args.bar_study is not None:
         check(
             args.action == "replay"
@@ -221,9 +227,12 @@ def main():
         check(
             args.run and args.horizons and args.first and args.last and not args.download, "HORIZON_PLAN"
         )
-        if args.probability_mode:
+        if args.probability_mode or args.opening_market:
             check(
-                args.horizons == [6] and not args.groups and not args.probe,
+                args.horizons == [6]
+                and not args.groups
+                and not args.probe
+                and not (args.probability_mode and args.opening_market),
                 "HORIZON_PROBABILITY_SCOPE",
             )
         return show(
@@ -236,6 +245,7 @@ def main():
                 groups=args.groups,
                 probe=args.probe,
                 probability_mode=args.probability_mode,
+                opening_market=args.opening_market,
             )
         )
     check(not (args.horizons or args.groups or args.probe), "HORIZON_PLAN")
