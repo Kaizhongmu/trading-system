@@ -99,6 +99,44 @@ class ManagementRevenue(TestCase):
         p["rows"] = [revision, a]
         self.assertEqual(compare(p)["reason"], "NO_PRIOR_GUIDANCE")
 
+    def test_conflicting_original_clock_and_later_mirror_do_not_rewrite_history(self):
+        packet = example()
+        g, a = packet["rows"]
+        revision = dict(
+            g,
+            midpoint="110",
+            source_ref=ref("n"),
+            release_ref=ref("v2"),
+            published_at="2025-10-31T11:00:00Z",
+            received_at="2025-10-31T11:01:00Z",
+            available_at="2025-10-31T11:02:00Z",
+        )
+        packet["rows"].append(revision)
+        original = compare(dict(packet, as_of=a["available_at"]))
+        self.assertEqual(original["position"], "below")
+        for record in (
+            dict(revision, published_at="2025-07-31T11:00:00Z"),
+            dict(a, published_at="2025-10-30T12:00:00Z"),
+            dict(a, source_kind="exhibit"),
+        ):
+            rows = packet["rows"] + [record]
+            for ordered in (rows, rows[::-1]):
+                self.assertEqual(compare(dict(packet, rows=ordered))["reason"], "CONFLICTING_ORIGIN")
+        mirror = dict(
+            a,
+            source_ref=ref("copy"),
+            source_kind="exhibit",
+            published_at="2025-10-31T10:00:00Z",
+            received_at="2025-10-31T13:00:00Z",
+            available_at="2025-10-31T13:05:00Z",
+        )
+        packet["rows"].append(mirror)
+        current = compare(dict(packet, as_of=mirror["available_at"]))
+        self.assertEqual(current["position"], "above")
+        self.assertEqual(current["available_at"], mirror["available_at"])
+        self.assertEqual(current["first_actual_available_at"], a["available_at"])
+        self.assertEqual(compare(dict(packet, as_of=a["available_at"])), original)
+
     def test_incompatible_or_missing_terms_do_not_make_a_feature(self):
         for key, value in dict(
             symbol="OTHER",

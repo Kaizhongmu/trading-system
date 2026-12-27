@@ -63,10 +63,9 @@ def _edition(rows, *, actual):
             and all(re.fullmatch("[a-f0-9]{64}", row[k]) for k in ("source_ref", "release_ref")),
             "UNVERIFIED_ORIGIN",
         )
-        check(
-            origins.setdefault(row["source_ref"], row["release_ref"]) == row["release_ref"],
-            "CONFLICTING_ORIGIN",
-        )
+        # Check immutable source metadata before even choosing the latest edition.
+        origin = tuple(row[k] for k in _SOURCE)
+        check(origins.setdefault(row["source_ref"], origin) == origin, "CONFLICTING_ORIGIN")
         groups.setdefault(row["release_ref"], []).append(row)
     # SEC copies and the corresponding issuer bulletin share a release_ref.
     times = {k: min(instant(r["published_at"]) for r in copies) for k, copies in groups.items()}
@@ -127,7 +126,10 @@ def _pair(packet):
         cik=cik,
         quarter=quarter,
         as_of=packet["as_of"],
-        available_at=actual["available_at"],
+        first_actual_available_at=actual["available_at"],
+        # A later copy can establish an earlier public cutoff. This comparison
+        # cannot predate the evidence needed for that choice.
+        available_at=max((r["available_at"] for r in actual_sources + guidance_sources), key=instant),
         actual_sources=actual_sources,
         guidance_sources=guidance_sources,
         **{k: actual[k] for k in _SCOPE},

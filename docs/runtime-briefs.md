@@ -102,7 +102,7 @@
 - 行内 `kind=actual` 用 `value`，`kind=management_guidance` 用同一版的 `bounds` 两端或 `midpoint, plus_minus_pct`。数字保留原精度，使用十进制字符串，百分之二填 `"2"`。不要跨公告补区间、用全年反推或把下一季展望当修订。
 - `source_kind` 为 `issuer` 或 `exhibit`。每份原件用各自的 `source_ref`，同版公告与 SEC 附件共用 `release_ref`。两种引用均为 64 位小写十六进制摘要。首发、实收、复核可用分别填 `published_at, received_at, available_at`，与截止同用带时区时间。只有日期、来源不足或冲突时留未知，不得补写历史收件。
 
-实绩在截止时已可用后，取其首次公布前已可用的最后一版管理层指引，按原公告时间排序。只返回一次比较，附来源和时刻。按 R9-02 报 `position` 和离最近端点的非负 `distance`，端点算区间内。缺件或冲突返回 `unknown` 和原因。此项不填写分析师共识 `surprise`，不计入日卡、命中率或训练。
+实绩在截止时已可用后，取其首次公布前已可用的最后一版管理层指引，按原公告时间排序。只返回一次比较，附来源和时刻。同一原件的时钟冲突时返回未知。`first_actual_available_at` 是实绩最早可用时刻，比较的 `available_at` 取所附证据中最晚的可用时刻。按 R9-02 报 `position` 和离最近端点的非负 `distance`，端点算区间内。缺件或冲突返回 `unknown` 和原因。此项不填写分析师共识 `surprise`，不计入日卡、命中率或训练。
 
 ## 独立复核与盲评
 
