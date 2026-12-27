@@ -56,8 +56,8 @@ def _grid(rows, horizons, probabilities):
             p = row.get(name)
             if p is not None:
                 check(type(p) in (int, float) and 0 <= p <= 1, "HORIZON_PROBABILITY")
-                if name == "prior_p_up" and fits:
-                    key = symbol, day, h
+                if name in ("prior_p_up", "shrunk_prior_p_up") and fits:
+                    key = symbol, day, h, name
                     check(priors.setdefault(key, p) == p, "HORIZON_PRIOR_CHANGED")
         cells = grid.setdefault((day, symbol, at), {})
         check(h not in cells, "HORIZON_DUPLICATE")
@@ -159,7 +159,27 @@ def _six_controls(points):
     return {k: _pair(sample, k + "_p_up") for k in ("original", "w6")}
 
 
-def _summary(cells, horizons):
+def _offset(cells, points):
+    rows = [c[6] for c in cells if c[6].get("eligible", True)]
+    originals = [r for r in rows if r.get("original_ref") or r.get("original_p_up") is not None]
+    issued = [r for r in rows if r.get("p_up") is not None]
+    check(
+        all(r.get("original_p_up") is not None and not r.get("original_warmup") for r in issued),
+        "OFFSET_ORIGINAL",
+    )
+    changed = sum(r["original_p_up"] != r["p_up"] for r in issued)
+    return dict(
+        original_issued=len(originals),
+        original_warmup=sum(bool(r.get("original_warmup")) for r in originals),
+        original_missing_probability=sum(r.get("original_p_up") is None for r in originals),
+        original_only=len(originals) - len(issued),
+        adjusted=changed,
+        unchanged=len(issued) - changed,
+        shrunk_prior=_pair((c[6] for c in points), "shrunk_prior_p_up"),
+    )
+
+
+def _summary(cells, horizons, *, offset=False):
     independent = {}
     for h in horizons:
         _, scores, points = _sample(cells, (h,))
@@ -173,19 +193,26 @@ def _summary(cells, horizons):
         issue_coverage=common["coverage"],
         coverage=common["score_coverage"],
     )
-    return dict(horizons=independent, common=common, paired=paired)
+    summary = dict(horizons=independent, common=common, paired=paired)
+    if offset:
+        summary["offset"] = _offset(cells, points)
+    return summary
 
 
-def summarize(rows, *, horizons):
+def summarize(rows, *, horizons, offset=False):
     """Counts pool opportunities. Brier and gains weight each observed exchange day equally."""
-    cells = _grid(rows, horizons, ("p_up", "prior_p_up", "original_p_up", "w6_p_up"))
+    columns = ("p_up", "prior_p_up", "original_p_up", "w6_p_up")
+    if offset:
+        check(horizons == (6,), "HORIZON_PROBABILITY_SCOPE")
+        columns += ("shrunk_prior_p_up",)
+    cells = _grid(rows, horizons, columns)
     check(6 in horizons, "HORIZON_SIX")
     days = defaultdict(list)
     for c in cells:
         days[c[6]["day"]].append(c)
     return dict(
-        **_summary(cells, horizons),
-        daily=[dict(day=day, **_summary(items, horizons)) for day, items in days.items()],
+        **_summary(cells, horizons, offset=offset),
+        daily=[dict(day=day, **_summary(items, horizons, offset=offset)) for day, items in days.items()],
     )
 
 

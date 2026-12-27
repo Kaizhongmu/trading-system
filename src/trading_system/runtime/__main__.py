@@ -106,6 +106,11 @@ def _options():
     parser.add_argument("--horizons", type=int, nargs="+", help="研究跨度（整分钟，包含原版 6）")
     parser.add_argument("--groups", nargs="+", help="盘中研究的主因子组")
     parser.add_argument("--probe", nargs="+", help="逐一加入或删除的因子组")
+    parser.add_argument(
+        "--probability-mode",
+        choices=("diagnose", "residual-offset"),
+        help="仅原 2→6 网格。拆解固定权重或比较单项残差修正",
+    )
     parser.add_argument("--bar-study", metavar="SYMBOL", help="仅回放已登记的历史 K 线组。闭柱后 1 秒的模拟时钟不计入实钟。")
     parser.add_argument("--file", type=Path, action="append", default=[])
     parser.add_argument("--lead", help="新闻档案或研究队列中显示的完整来源摘要")
@@ -180,6 +185,7 @@ def _managed_workspace(home, action):
 def main():
     os.umask(0o077)
     args = _options()
+    check(not args.probability_mode or args.action == "horizon-study", "HORIZON_PLAN")
     if args.bar_study is not None:
         check(
             args.action == "replay"
@@ -215,6 +221,11 @@ def main():
         check(
             args.run and args.horizons and args.first and args.last and not args.download, "HORIZON_PLAN"
         )
+        if args.probability_mode:
+            check(
+                args.horizons == [6] and not args.groups and not args.probe,
+                "HORIZON_PROBABILITY_SCOPE",
+            )
         return show(
             study(
                 args.root.expanduser().absolute(),
@@ -224,6 +235,7 @@ def main():
                 horizons=tuple(args.horizons),
                 groups=args.groups,
                 probe=args.probe,
+                probability_mode=args.probability_mode,
             )
         )
     check(not (args.horizons or args.groups or args.probe), "HORIZON_PLAN")

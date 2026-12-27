@@ -102,7 +102,7 @@ def features(row, daily, horizon):
         raise ValueError("HORIZON_INPUT") from exc
 
 
-def _features(row, daily, horizon):
+def _bound_slot(row, daily, horizon):
     card, settings, cp = daily["card"], daily["settings"], daily["checkpoint"]
     p, f = row["prediction"], row["features"]
     check(
@@ -124,7 +124,6 @@ def _features(row, daily, horizon):
         and row["slot"] == p["slot"]
         and instant(row["end"]) == instant(p["slot_end"])
         and all(p[k] is False for k in ("production", "published", "orders"))
-        and p["model_used"] != "WARMUP_DRIFT"
         and number(p["mean_bps"]),
         "HORIZON_BINDING",
     )
@@ -138,6 +137,30 @@ def _features(row, daily, horizon):
         and offset + horizon <= duration,
         "HORIZON_CLOCK",
     )
+    return offset, duration, residual
+
+
+def verify_warmup(row, daily):
+    """Validate an issued drift for counts only. Never construct a factor row for it."""
+    try:
+        _bound_slot(row, daily, 6)
+        p = row["prediction"]
+        check(
+            p["model_used"] == "WARMUP_DRIFT"
+            and p["factor_applicable"] is False
+            and p["slot"] < p["first_factor_slot"],
+            "HORIZON_WARMUP",
+        )
+    except (KeyError, IndexError, TypeError, ArithmeticError, AttributeError) as exc:
+        raise ValueError("HORIZON_INPUT") from exc
+
+
+def _features(row, daily, horizon):
+    p, f = row["prediction"], row["features"]
+    check(p["model_used"] != "WARMUP_DRIFT", "HORIZON_BINDING")
+    offset, duration, residual = _bound_slot(row, daily, horizon)
+    end = instant(row["end"])
+    card, settings = daily["card"], daily["settings"]
     risk, mu, q = card["sigma_day"], card["mu_id"], card.get("q_sigma")
     check(
         number(risk) and risk > 0 and number(mu) and (q is None or (number(q) and 0 <= q <= 1)),
@@ -234,13 +257,9 @@ def _verify(f):
     )
 
 
-def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS, support=None):
-    """Freeze one symbol and horizon. Skip future, late, or flat observations."""
+def training_points(samples, *, horizon, day, cutoff, symbol):
+    """Canonical nonflat, mature, unique observations in issuance order."""
     _horizon(horizon)
-    # An empty predictor is an intercept-only comparison on a named group's support.
-    groups = [] if groups == () and support is not None else _groups(groups)
-    required = groups if support is None else _groups(support)
-    check(set(groups) <= set(required), "HORIZON_SUPPORT")
     stamp = instant(cutoff)
     opening = et(day, "09:30")
     check(day == opening.date().isoformat() and stamp <= opening, "HORIZON_FIT_CLOCK")
@@ -260,7 +279,17 @@ def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS, support
         key = instant(f["end"])
         item = (f, y, mature)
         check(unique.setdefault(key, item) == item, "HORIZON_CONFLICT")
-    points = [unique[k] for k in sorted(unique) if unique[k][1] != 0]
+    return [unique[k] for k in sorted(unique) if unique[k][1] != 0]
+
+
+def fit(samples, *, horizon, day, cutoff, symbol, groups=DEFAULT_GROUPS, support=None):
+    """Freeze one symbol and horizon. Skip future, late, or flat observations."""
+    _horizon(horizon)
+    # An empty predictor is an intercept-only comparison on a named group's support.
+    groups = [] if groups == () and support is not None else _groups(groups)
+    required = groups if support is None else _groups(support)
+    check(set(groups) <= set(required), "HORIZON_SUPPORT")
+    points = training_points(samples, horizon=horizon, day=day, cutoff=cutoff, symbol=symbol)
     available_n = len(points)
     missing = Counter(g for f, _, _ in points for g in missing_groups(f, required))
     points = [(f, y, t) for f, y, t in points if not missing_groups(f, required)]
