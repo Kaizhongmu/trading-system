@@ -11,7 +11,7 @@ from statistics import mean, stdev
 
 from ..core import check, instant
 from ..observations import log_bps
-from . import day_residual, day_slot
+from . import day_guidance, day_residual, day_slot
 from .daily_data import history, pin, sessions, verify, versioned
 from .signal_factors import number
 
@@ -64,7 +64,7 @@ def _leg(parameters, card, inputs, *, overnight):
     )
 
 
-def _calculate(settings, card, baseline, previous, data):
+def _calculate(settings, card, baseline, previous, data, revenue=None):
     check(pin(data) == card["panel_version"] and list(data)[-1] == card["window_end"], "SEGMENT_PANEL")
     inputs = {k: [bars[settings[k]] for bars in data.values()] for k in ("market", "sector")}
     on, intra = [_leg(baseline["parameters"], card, inputs, overnight=v) for v in (True, False)]
@@ -77,7 +77,7 @@ def _calculate(settings, card, baseline, previous, data):
     detail = day_slot.complete(card["day_slot"], mu, card["sigma_on"], card["sigma_day"])
     impacts = card["events"]["impacts"]
     unpriced = any(x["on"] is None or x["id"] is None for x in impacts)
-    return dict(
+    trial = dict(
         status="research",
         periods=len(data) - 1,
         overnight=on,
@@ -95,6 +95,10 @@ def _calculate(settings, card, baseline, previous, data):
         unpriced_events=unpriced,
         candle_contribution_bps=detail["contribution_bps"],
     )
+    # Input only. Preserve the old receipt exactly when evidence is absent.
+    if revenue is not None:
+        trial["candidate_inputs"] = {"revenue_gap": revenue}
+    return trial
 
 
 def _consistent(card, previous, trial):
@@ -185,7 +189,8 @@ def comparison(engine, row, panel):
         symbols = [settings[k] for k in ("symbol", "market", "sector")]
         data, lag = history(panel, symbols, cal, card["at"], card["day_slot"]["days"])
         check(not lag, "LAGGED_DAILY")
-        trial = _calculate(settings, card, baseline, previous, data)
+        revenue = day_guidance.candidate_input(engine.feed, settings, card["target"], card["at"])
+        trial = _calculate(settings, card, baseline, previous, data, revenue)
         check(_consistent(card, previous, trial), "SEGMENT_OUTPUT_MISMATCH")
         receipt.update(trial)
     except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError, IndexError) as exc:
