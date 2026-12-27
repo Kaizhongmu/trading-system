@@ -21,8 +21,10 @@ else:
     from test_conditional_gate import sf, learning, DAY
 
 
-def panel_data(minor=0.036, count=313, adjust=False):
-    schedule = calendar_rows(date(2025, 1, 1), date(2026, 12, 1), available_at="2024-12-31T00:00:00Z")
+def panel_data(minor=0.036, count=313, adjust=False, *, sessions=None):
+    schedule = sessions or calendar_rows(
+        date(2025, 1, 1), date(2026, 12, 1), available_at="2024-12-31T00:00:00Z"
+    )
     days = {s["session_date"]: s for s in [r for r in schedule if r["open_at"]][:count]}
     panel = {}
     for j, (d, s) in enumerate(days.items()):
@@ -258,6 +260,23 @@ class Continuity(TestCase):
                     self.assertIsNone(candidates.scope_trial(current, days, active, True))
             self.assertEqual(b.read(candidates.DRAFT, key), draft)
             self.assertEqual(b.verify()["pending"], 0)
+
+    def test_unused_embargo_or_fit_only_cost_is_not_a_holdout_withdrawal(self):
+        with TemporaryDirectory() as temp, closing(
+            Book(Path(temp).resolve() / "fixture", "fixture")
+        ) as b:
+            state, _, stats, days, versions = numerical(b, count=318)
+            draft = b.read(candidates.DRAFT, state["submission"])
+            self.assertNotIn(next(reversed(days)), draft["panels"])
+            self.assertEqual(sum(bool(v) for v in draft["used_windows"].values()), 60)
+            _, panel, _ = panel_data(count=318)
+            for d in (list(days)[-1], list(days)[-2], list(days)[0]):
+                panel[d][1]["cost"] = None
+                panel[d][1]["row"].pop("execution")
+            self.assertTrue(candidates.supported(draft, panel, versions))
+            panel[list(days)[-2]][1]["z"].pop("ofi")
+            self.assertFalse(candidates.supported(draft, panel, versions))
+            self.assertFalse(candidates.supported(dict(draft, used_windows={}), panel, versions))
 
     def test_changing_execution_venue_keeps_prices_but_never_combines_thirty_plus_thirty(self):
         a, b = ["A", "first"], ["B", "second"]

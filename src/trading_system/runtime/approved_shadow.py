@@ -41,6 +41,7 @@ def _envelope(row, issued, *, code):
         for v in (
             row.get("opening_pin"),
             row.get("model_digest"),
+            row.get("gate_links", {}).get(row.get("model_digest"), {}).get("submission"),
             prior.get("snapshot_hash"),
             proof.get("payload"),
             proof.get("receipt"),
@@ -215,6 +216,7 @@ class Session:
             # A Part 2 incident blocks activation of the minute model only.
             check(not status, "HOLD_PART2")
             ctx.bind(self.home, settings, at, e.b.mode)
+            prior_only = row.copy()
             if ctx.pair:
                 check(self.produce, "R09_DUAL_APPROVAL")
                 row["flow_pair"] = ctx.pair
@@ -250,12 +252,20 @@ class Session:
                 row["residual_panels"] = params["factor_review"]["history"][slot_residual.NAME]
             if "opening_plan" in params["factor_review"]:
                 row["opening_plan"] = params["factor_review"]["opening_plan"]
+            from .gate_handoff import admit
+
+            grants = admit(e, ctx, row, at)
+            if grants:
+                row["gate_links"] = grants
             if row["controls"]:
                 from .approved_flow import load_model
 
                 row["ofi_model"] = load_model(e.b, row, at)
             self.loaded = (day, ctx)
         except source.ERRORS as exc:
+            if row.get("slot_ready"):
+                row = prior_only
+                self.loaded = None
             row["gaps"] = list(getattr(exc, "reason_codes", None) or [source.reason(exc)])
         actual = e.clock().astimezone(ET).isoformat() if e.clock else at
         check(instant(actual) >= instant(at), "SHADOW_CLOCK")
@@ -284,10 +294,17 @@ class Session:
                 and row.get("flow_pair") == ctx.pair,
                 "SHADOW_RESTART",
             )
+            from .gate_handoff import admit
+
+            check(admit(e, ctx, row, row["at"]) == row.get("gate_links", {}), "GATE_LINK")
             self.loaded = (day, ctx)
         ctx = self.loaded[1]
         check(ctx.pin == row["opening_pin"], "SHADOW_APPROVAL_CHANGED")
         ctx.current(self.home, settings, at, e.b.mode)
+        if row.get("gate_links"):
+            from .gate_handoff import current
+
+            current(e.b, row, at)
         return ctx
 
     def prepare_recovery(self, e, task, now):
@@ -831,6 +848,10 @@ class Session:
                     "SHADOW_VALIDITY",
                 )
                 source.confirm_slot(ctx, index, proof, panel)
+                if opening.get("gate_links"):
+                    from .gate_handoff import current
+
+                    current(e.b, opening, sent)
                 if veto := e.restored_minutes.gap(settings, at, day, end):
                     observation = None
                     guard.slot_holds(e.b, symbol, sent, [veto])

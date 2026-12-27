@@ -900,6 +900,11 @@ const shadowReasons={
   SHADOW_NOT_ENABLED:"未启用核准影子投递",NO_APPROVED_ACTIVATION:"本日尚无已启用的核准日卡",
   CONFIG_MISSING:"缺少独立授权配置",NO_SHADOW_DAY:"当日不在获准日程内",SHADOW_INDEPENDENCE:"交付和验收来源未分开",
   NO_SHADOW_REVIEW:"缺少盘前复核原件",SHADOW_EXPIRED:"授权已过期",SHADOW_VALIDITY:"分钟许可或行情有效期与原件不符",PRIVATE_INPUT:"原件的文件权限不符合要求",PRIVATE_DIRECTORY:"保管目录的权限不符合要求",SHADOW_CLOCK:"签发时钟回退",SHADOW_SLOT_EXPIRED:"本格已过期",
+  GATE_LINK:"送审包与训练记录不符，等待独立复核原件",GATE_ORIGIN:"缺少原提案或同次送审记录",
+  GATE_LINK_CLOCK:"拟合、送审或审批时序无效，等待符合时钟的新版本",GATE_NOT_PENDING:"送审资格已失效，等待重新检验",
+  GATE_SOURCE_RETIRED:"提案依据已撤回，等待新来源",GATE_PANEL_WITHDRAWN:"原配对样本已失效，等待新检验段",
+  GATE_FIT_CHANGED:"模型与送审系数或全表不符，等待匹配版本",GATE_EVALUATION_CHANGED:"复核结果与送审样本或对照不符",
+  GATE_FAMILY:"检验项目与预登记不一致，需独立复核",
   DAILY_ARCHIVE_UNAVAILABLE:"缺少已审核的日卡原件",NO_VALIDATED_SLOT_MODEL:"缺已验证的盘中模型",
   SHADOW_ROSTER:"股票、同业或指数与获准名单不符",SHADOW_SELECTION:"所选组合与锁定版本不符",
   WAITING_FOR_SLOT:"等待本日首个已闭合时格",NO_SLOT_REVIEW:"缺本格的独立回执",NO_FEATURE_DELIVERY:"缺本格特征原件",
@@ -1376,6 +1381,36 @@ function shadowExecution(x){
      details("日汇总及排除原因",view(r)));
   return out;
 }
+function gateUse(a,{submission,prior,day,symbol,slot,until,origin,tableRef}){
+  const f=a?.first;
+  const times=[a?.submitted_at,a?.fit_at,a?.reviewed_at,a?.approved_at,a?.loaded_at,until].map(Date.parse);
+  if(!a?.submission||a.comparison_ref!=="approved-gate/1/"+a.submission||!a.model_digest||!a.training||
+      !a.prior_card_id||!a.table_ref||!a.opening_pin||!a.model_review||!a.origin||!a.day||
+      (submission&&submission!==a.submission)||(prior&&prior!==a.prior_card_id)||(origin&&origin!==a.origin)||
+      (tableRef&&tableRef!==a.table_ref)||(day&&day!==a.day)||!times.every((t,i)=>Number.isFinite(t)&&(!i||t>=times[i-1]))||
+      (f&&(f.submission!==a.submission||f.model_digest!==a.model_digest||f.table_ref!==a.table_ref||
+        !f.forecast_id||f.prior_card_id!==a.prior_card_id||f.model_used!=="VALIDATED"||
+        !Number.isInteger(f.slot)||f.slot<0||!f.g_branch||!Number.isFinite(f.g)||f.g<.5||f.g>2||
+        !(times[4]<=Date.parse(f.end)&&Date.parse(f.end)<=Date.parse(f.issued_at)&&
+          Date.parse(f.issued_at)<=times[5]&&Date.parse(f.issued_at)-Date.parse(f.end)<=10000)))){
+    return p("无法将载入的模型与原送审包及发出记录相互核对。","warn");
+  }
+  const branch=a.branch==="primary_ofi"?"盘口":a.branch==="signed_volume"?"逐笔成交":"盘中";
+  const card=box("block gate-use",node("h4","状态门控 · "+(f?"已实际采用":"已载入，尚无适用预测")),
+    p("盘前载入 "+local(a.loaded_at)+" ET　·　"+branch+"模型 "+short(a.model_digest)+"　·　先验卡 "+short(a.prior_card_id)),
+    p("提案 "+short(a.origin)+"　·　送审包 "+short(a.submission)+"　·　倍率表 "+short(a.table_ref),"note"));
+  if(f){
+    card.append(p("首次采用 "+local(f.issued_at)+" ET　·　预测 "+short(f.forecast_id)+"　·　倍率 "+num(f.g,6)));
+    if(day!==a.day||slot!==f.slot)card.append(button("查看首次采用的预测与误差",()=>{
+      const key="research.journal.核准影子时格",choice={id:a.day+"/"+symbol,slot:f.slot};
+      localChoices.set(key,choice);
+      try{sessionStorage.setItem(key,JSON.stringify(choice))}catch{}
+      switchView("live");
+    }));
+  }else card.append(p("等待这套模型实际发出预测。开盘预热、停报和其他分支不计入。","note"));
+  card.append(details("核对审批、训练及首次使用原件",view(a)));
+  return card;
+}
 function candidatePanel(note,why){
   const x=note.conditional_candidate;
   if(!x)return null;
@@ -1496,6 +1531,9 @@ function shadowReview(x){
       if(note.study_id)out.append(p("研究拟合 "+short(note.study_id)+"，尚未启用。"));
       const candidate=candidatePanel(note,why);
       if(candidate)out.append(candidate);
+      const state=note.conditional_candidate,follow=state?.submission&&x.gate_followup?.[state.submission];
+      if(follow&&state.status==="REVIEW_REQUIRED")out.append(gateUse(follow,{
+        submission:state.submission,origin:state.origin.card_ref,tableRef:state.table_ref,symbol:x.symbol,until:x.as_of}));
       const others=note.decisions.filter(c=>!candidate||c.candidate!=="gate_lookup");
       if(others.length)out.append(table(["候选","本期处理"],others.map(c=>[c.candidate,why(c.reasons)])));
       if(note.watch.length)out.append(table(["现用因子","观测日","原版减移除后得分"],note.watch.map(v=>[v.factor,v.day_count,v.day_count?num(v.gain_nats,5):"待观察"])));
@@ -1569,11 +1607,13 @@ function approvedResult({symbol,day,slot}){
       if(x.excluded_slots?.length)out.append(p("已隔离 "+x.excluded_slots.length+" 条预热记录。同日其余结果可单独核对，原日汇总不展示。","warn"));
       out.append(p((x.excluded_slots?.length?"同版先验用于以下可核的 ":"同版先验实际进入 ")+x.uses+" 个预测。"+(x.uses?"首末格 "+hm(x.first)+" 至 "+hm(x.last)+" ET。":"")));
       if(x.first_issue)out.append(firstUse(x));
+      for(const item of x.gate_adoptions||[])out.append(gateUse(item,{prior:x.daily.prior?.prior_card_id,
+        symbol:x.symbol,day:x.day,slot:x.slot,until:x.as_of}));
       if(x.executions)out.append(shadowExecution(x));
       if(!x.excluded_slots?.length)out.append(shadowReview(x));
       const n=x.next;
       out.append(node("h4","后续模型"),p(n?n.day+" 锁定 "+short(n.model_digest)+"，训练样本 "+n.samples+"。"+n.reason+
-          (n.first?"　首次实际使用 "+hm(n.first)+" ET。"+(n.first_branch?"所用模型 "+short(n.first_model)+"。":""):"　当日尚无可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));
+          (n.first_issued_at&&n.first_forecast?"　首次实际发出 "+hm(n.first_issued_at)+" ET，预测 "+short(n.first_forecast)+"，窗口起点 "+hm(n.first)+" ET。"+(n.first_branch?"所用模型 "+short(n.first_model)+"。":""):"　当日尚无完整模型实际发出的可核预测。"):"尚无下一期获准版本。当前记录保留原模型。"));
       keepResultPlace(out,["approved",symbol,day,slot,x.daily?.prior?.prior_card_id,x.issue?.forecast?.forecast_id]);
       version=next;
     }catch{

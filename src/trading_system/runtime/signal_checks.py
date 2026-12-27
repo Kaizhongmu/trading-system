@@ -148,7 +148,7 @@ def issued_under_rule(p, allowed, factors):
     )
 
 
-def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False):
+def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False, used=None):
     """Fit each side on one common row set, then issue before scoring."""
     names = list(dict.fromkeys([*spec["before"], *spec["after"]]))
     allowed = set(spec["allowed_models"]) if "allowed_models" in spec else None
@@ -198,6 +198,7 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
             model["gate"] = baseline["gate"]
         trace[-1].update(before_model=pin(baseline), after_model=pin(model))
         beta = None if ablation_only or plan and len(flow_days) < OOS else ofi_fit(batch, params)
+        recorded = False
         for day in dates:
             cutoff = review_cutoff(day, at)
             test = [
@@ -248,6 +249,14 @@ def run_trial(spec, days, panel, partitions, params, at, *, ablation_only=False)
                 for p, (mean, control, ofi) in zip(test, pairs)
             ]
             daily[day] = daily_deltas(deltas)
+            if used is not None and all(number(v) for v in daily[day].values()):
+                if not recorded:
+                    for p in batch:
+                        used.setdefault(p["day"], [])
+                    recorded = True
+                # Daily net scores use only windows with an executable horizon.
+                slots = {p["slot"] for p, r in zip(test, deltas) if "net" in r}
+                used[day] = sorted(set(used.get(day, [])) | slots)
     return dict(daily=daily, folds=trace, gated=spec["gate"])
 
 
@@ -299,13 +308,13 @@ def _classify(name, reports, family, trial, spec):
     )
 
 
-def validate_trials(specs, days, panel, params, at):
+def validate_trials(specs, days, panel, params, at, *, used=None):
     """Register every comparison before reading outcomes. BY includes failures."""
     hypotheses = [name + "/" + key for name in specs for key in GAINS]
     partitions = list(folds(panel, days))
     reports, trials = {}, {}
     for name, spec in specs.items():
-        trial = run_trial(spec, days, panel, partitions, params, at)
+        trial = run_trial(spec, days, panel, partitions, params, at, used=used)
         trials[name] = trial
         common = {d for d, row in trial["daily"].items() if all(number(v) for v in row.values())}
         trial["observed"] = {

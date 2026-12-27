@@ -325,8 +325,9 @@ def _learn(rows, days, names, settings, at, weekly, *, registered=False, forward
     for spec in specs.values():
         spec["comparison_plan"] = common_plan
     family, reports = None, {}
+    used = {} if forward else None
     if weekly and names and len(dates) >= train.TRAIN + train.EMBARGO + train.TEST:
-        family, reports = validate_trials(specs, days, rows, params, at)
+        family, reports = validate_trials(specs, days, rows, params, at, used=used)
     return dict(
         train_days=count,
         train_observations=len(eligible),
@@ -350,7 +351,7 @@ def _learn(rows, days, names, settings, at, weekly, *, registered=False, forward
         study_id=bind(fitted) if fitted else None,
         watch=watch,
         trials=reports,
-        **(dict(family=family) if forward else {}),
+        **(dict(family=family, used_windows=used) if forward else {}),
     )
 
 

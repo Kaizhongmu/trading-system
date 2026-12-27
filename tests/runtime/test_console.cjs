@@ -1244,3 +1244,24 @@ test("the historical slot binds the seven-second decision and the first issue se
   assert.ok(ctx.firstUse({...x,daily:{...d,model_digest:"book"},first_issue:active}));
   assert.throws(()=>ctx.firstUse({...x,first_issue:{...active,model_digest:"book"}}));
 });
+
+test("a reviewed gate load and its first eligible use require the same branch, card, table and time",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const ctx={p:x=>x,box:(...x)=>({x,append(...y){this.x.push(...y)}}),node:(_,x)=>x,num:(x,n)=>x.toFixed(n),
+    short:x=>x,local:x=>x,view:x=>x,details:x=>x,button:x=>x};
+  vm.runInNewContext(source.slice(source.indexOf("function gateUse("),source.indexOf("function candidatePanel(")),ctx);
+  const a={submission:"id",origin:"o",comparison_ref:"approved-gate/1/id",table_ref:"t",prior_card_id:"p",model_digest:"m",
+    training:"tr",model_review:"review",day:"2026-03-31",opening_pin:"pin",submitted_at:"2026-03-28T03:59:00Z",
+    fit_at:"2026-03-31T09:00:00Z",reviewed_at:"2026-03-31T12:30:00Z",approved_at:"2026-03-31T12:45:00Z",
+    loaded_at:"2026-03-31T13:00:00Z",first:null};
+  const f={model_used:"VALIDATED",slot:1,prior_card_id:"p",model_digest:"m",forecast_id:"x",submission:"id",table_ref:"t",
+    g:.8,g_branch:"range_bound",end:"2026-03-31T13:34:00Z",issued_at:"2026-03-31T13:34:08Z"};
+  const show=(r,opts={})=>ctx.gateUse(r,{submission:"id",prior:"p",until:"2026-03-31T13:34:08Z",...opts});
+  assert.match(show(a).x.join("/"),/尚无适用预测/);
+  assert.match(show({...a,first:f}).x.join("/"),/实际采用.*0.800000.*查看首次/);
+  for(const changed of [{model_digest:"m2"},{model_used:"WARMUP_DRIFT"},{table_ref:"v2"},{prior_card_id:"new"},
+      {issued_at:"2026-03-31T13:34:09Z"},{submission:"other"}]){
+    assert.match(show({...a,first:{...f,...changed}}),/无法/);
+  }
+  assert.match(show(a,{tableRef:"other"}),/无法/);
+});

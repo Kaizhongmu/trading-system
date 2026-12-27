@@ -227,7 +227,7 @@ def _family(key, trials, totals):
     )
 
 
-def evidence(panel, versions, first_slot):
+def evidence(panel, versions, first_slot, windows):
     """Bind the additional inputs accepted for each fold, not just the issued forecasts.
 
     The panel already pins the card, features and outcome. An independent OFI
@@ -237,6 +237,7 @@ def evidence(panel, versions, first_slot):
     refs = {}
     for day, version in versions.items():
         rows = []
+        traded = set(windows[day])
         for p in panel[day]:
             if p["slot"] < first_slot:
                 continue
@@ -248,10 +249,9 @@ def evidence(panel, versions, first_slot):
                     p.get("comparison_mode"),
                     p.get("comparison_ref"),
                     p["z"].get("ofi"),
-                    p["cost"],
-                    q.get("cost_receipt"),
-                    q.get("approved_execution"),
-                    row.get("execution"),
+                    [p["cost"], q.get("cost_receipt"), q.get("approved_execution"), row.get("execution")]
+                    if p["slot"] in traded
+                    else None,
                 ]
             )
         check(rows, "GATE_EVIDENCE_CHANGED")
@@ -263,7 +263,9 @@ def supported(submission, panel, versions):
     previous = submission["panels"]
     if not previous or any(versions.get(d) != v for d, v in previous.items()):
         return False
-    return submission.get("evidence") == evidence(panel, previous, submission["plan"]["first_slot"])
+    return bool(submission.get("used_windows")) and submission.get("evidence") == evidence(
+        panel, previous, submission["plan"]["first_slot"], submission["used_windows"]
+    )
 
 
 def _draft(b, state, note, stats, days, panel, versions):
@@ -285,7 +287,13 @@ def _draft(b, state, note, stats, days, panel, versions):
         stats["trials"],
         stats["family"],
     )
-    return dict(
+    from .gate_handoff import bindings
+
+    used = dict(stats["used_windows"])
+    for batch in batches:
+        used.setdefault(batch[0]["day"], [])
+    original = {d: versions[d] for d in sorted(used)}
+    draft = dict(
         schema="conditional-review/1",
         status="REVIEW_REQUIRED",
         symbol=note["symbol"],
@@ -302,8 +310,9 @@ def _draft(b, state, note, stats, days, panel, versions):
         method=gate.VERSION,
         parameters=state["parameters"],
         plan=stats["comparison_plan"],
-        panels=versions,
-        evidence=evidence(panel, versions, stats["comparison_plan"]["first_slot"]),
+        panels=original,
+        used_windows=used,
+        evidence=evidence(panel, original, stats["comparison_plan"]["first_slot"], used),
         fit=fit,
         fit_days=[g[0]["day"] for g in batches],
         family=family,
@@ -312,6 +321,8 @@ def _draft(b, state, note, stats, days, panel, versions):
         orders=False,
         day_credit=0,
     )
+    draft["bindings"] = bindings(draft)
+    return draft
 
 
 def finish(b, state, note, stats, days, panel, versions, plan):

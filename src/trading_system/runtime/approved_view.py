@@ -163,6 +163,76 @@ def _slot_view(row, rec):
     return result
 
 
+def _gate_links(book, row, at):
+    """The only provenance for a load is the reviewed model's explicit reference.
+    An opening drift or a valid issue on a different branch cannot be its first use."""
+    if not row.get("gate_links"):
+        return {}
+    from . import gate_handoff
+
+    check(row["slot_ready"] and _read(book, DAY, row["day"], at) == row, "GATE_LINK")
+    links = {}
+    for model, link in row["gate_links"].items():
+        selected = switch.model(row, link["branch"]) if row.get("flow_pair") else row
+        key = link["submission"]
+        draft, note = gate_handoff._trial(book, key, row["at"])
+        check(
+            model == selected["model_digest"] == link["model_digest"]
+            and link["opening_pin"] == row["opening_pin"]
+            and link["prior_card_id"] == row["prior"]["prior_card_id"]
+            and link["table_ref"] == bind(draft["fit"]["gate"])
+            and link["table_ref"] == selected["frozen_model"]["conditional"]["grant"]["table_ref"]
+            and selected["frozen_model"]["coefficients"] == draft["bindings"]["coefficients"]
+            and link["series"] == draft["series"]
+            and link["origin"] == draft["origin"]["card_ref"]
+            and note["source_day"] == link["source_day"]
+            and draft["base"] == link["base"]
+            and draft["target"] <= row["day"]
+            and link["submitted_at"] == draft["at"]
+            and instant(link["submitted_at"])
+            <= instant(link["fit_at"])
+            <= instant(link["reviewed_at"])
+            <= instant(link["approved_at"])
+            <= instant(row["at"]),
+            "GATE_LINK",
+        )
+        links[key] = dict(
+            link,
+            day=row["day"],
+            loaded_at=row["at"],
+            version=selected["model_version"],
+            model_review=selected["model_review"],
+            first=None,
+        )
+    inspect = scoring.historical_checker(row)
+    for k, rec, _ in _day_slots(book, row, at):
+        if not inspect(rec):
+            continue
+        use = gate_handoff.use(row, rec)
+        if not use or links[use["submission"]]["first"]:
+            continue
+        check(
+            k == row["day"] + "/" + str(rec["slot"]) and _read(book, SLOT, k, at) == rec,
+            "SHADOW_ROW_CHANGED",
+        )
+        switch.verify_record(book, k, rec)
+        links[use["submission"]]["first"] = use
+        if all(v["first"] for v in links.values()):
+            break
+    return links
+
+
+def _day_slots(book, row, at):
+    # Select by receipt clock so that malformed identifiers cannot disappear
+    # from a day view. Limit the scan to this exchange date, using by_time.
+    day = row["day"]
+    start = et(day, "00:00").isoformat()
+    last = min(utc(et(day, "23:59:59.999999").isoformat()), utc(at))
+    for key, rec, _ in book.rows(SLOT, last, after=start):
+        check(rec["day"] == day and key == day + "/" + str(rec["slot"]), "SHADOW_ROW_CHANGED")
+        yield key, rec, None
+
+
 def project(book, at, *, symbol, day, slot=None):
     ticker(symbol)
     check(
@@ -262,9 +332,9 @@ def project(book, at, *, symbol, day, slot=None):
     first_issue = None
     usage = []
     excluded = []
-    for key, r, _ in book.rows(SLOT, at, after=et(day, "00:00").isoformat()):
-        if r["day"] != day:
-            continue
+    if row.get("gate_links"):
+        payload["gate_adoptions"] = list(_gate_links(book, row, at).values())
+    for key, r, _ in _day_slots(book, row, at):
         state = inspect(r)
         if state is None:
             check(
@@ -317,12 +387,35 @@ def project(book, at, *, symbol, day, slot=None):
             )
             payload.setdefault("training", []).append(note)
     nxt = None
-    for _, later, _ in book.rows(DAY, at, after=et(day, "00:00").isoformat()):
+    wanted = {
+        s["submission"]
+        for note in payload.get("training", [])
+        if (s := note.get("conditional_candidate"))
+        and s.get("submission")
+        and s["status"] == "REVIEW_REQUIRED"
+    }
+    for later_id, later, _ in book.rows(DAY, at, after=et(day, "00:00").isoformat()):
         if later["day"] > day and later["settings"] == row["settings"] and later["slot_ready"]:
+            if nxt and not wanted:
+                break
+            check(
+                later_id == later["day"] and _read(book, DAY, later_id, at) == later, "SHADOW_ROW_CHANGED"
+            )
+            if wanted and any(
+                link["submission"] in wanted for link in later.get("gate_links", {}).values()
+            ):
+                for key, info in _gate_links(book, later, at).items():
+                    if key in wanted:
+                        payload.setdefault("gate_followup", {})[key] = info
+                        wanted.remove(key)
+            if nxt:
+                continue
             later_check = scoring.historical_checker(later)
             first = None
-            for key, v, _ in book.rows(SLOT, at, after=later["at"]):
-                if v["day"] == later["day"] and later_check(v):
+            for key, v, _ in _day_slots(book, later, at):
+                if later_check(v) and (
+                    not v.get("application") or v["application"]["model_used"] == "VALIDATED"
+                ):
                     check(
                         key == later["day"] + "/" + str(v["slot"]) and _read(book, SLOT, key, at) == v,
                         "SHADOW_ROW_CHANGED",
@@ -340,6 +433,8 @@ def project(book, at, *, symbol, day, slot=None):
                 reason=later["decision"],
                 samples=later["samples"],
                 first=first["end"] if first else None,
+                first_issued_at=first["forecast"]["issued_at"] if first else None,
+                first_forecast=first["forecast"]["forecast_id"] if first else None,
                 **(
                     dict(
                         first_branch=first["flow_choice"]["branch"],
@@ -349,7 +444,8 @@ def project(book, at, *, symbol, day, slot=None):
                     else {}
                 ),
             )
-            break
+            if not wanted:
+                break
     return dict(
         payload,
         status=status,
@@ -429,6 +525,10 @@ def current(b, at, *, enabled):
         if not row["slot_ready"]:
             return result
         src.confirm_models(delivery, plan)
+        if row.get("gate_links"):
+            from .gate_handoff import current as current_links
+
+            current_links(b, row, at)
         check(not guard.outstanding(b, at, row["symbol"], "PART2"), "HOLD_PART2")
         if not today or not today["slots"]:
             return dict(result, gaps=["WAITING_FOR_SLOT"])
