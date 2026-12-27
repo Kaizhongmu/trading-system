@@ -84,6 +84,10 @@ def exercise(page, width, destination, port, archived=False):
     current = opened.value.json()
     assert current["view"] == "current" and current["report"] is None
     assert current["mode"] == "local" and current["selection"] and current["research"]
+    if current.get("chart") and not current["chart"].get("error"):
+        page.locator("#tape h2").wait_for()
+        assert page.url.endswith("#live")
+        page.locator('nav a[href="#research"]').click()
     page.get_by_label("历史研究方向", exact=True).wait_for()
     report_query = "/api/desk?view=report" if archived else "/api/desk?"
     with page.expect_response(lambda r: report_query in r.url) as checked:

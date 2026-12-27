@@ -92,6 +92,7 @@ const words={
   SEC_EXHIBIT_UNLINKED:"主文未明确引用该业绩公告附件。",SEC_RELEASE_FACT_REQUIRED:"缺少公司正式公告中的具体事实，不能以观点代替。",
   SEC_GUIDANCE_UNVERIFIED:"公司指引尚未独立核实，单凭财报披露无法认定指引变化。",SEC_CONFLICTING_FILINGS:"申报对应关系不唯一，须核对主文与公告。",
   SEC_AMENDMENT_REVIEW:"8-K 修订件需另行复核，不能作为首次事件。",SEC_ITEM_202_REQUIRED:"缺少 8-K 第 2.02 项的确切标记。",
+  SEC_TLS:"SEC 证书未通过校验，未接收本次资料",SEC_DOCUMENT:"该项申报的文件路径不合规，已跳过",
   SEC_SYMBOL_SCOPE:"缺少获准的公司申报映射。",SEC_SYMBOL_MISMATCH:"申报主体与研究标的不符。",SEC_RELEASE_CLOCK:"公告首发时间待核，不能采用 SEC 受理时间。",
   web_search:"Web Search 索引",SEARCH_NOT_CONNECTED:"本次读取未连接逐题搜索",subscription_web:"低频订阅检索",SOURCE_MATERIAL_REQUIRED:"待核原件",NO_CONTROL_REVIEW:"缺少独立复核件",
   SHADOW_CONTROL_REVIEW:"复核件已失效或与原件不符",FLOW_NO_ANCHOR:"本格没有开格前盘口",NO_FROZEN_MODEL:"无冻结模型",INCOMPLETE_FEATURES:"历史特征不全"
@@ -495,20 +496,20 @@ function candles(canvas,values){
   const line=(x0,y0,x1,y1,color)=>{ctx.beginPath();ctx.strokeStyle=color;ctx.moveTo(x0,y0);ctx.lineTo(x1,y1);ctx.stroke()};
   ctx.font='11px system-ui';ctx.textAlign="left";ctx.textBaseline="middle";
   for(let j=0;j<4;j++){
-    const level=hi-j*range/3;line(left,y(level),right,y(level),"#e2ebe9");
-    ctx.fillStyle="#526c6e";ctx.fillText(money(level),right+6,y(level));
+    const level=hi-j*range/3;line(left,y(level),right,y(level),"#363c44");
+    ctx.fillStyle="#abb4bf";ctx.fillText(money(level),right+6,y(level));
   }
-  ctx.setLineDash([4,4]);line(left,y(last.close),right,y(last.close),"#6e938c");ctx.setLineDash([]);
+  ctx.setLineDash([4,4]);line(left,y(last.close),right,y(last.close),"#95b5b0");ctx.setLineDash([]);
   for(const [i,v] of values.entries()){
     if(v.close==null)continue;
     const top=y(Math.max(v.open,v.close)),bottom=y(Math.min(v.open,v.close));
-    const color=v.close>=v.open?"#00735c":"#ac4641",cw=Math.max(2,Math.min(22,spacing*.65));
+    const color=v.close>=v.open?"#70d6b1":"#ff9086",cw=Math.max(2,Math.min(22,spacing*.65));
     line(x(i),y(v.high),x(i),y(v.low),color);
     ctx.fillStyle=color;ctx.fillRect(x(i)-cw/2,top,cw,Math.max(1.25,bottom-top));
     const vh=30*v.volume/vol;
-    ctx.fillStyle=v.close>=v.open?"#93cfbc":"#ebbbb4";ctx.fillRect(x(i)-cw/2,h-24-vh,cw,vh);
+    ctx.fillStyle=v.close>=v.open?"#387763":"#994f4d";ctx.fillRect(x(i)-cw/2,h-24-vh,cw,vh);
   }
-  ctx.textAlign="center";ctx.fillStyle="#526c6e";
+  ctx.textAlign="center";ctx.fillStyle="#abb4bf";
   const keys=w>480?[0,5,10,15,values.length-1]:[0,Math.floor(values.length/2),values.length-1];
   for(const i of [...new Set(keys)])if(values[i])ctx.fillText(values[i].day.slice(5),Math.max(22,x(i)),h-9);
 }
@@ -883,16 +884,16 @@ function draw(canvas,series){
   const ctx=canvas.getContext("2d");ctx.scale(ratio,ratio);
   const max=Math.max(.01,...series.map(x=>Math.abs(x[2]||0)+(x[3]||0)))*1.1;
   const x=i=>48+(w-76)*i/Math.max(1,series.length-1), y=v=>h/2-10-v/max*(h/2-30);
-  ctx.font="11px system-ui";ctx.fillStyle="#586d70";
+  ctx.font="11px system-ui";ctx.fillStyle="#abb4bf";
   for(const v of [-max,0,max]){
     ctx.fillText(num(v,1),0,y(v)+3);
-    ctx.strokeStyle=v?"#e1eae7":"#b4c8bf";
+    ctx.strokeStyle=v?"#363c44":"#627471";
     ctx.beginPath();ctx.moveTo(45,y(v));ctx.lineTo(w-15,y(v));ctx.stroke();
   }
   for(let i=0;i<series.length;i+=Math.max(1,Math.ceil(series.length/(w<500?3:6)))){
     ctx.fillText(hm(series[i][1]).slice(0,5),x(i)-16,h-4);
   }
-  for(const [delta,color] of [[1,"#90bbb0"],[-1,"#90bbb0"],[0,"#056f60"]]){
+  for(const [delta,color] of [[1,"#668e85"],[-1,"#668e85"],[0,"#79dfc2"]]){
     ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=delta?1:2;
     ctx.beginPath();let prev=false;
     series.forEach(([idx,,mu,s],i)=>{
@@ -1075,10 +1076,24 @@ function liveRevision(d,now){
     typeof session.minute_bridge==="boolean"?minuteText(d):null,
     deadlines.map(t=>now>=Date.parse(t)),now>=end]);
 }
+function studyShelf(open){
+  const slot=box("");
+  const shelf=details("历史研究对照",slot,"展开时核验匿名样本，查看历史行情和盘口。");
+  shelf.dataset.studies="true";
+  function change(){
+    if(!shelf.isConnected||mode||page!=="live")return;
+    if(shelf.open)slot.replaceChildren(historyPanel());
+    else {resetPast();slot.replaceChildren();}
+  }
+  shelf.ontoggle=change;
+  if(open)shelf.open=true;
+  return shelf;
+}
 function live(d,poll=false){
   const root=body.firstElementChild;
   const revision=mode?null:liveRevision(d,Date.now());
-  const historyReady=d.mode!=="local"||(archivedPoint?.node.isConnected&&pastPanel?.isConnected);
+  const openStudy=!!root?.querySelector?.("details[data-studies][open]");
+  const historyReady=d.mode!=="local"||(archivedPoint?.node.isConnected&&(!openStudy||pastPanel?.isConnected));
   if(poll&&!mode&&!postingRefresh&&!awaitingRefresh&&historyReady&&livePanels.get(root)===revision){
     pollJournals(root);
     return;
@@ -1093,7 +1108,7 @@ function live(d,poll=false){
   const valid=Boolean(mode||d.mode==="fixture"||currentLocal(a,Date.now()));
   let show=valid&&model?.mean_bps!=null;
   const s=d.active_settings||d.selection;
-  let out=box("",title("03　盘中预测",s.symbol+" · 未来六分钟",s.minutes+" 分钟一格，使用已经结束的行情柱。"+(mode?"仅展示隔离回放中写入的预测。":"过期或必需行情缺失时停止展示数值。")));
+  let out=box("liveEvidence",title("03　盘中预测",s.symbol+" · 未来六分钟",s.minutes+" 分钟一格，使用已经结束的行情柱。"+(mode?"仅展示隔离回放中写入的预测。":"过期或必需行情缺失时停止展示数值。")));
   const approved=shadowArea(d,true);
   if(approved)out.append(approved);
   if(d.incidents?.length||d.clearances?.length)out.append(recoveryPanel(d,"live"));
@@ -1111,6 +1126,8 @@ function live(d,poll=false){
   if(show){
     const factors=details("时格因子与质量",view({因子:a.factors,数据质量:a.quality}));
     factors.dataset.point=[d.mode,mode,a.symbol,a.day,a.end,a.at].join("/");
+    factors.id="issueEvidence";
+    factors.dataset.forecast=model.digest||"";
     const previous=body.querySelector("details[data-point][open]");
     if(previous?.dataset.point===factors.dataset.point)factors.open=true;
     const note=model.cost_bps==null?"缺少往返成本，不提供方向建议":Math.abs(model.mean_bps)<=model.cost_bps?"预测幅度不够覆盖成本":"预测幅度超过估计往返成本，仅作研究";
@@ -1124,7 +1141,7 @@ function live(d,poll=false){
   if(!mode&&typeof d.service?.minute_bridge==="boolean")out.append(minutePanel(d));
   if(d.series.some(x=>x[2]!==null)){
     const canvas=node("canvas"); canvas.setAttribute("aria-label","日内预测轨迹与上下一个标准差"); canvas.setAttribute("role","img");
-    out.append(panel(s.symbol+" · "+d.day+" 日内预测记录",p("深线为六分钟预测，浅线为上下一个标准差。缺口保留为空白。"),canvas));requestAnimationFrame(()=>draw(canvas,d.series));
+    out.append(panel(s.symbol+" · "+d.day+" 日内预测记录",p("中线为六分钟预测，两侧为上下一个标准差。缺口保留为空白。"),canvas));requestAnimationFrame(()=>draw(canvas,d.series));
   }
   if(mode&&show)out.append(resultBlock({run:mode,symbol:a.symbol,day:a.day,slot:a.slot}));
   if(!mode){
@@ -1132,7 +1149,7 @@ function live(d,poll=false){
     if(journal)out.append(journal);
     if(d.mode==="local"){
       if(postingRefresh||awaitingRefresh)out.append(p("正在更新本机资料。完成后重新核对选中的历史原件。","note"));
-      else out.append(historyPoint(null,d.archived_history),historyPanel());
+      else out.append(historyPoint(null,d.archived_history),studyShelf(openStudy));
     }
   }
   if(d.series.length)out.append(panel(s.symbol+" · "+d.day+" 最近时格 · 历史",table(["格末","预测","上涨概率","波动","状态"],d.series.slice(-12).reverse().map(x=>[hm(x[1]),ret(x[2]),pct(x[4]),bp(x[3]),x[2]==null?"停报":"研究记录"]))));
@@ -1621,7 +1638,8 @@ function boardContext(d){
       ?currentCost(issue,d.mode==="local",now):null;
   const issueReasons=[...(issue?.prediction?.gaps||[]),...(d.day_gaps||[])];
   const stopped=issue&&(issue.prediction?.status==="NO_PREDICTION"||d.slot_status?.state==="STOPPED");
-  const reason=d.price_study?"本次仅回放日线。":
+  const reason=d.active_settings?.symbol&&d.active_settings.symbol!==symbol?"选股已切换，等待下一次准备。当前标的尚未签发。":
+    d.price_study?"本次仅回放日线。":
     stopped?"本格停报 · "+([...new Set(issueReasons)].slice(0,3).map(tr).join(" · ")||"尚无合格预测。"):
     issue&&!eligible?"上一格已失效，等待下一次合格签发。":
     issueReasons.length?"本格停报 · "+[...new Set(issueReasons)].slice(0,3).map(tr).join(" · "):
@@ -1637,7 +1655,11 @@ function showBoard(d){
   PriceBoard.show(d,ctx);
 }
 function render(poll=false){
-  const d=state;page=location.hash.slice(1);
+  const d=state;
+  if(!location.hash&&!location.search&&!mode&&d.mode==="local"&&d.selection&&d.chart&&!d.chart.error){
+    history.replaceState(history.state,"","#live");
+  }
+  page=location.hash.slice(1);
   if(!["research","day","live","report","log"].includes(page))page="research";
   if(page!=="live"||mode||d.mode!=="local"){resetPast();forgetPoint(true);}
   progressRefresh(d);

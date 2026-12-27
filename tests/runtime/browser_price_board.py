@@ -132,6 +132,23 @@ def browse(port, width, home):
         expect(left).to_contain_text("75.20")
         expect(right).to_contain_text(key)
         expect(right).to_contain_text("09:34:08")
+        first = right.locator("article").first
+        forecast = data["live"]["prediction"]
+        expect(first).to_contain_text("模型方向")
+        expect(first).to_contain_text(f"{forecast['p_up']*100:.1f}%")
+        assert first.locator(".driver").count() <= 2
+        expect(first).to_contain_text("数据截止")
+        expect(first).to_contain_text("成本未知")
+        if width < 600:
+            left.locator(".mobileJump").click()
+            expect(first).to_be_in_viewport()
+            first.locator(".mobileJump").click()
+            expect(left).to_be_in_viewport()
+        first.get_by_role("button", name="查看时格依据 ↓").click()
+        assert page.locator("#issueEvidence").evaluate("el=>el.open")
+        expect(page.locator("#issueEvidence")).to_have_attribute(
+            "data-forecast", forecast["digest"]
+        )
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         path = home / "quote-display" / "AAA.json"
         new = json.loads(path.read_bytes())
@@ -168,6 +185,8 @@ def browse(port, width, home):
         defer(1)
         choose("ZZZ")
         expect(right).not_to_contain_text(key)
+        expect(right).to_contain_text("等待下一次准备")
+        expect(page.locator("#issueEvidence")).to_have_count(0)
         expect(page.locator("#body")).to_contain_text("等待下一次准备")
         expect(left).to_contain_text("75.50")
         # A's prior selection base is stale. A late POST cannot win even after restart.
@@ -213,6 +232,7 @@ def browse(port, width, home):
         advance(start.replace(minute=44, second=9))
         page.reload()
         expect(right.locator("article").first).to_contain_text("本格停报")
+        expect(right.locator(".forecastHero,.driver,.evidenceLink")).to_have_count(0)
         expect(right.locator("article").first).not_to_contain_text("上一格已失效")
         advance(start.replace(hour=13, minute=0, second=0))
         page.reload()
