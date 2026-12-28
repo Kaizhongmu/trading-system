@@ -1,4 +1,4 @@
-"""Startup argument plumbing only. No worker, account, network or live workspace."""
+"""CLI source switches with mock providers. No worker, account, network or live workspace."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from trading_system.runtime import __main__ as cli
+from trading_system.runtime import __main__ as cli, connections, subscription
 
 ROLES = ("agent1", "agent2", "agent3", "learning")
 READY = dict(automatic_daily=True, reader=True, subscription=True, public_filings=True,
@@ -76,8 +76,50 @@ class NetworkCLI(TestCase):
                 options = cli._options()
                 self.assertFalse(options.reader or options.fetch_daily or options.subscription
                                  or options.public_filings or options.collect_originals or options.search_roles)
-        with patch.object(sys, "argv", ["./trade", "replay", "--reader"]):
-            self.assertTrue(cli._options().reader)
+        for switch, enabled in (("--reader", True), ("--no-reader", False)):
+            with patch.object(sys, "argv", ["./trade", "replay", switch]):
+                self.assertIs(cli._options().reader, enabled)
+
+    def test_manual_opt_out_rejected_before_workspace_preflight_or_dispatch(self):
+        fixed = "2026-12-27T20:00:00-05:00"
+        self.args = ["--root", str(self.home / "desk"), "--archive", str(self.home / "unused")]
+        with (
+            patch.object(cli, "stamp", return_value=fixed),
+            patch.object(subscription, "_now", return_value=fixed),
+            patch.object(subscription, "preflight") as preflight,
+            patch.object(subscription, "client", return_value=("mock-provider", {})),
+            patch.object(cli.subprocess, "Popen", side_effect=OSError("mock-launch")) as launch,
+            patch.object(connections, "receive_public", return_value={}) as receive,
+            patch.object(cli, "show"),
+        ):
+            for action, flags in (
+                ("research", ("--role", "agent1", "--no-subscription")),
+                ("research", ("--role", "agent1", "--no-agent1-search")),
+                ("research", ("--role", "agent1", "--no-subscription", "--agent1-search")),
+                ("subscription-status", ("--no-subscription",)),
+                ("filings", ("--no-public-filings",)),
+            ):
+                with self.subTest(action=action, flags=flags):
+                    with self.assertRaisesRegex(ValueError, "^SOURCE_OPTION_SCOPE$"):
+                        self.invoke(action, *flags)
+                    self.assertFalse((self.home / "desk").exists())  # No ledger or daily reservation.
+                    preflight.assert_not_called()
+                    launch.assert_not_called()
+                    receive.assert_not_called()
+
+            # The same manual calls without service switches can reach the mocked providers.
+            self.invoke("research", "--role", "agent1")
+            preflight.assert_called_once()
+            launch.assert_called_once()
+            self.invoke("filings")
+            receive.assert_called_once()
+
+    def test_service_source_switches_are_not_ignored_by_other_commands(self):
+        for switch in ("--subscription", "--public-filings", "--no-collect-originals",
+                       "--no-fetch-daily", "--require-active", *("--" + r + "-search" for r in ROLES)):
+            with self.subTest(switch=switch), patch.object(sys, "argv", ["./trade", "replay", switch]):
+                with self.assertRaisesRegex(ValueError, "^SOURCE_OPTION_SCOPE$"):
+                    cli._options()
 
     def existing(self, ready, *flags, fail=False):
         with patch.object(cli, "contact", return_value=ready) as contact, patch.object(

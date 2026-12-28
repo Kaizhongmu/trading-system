@@ -69,6 +69,7 @@ const words={
   SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
   SLOT_DEADLINE:"已错过时格时限",LATE_COMPUTE:"计算超过格末十秒",ISSUE_INTERRUPTION:"签发时交易中断",SLOT_CANCEL:"本格已取消",
   SLOT_BINDING:"时格、输入、先验或模型版本不符",
+  SOURCE_CLOCK_WINDOW:"临近夜间日卡准备，未启动来不及完成的公告请求",
   WAIT_NEW_SLOT:"原时格曾中断，等下一合格时格",HOLD_PART2:"盘中停报",HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
   WAITING_REVIEW:"等待复核任务",NO_ELIGIBLE_TASK:"没有满足登记条件的改进任务",REGISTERED:"候选已登记",
   WAIT_NEXT_V1:"等待下一张首版卡",WAITING_DAILY_OUTCOME:"等待日频实际结果",ISOLATED_ERROR:"本次候选已隔离",

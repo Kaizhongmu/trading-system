@@ -540,7 +540,8 @@ class FinancialPackets(TestCase):
         b = Book(self.home / "local", "local")
         self.addCleanup(b.close)
         day = "2026-12-26"
-        cursor = et(day, "07:09:58")
+        # Exercise an actual startup index outside the now-protected intake window.
+        cursor = et(day, "07:00")
         timeline = [et(day, t) for t in ("07:10", "07:10:03", "23:50", "23:50:09", "23:50:15")]
         if missed or switched:
             timeline = timeline[:2] + [et(day, t) for t in ("20:00", "23:59:05", "23:59:30", "23:59:45")]
@@ -597,7 +598,7 @@ class FinancialPackets(TestCase):
                 service.serve(self.home, 0, self.home / "empty", fetch=False, reader=False, filings=True)
 
         start()
-        expected = [("07:09:58", False), ("07:10:00", False), ("07:10:00", True)]
+        expected = [("07:00:00", False), ("07:10:00", False), ("07:10:00", True)]
         if first_missed:
             expected = expected[:1]
         elif not (missed or switched):
@@ -607,7 +608,9 @@ class FinancialPackets(TestCase):
         self.assertEqual(calls, expected)
         restart = cursor.strftime("%H:%M:%S")
         start()
-        self.assertEqual(calls, [*expected, (restart, False)])
+        # The 07:19:15 restart is outside the reservation. The others occur
+        # during a protected intake or night preparation and must not re-fetch.
+        self.assertEqual(calls, [*expected, (restart, False)] if first_missed else expected)
         end = cursor.isoformat()
         self.assertFalse(b.latest("fault", end))
         if first_missed:

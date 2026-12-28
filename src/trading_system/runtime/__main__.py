@@ -38,6 +38,10 @@ _SOURCES = {
     "public_filings": ("public_filings", "读取私有配置中获准的 SEC 和公司公告地址"),
     "collect_originals": ("collect_originals", "夜间为草稿读取已核准的 SEC 与发行人公开材料"),
 }
+_SOURCE_SCOPE = (
+    "来源开关用于 start、restart、serve。replay 另支持 --reader 和 --no-reader。"
+    "手动 research、filings 等命令不接受服务开关。"
+)
 
 
 def _resolve_sources(args):
@@ -59,6 +63,10 @@ def _resolve_sources(args):
             explicit.add(key)
         if not args.no_subscription and (value if value is not None else starting):
             roles.append(role)
+    if not starting:
+        # Manual requests dispatch directly, outside the service's source policy.
+        allowed = {"reader"} if args.action == "replay" else set()
+        check(not args.require_active and explicit <= allowed, "SOURCE_OPTION_SCOPE")
     args.search_roles = tuple(roles)
     args.subscription = bool(roles)
     args.explicit_sources = explicit
@@ -115,15 +123,16 @@ def _options():
     parser.add_argument("--root", type=Path, default=HOME)
     parser.add_argument("--archive", type=Path, default=ARCHIVE)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--require-active", action="store_true", help="所选启动开关未生效时返回失败，不自动替换运行中的实例")
+    sources = parser.add_argument_group("只读来源", _SOURCE_SCOPE)
+    sources.add_argument("--require-active", action="store_true", help="所选启动开关未生效时返回失败，不自动替换运行中的实例")
     for flag, (_, description) in _SOURCES.items():
-        parser.add_argument("--" + flag.replace("_", "-"), action=argparse.BooleanOptionalAction,
-                            help=description + "，启动服务时默认请求开启")
-    parser.add_argument("--subscription", action="store_true", help="夜间通过已登录的 ChatGPT 订阅检索获准的公开资料")
-    parser.add_argument("--no-subscription", action="store_true", help="关闭全部订阅检索，优先于单角色开关")
+        sources.add_argument("--" + flag.replace("_", "-"), action=argparse.BooleanOptionalAction,
+                             help=description + "，启动服务时默认请求开启")
+    sources.add_argument("--subscription", action="store_true", help="夜间通过已登录的 ChatGPT 订阅检索获准的公开资料")
+    sources.add_argument("--no-subscription", action="store_true", help="关闭全部订阅检索，优先于单角色开关")
     for role in ROLES:
-        parser.add_argument("--" + role + "-search", action=argparse.BooleanOptionalAction,
-                            help=role + " 的公开资料检索，启动服务时默认请求开启")
+        sources.add_argument("--" + role + "-search", action=argparse.BooleanOptionalAction,
+                             help=role + " 的公开资料检索，启动服务时默认请求开启")
     parser.add_argument("--prior-producer", action="store_true", help="盘前用已审核的周包、增量和前收生成待审日卡，不启用投递")
     parser.add_argument("--minute-stream", action="store_true", help="从获准的本机逐行导出读取已闭分钟并送入受核通道")
     parser.add_argument("--feature-producer", action="store_true", help="按盘前核定的 R02 原件生成待核特征，仍须由独立渠道验收")
@@ -776,6 +785,7 @@ def failure(exc):
     else:
         code = "IO_ERROR" if isinstance(exc, OSError) else "INVALID_INPUT"
     guidance = {
+        "SOURCE_OPTION_SCOPE": _SOURCE_SCOPE,
         "RESTORE_CONFIG": "默认工作区的恢复程序与本机登记版本不符，未创建新账本。请检查私有恢复工具。",
         "WORKSPACE_RESTORE": "此工作区需要先恢复原有数据。请从桌面启动入口取回，勿新建空账本。",
         "LOCAL_SERVICE_ACCESS_DENIED": "当前环境禁止访问本机端口。请在允许访问本机回环地址的终端重试 ./trade status，服务状态未知。",

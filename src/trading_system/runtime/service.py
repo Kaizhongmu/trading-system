@@ -192,6 +192,29 @@ def _backup(book, home, day):
     )
 
 
+def _startup_intake(engine, settings, current):
+    """Leave the real intake, pre-open and session clock ahead of optional index I/O."""
+    day = current.date().isoformat()
+    # Leave one intake window for the scheduled work. Use the actual calendar
+    # for the first pre-open cutoff and for the review after an early close.
+    reserve = timedelta(minutes=9)
+    tasks = engine.tasks(day, settings)
+    opening = next((t.when for t in tasks if t.name in ("prepare", "activate")
+                    and t.target == day), None)
+    review = next((t.when for t in tasks if t.name == "review"), None)
+    index_ok = not (opening and review and opening - reserve <= current <= review)
+    for item in tasks:
+        if item.name == "intake":
+            if (item.when <= current < item.when + reserve and not engine.b.has(item.key)
+                    and engine.b.latest("selection", item.when.isoformat())):
+                # The scheduled receipt owns the timestamp and its provenance.
+                return False, False
+            if (item.when - reserve <= current < item.when + reserve
+                    or (item.when.hour == 23 and current >= item.when)):
+                index_ok = False
+    return True, index_ok
+
+
 def _dispatch(book, settings, revision, current, runtime, stop):
     """Share the same role reservations whether or not a stock has been selected."""
     dispatch_at = now() if runtime["subscription"] else current
@@ -355,7 +378,9 @@ def serve(
                 home=home,
                 archive=archive,
                 reader=reader,
-                filings=filings and not source_error,
+                # receive_public checks the private allowlist before any network
+                # call and records a rejected configuration on this exact receipt.
+                filings=filings,
                 scheduled=True,
                 local_daily=fetch,
             )
@@ -498,16 +523,21 @@ def serve(
                             runtime.update(refreshing_daily=True)
                         # Browser changes can request new symbols. Fetch prices off
                         # the clock thread and reuse private receipts immediately.
-                        intake(
-                            engine.feed,
-                            settings,
-                            at,
-                            home=home,
-                            archive=archive,
-                            reader=reader,
-                            filings=filings and not source_error and startup,
-                            local_daily=fetch,
+                        collect, index_ok = (
+                            _startup_intake(engine, settings, current) if filings and startup
+                            else (True, False)
                         )
+                        if collect:
+                            intake(
+                                engine.feed,
+                                settings,
+                                at,
+                                home=home,
+                                archive=archive,
+                                reader=reader,
+                                filings=filings and not source_error and startup and index_ok,
+                                local_daily=fetch,
+                            )
                         engine.settle_received(stamp())
                         preview(engine, settings, stamp())
                         preview_pending = False
@@ -582,7 +612,7 @@ def serve(
 
                             planned = book.latest("selection", job.when.isoformat())
                             scope = dict(
-                                financial_scope=financial_scope(home, planned) if filings and not source_error else []
+                                financial_scope=financial_scope(home, planned) if filings else []
                             )
                         engine.execute(job, **scope)
                         if job.name == "end":
