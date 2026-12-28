@@ -33,42 +33,52 @@ function boot(store=new Map()){
   return {d,f,navigator,window:env.window,...env.window.OwnerFlow};
 }
 function tick(input){input.checked=true;input.onchange();}
-test("both gates are suppressed on replay and legacy endpoints; reject expiry and disconnection",async()=>{
-  const {d,f,panel,notice,note,navigator}=boot();
+test("legacy pending directions are read-only until rechecked; replay and expiry are suppressed",()=>{
+  const {d,f,panel,notice,note}=boot();
   for(const v of [{...d,mode:"replay"},{...d,run:"archive"},{...d,owner_flow:null}])
     for(const fn of [panel,notice,note])assert.equal(fn(v),null);
-  let calls=0;
-  const page=panel(d,()=>calls++);
-  assert.equal(notice(d).href,"#research");
-  assert.match(page.text,/同版资料.*缺少对应原件.*收缩/);
-  assert.doesNotMatch(page.text,/另一版资料/);
-  tick(page.checks[0]);navigator.onLine=false;
-  await page.send.click();navigator.onLine=true;
+  const page=panel(d,()=>assert.fail("unexpected submission"));
+  assert.equal(notice(d),null);
+  assert.match(page.text,/下一轮重新核验.*同版资料.*缺少对应原件.*收缩/);
+  assert.doesNotMatch(page.text,/另一版资料|确认方向/);
+  assert.equal(page.checks.length,0);
+  assert.equal(page.send,undefined);
   d.as_of=f.expires_at;
-  await page.send.click();
-  assert.equal(calls,0);assert.equal(notice(d),null);
   assert.doesNotMatch(panel(d,()=>{}).text,/同版资料/);
   assert.match(note(d).text,/过期.*OLD/);
 });
-test("no default, stable tab draft, explicit multi-select bound to batch and idempotent pending submission",async()=>{
-  const store=new Map(), calls=[];
-  const {d,f,panel}=boot(store);
+test("all reviewed directions transfer automatically, only the company roster can be submitted",async()=>{
+  const store=new Map([["owner.fixture.awaiting-owner-selection."+proposal,"10"]]), calls=[];
+  const {d,f,panel,notice,navigator}=boot(store);
+  const groups=f.directions.map(t=>({category:t.category,trend_ref:t.ref,included:["AAA","BBB"],
+    excluded:[],denominator:2,companies:[]}));
+  Object.assign(f,{status:"awaiting-directory",automatic:true,handoff:revision,choice:revision,selected:["a","b"]});
+  const first=panel(d,()=>assert.fail("no direction request"));
+  assert.equal(first.checks.length,0);
+  assert.match(first.text,/已自动交接全部 2 个合格方向.*已自动交接 · a.*已自动交接 · b/);
+  assert.equal(notice(d),null);
+  Object.assign(f,{status:"awaiting-company-selection",groups,census,eligible:["AAA","BBB"]});
+  assert.equal(notice(d).href,"#research");
   let release;
   const submit=async payload=>{calls.push(payload);await new Promise(resolve=>{release=resolve;})};
-  const first=panel(d,submit);
-  assert.ok(first.send.disabled);
-  assert.ok(first.checks.every(c=>!c.checked));
-  tick(first.checks[0]);f.directions.reverse();
+  const page=panel(d,submit);
+  assert.ok(page.send.disabled);
+  assert.ok(page.checks.every(c=>!c.checked));
+  tick(page.checks[0]);navigator.onLine=false;
+  await page.send.click();navigator.onLine=true;
+  assert.equal(calls.length,0);
+  f.eligible.reverse();
   const refreshed=boot(store).panel(d,submit);
   assert.deepEqual(refreshed.checks.map(c=>c.checked),[false,true]);
   tick(refreshed.checks[0]);const pending=refreshed.send.click();
+  await refreshed.send.click();release();await pending;
   await refreshed.send.click();
-  release();await pending;
-  await refreshed.send.click();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{proposal,directions:["a","b"]}]);
-  assert.equal(store.size,0);
-  f.proposal="4".repeat(64);
-  assert.ok(panel(d,submit).checks.every(c=>!c.checked));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{census,symbols:["AAA","BBB"]}]);
+  for(const patch of [{selected:["a"]},{groups:[groups[0]]},{handoff:proposal},{selected:["a","a"]}]){
+    const bad={...d,owner_flow:{...f,...patch}};
+    assert.equal(panel(bad,submit).checks.length,0);assert.equal(notice(bad),null);
+    assert.doesNotMatch(panel(bad,submit).text,/已自动交接/);
+  }
 });
 test("census gates eligibility, trial ranking preserves original snapshots, no implicit choice",async()=>{
   const {d,f,panel,notice,note}=boot(), calls=[];
@@ -79,6 +89,7 @@ test("census gates eligibility, trial ranking preserves original snapshots, no i
     companies:rows,benchmarks:[{detail:{name:"样例标杆"}}]};
   Object.assign(f,{groups:[g],choice:revision,selected:["a"],status:"awaiting-profiles"});
   assert.equal(panel(d,()=>{}).checks.length,0);assert.equal(notice(d),null);
+  assert.match(panel(d,()=>{}).text,/沿用历史方向选择.*历史已选 · a.*历史未选 · b/);
   Object.assign(f,{status:"awaiting-company-selection",census,eligible:g.included});
   const raw=JSON.stringify(d), page=panel(d,x=>calls.push(x));
   assert.match(notice(d).text,/跟踪公司/);
@@ -115,11 +126,11 @@ test("restarting an incomplete census requires confirmation; a failed save can b
     await page.send.click();assert.equal(calls,2);assert.match(page.text,/OLD/);
   }
 });
-test("same-name proposals expose duration and exact versions across both decisions",()=>{
+test("same-name directions expose duration and exact versions at company selection",()=>{
   const {d,f,panel}=boot();
   f.directions.forEach((trend,i)=>Object.assign(trend,{category:"同类",duration:i?"short_term":"structural",
     ref:(i?"e":"d").repeat(64)}));
-  const labels=panel(d,()=>{}).all.filter(n=>n.tag==="label").map(n=>n.text);
+  const labels=panel(d,()=>{}).all.filter(n=>n.tag==="h4"&&n.text.includes("同类")).map(n=>n.text);
   assert.equal(labels.length,2);
   assert.match(labels[0],/同类.*应用.*结构性.*dddddddddddd/);
   assert.match(labels[1],/同类.*应用.*短期.*eeeeeeeeeeee/);
@@ -155,7 +166,7 @@ test("broad discovery without a ticker separates checked sources from read-only 
   assert.equal(page.checks.length,0);
   assert.equal(notice(d),null);
   assert.match(page.text,/Apple News 七刊.*正文 0 \/ 1.*未读正文.*Web Search.*正文 1 \/ 1/);
-  assert.match(page.text,/待审.*不可选.*公共设施.*水务.*一季度.*替换老化设备.*预算撤销.*#1.*节水订单.*2026-11-30.*缺全文/);
+  assert.match(page.text,/待审.*尚未交接.*公共设施.*水务.*一季度.*替换老化设备.*预算撤销.*#1.*节水订单.*2026-11-30.*缺全文/);
   assert.equal(page.all.find(x=>x.tag==="a").href,item.url);
   f.pending=[{...pending,packet:"b".repeat(64),origin_count:1,items:[item,item]}];
   assert.match(panel(d,()=>{}).text,/2 份出处.*1 组证据（待核）/);
@@ -172,13 +183,13 @@ test("broad discovery without a ticker separates checked sources from read-only 
     assert.doesNotMatch(panel(d,()=>{}).text,/节水订单/);
   }
 });
-test("reviewed ballot resolves against its own register before any stock snapshot",()=>{
+test("reviewed direction resolves against its own register before any stock snapshot",()=>{
   const {d,f,panel}=boot();
   f.news=[{ref:"exact",title:"全域登记原件"}];
   const page=panel(d,()=>{});
   assert.match(page.text,/全域登记原件/);
   assert.doesNotMatch(page.text,/同版资料/);
-  assert.equal(page.checks.length,2);
+  assert.equal(page.checks.length,0);
 });
 test("desk routing allows discovery and news before selection, leaving live and legacy setup intact",()=>{
   const {d,window}=boot();
@@ -197,7 +208,7 @@ test("desk routing allows discovery and news before selection, leaving live and 
     consoleCode.slice(consoleCode.indexOf("function render(poll"),consoleCode.indexOf("function retryDay(")),env);
   for(const hash of ["","#research","#news"]){
     env.location.hash=hash;env.render();
-    assert.match(result,/无需先设置股票.*请确认研究方向.*同版资料/);
+    assert.match(result,/无需先设置股票.*下一轮重新核验.*同版资料/);
   }
   env.location.hash="#log";env.render();assert.equal(result,"log");
   env.location.hash="#live";env.render();assert.equal(result,"setup");

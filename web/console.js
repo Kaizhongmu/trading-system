@@ -471,7 +471,7 @@ function coveragePanel(r){
   const u=r.universe;if(!u)return box("");
   const original=new Map((r.news||[]).map(x=>[x.ref,x]));
   const group=panel("手选研究与原文线索",p((u.category||"尚未指定分类")+" · 已排名 "+u.ranked+" 家 · 待核 "+u.tasks.length+" 家 · 未上市标杆 "+u.benchmarks.length+" 家"));
-  group.append(p("此处仅列已核原文提及的公司与手选股票。编辑分类不会确认方向或更改冻结名单。"));
+  group.append(p("此处仅列已核原文提及的公司与手选股票。编辑分类不会改变方向交接或冻结名单。"));
   if(u.topics.length)group.append(details("方向清单 · "+u.topics.length+" 个",table(["方向","可查代码","已核趋势","研究设置"],
     u.topics.map(g=>[g.category,g.mentions,g.trend_refs.length,g.selected?"手选分类":mode?"—":button("填入选股设置",()=>setup({category:g.category}))]))));
   const stages={related:"关联观察",manual:"手动待核",discovered:"原文线索",restricted:"暂不可用",incomplete:"待补分项",ranked:"可排名"};
@@ -808,7 +808,7 @@ function ownerNotice(d){
   if(area.textContent!==link.textContent)area.replaceChildren(link);
 }
 async function submitOwner(d,body){
-  if(mode||page!=="research"||d.token!==state?.token||d.selection_revision!==state?.selection_revision||
+  if(mode||page!=="research"||!body||'directions' in body||'proposal' in body||d.token!==state?.token||d.selection_revision!==state?.selection_revision||
      d.owner_flow.revision!==state?.owner_flow?.revision)throw Error("CHOICE_CHANGED");
   try{
     const reply=await post("/api/owner-choice",body,{"X-Selection-Revision":d.selection_revision},d.token);
@@ -827,7 +827,7 @@ function research(d){
   if(!d.selection||!mode&&location.hash==="#news"&&owner){
     const actions={};
     const archive=sources({at:d.as_of,news:d.owner_flow?.news??d.research?.news??[]},d,actions);
-    screen(box("",title("01　研究范围","新闻与方向","先核对新闻和趋势，再确认方向与公司。无需先设置股票。"),
+    screen(box("",title("01　研究范围","新闻与方向","复核通过的方向自动交给 Agent 2，最终跟踪公司由你确认。无需先设置股票。"),
       owner||empty("尚未收到方向研究记录。"),box("split",archive,webIndex(d.web_index,actions.lookup))));
     return;
   }
@@ -1409,7 +1409,8 @@ function frontVersion(d){
   if(page!=="research")return dayVersion(d);
   const f=d.owner_flow;
   return JSON.stringify([dayVersion(d),d.token,d.selection_revision,d.research?.version,d.research?.updates_pending,
-    f?.coverage?.apple,f?.coverage?.web,f?.pending,f?.gaps,f?.saved_drafts,f?.news?.map(a=>[a.ref,a.latest,a.usable,a.in_window,a.status]),
+    f?.public_research?.version,f?.public_research?.status,f?.public_research?.preference?.version,
+    f?.public_research?.next_at,f?.public_research?.reason,f?.coverage?.apple,f?.coverage?.web,f?.pending,f?.gaps,f?.saved_drafts,f?.news?.map(a=>[a.ref,a.latest,a.usable,a.in_window,a.status]),
     d.web_index,d.financial_intake,d.briefs?.rows,d.briefs?.linked,d.briefs?.papers,d.financials?.map(x=>[x.version,x.latest,x.usage]),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
 }
 function refreshTrial(now=Date.now()){

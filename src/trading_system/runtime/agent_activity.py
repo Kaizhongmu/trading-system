@@ -187,6 +187,20 @@ def _augment(book, value, runtime):
     nodes = {n["id"]: n for n in flow["nodes"]}
     scope = bind(["agent-activity/1", revision, settings])
     events = []
+    public = (value.get("owner_flow") or {}).get("public_research") or {}
+    since = public.get("active_since")
+    role = {"running-agent1": "agent1", "running-agent2": "agent2"}.get(public.get("status"))
+    if since and role and date_at(since) == flow["day"] and (
+        instant(since) <= instant(flow["as_of"]) < instant(since) + MAX_AGE
+    ):
+        label = "公开新闻与采购检索中" if role == "agent1" else "核对公开目录与承约方"
+        nodes[role].update(scope="全局", state="running", state_label=label, at=since,
+                           started_at=since, ended_at=None, duration_ms=None, input=public["version"],
+                           output=None, waiting=None, reason=None)
+        flow["headline"] = nodes[role]["label"] + " · " + label
+        events.append(dict(node=role, at=since, state="running", text=flow["headline"],
+                           scope="全局", version=public["version"], started_at=since))
+        flow["expires_at"] = min(instant(flow["as_of"]) + POLL_TTL, instant(since) + MAX_AGE).isoformat()
     for role in ROLES:
         if role not in nodes or (not selection and role != "agent1"):
             continue

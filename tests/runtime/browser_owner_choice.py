@@ -1,4 +1,4 @@
-"""Interactive choices on the actual desk. Needs Node Playwright and Chrome, no account."""
+"""Automatic direction handoff and explicit company choice on the actual desk. Needs Node Playwright and Chrome, no account."""
 from contextlib import closing
 from pathlib import Path
 import subprocess
@@ -31,14 +31,12 @@ const assert = require("node:assert/strict");
     page.setDefaultTimeout(7500);
     await page.goto(base+"/#research");
     const panel=page.locator(".owner-panel"), checks=panel.locator(".owner-options input");
-    await checks.first().waitFor();
-    assert.equal(await checks.count(),2);
-    assert.equal(await panel.locator("input:checked").count(),0);
-    await checks.first().check();
-    await checks.last().check();
-    await page.reload();
-    assert(await checks.last().isChecked());
-    await panel.getByRole("button",{name:/确认方向/}).click();
+    await panel.locator(".owner-handoff").waitFor();
+    assert.match(await panel.locator(".owner-handoff").innerText(),/已自动交接全部 2 个合格方向/);
+    assert.equal(await panel.locator(".owner-direction").count(),2);
+    assert.equal(await panel.locator(".owner-group").count(),2);
+    assert.equal(await panel.getByRole("button",{name:/确认方向/}).count(),0);
+    assert.equal(posts.length,0);
     const save=panel.getByRole("button",{name:/确认公司/});
     await save.waitFor();
     assert.equal(await checks.count(),6);
@@ -60,9 +58,9 @@ const assert = require("node:assert/strict");
     await page.reload();
     await panel.waitFor();
     assert((await panel.innerText()).includes("OTHERA"));
-    assert.equal(posts.length,2);
-    assert.equal(posts[0].directions.length,2);
-    assert.deepEqual(Object.keys(posts[1].profiles).sort(),["OTHERA","UNIT"]);
+    assert.equal(posts.length,1);
+    assert.deepEqual(Object.keys(posts[0]).sort(),["census","profiles","symbols"]);
+    assert.deepEqual(Object.keys(posts[0].profiles).sort(),["OTHERA","UNIT"]);
     await page.setViewportSize({width:396,height:810});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
     assert.deepEqual(errors,[]);

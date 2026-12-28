@@ -25,7 +25,7 @@ def clearance(book, settings, at):
 
 
 def selected_trends(state, symbol):
-    """Intersect the owner's actual choices with this company's verified census rows."""
+    """Intersect the handed-off directions with this company's verified census rows."""
     directions = state.get("direction_refs", {}).get(symbol, ())
     return [t for t in state.get("selected", ()) if t["ref"] in directions]
 
@@ -984,7 +984,7 @@ class Courier:
         row = book.conn.execute(
             "SELECT count(*),coalesce(max(seq),0) FROM messages WHERE topic IN "
             "('research_draft','research_material','financial_review','research_delivery','research_notes','selection',"
-            "'direction_proposal','direction_choice','company_census','company_roster',"
+            "'direction_proposal','direction_choice','direction_handoff','company_census','company_roster',"
             "'direction_restart','direction_withdrawal','research_replacement') AND at<=?",
             (utc(at),),
         ).fetchone()

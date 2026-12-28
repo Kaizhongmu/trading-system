@@ -1,0 +1,12 @@
+.public-research{margin:12px 0 18px;border-block:1px solid var(--line);padding:0 0 12px;overflow-wrap:anywhere}
+.public-research>h4:first-child,.public-company strong{color:var(--teal)}
+.public-companies{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr));gap:10px;margin:12px 0}
+.public-company{border:1px solid var(--line);padding:12px;border-radius:9px;min-width:0}
+.public-company:has(:checked){border-color:var(--teal);background:var(--sea)}
+.public-company label,.public-research .buttons{display:flex;align-items:center;gap:10px}
+.public-company label{cursor:pointer}
+.public-company input{flex:none;width:18px;height:18px;min-height:18px;margin:0;accent-color:var(--teal)}
+.public-company span{font-size:14px}
+.public-observation{margin:10px 0;padding-left:12px;border-left:2px solid var(--line)}
+.public-research .buttons{margin-top:10px;flex-wrap:wrap}
+.public-research .buttons p{margin:0}

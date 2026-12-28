@@ -120,7 +120,7 @@ class OpenDiscovery(TestCase):
         self.assertEqual(count_origins(current.values()), 1)
         self.assertEqual(list(visible("14:00")), [ref(pilot)])
 
-    def test_source_gate_then_owner_decides_on_the_exact_proposal_before_any_selection(self):
+    def test_source_gate_then_automatic_handoff_without_owner_or_stock_input(self):
         key = self.submit()
         pending = self.row(key, "13:07")
         owner_flow.refresh(self.b, clock("13:07"))
@@ -139,22 +139,36 @@ class OpenDiscovery(TestCase):
         owner_flow.refresh(self.b, clock("13:10"))
         self.assertFalse(self.display("13:07")["owner_flow"]["proposal"])
         ballot = self.display("13:11")["owner_flow"]
-        self.assertEqual(ballot["status"], "awaiting-owner-selection")
+        self.assertEqual(ballot["status"], "awaiting-directory")
+        self.assertTrue(ballot["automatic"])
         self.assertEqual([d["category"] for d in ballot["directions"]], ["市政管网改造"])
         self.assertEqual(ballot["coverage"]["reviewed"], 2)
         self.assertFalse(ballot["pending"])
-        self.assertFalse(self.b.latest("company_census", clock("13:11")))
+        self.assertIsNone(self.b.latest("company_census", clock("13:07")))
+        self.assertIsNone(self.b.latest("direction_handoff", clock("13:07")))
+        self.assertEqual(self.b.latest("company_census", clock("13:11"))["choice"], ballot["handoff"])
         choice = dict(proposal=ballot["proposal"], directions=[ballot["directions"][0]["ref"]])
+        handoff = self.b.read("direction_handoff", ballot["handoff"])
+        self.assertEqual(handoff["directions"], choice["directions"])
+        self.assertEqual(handoff["proposal"], choice["proposal"])
+        self.assertEqual(handoff["actor"], "communicate")
         with closing(Book(self.root / "fixture", "fixture")) as reopened:
-            action = owner_flow.decide(reopened, choice, lambda: instant(clock("13:12")), "empty")
-            self.assertEqual(action, owner_flow.decide(reopened, choice,
-                                                     lambda: instant(clock("13:13")), "empty"))
+            owner_flow.refresh(reopened, clock("13:12"))
+            with self.assertRaisesRegex(ValueError, "OWNER_REQUEST"):
+                owner_flow.decide(reopened, choice, lambda: instant(clock("13:13")), "empty")
         last = self.display("13:14")
         self.assertIsNone(last["selection"])
         self.assertEqual(last["owner_flow"]["status"], "awaiting-directory")
         self.assertTrue(last["owner_flow"]["gaps"])
         self.assertFalse(last["owner_flow"]["roster"])
-        self.assertEqual(len(list(self.b.rows("desk_notice", clock("13:14")))), 1)
+        self.assertEqual(last["owner_flow"]["handoff"], ballot["handoff"])
+        self.assertEqual(last["owner_flow"]["census"], ballot["census"])
+        for topic in ("direction_handoff", "company_census"):
+            self.assertEqual(len(list(self.b.rows(topic, clock("13:14")))), 1)
+        for topic in ("direction_choice", "owner_receipt", "company_roster"):
+            self.assertIsNone(self.b.latest(topic, clock("13:14")))
+        self.assertEqual([r["status"] for _, r, _ in self.b.rows("desk_notice", clock("13:14"))],
+                         ["reviewed", "handed-to-agent2"])
         self.b.verify()
 
     def test_existing_service_can_discover_unseeded_without_creating_a_price_or_daily_plan(self):

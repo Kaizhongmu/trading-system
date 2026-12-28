@@ -76,6 +76,8 @@ def _options():
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--require-active", action="store_true", help="所选启动开关未生效时返回失败，不自动替换运行中的实例")
     parser.add_argument("--fetch-daily", action="store_true", help="启用免费匿名日线请求")
+    parser.add_argument("--no-public-research", action="store_true",
+                        help="本次启动停用匿名公开新闻索引、采购和交易所目录研究")
     parser.add_argument("--subscription", action="store_true", help="夜间使用已登录的 ChatGPT 订阅研究公开资料，含所选证券代码")
     parser.add_argument(
         "--public-filings", action="store_true", help="从私有 sources.json 读取获准的 SEC 和公司公告地址"
@@ -276,6 +278,9 @@ def main():
     if action not in ("status", "stop"):
         _managed_workspace(home, action)
         home = private(home)
+    # Only the installed private desktop gets anonymous research by default.
+    # Alternate roots, playback and the subscription provider remain opt-in or offline.
+    public_research = home == HOME and archive == ARCHIVE and not args.no_public_research
     if action == "serve":
         serve(
             home,
@@ -292,6 +297,7 @@ def main():
             approved_shadow=args.approved_shadow,
             features=args.feature_producer,
             originals=args.collect_originals,
+            public_research=public_research,
         )
         return
     if action in ("start", "stop", "restart", "status"):
@@ -336,6 +342,8 @@ def main():
                 cmd.append("--fetch-daily")
             if args.reader:
                 cmd.append("--reader")
+            if not public_research:
+                cmd.append("--no-public-research")
             if args.subscription:
                 cmd.append("--subscription")
             if args.public_filings:
@@ -375,6 +383,7 @@ def main():
             "automatic_daily": args.fetch_daily,
             "reader": args.reader,
             "subscription": args.subscription,
+            "public_research": public_research,
             "public_filings": args.public_filings,
             "collect_originals": args.collect_originals,
         }

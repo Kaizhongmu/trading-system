@@ -280,6 +280,7 @@ def serve(
     approved_shadow=False,
     features=False,
     originals=False,
+    public_research=False,
 ):
     from .connections import MinutePoll
 
@@ -308,7 +309,8 @@ def serve(
     stop, notify = threading.Event(), threading.Event()
     runtime = dict(
         status="starting",
-        schedule_build="LIVE-01.56-clock.1",
+        schedule_build="LIVE-01.56-research.1",
+        public_research=public_research,
         current_view=True,
         started=stamp(),
         next=None,
@@ -398,6 +400,12 @@ def serve(
         from .briefs import Courier
 
         courier = Courier()
+        from .public_research import PublicCycle
+
+        research_cycle = PublicCycle(home) if public_research else None
+        if research_cycle:
+            # Let the installed service finish startup and its first health check.
+            research_cycle.after = now() + timedelta(minutes=1)
         previewed = None
 
         def preview_key(cutoff, receipt):
@@ -490,6 +498,8 @@ def serve(
                         runtime.update(status="select", job=queue[0].name if queue else None,
                                        next=queue[0].when.isoformat() if queue else None,
                                        error=None, refreshed_at=at)
+                        if research_cycle and not stop.is_set():
+                            research_cycle.tick(book, public, now(), queue, opened, runtime)
                         notify.wait(1)
                         continue
                     if prior_poll:
@@ -627,6 +637,8 @@ def serve(
                             shadow.prepare_history(engine, queue[0], now())
                     # Wake at the scheduled instant if a normal poll would sleep
                     # through it. The engine still uses its actual arrival clock.
+                    if research_cycle and not stop.is_set():
+                        research_cycle.tick(book, settings, now(), queue, session_open, runtime)
                     notify.wait(_wait_for_job(queue, now(), shadow))
                 except Exception as exc:
                     code = type(exc).__name__

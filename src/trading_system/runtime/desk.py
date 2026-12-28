@@ -31,6 +31,8 @@ FILES = {
     "/price-board.js": ("price-board.js", "text/javascript"),
     "/agent-flow.js": ("agent-flow.js", "text/javascript"),
     "/agent-flow.css": ("agent-flow.css", "text/css"),
+    "/public-research.js": ("public-research.js", "text/javascript"),
+    "/public-research.css": ("public-research.css", "text/css"),
     "/owner-flow.js": ("owner-flow.js", "text/javascript"),
     "/owner-flow.css": ("owner-flow.css", "text/css"),
     "/replay-dialog.js": ("replay-dialog.js", "text/javascript"),
@@ -1066,6 +1068,19 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None,
             value["owner_flow"] = owner_status(
                 book, value["selection"] or discovery_settings(), at, handoff=value["briefs"]
             )
+            if runtime is not None and "public_research" in runtime:
+                from .public_research import project as public_status
+
+                owner = value["owner_flow"]
+                try:
+                    report = public_status(book, value["selection"] or discovery_settings(), at, runtime,
+                                           compact=bool(live_panel and value["selection"]))
+                except (KeyError, TypeError, ValueError, OSError, OverflowError):
+                    report = dict(status="blocked", reason="公开研究版本无法对应，暂停展示。")
+                owner["public_research"] = report
+                # Keep paid-provider reservation checks independent of the free research clock.
+                if runtime.get("public_research") and not owner.get("proposal"):
+                    owner.update(due=report["status"] in ("waiting", "expired"), next_at=report.get("next_at"))
             if mode == "local" and archive and archive == home.parent:
                 value["owner_flow"]["saved_drafts"] = (archive / PREVIEW_INDEX).is_file()
             if not value["selection"] and value["owner_flow"].get("news") and mode == "local":
@@ -1114,6 +1129,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
     def service_snapshot():
         data = runtime.copy()
         data.pop("_agent_activity", None)
+        data.pop("_public_work", None)
         if "workspace" not in data:
             data["workspace"] = digest(str(home.resolve()).encode())
         if mode in ("local", "fixture"):
@@ -1328,6 +1344,8 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         and self.headers.get_all("X-Desk-Token") == [token],
                         "OWNER_HEADERS",
                     )
+                    if "public_census" in body:
+                        check(runtime.get("public_research") and not runtime.get("public_error"), "CHOICE_CHANGED")
                     with closing(Book(home / mode, mode)) as book:
                         try:
                             receipt = decide(book, body, clock, self.headers["X-Selection-Revision"])

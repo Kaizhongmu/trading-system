@@ -1,0 +1,170 @@
+"use strict";
+// Read the versioned desk projection. No fetch, ticker selection or roster mutation here.
+(() => {
+  const statuses={
+    "running-agent1":"Agent 1 正在检索公开采购记录",
+    "running-agent2":"Agent 2 正在核对证券目录",
+    ready:"本轮研究候选",blocked:"本轮受阻",waiting:"等待下一次收件",
+    expired:"本轮已过期",disabled:"公开采购检索未启用"
+  };
+  const valid=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+  const award=/^https:\/\/www\.usaspending\.gov\/award\/CONT_AWD_[a-zA-Z0-9._-]{1,200}$/;
+  const directory=/^https:\/\/(?:www\.)?nasdaqtrader\.com\/dynamic\/SymDir\/(?:nasdaqlisted|otherlisted)\.txt$/;
+  const time=at=>at?local(at)+" ET":"时间待核";
+  function source(url,label,allowed){
+    if(typeof url!=="string"||!allowed.test(url))return node("span","原始链接待核");
+    const a=node("a",label,"reference");
+    a.href=url;a.target="_blank";a.rel="noopener noreferrer";
+    return a;
+  }
+  function observation(e){
+    const body=box("public-observation",p(e.fact||[e.buyer,e.supplier].join(" → ")));
+    if(e.parent)body.append(p("合同所列母公司 · "+e.parent+"，未核实对母公司收入的影响。"));
+    const line=p((e.stage||"阶段待核")+" · 实收 "+time(e.observed_at)+" · ");
+    line.append(source(e.url,"查看合同 ↗",award));body.append(line);
+    return body;
+  }
+  function trend(t){
+    const cuts=t.counterevidence||[];
+    return details(t.sector+" / "+t.segment+" · "+t.evidence.length+" 份合同 · "+cuts.length+" 条撤减",
+      box("",p(t.demand),p("短期 · "+t.short_term),p("下季度 · "+t.quarter),
+        p("把握 · "+t.confidence),p("失效条件 · "+t.invalidation),
+        ...cuts.map(observation),...t.evidence.map(observation)));
+  }
+  function coverage(proposal,census){
+    const a=proposal.coverage||{},b=census?.coverage;
+    const out=box("",p((a.start||"—")+" 至 "+(a.end||"—")+" · 收到 "+(a.received??"—")+" 笔交易 · "+
+      "重复 "+(a.duplicates??"—")+" 笔 · 冲突 "+(a.conflicts??"—")+" 份合同 · 撤减 "+(a.reductions??"—")+" 份"));
+    if(b){
+      out.append(p("目录证券 "+(b.securities??"—")+" 条 · 筛选保留 "+(b.screened??"—")+" 条 · "+
+        "未匹配合同 "+(b.unmatched??"—")+" 份 · 待查母公司 "+(b.parent_deferred??"—")+" 家"));
+      const codes={TEST_ISSUE:"测试证券",TYPE_UNRESOLVED:"类型待核",UNKNOWN_FLAGS:"标记不明",
+        FINANCIAL_FLAG:"财务标记",UNKNOWN_MARKET:"市场不明",VENUE_REVIEW:"交易所待核",
+        SPECIAL_TYPE_REVIEW:"特殊证券",SYMBOL_REVIEW:"代码待核",SYMBOL_COLLISION:"代码冲突"};
+      const excluded=Object.entries(b.excluded||{}).map(([k,n])=>(codes[k]||k)+" "+n);
+      if(excluded.length)out.append(p("排除项 · "+excluded.join(" / ")));
+      for(const s of census.sources||[]){
+        if(!directory.test(s.url))continue;
+        const line=p((s.error?"目录获取失败 · 检查 "+time(s.observed_at):"生成 "+time(s.generated_at)+" · 实收 "+time(s.observed_at))+" · ");
+        line.append(source(s.url,s.url.endsWith("nasdaqlisted.txt")?"Nasdaq 最新目录 ↗":"其他交易所最新目录 ↗",directory));
+        out.append(line);
+      }
+    }
+    for(const gap of [...(proposal.gaps||[]),...(census?.gaps||[])])out.append(p(gap,"warn"));
+    return details("抽样范围、目录版本与缺项",out);
+  }
+
+  // An edit lives only in this tab and only for this exact census and saved preference.
+  let draft=null;
+  const fresh=(d,r)=>d.mode==="fixture"?Date.parse(d.as_of)<Date.parse(r.next_at):Date.now()<Date.parse(r.next_at);
+  function chooser(d,r,submit,byRef){
+    const c=r.census, pref=r.preference?.census===c.version?r.preference:null;
+    const key=[d.mode,c.version,pref?.version].join("/");
+    const saved=new Set(pref?.symbols||[]);
+    if(draft?.key!==key)draft={key,picks:new Set(saved)};
+    const edit=draft, inputs=[],list=box("public-companies"), message=p("");
+    message.setAttribute("role","status");
+    const send=button("保存研究意向",async()=>{
+      if(draft!==edit||!send.isConnected||send.disabled||edit.busy||edit.done)return;
+      if(!fresh(d,r)){message.textContent="本轮已过期，请读取新一批候选。";send.disabled=true;return;}
+      const symbols=[...edit.picks].sort();
+      if(!symbols.length||symbols.length>50)return;
+      edit.busy=true;edit.error=false;sync();
+      try{await submit({public_census:c.version,previous:pref?.version??null,symbols});edit.done=true;}
+      catch{edit.error=true;}
+      finally{edit.busy=false;edit.sync();}
+    });
+    send.className="primary";
+    function sync(){
+      const locked=edit.busy||edit.done||typeof submit!=="function";
+      const n=edit.picks.size, unchanged=n===saved.size&&[...saved].every(x=>edit.picks.has(x));
+      for(const input of inputs)input.disabled=!!locked||(!input.checked&&n>=50);
+      send.disabled=!!locked||!n||n>50||unchanged;
+      message.textContent=edit.error?"尚未确认保存，请重新读取本批次。":
+        edit.busy?"正在提交…":edit.done?"已提交，等待读取回执。":
+        "勾选 "+n+" / 50 家"+(unchanged&&n?" · 已保存":"");
+    }
+    for(const row of c.companies){
+      const check=node("input"),label=node("label");
+      check.type="checkbox";check.checked=edit.picks.has(row.symbol);
+      check.onchange=()=>{
+        if(draft!==edit||edit.busy||edit.done)return;
+        if(check.checked&&edit.picks.size<50)edit.picks.add(row.symbol);
+        else{check.checked=false;edit.picks.delete(row.symbol);}
+        sync();
+      };
+      label.append(check,node("strong",row.symbol),node("span",row.name));
+      const body=box("public-company",label);
+      for(const ref of row.directions){
+        const t=byRef.get(ref);
+        body.append(p(t.sector+" / "+t.segment),p(t.demand));
+      }
+      const scores=weightKeys.map((key,i)=>dims[i]+" "+(row.scores?.[key]??"待核"));
+      const evidence=box("",p("五分制 · "+scores.join(" / ")),p("资料版 "+short(row.source_version)));
+      for(const item of Object.values(row.reasons||{}))if(item.reason)evidence.append(p(item.reason));
+      for(const item of row.gaps||[])evidence.append(p(item));
+      for(const item of row.evidence)evidence.append(observation(item));
+      body.append(details((row.evidence.some(e=>!e.parent)?"承约方同名":"母公司线索")+" · 依据与六项初评",evidence));
+      list.append(body);inputs.push(check);
+    }
+    edit.sync=sync;sync();
+    const out=box("",list,p("仅保存在本机，正式跟踪名单和盘中标的保持不变。"),box("buttons",send,message));
+    if(pref)out.append(p("本版已保存 · "+pref.symbols.join("、")+" · "+time(pref.at)));
+    return out;
+  }
+  function linked(d,r){
+    const {proposal:a,handoff:h,census:c,preference:pref}=r;
+    const limit=Date.parse(d.as_of);
+    if(!a||!valid(a.version)||!(Date.parse(a.at)<=limit)||!Array.isArray(a.directions))return false;
+    const refs=new Set(a.directions.map(t=>t.ref));
+    if(refs.size!==a.directions.length||a.directions.some(t=>!t.evidence?.length||
+       [...t.evidence,...(t.counterevidence||[])].some(e=>!(Date.parse(e.observed_at)<=Date.parse(a.at)))))return false;
+    if(h&&(!valid(h.version)||h.proposal!==a.version||
+       !(Date.parse(a.at)<=Date.parse(h.at)&&Date.parse(h.at)<=limit)))return false;
+    if(r.status==="ready"&&(!c||!fresh(d,r)))return false;
+    if(!c)return !pref;
+    if(!h||!valid(c.version)||c.proposal!==a.version||!Array.isArray(c.companies)||
+       !(Date.parse(h.at)<=Date.parse(c.at)&&Date.parse(c.at)<=limit))return false;
+    const symbols=new Set(c.companies.map(row=>row.symbol));
+    if(pref&&(pref.census!==c.version||!valid(pref.version)||!Array.isArray(pref.symbols)||
+       !(Date.parse(c.at)<=Date.parse(pref.at)&&Date.parse(pref.at)<=limit)||!pref.symbols.every(s=>symbols.has(s))))return false;
+    return symbols.size===c.companies.length&&c.companies.every(row=>
+      row.directions?.length&&row.directions.every(k=>refs.has(k))&&row.evidence?.length&&
+      row.evidence.every(e=>Date.parse(e.observed_at)<=Date.parse(c.at)&&(!e.direction||row.directions.includes(e.direction))));
+  }
+  function panel(d,submit){
+    const r=d?.owner_flow?.public_research;
+    if(!r||!["local","fixture"].includes(d.mode)||"run" in d)return null;
+    const {proposal:a,handoff:h,census:c}=r;
+    const out=box("public-research",node("h4","公开采购 · "+(statuses[r.status]||"状态待核")));
+    if(r.reason)out.append(p(r.reason,"warn"));
+    if(r.headlines){
+      const h=r.headlines, sources=h.coverage?.sources||[];
+      const stats=box("",p("公开索引只提供标题线索，不计入采购证据或已读正文。"));
+      for(const s of sources)stats.append(p(s.publisher+" · "+time(s.observed_at)+" · "+
+        (s.status==="index"?"可用 "+s.leads+" 条":s.status==="NO_ELIGIBLE_LINKS"?"未找到符合要求的链接":
+          s.status==="NO_HITS"?"索引为空":"未取得可用索引")));
+      out.append(details("新闻索引 · 新增 "+h.inserted+" 条线索 · "+sources.length+" 家媒体",stats));
+    }
+    if(r.status!=="ready")draft=null;
+    if(!["ready","running-agent2","blocked"].includes(r.status)||(!a&&r.status!=="ready")){
+      if(r.next_at)out.append(p("下次检查 · "+time(r.next_at)));
+      return out;
+    }
+    if(!linked(d,r)){
+      draft=null;return p("公开采购研究已过期或版本无法对应，请重新读取。","warn");
+    }
+    const byRef=new Map(a.directions.map(t=>[t.ref,t]));
+    out.append(p("Agent 1 · "+byRef.size+" 个方向"+(h?" → 已自动交接":" · 尚无交接回执")+
+      (c?" → Agent 2 · "+c.companies.length+" 家匹配公司":"")+" · "+time(c?.at||h?.at||a.at)),
+      p("仅抽样美国联邦采购。承诺金额不代表公司收入。交易资格与财务资料待核，缺分不排名。","note"));
+    if(c?.companies.length&&r.status==="ready")out.append(chooser(d,r,submit,byRef));
+    else if(c&&!c.companies.length)out.append(p("尚无可唯一匹配的公司。"));
+    out.append(node("h4","方向依据与反证"),...a.directions.map(trend),
+      p("方向版 "+short(a.version)+" · 交接版 "+short(h?.version)+" · 公司版 "+short(c?.version)+
+        (r.status==="ready"?" · 有效至 "+time(r.next_at):"")),
+      coverage(a,c));
+    return out;
+  }
+  window.PublicResearch=Object.freeze({panel});
+})();

@@ -28,9 +28,14 @@ class RosterRevision(TestCase):
             owner_flow.decide(b, body, lambda: instant(at), b.selection_revision())
 
         view = owner_flow.project(b, lab.SETTINGS, at)
-        choose(proposal=view["proposal"], directions=[view["directions"][0]["ref"]])
-        view = owner_flow.project(b, lab.SETTINGS, at)
-        choose(census=view["census"], symbols=["UNIT", "OTHERA"])
+        self.assertTrue(view["automatic"])
+        self.assertCountEqual(view["selected"], [d["ref"] for d in view["directions"]])
+        self.assertIsNone(view["roster"])
+        group = next(g for g in view["groups"] if g["category"] == "test")
+        symbols = ["UNIT", "OTHERA"]
+        choose(census=view["census"], symbols=symbols,
+               profiles={r["symbol"]: r["score_version"] for r in group["companies"]
+                         if r["symbol"] in symbols})
         self.extra = lab.article(article_id="extra", source_url="https://example.invalid/extra",
                                  body_sha256=lab.ref("EXTRA"))
         event = lab.event([self.extra], document_id="event-2", window_ref="segment2", type="product")
