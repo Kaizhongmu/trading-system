@@ -69,6 +69,7 @@ const words={
   SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
   SLOT_DEADLINE:"已错过时格时限",LATE_COMPUTE:"计算超过格末十秒",ISSUE_INTERRUPTION:"签发时交易中断",SLOT_CANCEL:"本格已取消",
   SLOT_BINDING:"时格、输入、先验或模型版本不符",
+  SOURCE_CLOCK_WINDOW:"临近夜间日卡准备，未启动来不及完成的公告请求",
   WAIT_NEW_SLOT:"原时格曾中断，等下一合格时格",HOLD_PART2:"盘中停报",HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
   WAITING_REVIEW:"等待复核任务",NO_ELIGIBLE_TASK:"没有满足登记条件的改进任务",REGISTERED:"候选已登记",
   WAIT_NEXT_V1:"等待下一张首版卡",WAITING_DAILY_OUTCOME:"等待日频实际结果",ISOLATED_ERROR:"本次候选已隔离",
@@ -381,13 +382,15 @@ function pendingResearch(d){
     for(const x of d.financial_intake){
       const failure=x.status==="unavailable"||!x.quarters;
       const previous=x.previous||cards.find(a=>a.symbol===x.symbol&&a.quarters?.length&&Date.parse(a.received_at)<=Date.parse(x.finished));
-      const state={missed:"本轮漏收 · 不补采",fault:"收件任务失败",unavailable:"收件失败"}[x.status]||
+      const windowHeld=x.reason==="SOURCE_CLOCK_WINDOW"&&x.status==="unavailable";
+      const state=windowHeld?"本项未启动":{missed:"本轮漏收 · 不补采",fault:"收件任务失败",unavailable:"收件失败"}[x.status]||
         (!x.quarters?"无可核财季":x.fresh?"新收 "+x.quarters+" 季":"与已存版本相同");
       snapshot.append(p(x.symbol+" · "+local(x.finished)+" ET · "+state,failure?"warn":""));
       if(x.planned)snapshot.append(p("原定 "+local(x.planned)+" ET。"+(x.scope==="selection_only"?"仅能核对计划时选股，财季授权待核。":"按计划时选股和检查时配置定位。"),"note"));
       if(failure){
         snapshot.append(p((x.reason||"NO_VERIFIED_QUARTERS")+" · "+(previous?"此前快照 "+short(previous.version)+" 于 "+local(previous.received_at)+" ET 收齐。":"未查到此前可用快照。")+
-          (x.status==="missed"?"保持计算进程运行，等待下一收件周期。":"核对获准主体、公开联系标识和两份原件，下一收件周期重试。"),"note"));
+          (windowHeld?"临近夜间日卡准备，本项留待下次定时收件。":
+           x.status==="missed"?"保持计算进程运行，等待下一收件周期。":"核对获准主体、公开联系标识和两份原件，下一收件周期重试。"),"note"));
       }else snapshot.append(p("快照 "+short(x.version)+" · "+(x.first_received_at?"本版收齐 ":"首次收齐 ")+local(x.received_at)+" ET　·　复核和评分采用情况见下方。","note"));
     }
     entry.append(snapshot);
