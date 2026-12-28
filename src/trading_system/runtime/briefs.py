@@ -975,6 +975,7 @@ class Courier:
 
     def __init__(self):
         self.previous = None
+        self.marker = None
         self.next_check = 0
 
     @staticmethod
@@ -1038,7 +1039,7 @@ class Courier:
         before = self.visible_state(book, at)
         advance(book, at)
         after = self.visible_state(book, at)
-        previous = getattr(self, "marker", before)
+        previous = before if self.marker is None else self.marker
         self.previous = signature
         self.marker = after
         return previous != after

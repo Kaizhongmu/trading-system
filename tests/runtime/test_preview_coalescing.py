@@ -20,6 +20,67 @@ CFG = selection("UNIT", "MKT", "SECT")
 
 
 class PreviewCoalescing(TestCase):
+    def test_first_poll_detects_a_revision_during_startup_before_the_first_commit(self):
+        from trading_system.runtime import research
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        book = Book(home / "local", "local")
+        self.addCleanup(book.close)
+        cursor = et(DAY, "07:00")
+        start = cursor.isoformat()
+        first = et(DAY, "06:59:55").isoformat()
+        retry = et(DAY, "07:00:05")
+        ticks = [retry, et(DAY, "07:00:10")]
+        book.select(start, **CFG)
+        lead = research_sources._lead(
+            "Fixture", "First", "https://example.invalid/report", "Breaking", first, first,
+        )
+        feed = Feed(book)
+        feed.news([lead], ref=digest(canonical([lead])), received=first)
+        analyze = research.analyze
+        inserted = False
+
+        def arriving_during_preview(**kwargs):
+            nonlocal inserted
+            result = analyze(**kwargs)
+            if not inserted:
+                updated = dict(lead, revision=2, title="Correction", available_at=start)
+                feed.news([updated], ref=digest(canonical([updated])), received=start)
+                inserted = True
+            return result
+
+        def server(*args, stopped, notify, **kwargs):
+            def tick(_):
+                nonlocal cursor
+                if ticks:
+                    cursor = ticks.pop(0)
+                else:
+                    stopped.set()
+
+            notify.wait = tick
+            return Mock()
+
+        with (
+            patch("socket.create_connection", side_effect=AssertionError("offline only")),
+            patch.object(service, "server", side_effect=server),
+            patch.object(service.signal, "signal"),
+            patch.object(service, "now", side_effect=lambda: cursor),
+            patch.object(workspace, "now", side_effect=lambda: cursor),
+            patch.object(research_sources, "collect_routes", return_value={}),
+            patch.object(research, "analyze", side_effect=arriving_during_preview),
+        ):
+            service.serve(home, 0, home / "empty", fetch=False, reader=False)
+        end = cursor.isoformat()
+        self.assertTrue(inserted)
+        self.assertFalse(book.latest("fault", end))
+        book.verify()
+        self.assertEqual([key for key, _, _ in book.rows("preview", end)], [start, retry.isoformat()])
+        for cutoff, version in ((start, 1), (end, 2)):
+            view = desk.project(book, at=cutoff)
+            self.assertEqual([n["revision"] for n in view["research"]["news"] if n["latest"]], [version])
+
     def test_late_earlier_sequence_and_same_clock_reviews_wake_once_when_visible(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

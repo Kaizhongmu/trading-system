@@ -412,8 +412,12 @@ def serve(
             nonlocal preview_pending, previewed
             cutoff = stamp()
             # A review or correction arriving during calculation still needs a turn.
-            key = preview_key(cutoff, courier.visible_state(book, cutoff))
+            receipt = courier.visible_state(book, cutoff)
+            key = preview_key(cutoff, receipt)
             if preview(engine, settings, cutoff):
+                # On startup the first poll may already see a newer receipt.
+                if courier.marker is None:
+                    courier.marker = receipt
                 previewed = key
                 preview_pending = False
             else:
