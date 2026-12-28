@@ -2010,8 +2010,14 @@ async function reload(quietDay=false){
       screen(empty("正在核对所选回放。已归档的账本会从私有存档临时取回。"));
     }
     const quoteTicket=globalThis.DayTape?.begin();
-    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(mode||opening?145000:endpoint?.current_view?10000:25000)});
+    const livePanel=current&&endpoint?.current_view===true&&location.hash==="#live"&&!location.search;
+    let r=await fetch("/api/desk?"+params.toString(),{
+      cache:"no-store",headers:livePanel?{"X-Desk-Panel":"live"}:{},
+      signal:AbortSignal.timeout(mode||opening?145000:endpoint?.current_view?10000:25000)
+    });
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
+    if(livePanel&&location.hash!=="#live")return;
+    if("panel" in d&&(!livePanel||d.panel!=="live"))throw Error("panel");
     globalThis.DayTape?.bind(d.chart,quoteTicket);
     if(!mode&&!opening&&(d.run||!["local","fixture"].includes(d.mode)))throw Error("cursor");
     if(current){
