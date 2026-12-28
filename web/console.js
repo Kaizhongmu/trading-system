@@ -21,6 +21,7 @@ const title=(label,heading,detail)=>box("title",box("label",label),node("h2",hea
 const weightKeys=ResearchRank.keys;
 const dims=["技术壁垒","增速","盈利能力","成熟度","需求契合","Rule of 40"];
 const words={
+  T18_DAILY_MISSING:"当日资料缺失率达到停报条件",
   V1_NOT_ELIGIBLE:"原版 v1 未通过，不能单独启用 v2",V2_NOT_ELIGIBLE:"盘前版本不合格",REVISION_NEEDS_V1:"缺少匹配的原版 v1",
   SELECTION_FROZEN:"当天设置已锁定，变更留至下轮",REVISION_NEEDS_BASELINE:"缺少可沿用的原版基线",
   PRIOR_INPUTS_UNAVAILABLE:"日卡依据未能核实，请核对制卡时的原始收件和基线",
@@ -789,9 +790,12 @@ function progressRefresh(d){
     updateTimer=setTimeout(()=>{if(!$("settings").open)reload();else progressRefresh(d)},delay);
   }else if(awaitingRefresh){
     awaitingRefresh=null;
-    const gaps=d.daily_refresh?.gaps||[];
+    const gaps=d.daily_refresh?.gaps||[],m=d.market;
+    const incomplete=m?.instruments?.length>0&&m.complete<m.instruments.length;
+    const daily=incomplete&&m.last_close?"尚缺 "+m.last_close+" 的可用日线，详见收盘面板。":
+      gaps.length?"本轮行情有缺口，详见收盘面板。":"本轮行情核对完成。";
     message(label+(service.error?"更新异常，请检查运行日志。":timed?"更新尚未完成，请稍后查看运行日志。":
-      service.automatic_daily?(gaps.length?"本轮行情有缺口，详见收盘面板。":"本轮行情核对完成。"):"已读取本机资料。"));
+      service.automatic_daily?daily:"已读取本机资料。"));
   }
 }
 
@@ -1118,7 +1122,7 @@ function liveRevision(d,now){
     shadow?.daily?.at,shadow?.daily?.valid_until,shadow?.live?.at,
     shadow?.live?.expires_at,shadow?.live?.cost_proof?.valid_until];
   return JSON.stringify([d.token,d.mode,d.day,d.selection,d.active_settings,d.live,
-    d.day_gaps,slot,d.incidents,d.clearances,d.series,d.local_history,d.approved,
+    d.day_gaps,slot,d.incidents,d.clearances,d.safety?.at,d.series,d.local_history,d.approved,
     d.market?.phase,d.market?.next_market,d.price_study,session.workspace,
     typeof session.minute_bridge==="boolean"?minuteText(d):null,
     deadlines.map(t=>now>=Date.parse(t)),now>=end]);
@@ -1271,6 +1275,15 @@ function forwardView(d){
       gaps(a.gaps),details("逐对象与恢复条件",view({口径:a.status,对象:a.objects,恢复:a.recovery})),
       details("逐日核对",view(a.days)));
 }
+function incidentReason(d,incident,reason){
+  if(reason!=="T18_DAILY_MISSING"||incident.part!=="PART2")return tr(reason);
+  // The daily coverage check counts missing source data and unchecked slots together.
+  const s=d.safety,q=s?.parts?.PART2?.T18;
+  const why="当日盘中时格缺失率达到停报条件";
+  if(!s?.at||s.at!==incident.at||!s.day||s.day!==q?.session_date||q.would_alert!==true||
+     !Number.isInteger(q.expected)||!Number.isInteger(q.missing)||q.missing<1||q.missing>q.expected)return why;
+  return why+"（"+q.expected+" 格中有 "+q.missing+" 格缺资料或未核对）";
+}
 function recoveryPanel(d,scope){
   const notices=(d.incidents||[]).filter(x=>scope!=="PART1"||x.part==="PART1");
   const clear=(d.clearances||[]).filter(x=>scope!=="PART1"||x.part==="PART1");
@@ -1280,7 +1293,7 @@ function recoveryPanel(d,scope){
   const affected=x=>(x.scope==="ALL"?"全部股票":x.scope)+" · "+(x.part==="PART1"?"日频":"盘中");
   for(const x of notices){
     const step=x.progress?.stage||"HEALTH";
-    body.append(node("h4",affected(x)+" · "+steps[step]),p(local(x.at)+" ET　"+x.reasons.map(tr).join("、"),"warn"));
+    body.append(node("h4",affected(x)+" · "+steps[step]),p(local(x.at)+" ET　"+x.reasons.map(code=>incidentReason(d,x,code)).join("、"),"warn"));
     if(x.progress?.review_seen)body.append(p("独立复核已于 "+local(x.progress.review_seen)+" ET 收到。","note"));
     if(x.requires_mu)body.append(p("需先排除故障、取得独立复核，再由 Mu 确认本次恢复。重启不会解除熔断。","note"));
     body.append(details("核对本次故障和复核依据",view(x)));
