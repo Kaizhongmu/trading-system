@@ -31,6 +31,12 @@ class Activity(TestCase):
         self.revision = self.book.selection_revision()
         self.runtime = dict(status="working", job=ROLE, subscription=True)
         self.clock = NOW
+        self.enterContext(
+            patch(
+                "trading_system.runtime.briefs.clearance",
+                return_value=dict(due=True, roster="frozen", members=["UNIT"]),
+            )
+        )
         self.enterContext(patch.object(subscription, "preflight"))
         self.enterContext(patch.object(subscription, "_now", side_effect=lambda: self.clock.isoformat()))
 
@@ -144,7 +150,8 @@ class Activity(TestCase):
             self.assertNotEqual(node(self.read())["state"], "running")
             self.book.select(stamp, **SETTINGS)
             self.assertIsNone(node(self.read())["started_at"])
-        self.assertEqual(future.result()["status"], "leads")
+        self.assertEqual(future.result()["reason"], "DISPATCH_CHANGED")
+        self.assertIsNone(self.book.read("research_notes", DAY + "/" + ROLE))
         self.assertIsNone(node(self.read())["ended_at"])
 
     def test_failure_and_unexpected_exit_do_not_leave_running_activity(self):

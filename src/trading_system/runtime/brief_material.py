@@ -777,7 +777,7 @@ class NightIntake:
         material = {r["lead"]: r for _, r, _ in book.rows("research_material", start)}
         for key, draft, _ in book.rows("research_draft", start, descending=True):
             if (
-                draft["symbol"] != settings["symbol"]
+                (draft.get("role") != "agent1" and draft["symbol"] != settings["symbol"])
                 or book.read("research_delivery", key)
                 or instant(draft["at"]).astimezone(ET).date() != local.date()
             ):

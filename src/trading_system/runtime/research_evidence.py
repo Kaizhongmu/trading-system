@@ -29,6 +29,7 @@ _KINDS = (
     "weak",
     "event_prior",
     "listing",
+    "directory",
 )
 _PUBLIC = (
     "channel",
@@ -408,6 +409,9 @@ def register(records, *, at, start, _recover_stops=True):
                         facts=row["facts"],
                         attributed_opinions=row["attributed_opinions"],
                     )
+                    if row.get("source_event"):
+                        public.update(source_event=row["source_event"],
+                                      original_publisher=row.get("original_publisher"))
                 except ERRORS:
                     errors["BODY_NOT_VERIFIED"] += 1
             public["in_window"] = instant(public["observed_at"]) >= start

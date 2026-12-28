@@ -2,6 +2,8 @@
 
 ## 交接
 
+方向研究从[工作台两次确认](docs/governance/product-workflow.md)接手。按 OWNER-DISCOVERY-01，研究示例、手选股票和技术复核均不构成选择，过往委托代选不再适用。先核对当前提案、目录、本人选择和冻结名单版本。确认前保留旧名单和锁卡，缺独立审核的送审稿只读。
+
 遇到逐题检索无法解析时，用 [Web Search 收集器](.agents/skills/web-search/collect.js) 核对结果头，再查工作台收件。重试另记新批次，保留原失败记录。标题仅供查档。
 
 当前冻结正式和候选版本，保留现有学习和授权设置。先查[日 K 与时格显示](docs/day-slot.md#当天日-k-与签发时钟)及[产品运行回执](docs/governance/product-workflow.md)。服务停机时不会触发下一项任务，恢复前核实原工作区与启动参数。

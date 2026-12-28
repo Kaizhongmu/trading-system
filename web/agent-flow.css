@@ -79,6 +79,10 @@
 .af-events button{color:#cdd4dd}
 #agentFlow .af-events button{min-height:26px;padding:3px 4px}
 .af-hint{margin-bottom:7px}
+.af-next{display:inline-block;margin-left:12px;color:var(--teal);font-weight:500}
+#agentFlow .af-next{min-height:0}
+.af-plan{display:grid;gap:4px;border-top:1px solid var(--line);margin:0 12px;padding:10px 5px;color:var(--af-muted)}
+.af-plan strong{color:var(--teal);font-variant-numeric:tabular-nums}
 .af-events span{font-size:12px}
 .af-events time,.af-time{font-size:12px;white-space:nowrap}
 @media(max-width:620px){

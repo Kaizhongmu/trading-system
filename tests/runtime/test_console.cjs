@@ -300,7 +300,7 @@ test("the default date displayed before reload follows a stock change when cover
   let received;
   const choice={},entries=[{run:"current",symbol:"B",last:"2026-11-30"}];
   const ctx=vm.createContext({$:()=>choice,URLSearchParams,AbortSignal,selectOptions(){},screen(){},empty:v=>v,
-    mode:"earlier",day:"",slot:"",epoch:0,openingStudy:null,state:null,archivedPoint:null,pastPanel:null,
+    ownerNotice(){},mode:"earlier",day:"",slot:"",epoch:0,openingStudy:null,state:null,archivedPoint:null,pastPanel:null,
     refreshTrial(){},message(){},render(){},armNextSlot(){},syncStudyAddress(){},location:{hash:"#day"},page:"day",
     fetch:async()=>({ok:true,json:async()=>({mode:"replay",run:"earlier",day:"2026-11-27",studies:entries})}),
     switchView(){received=[ctx.mode,ctx.day]}});
@@ -589,7 +589,7 @@ async function loadLanding(hash,support,overrides={},fail=false){
   const record={mode:info.mode,token,service:{...info},research:{},
     ...(current?{view:"current",report:null}:{report:{run:"archive"},report_error:"old"}),...overrides};
   const ctx=vm.createContext({
-    URLSearchParams,AbortSignal,mode:"",day:"",slot:"",state:null,page:"research",location:{hash},
+    ownerNotice(){},URLSearchParams,AbortSignal,mode:"",day:"",slot:"",state:null,page:"research",location:{hash},
     reading:0,archivedPoint:null,pastPanel:null,epoch:0,openingStudy:null,
     $:k=>nodes[k]??={replaceChildren(){},open:false},screen(){},box(){},empty(){},button(){},
     resetPast(){},forgetPoint(){},retryDay(){},currentTrial(){},refreshTrial(){},syncStudyAddress(){},
@@ -640,7 +640,7 @@ test("an interrupted last read on pagehide cannot report a failure in the depart
   let listener, reject, warnings=0;
   const ctx=vm.createContext({
     window:{addEventListener:(key,f)=>{if(key==="pagehide")listener=f}},
-    URLSearchParams,AbortSignal,mode:"",day:"",slot:"",state:null,page:"live",location:{hash:"#live"},
+    ownerNotice(){},URLSearchParams,AbortSignal,mode:"",day:"",slot:"",state:null,page:"live",location:{hash:"#live"},
     reading:0,archivedPoint:null,pastPanel:null,epoch:0,openingStudy:null,expiryTimer:0,updateTimer:0,nextSlotTimer:0,
     clearTimeout(){},console:{warn(){warnings++}},fetch:()=>new Promise((_,r)=>{reject=r})
   });

@@ -18,75 +18,115 @@ from .inputs import Feed
 from .research_evidence import ERRORS, direction_start, ref, register, text
 
 
-def research_context(book, role, settings, at):
-    """Keep reviewed references local, frozen at request time. Never read a UI preview."""
+def clearance(book, settings, at):
+    from .owner_flow import clearance as resolve
+
+    return resolve(book, settings, at)
+
+
+def selected_trends(state, symbol):
+    """Intersect the owner's actual choices with this company's verified census rows."""
+    categories = state.get("categories", {}).get(symbol, ())
+    return [t for t in state.get("selected", ()) if t["category"] in categories]
+
+
+def binding(role, state, symbol):
+    """Local-only version pins. Nothing here is interpolated into a provider prompt."""
+    if role == "agent1":
+        return dict(previous_proposal=state.get("proposal"), restart=state.get("restart"))
+    if role == "agent2":
+        trends = selected_trends(state, symbol)
+        return dict(
+            proposal=state["proposal"],
+            choice=state["choice"],
+            directions=[t["ref"] for t in trends],
+            category_refs=sorted({ref(t["category"]) for t in trends}),
+            originals=sorted({k for t in trends for k in t["article_refs"]}),
+        )
+    if role == "agent3":
+        return dict(roster=state["roster"], company=state.get("company_versions", {}).get(symbol))
+    return {}
+
+
+def research_context(book, role, settings, at, *, authorization=None):
+    """An unversioned local submission can only support manual single-company research."""
     from .engine import Engine
 
     check(role in ("agent1", "agent2", "agent3"), "RESEARCH_ROLE")
-    scope = Engine.research_scope(settings)
-    context = dict(cutoff=at, scope=scope, weeks=settings["weeks"])
+    context = dict(cutoff=at, scope=Engine.research_scope(settings), weeks=settings["weeks"])
     if role == "agent1":
-        return dict(context, window_start=direction_start(at, settings["weeks"]).isoformat())
-    previous = book.latest("assessment/" + scope, at)
-    if previous:
-        snapshot = book.read("research", previous["ref"])
-        check(
-            snapshot
-            and ref(snapshot) == previous["ref"]
-            and snapshot["at"] == previous["at"]
-            and instant(snapshot["at"]) <= instant(at)
-            and snapshot["symbol"] == settings["symbol"]
-            and snapshot["category"] == settings["category"]
-            and snapshot["weeks"] == settings["weeks"],
-            "RESEARCH_CONTEXT",
+        context.update(
+            scope=ref(["discovery", settings["weeks"]]),
+            window_start=direction_start(at, settings["weeks"]).isoformat(),
         )
-        # Withdrawn originals cannot supply a new work order. A weight change
-        # leaves the evidence scope intact, and never rewrites the prior scores.
-        _, evidence, _, jobs, _, _ = register(
-            Feed(book).records("news", at), at=at, start=direction_start(at, settings["weeks"])
+        return dict(context, **(authorization or {}))
+    if authorization is None:
+        return dict(context, manual=True)
+    context.update(authorization)
+    if role == "agent3" and context.get("company"):
+        # Do not substitute the latest assessment for the owner's frozen company edition.
+        _, _, _, jobs, _, _ = register(
+            Feed(book).records("news", at), at=at, start=instant(at) - timedelta(weeks=52)
         )
-        if role == "agent2":
-            trends = [
-                t
-                for t in snapshot["trends"]
-                if t["category"] == settings["category"]
-                and t["assessed"]
-                and instant(snapshot["next_assessment_at"]) > instant(at)
-                and t["article_refs"]
-                and all(k in evidence for k in t["article_refs"])
-            ]
-            if trends:
-                return dict(
-                    context,
-                    assessment=previous["ref"],
-                    category_ref=ref(settings["category"]),
-                    directions=[t["ref"] for t in trends],
-                    originals=sorted({k for t in trends for k in t["article_refs"]}),
-                )
-        elif role == "agent3":
-            current = {j["ref"]: j for j in jobs["company"] if not j.get("start")}
-            company = next((r for r in snapshot["companies"] if r["symbol"] == settings["symbol"]), None)
-            if company and company.get("source_version") in current:
-                source = company["source_version"]
-                return dict(
-                    context,
-                    assessment=previous["ref"],
-                    company=source,
-                    originals=current[source]["article_refs"],
-                )
-    return dict(context, gap="NO_REVIEWED_DIRECTION" if role == "agent2" else "NO_FROZEN_COMPANY")
-
-
-def _for_proposal(context, symbol, route, proposal):
-    """An unrelated subject must neither inherit an assessment nor be blocked by its withdrawal."""
-    base = {k: context[k] for k in ("cutoff", "scope", "weeks")}
-    if route == "article":
-        return base
-    if context.get("directions") and ref(proposal.get("category")) != context["category_ref"]:
-        return dict(base, gap="NO_REVIEWED_DIRECTION")
-    if context.get("company") and proposal.get("related_to", proposal.get("symbol")) != symbol:
-        return dict(base, gap="NO_FROZEN_COMPANY")
+        company = next((j for j in jobs["company"] if j["ref"] == context["company"]), None)
+        if company:
+            context["originals"] = company["article_refs"]
+        else:
+            context["gap"] = "NO_FROZEN_COMPANY_SOURCE"
     return context
+
+
+def _in_scope(role, context, symbol, kind, proposal):
+    if role not in ("agent2", "agent3") or kind == "article":
+        return True
+    if role == "agent2" and context.get("manual") is True:
+        return proposal.get("symbol") == symbol or (
+            proposal.get("symbol") is None and proposal.get("status") == "unlisted"
+        )
+    if proposal.get("related_to", proposal.get("symbol")) != symbol:
+        return False
+    return role != "agent2" or ref(proposal.get("category")) in context.get("category_refs", ())
+
+
+def check_authority(book, draft, at):
+    """Review cannot promote legacy or manual drafts into an owner's work order."""
+    role, symbol = draft["role"], draft["symbol"]
+    settings = book.latest("selection", at)
+    if role == "agent1" or not settings and draft.get("context", {}).get("choice"):
+        from .owner_flow import discovery_settings
+
+        settings = settings or discovery_settings()
+        if role == "agent1":
+            return settings
+    check(settings, "SELECTION_CHANGED")
+    if role == "learning":
+        check(settings["symbol"] == symbol, "SELECTION_CHANGED")
+        return settings
+    context = draft.get("context", {})
+    if context.get("manual") is True:
+        check(
+            settings["symbol"] == context.get("desk_symbol", symbol)
+            and symbol in {settings["symbol"], *settings["peers"]},
+            "SELECTION_CHANGED",
+        )
+    else:
+        state = clearance(book, settings, at)
+        if role == "agent2":
+            check(
+                state.get("choice") and state.get("proposal") and selected_trends(state, symbol),
+                "OWNER_DIRECTION_REQUIRED",
+            )
+        else:
+            check(state.get("roster") and symbol in state["members"], "OWNER_ROSTER_REQUIRED")
+        pins = binding(role, state, symbol)
+        check(all(context.get(k) == value for k, value in pins.items()), "OWNER_VERSION_CHANGED")
+        check(not context.get("gap"), "RESEARCH_CONTEXT_SUPERSEDED")
+    check(
+        _in_scope(role, context, symbol, draft["kind"], draft["proposal"]),
+        "SUBJECT_OUTSIDE_WORK_ORDER",
+    )
+    # For a versioned local work order the subject can differ from the display ticker.
+    return dict(settings, symbol=symbol)
 
 
 def dispatch(book, role, at, research, lead_refs, items, *, origin, symbol, context=None):
@@ -96,8 +136,21 @@ def dispatch(book, role, at, research, lead_refs, items, *, origin, symbol, cont
     validate(role, research, len(items))
     if role != "learning" and context is None:
         settings = book.latest("selection", at)
+        if role == "agent1" and not settings:
+            from .owner_flow import discovery_settings
+
+            settings = discovery_settings()
         check(settings and settings["symbol"] == symbol, "DRAFT_SCOPE")
         context = research_context(book, role, settings, at)
+    if role == "agent2" and context.get("manual") is True:
+        # Legacy packets carry the desk ticker at the top level and one explicitly
+        # researched peer inside. This does not authorize a batch, census or roster.
+        companies = research["company"]
+        check(len(companies) <= 1, "MANUAL_SINGLE_COMPANY")
+        if companies and companies[0]["symbol"] not in (None, symbol):
+            check(companies[0]["symbol"] in book.latest("selection", at)["peers"], "MANUAL_SCOPE")
+            context = dict(context, desk_symbol=symbol)
+            symbol = companies[0]["symbol"]
     readings = {r["item"]: r for r in research.get("readings", [])}
     output = {"drafts": [], "gaps": []}
     used = {
@@ -110,6 +163,9 @@ def dispatch(book, role, at, research, lead_refs, items, *, origin, symbol, cont
             kind = "company" if route == "related" else route
             if route == "related":
                 proposal = dict(proposal, start=True)
+            if not _in_scope(role, context, symbol, kind, proposal):
+                output["gaps"].append("SUBJECT_OUTSIDE_WORK_ORDER")
+                continue
             keys = proposal["sources"] if kind != "paper" else [proposal["source"]]
             if kind != "paper" and any(i not in readings for i in keys):
                 output["gaps"].append("MISSING_READING")
@@ -138,7 +194,7 @@ def dispatch(book, role, at, research, lead_refs, items, *, origin, symbol, cont
             if context:
                 draft.update(
                     method=method(role, route),
-                    context=_for_proposal(context, symbol, route, proposal),
+                    context=context,
                 )
             key = ref(draft)
             if not book.read("research_draft", key):
@@ -153,14 +209,31 @@ def submit(book, role, path, *, clock):
     check(book.mode in ("local", "fixture") and role in STREAMS, "DRAFT_MODE")
     data = decode(read_private(path, limit=160000, cutoff=at))
     settings = book.latest("selection", at)
+    if not settings and (role == "agent1" or role == "agent2" and "authorization" in data):
+        from .owner_flow import discovery_settings
+
+        settings = discovery_settings()
+    fields = {"mode", "symbol", "role", "lead_refs", "findings", "research"}
     check(
         settings
-        and data.keys() == {"mode", "symbol", "role", "lead_refs", "findings", "research"}
+        and data.keys() in (fields, fields | {"authorization"})
         and data["mode"] == book.mode
         and data["role"] == role
-        and data["symbol"] == settings["symbol"],
+        and ("authorization" in data or data["symbol"] == settings["symbol"]
+             or role == "agent1" and data["symbol"] is None),
         "DRAFT_SCOPE",
     )
+    symbol = data["symbol"]
+    authorization = None
+    if "authorization" in data:
+        from .book import ticker
+        from .subscription import allowed
+
+        state = clearance(book, settings, at)
+        check(role in ("agent2", "agent3") and allowed(role, state, ticker(symbol)), "OWNER_SCOPE")
+        keys = ("proposal", "choice") if role == "agent2" else ("roster",)
+        check(data["authorization"] == {k: state[k] for k in keys}, "OWNER_VERSION_CHANGED")
+        authorization = binding(role, state, symbol)
     refs, findings = data["lead_refs"], data["findings"]
     check(
         type(refs) is type(findings) is list
@@ -190,10 +263,14 @@ def submit(book, role, path, *, clock):
             refs,
             items,
             origin=ident,
-            symbol=settings["symbol"],
-            context=research_context(book, role, settings, at) if role != "learning" else None,
+            symbol=symbol,
+            context=research_context(book, role, settings, at, authorization=authorization)
+            if role != "learning"
+            else None,
         )
         check(sent["drafts"] and not sent["gaps"], "INCOMPLETE_DRAFT")
+        for key in sent["drafts"]:
+            check_authority(book, book.read("research_draft", key), arrived)
         book.send("research_submission", ident, dict(sent, at=arrived, role=role))
 
     book.once("research/submit/" + ident, arrived, work)
@@ -476,6 +553,7 @@ def _accept(book, packet, approved, at):
         book.send("research_decision", ref(packet), approved)
         subject = None
         if approved["decision"] == "approved":
+            check_authority(book, book.read("research_draft", key), at)
             subject = _commit(book, packet, approved, at)
             if not subject:
                 return
@@ -646,6 +724,7 @@ def _review_display(rows, drafts, active, closed, at, originals_matched):
     from ..news_routes import WEB
     from .research_evidence import _claims
     from .research_sources import reference
+    from .source_rules import count_origins
 
     older = {}
     for row in rows:
@@ -700,6 +779,8 @@ def _review_display(rows, drafts, active, closed, at, originals_matched):
                 item["reading"] = dict(
                     reference=link,
                     publisher=article["publisher"],
+                    original_publisher=article.get("original_publisher"),
+                    source_event=article.get("source_event"),
                     title=article["title"],
                     first_seen=article["first_seen_at"],
                     body_seen=article["body_seen_at"],
@@ -713,6 +794,8 @@ def _review_display(rows, drafts, active, closed, at, originals_matched):
                     opinions=article["attributed_opinions"],
                     usable=False,
                 )
+        if packet["kind"] == "trend" and row["support"] and all(s.get("reading") for s in row["support"]):
+            row["origin_count"] = count_origins(packet["articles"])
         if older and all(s.get("reading") for s in row["support"]):
             matches = [
                 prev["draft"]
@@ -896,7 +979,9 @@ class Courier:
     def _changes(book, at):
         row = book.conn.execute(
             "SELECT coalesce(max(seq),0) FROM messages WHERE topic IN "
-            "('research_draft','research_material','financial_review','research_delivery','research_notes','selection')"
+            "('research_draft','research_material','financial_review','research_delivery','research_notes','selection',"
+            "'direction_proposal','direction_choice','company_census','company_roster',"
+            "'direction_restart','direction_withdrawal')"
         ).fetchone()[0]
         active = book.conn.execute(
             "SELECT 1 FROM messages d WHERE d.topic='research_draft' AND NOT EXISTS "

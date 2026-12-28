@@ -31,6 +31,8 @@ FILES = {
     "/price-board.js": ("price-board.js", "text/javascript"),
     "/agent-flow.js": ("agent-flow.js", "text/javascript"),
     "/agent-flow.css": ("agent-flow.css", "text/css"),
+    "/owner-flow.js": ("owner-flow.js", "text/javascript"),
+    "/owner-flow.css": ("owner-flow.css", "text/css"),
     "/replay-dialog.js": ("replay-dialog.js", "text/javascript"),
     "/results.js": ("results.js", "text/javascript"),
     "/research-evidence.js": ("research-evidence.js", "text/javascript"),
@@ -1056,7 +1058,17 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None,
         if mode != "replay" and not day and slot is None:
             from .result import navigation
             from .prior_poll import current as draft_current
+            from .owner_flow import PREVIEW_INDEX, discovery_settings, project as owner_status
 
+            value["owner_flow"] = owner_status(
+                book, value["selection"] or discovery_settings(), at, handoff=value["briefs"]
+            )
+            if mode == "local" and archive and archive == home.parent:
+                value["owner_flow"]["saved_drafts"] = (archive / PREVIEW_INDEX).is_file()
+            if not value["selection"] and value["owner_flow"].get("news") and mode == "local":
+                from .search_index import display as search_display
+
+                value["web_index"] = search_display(book, at, value["owner_flow"]["news"])
             value["prior_drafts"] = draft_current(book, value["selection"], date_at(at), at)
             value["local_history"] = navigation(book, at)
             value["approved"] = shadow_current(book, at, enabled=approved)
@@ -1165,6 +1177,10 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                     options = studies.options()
                     # A resumed older run can finish last without being the latest saved one.
                     return self.reply(200, dict(options, studies=_run_inventory(home)[1]))
+                if self.path == "/api/discovery-preview" and mode == "local" and archive == home.parent:
+                    from .owner_flow import saved_drafts
+
+                    return self.reply(200, saved_drafts(archive, clock().astimezone(ET).isoformat()))
                 if url.path == "/api/history-point" and mode == "local":
                     from .history_point import project as history_point
 
@@ -1294,6 +1310,23 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         ):
                             return self.reply(409, dict(error=str(exc)))
                         raise
+                if self.path == "/api/owner-choice" and mode in ("local", "fixture"):
+                    from .owner_flow import decide
+
+                    check(
+                        len(self.headers.get_all("X-Selection-Revision", [])) == 1
+                        and self.headers.get_all("X-Desk-Token") == [token],
+                        "OWNER_HEADERS",
+                    )
+                    with closing(Book(home / mode, mode)) as book:
+                        try:
+                            receipt = decide(book, body, clock, self.headers["X-Selection-Revision"])
+                        except ValueError as exc:
+                            if str(exc) == "CHOICE_CHANGED":
+                                return self.reply(409, dict(error="CHOICE_CHANGED"))
+                            raise
+                    # No selection refresh: a decision must not trigger a price fetch.
+                    return self.reply(200, receipt)
                 if self.path == "/api/selection":
                     config = selection(**body)
                     book = Book(home / mode, mode)

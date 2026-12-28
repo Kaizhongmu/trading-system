@@ -18,7 +18,7 @@ function fixture() {
     };
   }
   const ctx = {
-    window:{addEventListener:(name,fn)=>{events[name]=fn;}},
+    window:{location:{hash:"#live"},addEventListener:(name,fn)=>{events[name]=fn;}},
     document:{getElementById:()=>root,createDocumentFragment:element,createElement:element,addEventListener(name,fn){events[name]=fn;}},
     navigator:{onLine:true}, Date:class extends Date { static now(){ return ctx.now || 123; } },
     setTimeout:(fn,ms)=>{timers.set(fn,ms);return fn;},clearTimeout:fn=>timers.delete(fn)
@@ -96,4 +96,68 @@ test("historical mode requires the exact study and carries no live timer",()=>{
   d.study_key="b";
   flow.show(d,false);
   assert.equal(root.dataset.status,"offline");
+});
+
+function evening(){
+  const f=fixture(), {d,ctx}=f;
+  ctx.window.location.hash="#log";
+  d.as_of="2026-12-27T21:17:00-05:00";
+  d.mode="local"; d.day="2026-12-27"; ctx.now=Date.parse(d.as_of);
+  Object.assign(d.agent_flow,{mode:d.mode,mode_label:"本机研究",as_of:d.as_of,day:d.day,
+    updated_at:null,headline:"等待输入",events:[],nodes:[{id:"agent3",scope:"AAA",state:"waiting",label:"Agent 3"}]});
+  d.service={status:"ready",job:"intake",next:"2026-12-27T23:50:00-05:00",
+    reader:true,automatic_daily:true,public_filings:false,subscription:false};
+  return f;
+}
+
+test("local queue is a plan, not a subscription start or a receipt",()=>{
+  const {root,d,flow}=evening();
+  flow.show(d,true);
+  assert.match(root.text,/23:50:00 ET.*总控.*收件/);
+  assert.match(root.text,/已存题卡.*日线.*待核/);
+  assert.match(root.text,/订阅研究未开启.*Agent 1.*Agent 2.*Agent 3.*Learning/);
+  assert.doesNotMatch(root.text,/运行中|已启动|已交接/);
+  assert.deepEqual(d.agent_flow.events,[]);
+  Object.assign(d.service,{job:"prepare",next:"2026-12-27T23:59:00-05:00",subscription:true});
+  flow.show(d,true);
+  assert.match(root.text,/23:59:00 ET.*Part 1.*日卡/);
+  assert.match(root.text,/20:00.*23:00.*额度/);
+  assert.doesNotMatch(root.text,/23:50|运行中|已启动/);
+});
+
+test("a stockless calendar still reports news intake and an unmet benchmark requirement",()=>{
+  const {root,d,flow}=evening();
+  d.selection=null;d.agent_flow.symbol=null;d.agent_flow.nodes[0].scope="全局";
+  Object.assign(d.service,{status:"select"});
+  flow.show(d,true);
+  assert.match(root.text,/23:50:00 ET.*总控.*收件/);
+  assert.doesNotMatch(root.text,/日线|已启动/);
+  d.owner_flow={roster:"frozen"};
+  Object.assign(d.service,{job:"agent3",next:"2026-12-27T23:59:00-05:00"});
+  flow.show(d,true);
+  assert.match(root.text,/23:59:00 ET.*名单.*需补单股.*基准/);
+});
+
+test("busy dispatch, old deadlines and replay cannot pair a role with a stale due time",()=>{
+  const {root,d,ctx,flow,events}=evening();
+  d.provider_block={reason:"old failure"};
+  for(const service of [{status:"working",job:"agent1"},{status:"fault"},{status:"refresh"},
+    {job:"agent1"},{next:"2026-12-26T23:50:00-05:00"}]){
+    flow.show({...d,service:{...d.service,...service}},true);
+    assert.doesNotMatch(root.text,/23:50|运行中|old failure/);
+  }
+  d.service.subscription_error="SUBSCRIPTION_HOLD";
+  flow.show(d,true);
+  assert.match(root.text,/额度.*停/);
+  ctx.window.location.hash="#day";
+  flow.show(d,true);
+  assert.match(root.text,/23:50:00 ET/);
+  events.offline();
+  assert.doesNotMatch(root.text,/23:50/);
+  const history={...d,mode:"replay",study_key:"historic",run:"sample",
+    agent_flow:{...d.agent_flow,mode:"replay",mode_label:"历史回放",current:false,run:"historic"}};
+  ctx.window.location.hash="#log";
+  flow.show(history,false);
+  assert.equal(root.dataset.status,"history");
+  assert.doesNotMatch(root.text,/23:50|订阅研究|额度/);
 });

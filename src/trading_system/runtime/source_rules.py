@@ -44,6 +44,12 @@ def publisher(value):
 def _identity(row):
     owner = publisher(row["publisher"])
     keys = {("publisher", owner), ("body", row["body_sha256"])}
+    # These extra links can only join reports, never split two previously
+    # dependent pieces of evidence. Edition, site and publisher checks remain.
+    if row.get("original_publisher"):
+        keys.add(("publisher", publisher(row["original_publisher"])))
+    if row.get("source_event"):
+        keys.add(("event", publisher(row["source_event"])))
     url = row.get("source_url")
     if url:
         parsed = urlsplit(url)

@@ -130,6 +130,9 @@ def preview(engine, settings, at):
         )
 
     def publish_preview():
+        from .owner_flow import advance
+
+        advance(book, settings, at)
         book.send("preview", at, result)
         book.send(
             "tentative/" + engine.research_scope(settings),
@@ -187,6 +190,55 @@ def _backup(book, home, day):
             "retention", day, dict(limit_days=30, review_required=sorted(expired), **paired)
         ),
     )
+
+
+def _dispatch(book, settings, revision, current, runtime, stop):
+    """Share the same role reservations whether or not a stock has been selected."""
+    dispatch_at = now() if runtime["subscription"] else current
+    if (
+        runtime["subscription"]
+        and dispatch_at.date() == current.date()
+        and 20 <= dispatch_at.hour < 23
+        and not stop.is_set()
+    ):
+        from .briefs import clearance
+        from .subscription import ROLES, allowed, run
+
+        permissions = None
+        for role in (ROLES if settings.get("symbol") else ("agent1",)):
+            key = current.date().isoformat() + "/" + role
+            if book.has("request/" + key) or book.has("provider_block/" + key):
+                continue
+            if permissions is None:
+                permissions = clearance(book, settings, dispatch_at.isoformat())
+            if not allowed(role, permissions, settings["symbol"]):
+                continue
+            runtime.update(status="working", job=role)
+            try:
+                run(
+                    book,
+                    settings,
+                    role,
+                    stop=stop.is_set,
+                    runtime=runtime,
+                    selection_revision=revision,
+                )
+            except (ValueError, OSError, TimeoutError) as exc:
+                gap = dict(
+                    at=stamp(),
+                    role=role,
+                    reason=str(exc)[:60]
+                    if type(exc) is ValueError
+                    else type(exc).__name__,
+                    tokens=None,
+                )
+                book.once(
+                    "provider_block/" + key,
+                    gap["at"],
+                    lambda: book.send("provider_block", key, gap),
+                )
+                runtime.update(subscription=False, subscription_error=gap["reason"])
+            break
 
 
 def serve(
@@ -263,6 +315,11 @@ def serve(
 
         def load(feed, settings, at):
             nonlocal preview_pending
+            if not settings:
+                from .owner_flow import discovery_settings
+
+                return intake(feed, discovery_settings(), at, home=home, archive=archive,
+                              reader=reader, scheduled=True)
             # Scheduled and requested prices share the same worker, validation,
             # journal entry, settlement and post-receipt preview. Never wait
             # for a quote request on the scheduler thread.
@@ -321,7 +378,7 @@ def serve(
 
         prices = DailyRefresh(home, clock=stamp, stop=stop) if fetch else None
         startup, queue, rebuild = True, [], True
-        last_selection = close_check = None
+        last_selection = close_check = discovery_day = None
         try:
             while not stop.is_set():
                 executing = None
@@ -335,10 +392,6 @@ def serve(
                     at = current.isoformat()
                     revision = book.selection_revision(at)
                     settings = book.read("selection", revision)
-                    if not settings:
-                        runtime.update(status="select", error=None, refreshed_at=at)
-                        notify.wait(1)
-                        continue
                     if day != current.date():
                         day = current.date()
                         engine = Engine(
@@ -350,6 +403,45 @@ def serve(
                             shadow=shadow,
                         )
                         rebuild = True
+                    if not settings:
+                        # An empty watchlist must not stop broad news discovery. Do
+                        # not create a synthetic ticker, a price job or a shadow cycle.
+                        from .owner_flow import discovery_settings, refresh
+
+                        public = discovery_settings()
+                        dates = engine.dates[day.isoformat()]
+                        opened = bool(dates["open_at"] and instant(dates["open_at"]) <= current
+                                      < instant(dates["close_at"]))
+                        if discovery_day != day or rebuild:
+                            queue = [task for task in engine.tasks(day.isoformat(), None)
+                                     if not book.has(task.key)]
+                            rebuild = False
+                        scheduled_intake = False
+                        while queue and queue[0].when <= now() and not stop.is_set():
+                            executing = queue[0]
+                            scope = {}
+                            runtime.update(status="working", next=executing.when.isoformat(), job=executing.name)
+                            if engine.execute(executing) and executing.name == "intake":
+                                scheduled_intake |= book.read("task", executing.key)["status"] == "DISCOVERY_INTAKE"
+                            queue.pop(0)
+                            executing = None
+                        changed = (requested or discovery_day != day) and not scheduled_intake
+                        discovery_day = day
+                        if changed:
+                            intake(engine.feed, public, at, home=home, archive=archive, reader=reader)
+                        else:
+                            changed = bool(inbox(engine.feed, home))
+                        if collector and not opened and 20 <= current.hour < 23:
+                            changed |= bool(collector.tick(book, public, clock=stamp))
+                        changed |= courier.tick(book, stamp(), session_open=opened)
+                        if changed:
+                            refresh(book, stamp())
+                        _dispatch(book, public, revision, current, runtime, stop)
+                        runtime.update(status="select", job=queue[0].name if queue else None,
+                                       next=queue[0].when.isoformat() if queue else None,
+                                       error=None, refreshed_at=at)
+                        notify.wait(1)
+                        continue
                     if prior_poll:
                         prior_poll.tick(engine, current, settings)
                     if bridge:
@@ -436,46 +528,7 @@ def serve(
                                 if task.when >= instant(selected) and not book.has(task.key):
                                     queue.append(task)
                         rebuild = False
-                    dispatch_at = now() if subscription else current
-                    if (
-                        subscription
-                        and dispatch_at.date() == current.date()
-                        and 20 <= dispatch_at.hour < 23
-                        and not stop.is_set()
-                    ):
-                        from .subscription import ROLES, run
-
-                        for role in ROLES:
-                            key = current.date().isoformat() + "/" + role
-                            if book.has("request/" + key) or book.has("provider_block/" + key):
-                                continue
-                            runtime.update(status="working", job=role)
-                            try:
-                                run(
-                                    book,
-                                    settings,
-                                    role,
-                                    stop=stop.is_set,
-                                    runtime=runtime,
-                                    selection_revision=revision,
-                                )
-                            except (ValueError, OSError, TimeoutError) as exc:
-                                gap = dict(
-                                    at=stamp(),
-                                    role=role,
-                                    reason=str(exc)[:60]
-                                    if type(exc) is ValueError
-                                    else type(exc).__name__,
-                                    tokens=None,
-                                )
-                                book.once(
-                                    "provider_block/" + key,
-                                    gap["at"],
-                                    lambda: book.send("provider_block", key, gap),
-                                )
-                                runtime.update(subscription=False, subscription_error=gap["reason"])
-                                subscription = False
-                            break
+                    _dispatch(book, settings, revision, current, runtime, stop)
                     while queue and queue[0].when <= now() and not stop.is_set():
                         job = queue[0]
                         # Intake and other tasks can cross the dispatch instant. Give

@@ -662,6 +662,10 @@ def main():
 
             revision = book.selection_revision(stamp())
             settings = book.read("selection", revision)
+            if args.role == "agent1" and settings is None:
+                from .owner_flow import discovery_settings
+
+                settings = discovery_settings()
             check(settings and args.role, "SETTINGS_AND_ROLE_REQUIRED")
             book.verify()
             return show(subscription.run(book, settings, args.role, selection_revision=revision))
