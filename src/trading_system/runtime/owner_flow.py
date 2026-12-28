@@ -7,12 +7,11 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import timedelta
-import re
 
 from ..core import ET, check, instant
 from .book import ticker
 from .inputs import Feed
-from .research_evidence import direction_start, ref, register
+from .research_evidence import direction_start, packet_reference as _version, ref, register
 from .research_market import indicators
 from .research_policy import ResearchPolicy
 
@@ -125,7 +124,8 @@ def _after_restart(book, known, since, at):
         if not row.get("packet_ref"):
             return instant(row["available_at"]) > since
         packet = packets.get(row["packet_ref"])
-        if not packet or packet["role"] != "agent1":
+        if (not isinstance(packet, dict) or packet.get("role") != "agent1"
+                or not _version(packet.get("draft"))):
             return False
         draft = book.read("research_draft", packet["draft"])
         return bool(draft and ref(draft) == packet["draft"] and instant(draft["at"]) > since
@@ -517,10 +517,6 @@ def _confirm(book, settings, body, at):
         members=members, company_versions={s: r["source_version"] for s, r in profiles.items()},
         profiles=profiles, effective="next_night", production=False,
     ))
-
-
-def _version(value):
-    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
 def decide(book, body, clock, expected):

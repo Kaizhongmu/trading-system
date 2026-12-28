@@ -225,6 +225,28 @@ class OwnerFlowTests(TestCase):
         night = self.engine.b.read("research", checkpoint["research"])
         self.assertEqual([r["ref"] for r in night["news"] if r["usable"]], [lab.ref(rows[0])])
 
+    def test_invalid_packet_cannot_reopen_an_old_direction_after_restart(self):
+        from trading_system.runtime import owner_flow
+
+        self.engine = seed(self.root)
+        book = self.engine.b
+        view = owner_flow.project(book, lab.SETTINGS, self.at)
+        owner_flow.decide(book, dict(restart=view["revision"]), lambda: instant(self.at),
+                          book.selection_revision())
+        base = next(r for r in census_records(("test", "second")) if r.get("kind") == "trend")
+        at = lab.clock("23:52")
+        for bad in ([], ["bad"], {"key": 1}, "", "stale", False, None):
+            news_in(self.engine, lab.checked(dict(base, packet_ref=bad, available_at=at)))
+        owner_flow.refresh(book, at)
+        self.assertEqual(owner_flow.project(book, lab.SETTINGS, at)["status"], "awaiting-evidence")
+        later = lab.clock("23:53")
+        fresh = dict(base, available_at=later)
+        news_in(self.engine, lab.checked(fresh))
+        owner_flow.refresh(book, later)
+        valid = owner_flow.project(book, lab.SETTINGS, later)
+        self.assertEqual(valid["status"], "awaiting-owner-selection")
+        self.assertEqual([d["ref"] for d in valid["directions"]], [lab.ref(fresh)])
+
     def test_clock_rollback_cannot_fork_owner_decisions(self):
         from trading_system.runtime import owner_flow, subscription
 
@@ -362,6 +384,38 @@ class OwnerFlowTests(TestCase):
             self.assertFalse(self.engine.execute(task))
         self.at = lab.clock("23:59", day)
         return tasks[1]
+
+    def test_bad_packet_refs_are_isolated_before_night_and_preopen(self):
+        from trading_system.runtime import owner_flow
+
+        self.engine = seed(self.root)
+        book = self.engine.b
+
+        def choose(**body):
+            owner_flow.decide(book, body, lambda: instant(self.at), book.selection_revision())
+
+        view = owner_flow.project(book, lab.SETTINGS, self.at)
+        choose(proposal=view["proposal"], directions=[view["directions"][0]["ref"]])
+        choose(census=owner_flow.project(book, lab.SETTINGS, self.at)["census"], symbols=["UNIT"])
+        source = lab.article(article_id="checked-legacy", body_sha256=lab.ref("other source"))
+        news_in(self.engine, lab.checked(source))
+        for day, when, phase, count in ((SUNDAY, "23:55", "v1", 5), (lab.TARGET, "07:01", "v2", 10)):
+            # Unreviewed malformed references cannot crash a scheduled job.
+            # Even reviewed empty references cannot become direct receipts.
+            for i, bad in enumerate((["bad"], {"x": 1}, "", None, False)):
+                event = lab.event([source], available_at=lab.clock(when, day), document_id=f"{phase}-{i}",
+                                  type="product", packet_ref=bad)
+                news_in(self.engine, [event] if i < 2 else lab.checked(event))
+            if phase == "v1":
+                task = self.night(day)
+            else:
+                task = next(t for t in self.engine.tasks(day, lab.SETTINGS) if t.part == "v2")
+                self.assertTrue(self.engine.execute(task))
+            saved = book.read("checkpoint", task.key)
+            self.assertEqual(saved["revision"], phase)
+            report = book.read("research", saved["research"])
+            self.assertEqual(report["quality"]["errors"]["INVALID_PACKET_REF"], count)
+            self.assertEqual([r["type"] for r in report["events"]], ["earnings"])
 
     def test_approval_and_night(self):
         self.engine = seed(self.root)

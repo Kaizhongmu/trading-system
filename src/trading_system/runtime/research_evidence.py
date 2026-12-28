@@ -67,6 +67,10 @@ def ref(row):
     return digest(canonical(row))
 
 
+def packet_reference(value):
+    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
 def _verified(row, receipts, arrivals):
     receipt = receipts.get(ref(row))
     check(
@@ -212,6 +216,11 @@ def _load(records, end):
                 )
                 reviews[row["source_sha256"]][key] = row
             elif kind in _KINDS:
+                # An omitted key is a legacy direct receipt. An explicit invalid
+                # key cannot become a direct receipt, even with a valid review.
+                if "packet_ref" in row and not packet_reference(row["packet_ref"]):
+                    errors["INVALID_PACKET_REF"] += 1
+                    continue
                 jobs.append(row)
             elif kind == "gap":
                 check(

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ..core import check, instant
 from .after_hours import for_research
-from .research_evidence import ref
+from .research_evidence import packet_reference, ref
 
 
 def _review(row, roster, cutoff):
@@ -123,20 +123,32 @@ def _analyze(engine, task, settings, roster, previous):
     book, cutoff, key = engine.b, task.when.isoformat(), roster["version"]
     records = engine.feed.records("news", cutoff)
     # Do not reuse a packet from a one-off manual lookup or a previous mandate.
-    if any(r.get("record", r).get("packet_ref") for r in records):
-        packets = {ref(p): p for _, p, _ in book.rows("research_packet", cutoff)}
+    packets = None
 
-        def relevant(envelope):
-            row = envelope.get("record", envelope)
-            if row.get("kind") not in ("event", "structure", "upcoming", "weak", "indicator"):
-                return True
-            packet = row.get("packet_ref")
-            source = packets.get(packet, {})
-            if row.get("kind") == "indicator" and source.get("role") == "agent1":
-                return True
-            return not packet or source.get("context", {}).get("roster") == key
+    def relevant(envelope):
+        nonlocal packets
+        row = envelope.get("record", envelope) if envelope.get("kind") in ("news", "source_gap") else envelope
+        if not isinstance(row, dict) or row.get("kind") not in (
+            "event", "structure", "upcoming", "weak", "indicator"
+        ):
+            return True
+        packet = row.get("packet_ref")
+        if not packet_reference(packet):
+            # The shared register will count and reject every malformed ref.
+            # Do not look it up here, or drop valid older rows with no such key.
+            return True
+        if packets is None:
+            packets = {ref(p): p for _, p, _ in book.rows("research_packet", cutoff)}
+        source = packets.get(packet)
+        if not isinstance(source, dict):
+            return False
+        if row["kind"] == "indicator" and source.get("role") == "agent1":
+            return True
+        context = source.get("context")
+        return (source.get("role") == "agent3" and isinstance(context, dict)
+                and not context.get("manual") and context.get("roster") == key)
 
-        records = [r for r in records if relevant(r)]
+    records = [r for r in records if relevant(r)]
     panel = engine.feed.panel(settings, cutoff, task.target, only=[
         *roster["members"], settings["market"], settings["sector"]
     ])
