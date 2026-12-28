@@ -14,7 +14,7 @@ from . import brief_review as review
 from .brief_build import assemble, material_sources, pending_papers
 from .brief_material import read_private, sources
 from .brief_schema import STREAMS, method, misplaced_host, validate
-from .inputs import Feed
+from .inputs import Feed, utc
 from .research_evidence import ERRORS, direction_start, ref, register, text
 
 
@@ -994,16 +994,19 @@ class Courier:
 
     def __init__(self):
         self.previous = None
+        self.marker = None
         self.next_check = 0
 
     @staticmethod
     def _changes(book, at):
+        # A receipt can become visible after a later sequence was already seen.
         row = book.conn.execute(
-            "SELECT coalesce(max(seq),0) FROM messages WHERE topic IN "
+            "SELECT count(*),coalesce(max(seq),0) FROM messages WHERE topic IN "
             "('research_draft','research_material','financial_review','research_delivery','research_notes','selection',"
             "'direction_proposal','direction_choice','direction_handoff','company_census','company_roster',"
-            "'direction_restart','direction_withdrawal')"
-        ).fetchone()[0]
+            "'direction_restart','direction_withdrawal','research_replacement') AND at<=?",
+            (utc(at),),
+        ).fetchone()
         active = book.conn.execute(
             "SELECT 1 FROM messages d WHERE d.topic='research_draft' AND NOT EXISTS "
             "(SELECT 1 FROM messages m WHERE m.topic='research_delivery' AND m.id=d.id) LIMIT 1"
@@ -1031,6 +1034,16 @@ class Courier:
                     result.append((name, "unavailable"))
         return row, tuple(sorted(result)), tuple(Feed(book).marker(at))
 
+    @staticmethod
+    def visible_state(book, at):
+        """The review and news versions visible at this preview's input cutoff."""
+        revision = book.conn.execute(
+            "SELECT count(*),coalesce(max(seq),0) FROM messages WHERE topic IN "
+            "('research_delivery','research_replacement','financial_review','research_notes') AND at<=?",
+            (utc(at),),
+        ).fetchone()
+        return revision, tuple(Feed(book).marker(at))
+
     def tick(self, book, at, *, session_open=False):
         if session_open or book.mode != "local":
             return False
@@ -1042,17 +1055,10 @@ class Courier:
         if signature == self.previous:
             return False
 
-        def visible_state():
-            revision = book.conn.execute(
-                "SELECT coalesce(max(seq),0) FROM messages WHERE topic IN "
-                "('research_delivery','research_replacement','financial_review','research_notes')"
-            ).fetchone()[0]
-            return revision, tuple(Feed(book).marker(at))
-
-        before = visible_state()
+        before = self.visible_state(book, at)
         advance(book, at)
-        after = visible_state()
-        previous = getattr(self, "marker", before)
+        after = self.visible_state(book, at)
+        previous = before if self.marker is None else self.marker
         self.previous = signature
         self.marker = after
         return previous != after
