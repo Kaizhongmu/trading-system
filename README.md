@@ -1,6 +1,6 @@
 # trading-system
 
-[交易研究工作台｜产品介绍与使用说明](docs/user-guide.md) · [盘中预测](http://127.0.0.1:8769/#live) · [每日跟踪](http://127.0.0.1:8769/#day)
+[交易研究工作台｜产品介绍与使用说明](docs/user-guide.md) · [Slack 安装审批与首次送达清单](docs/governance/slack-approval.md) · [盘中预测](http://127.0.0.1:8769/#live) · [每日跟踪](http://127.0.0.1:8769/#day)
 
 **本地分析工作台**　已配置的 Mac 双击[启动分析工作台](desktop/start-analysis.command)，或在仓库目录运行 `./trade start --reader --fetch-daily --require-active`，打开[工作台](http://127.0.0.1:8769/)选股，在[方向与公司](http://127.0.0.1:8769/#research)查看调权结果。运行 `./trade replay --reader` 后在[回放评估](http://127.0.0.1:8769/#report)查看逐日覆盖与配对结果。用 `./trade stop` 停止，使用原启动命令继续。详见[安装、命令和恢复](docs/runtime.md)。只作本机研究，自动收件仅限已启用的来源，不连接交易账户。
 
