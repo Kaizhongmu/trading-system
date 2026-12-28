@@ -147,7 +147,7 @@ def preview(engine, settings, at):
             ),
         )
 
-    book.once("preview/" + at, at, publish_preview)
+    return book.once("preview/" + at, at, publish_preview)
 
 
 def _wait_for_job(queue, current, shadow=None):
@@ -398,6 +398,28 @@ def serve(
         from .briefs import Courier
 
         courier = Courier()
+        previewed = None
+
+        def preview_key(cutoff, receipt):
+            local_day = date_at(cutoff)
+            session = engine.dates[local_day]
+            moment = instant(cutoff)
+            opened = bool(session["open_at"] and moment >= instant(session["open_at"]))
+            closed = bool(session["close_at"] and moment >= instant(session["close_at"]))
+            return revision, local_day, opened, closed, receipt
+
+        def refresh_preview():
+            nonlocal preview_pending, previewed
+            cutoff = stamp()
+            # A review or correction arriving during calculation still needs a turn.
+            key = preview_key(cutoff, courier.visible_state(book, cutoff))
+            if preview(engine, settings, cutoff):
+                previewed = key
+                preview_pending = False
+            else:
+                # A different update won the same timestamp. Retry on a fresh clock.
+                preview_pending = True
+
         from .daily_refresh import DailyRefresh, complete_refresh, request_close
 
         prices = DailyRefresh(home, clock=stamp, stop=stop) if fetch else None
@@ -504,8 +526,7 @@ def serve(
                                 local_daily=fetch,
                             )
                         engine.settle_received(stamp())
-                        preview(engine, settings, stamp())
-                        preview_pending = False
+                        refresh_preview()
                         runtime.update(refreshed_at=at)
                         startup, rebuild = False, True
                         last_selection = settings
@@ -514,8 +535,7 @@ def serve(
                         if fresh:
                             engine.settle_received(stamp())
                             if not fresh["interrupted"]:
-                                preview(engine, settings, stamp())
-                                preview_pending = False
+                                refresh_preview()
                         close_check = request_close(
                             prices, book, settings, engine.dates[day.isoformat()], stamp(), close_check
                         )
@@ -536,11 +556,14 @@ def serve(
                     )
                     if collector and not session_open and 20 <= current.hour < 23 and not stop.is_set():
                         collector.tick(book, settings, clock=stamp)
-                    published = courier.tick(book, stamp(), session_open=session_open)
-                    preview_pending = preview_pending or published
+                    checked = stamp()
+                    published = courier.tick(book, checked, session_open=session_open)
+                    # Only coalesce the Courier wake-up. Prices, inbox changes,
+                    # explicit refreshes and work owed from a live session stay independent.
+                    if published and preview_key(checked, courier.marker) != previewed:
+                        preview_pending = True
                     if preview_pending and not session_open:
-                        preview(engine, settings, stamp())
-                        preview_pending = False
+                        refresh_preview()
                     if rebuild:
                         selected = book.conn.execute(
                             "SELECT min(at) FROM messages WHERE topic='selection'"
