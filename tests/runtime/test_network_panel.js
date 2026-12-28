@@ -5,6 +5,7 @@ const read=file=>require("node:fs").readFileSync(require.resolve("../../web/"+fi
 const code=read("console.js"),agent=read("agent-flow.js");
 const slice=(start,end)=>code.slice(code.indexOf(start),code.indexOf(end));
 const program=new vm.Script(slice("function networkPanel(","const expertFields=")+
+  slice("function pendingResearch(","function webIndex(")+
   slice("function render(poll","function retryDay(")+
   agent.slice(agent.indexOf("function planFor("),agent.indexOf("let frame =")));
 function boot(){
@@ -32,6 +33,17 @@ function boot(){
   return {ctx,service,rows,state,render(){ctx.render(true);return result;},
     plan(){return ctx.planFor(state,Date.parse("2026-12-28T21:30:00-05:00"));}};
 }
+test("a night cutoff is not a credential fault, and a missed receipt remains missed",()=>{
+  const {ctx}=boot();
+  const receipt=(reason,status="unavailable")=>ctx.pendingResearch({financial_intake:[
+    {symbol:"UNIT",finished:"2026-12-28T23:58:59-05:00",status,reason}
+  ]}).text;
+  const late=receipt("SOURCE_CLOCK_WINDOW");
+  assert.match(late,/SOURCE_CLOCK_WINDOW.*夜间.*下次定时收件/);
+  assert.doesNotMatch(late,/联系标识|配置|收件失败/);
+  assert.match(receipt("SEC_CONTACT_REQUIRED"),/联系标识/);
+  assert.match(receipt("DEADLINE","missed"),/漏收.*不补采/);
+});
 test("stockless current log exposes each setting, dependency and disable flag without claiming success",()=>{
   const {rows,render}=boot();
   const text=render();
