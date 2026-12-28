@@ -581,8 +581,8 @@ test("daily sample must bind to the same stock, date and issue with both denomin
   assert(ctx.dayReviewOK({...v,point:null,day_review:null}));
 });
 
-async function loadLanding(hash,support,overrides={},fail=false){
-  const requests=[],shown=[],nodes={},token="8".repeat(64);
+async function loadLanding(hash,support,overrides={},fail=false,switchedTo=null){
+  const requests=[],panels=[],shown=[],nodes={},token="8".repeat(64);
   const info={service:"trading-research",workspace:"unit",mode:"local",token};
   const current=support===true;
   if(support!==undefined)info.current_view=support;
@@ -594,16 +594,29 @@ async function loadLanding(hash,support,overrides={},fail=false){
     $:k=>nodes[k]??={replaceChildren(){},open:false},screen(){},box(){},empty(){},button(){},
     resetPast(){},forgetPoint(){},retryDay(){},currentTrial(){},refreshTrial(){},syncStudyAddress(){},
     message(){},dayFresh(){return true},render(){shown.push(ctx.state)},armNextSlot(){},console:{warn(){}},
-    fetch:async q=>{
+    fetch:async (q,options)=>{
       requests.push(q);
       if(q==="/api/status")return {ok:true,json:async()=>info};
+      panels.push(options?.headers?.["X-Desk-Panel"]);
+      if(switchedTo)ctx.location.hash=switchedTo;
       return {ok:!fail,json:async()=>record};
     }
   });
   vm.runInContext(code.slice(code.indexOf("async function soleStudy("),code.indexOf('window.addEventListener("popstate"')),ctx);
   await ctx.reload();
-  return {requests,shown};
+  return {requests,shown,panels};
 }
+test("only current live reads omit research detail, never a tab switch or a legacy response",async()=>{
+  for(const hash of ["","#live","#log","#research","#day","#report"]){
+    for(const support of [true,undefined]){
+      const {panels}=await loadLanding(hash,support);
+      assert.deepEqual(panels,[hash==="#live"&&support?"live":undefined]);
+    }
+  }
+  assert.equal((await loadLanding("#live",true,{panel:"live"})).shown.length,1);
+  assert.equal((await loadLanding("#research",true,{panel:"live"})).shown.length,0);
+  assert.equal((await loadLanding("#live",true,{panel:"live"},false,"#day")).shown.length,0);
+});
 test("new assets open a running legacy worker and omit its archive only on the landing views",async()=>{
   for(const support of [true,undefined]){
     for(const hash of ["","#live","#log","#research"]){

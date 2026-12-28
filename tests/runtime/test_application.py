@@ -186,6 +186,36 @@ class Integration(unittest.TestCase):
             self.assertEqual(normal["report_error"], "REPORT_UNVERIFIED")
             self.assertEqual(normal["live"], home["live"])
 
+    def test_live_panel_has_the_same_issue_and_never_changes_another_cursor(self):
+        path = "/api/desk?view=current"
+        headers = {"X-Desk-Panel": "live"}
+        self.assertNotIn("panel", self.request(path, headers=headers))
+        self.select()
+        fill(self.engine, n=4)
+        self.now = et(FIRST, "09:34:08")
+        self.engine.run(through=self.now.isoformat())
+        before = self.b.verify()
+        full = self.request(path)
+        live = self.request(path, headers=headers)
+        self.assertEqual(live.pop("panel"), "live")
+        self.assertIsNotNone(live["live"]["prediction"]["mean_bps"])
+        for field in ("news", "comparisons", "observation_inputs"):
+            full["research"].pop(field, None)
+        full["owner_flow"].pop("news", None)
+        self.assertEqual(live, full)
+        self.assertNotIn("panel", self.request(path, headers={"X-Desk-Panel": "other"}))
+        historic = "/api/desk?day=" + FIRST + "&slot=0"
+        self.assertEqual(self.request(historic, headers=headers), self.request(historic))
+        self.assertEqual(self.b.verify(), before)
+        other = dict(SETTINGS, symbol="ZZZ")
+        revision = self.b.select_if_current(self.now.isoformat(), other, live["selection_revision"])
+        changed = self.request(path, headers=headers)
+        self.assertEqual(changed["selection_revision"], revision)
+        self.assertEqual(changed["chart"]["symbol"], other["symbol"])
+        self.assertEqual(changed["active_settings"], SETTINGS)
+        self.assertEqual(changed["live"]["symbol"], SETTINGS["symbol"])
+        self.assertNotIn("news", changed["research"])
+
     def test_closed_bar_to_page_label_training_and_restart(self):
         self.select()
         fill(self.engine)
