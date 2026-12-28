@@ -199,6 +199,9 @@ class Book:
             "UNSAFE_DATABASE",
         )
         self.job = self.at = None
+        self.notices = None
+        self.notice_pending = False
+        self.notice_floor = None
         self.mode = mode
         from . import archived_replay
 
@@ -254,8 +257,14 @@ class Book:
             seals.commit(self.conn, before)
             self.conn.execute("COMMIT")
         except BaseException:
+            self.notice_pending = False
             self.conn.rollback()
             raise
+        if self.notice_pending:
+            # Wake the sender only after both the message and its seal are durable.
+            from .lifecycle import committed
+
+            committed(self)
 
     def once(self, job, at, work):
         with self.transaction():
@@ -268,7 +277,10 @@ class Book:
             self.job, self.at = job, t
             try:
                 work()
+                if self.notice_pending:
+                    self.notices.finalize(self)
             finally:
+                self.notice_floor = None
                 self.job = self.at = None
         return True
 
@@ -282,10 +294,12 @@ class Book:
         raw = canonical(body)
         check(type(body) is dict and self.job, "MESSAGE")
         version = digest(canonical([topic, key, self.at, body]))
-        self.conn.execute(
+        row = self.conn.execute(
             "INSERT INTO messages(job,topic,id,at,body,version) VALUES (?,?,?,?,?,?)",
             (self.job, topic, key, self.at, raw, version),
         )
+        if self.notices is not None and self.notice_floor is None:
+            self.notice_floor = row.lastrowid
         return version
 
     def label(self, topic, key, body):

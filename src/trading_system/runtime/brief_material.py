@@ -871,28 +871,35 @@ class NightIntake:
             )
             if not reserved:
                 continue
-            result = dict(lead=lead, requested=start, review_required=True, approved=False)
-            if primary:
-                result["purpose"] = "filing_link"
-            try:
-                # The model-declared publication text never substitutes for the original.
-                evidence = acquire(book, lead, clock=clock, download=True)
-                result.update(
-                    status="pending_review"
-                    if primary or evidence["published_at"] or draft["kind"] == "paper"
-                    else "publication_required",
-                    material=evidence["id"],
+            from .lifecycle import span
+
+            with span(book, "originals", lead) as outcome:
+                result = dict(lead=lead, requested=start, review_required=True, approved=False)
+                if primary:
+                    result["purpose"] = "filing_link"
+                try:
+                    # The model-declared publication text never substitutes for the original.
+                    evidence = acquire(book, lead, clock=clock, download=True)
+                    result.update(
+                        status="pending_review"
+                        if primary or evidence["published_at"] or draft["kind"] == "paper"
+                        else "publication_required",
+                        material=evidence["id"],
+                    )
+                except (ValueError, OSError, HTTPException, TypeError, KeyError, OverflowError) as exc:
+                    reason = str(exc)
+                    result.update(
+                        status="unavailable",
+                        reason=reason if re.fullmatch("[A-Z_]{1,72}", reason) else "ORIGINAL_UNAVAILABLE",
+                    )
+                result["at"] = clock()
+                book.once(
+                    "material/result/" + lead,
+                    result["at"],
+                    lambda: book.send("material_attempt", lead, result),
                 )
-            except (ValueError, OSError, HTTPException, TypeError, KeyError, OverflowError) as exc:
-                reason = str(exc)
-                result.update(
-                    status="unavailable",
-                    reason=reason if re.fullmatch("[A-Z_]{1,72}", reason) else "ORIGINAL_UNAVAILABLE",
-                )
-            result["at"] = clock()
-            book.once(
-                "material/result/" + lead,
-                result["at"],
-                lambda: book.send("material_attempt", lead, result),
-            )
+                if result["status"] == "pending_review":
+                    outcome("waiting", "approval")
+                else:
+                    outcome("waiting", "sources")
             return result

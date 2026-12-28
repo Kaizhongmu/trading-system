@@ -1071,6 +1071,22 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None,
                 value["web_index"] = search_display(book, at, value["owner_flow"]["news"])
             value["prior_drafts"] = draft_current(book, value["selection"], date_at(at), at)
             value["local_history"] = navigation(book, at)
+            if current and mode == "local":
+                from .notification_delivery import project as notice_log
+
+                session = (runtime or {}).get("_notices")
+                try:
+                    value["notifications"] = notice_log(
+                        book, at, channel=getattr(session, "channel", "unavailable"), limit=48,
+                        bindings=getattr(session, "project_bindings", {}),
+                    )
+                    if value["notifications"] is not None:
+                        value["notifications"].update(
+                            project_channel="test" if getattr(session, "project_bindings", None) else "unavailable",
+                            degraded=bool(getattr(session, "degraded", False)),
+                        )
+                except (ValueError, KeyError, TypeError, sqlite3.Error, OSError):
+                    value["notifications"] = None
             value["approved"] = shadow_current(book, at, enabled=approved)
         if mode == "local" and not day and slot is None:
             from .streak_view import summarize
@@ -1105,6 +1121,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
     def service_snapshot():
         data = runtime.copy()
         data.pop("_agent_activity", None)
+        data.pop("_notices", None)
         if "workspace" not in data:
             data["workspace"] = digest(str(home.resolve()).encode())
         if mode in ("local", "fixture"):
@@ -1320,6 +1337,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                     )
                     with closing(Book(home / mode, mode)) as book:
                         try:
+                            book.notices = runtime.get("_notices")
                             receipt = decide(book, body, clock, self.headers["X-Selection-Revision"])
                         except ValueError as exc:
                             if str(exc) == "CHOICE_CHANGED":

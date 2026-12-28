@@ -3,7 +3,7 @@
 (() => {
   const stages = {
     "awaiting-evidence":"Agent 1 等待可交叉核验的新闻与趋势",
-    "awaiting-owner-selection":"请确认研究方向",
+    "awaiting-owner-selection":"旧版提案等待下一轮重新核验",
     "awaiting-directory":"Agent 2 等待可核对的公司目录",
     "awaiting-profiles":"Agent 2 等待公司资料与复核",
     "awaiting-company-selection":"请确认跟踪公司",
@@ -12,13 +12,21 @@
     withdrawn:"本轮提案已撤回"
   };
   const version=v=>typeof v==="string"&&/^[a-f0-9]{64}$/i.test(v);
-  const isFirst=f=>f.status==="awaiting-owner-selection";
-  const isSecond=f=>f.status==="awaiting-company-selection";
-  const waiting=f=>isFirst(f)||isSecond(f);
+  const waiting=f=>f.status==="awaiting-company-selection";
   function validBatch(f,now){
-    if(isFirst(f))return version(f.proposal)&&f.directions?.length&&
-      Date.parse(f.proposed_at)<=now&&now<Date.parse(f.expires_at);
-    if(!isSecond(f))return true;
+    if(f.status==="awaiting-owner-selection"||f.automatic){
+      if(!version(f.proposal)||!f.directions?.length||
+        !(Date.parse(f.proposed_at)<=now&&now<Date.parse(f.expires_at)))return false;
+    }
+    if(f.automatic){
+      const refs=new Set(f.directions.map(t=>t.ref));
+      if(!version(f.handoff)||f.choice!==f.handoff||refs.size!==f.directions.length||
+        !Array.isArray(f.selected)||f.selected.length!==refs.size||
+        new Set(f.selected).size!==refs.size||!f.selected.every(ref=>refs.has(ref)))return false;
+      if(waiting(f)&&(!f.groups||f.groups.length!==refs.size||
+        !f.groups.every(g=>refs.delete(g.trend_ref))))return false;
+    }
+    if(!waiting(f))return true;
     if(!version(f.census)||!f.groups?.length||!f.eligible?.length)return false;
     if(f.census_expires_at&&!(now<Date.parse(f.census_expires_at)))return false;
     const included=new Set();
@@ -51,6 +59,13 @@
       p("方向研究每 "+f.weeks+" 周 · "+(f.next_at?"本轮到期 "+local(f.next_at)+" ET":"下次时间待定")+
         (d.mode==="local"&&d.service?.subscription===false?" · 自动订阅检索未开启":""),"note"),
       p(f.roster?"冻结名单 "+short(f.roster)+"　"+f.members.join(" · "):"尚无本人确认的跟踪名单。"));
+    if(f.automatic&&!(["expired","withdrawn"].includes(f.status))){
+      out.append(p("Agent 1 → Agent 2 · 已自动交接全部 "+f.selected.length+" 个合格方向 · 版本 "+short(f.handoff),"owner-handoff"));
+    }else if(f.choice&&!f.automatic){
+      out.append(p("沿用历史方向选择 · 版本 "+short(f.choice),"note"));
+    }else if(f.status==="awaiting-evidence"){
+      out.append(p("方向通过独立复核后自动交给 Agent 2 普查，最终跟踪公司由你确认。","note"));
+    }
     const missingSettings=f.roster&&!d.selection;
     if(missingSettings)out.append(p("已保存名单，待配置单股与基准。","warn"));
     const night=f.last_night, blocked=night?.status==="ROSTER_SETTINGS_REQUIRED";
@@ -88,7 +103,7 @@
       const [safe]=safeNotes([batch]);
       const out=box("owner-draft");
       section.append(batch.packet?out:details("仅有检索线索 · 展开查看缺项",out));
-      out.append(node("h4","待审 · 尚不可选　"+local(batch.at)+" ET"+(batch.packet?" · "+short(batch.packet):""),"warn"));
+      out.append(node("h4","待审 · 尚未交接　"+local(batch.at)+" ET"+(batch.packet?" · "+short(batch.packet):""),"warn"));
       if(safe.restricted_count){
         out.append(p("含受限出处，暂不展示这批研判。","warn"));
         continue;
@@ -225,17 +240,16 @@
   // Polls and navigation retain edits. A new batch starts without a selection.
   let draft=null, busy=null;
   function actions(d,f,submit){
-    const first=isFirst(f), second=isSecond(f);
+    const selecting=waiting(f);
     if(d.owner_flow.status!==f.status)return p("请刷新以读取最新研究状态。","warn");
-    const id=first?f.proposal:second?f.census:f.revision;
+    const id=selecting?f.census:f.revision;
     const abandoned=["awaiting-directory","awaiting-profiles"].includes(f.status);
-    const choices=first?f.directions.map(t=>[t.ref,trendLabel(t)]):
-      second?(f.eligible||[]).map(s=>[s,s]):[];
+    const choices=selecting?(f.eligible||[]).map(s=>[s,s]):[];
     if(!version(id)||waiting(f)&&!choices.length||typeof submit!=="function")
       return p("等待可核对的完整版本。","note");
     const key=["owner",d.mode,f.status,id].join(".");
     const keys=choices.map(([v])=>v).sort();
-    const variants=profileChoices(second?f.groups:[],f.directions);
+    const variants=profileChoices(selecting?f.groups:[],f.directions);
     const versions=k=>[...(variants.get(k)?.keys()||[])].sort();
     if(draft?.key!==key){
       let bits="", positions=[];
@@ -261,18 +275,18 @@
     }
     message.setAttribute("role","status");
     const list=box("owner-options");
-    const label=first?"确认方向，交给 Agent 2":second?"确认公司，冻结跟踪名单":"重新研究方向";
+    const label=selecting?"确认公司，冻结跟踪名单":"重新研究方向";
     const send=button(label,async()=>{
       if(edit!==draft||busy||edit.done||!send.isConnected)return;
       if(!waiting(f)&&!window.confirm((abandoned?"将放弃本轮未完成的公司普查。":"")+
         "重新研究方向会保留冻结名单和盘中标的。确定继续？"))return;
       const fresh=current(d);
-      if(!fresh||fresh.status!==f.status||(first?fresh.proposal:second?fresh.census:fresh.revision)!==id||navigator.onLine===false){
+      if(!fresh||fresh.status!==f.status||(selecting?fresh.census:fresh.revision)!==id||navigator.onLine===false){
         message.textContent="本轮已失效或连接中断，请重新核对。";return;
       }
       const values=keys.filter(k=>edit.selected.has(k));
       if(waiting(f)&&(!values.length||missing().length))return;
-      const body=first?{proposal:id,directions:values}:second?{census:id,symbols:values}:{restart:id};
+      const body=selecting?{census:id,symbols:values}:{restart:id};
       const ambiguous=values.filter(k=>variants.has(k));
       if(ambiguous.length)body.profiles=Object.fromEntries(ambiguous.map(k=>[k,edit.profiles.get(k)]));
       busy=edit;edit.error=false;sync();
@@ -325,9 +339,8 @@
       list.append(box("owner-profile-choice",row,select));
     }
     edit.sync=sync;sync();
-    return box("owner-confirm",p(first?"可多选。确认方向后才开始普查，排名和手选股票均不会代选。":
-      second?"可多选。确认后在下一合法周期使用新名单，盘中标的不变。":
-      "重新研究保留冻结名单。新方向和公司须分别确认。","note"),
+    return box("owner-confirm",p(selecting?"可多选。确认后在下一合法周期使用新名单，盘中标的不变。":
+      "重新研究保留冻结名单。合格方向自动交接，新的跟踪公司由你确认。","note"),
       list,box("row",send,message));
   }
   function savedDrafts(d){
@@ -343,7 +356,7 @@
         if(data.read_only!==true||!(Date.parse(data.as_of)<=Date.parse(d.as_of))||
            !data.pending?.length||!data.pending.every(p=>version(p.packet)))throw Error();
         body.replaceChildren(
-          p("隔离研究 · 截至 "+local(data.as_of)+" ET。以下稿件仅供阅读，未计入本机覆盖、待选提案或跟踪名单。","warn"),
+          p("隔离研究 · 截至 "+local(data.as_of)+" ET。以下稿件仅供阅读，未计入本机覆盖、已交接方向或跟踪名单。","warn"),
           hypotheses(data,{as_of:data.as_of}));
       }catch{
         body.replaceChildren(p("隔离稿已过期、复核状态已变或原件无法核对。请重新读取。","warn"));
@@ -357,14 +370,13 @@
     const out=box("panel owner-panel",node("h3","方向与跟踪名单"),note(d));
     if(d.mode==="local"&&f.saved_drafts)out.append(savedDrafts(d));
     if(!["expired","withdrawn"].includes(f.status)){
-      if(f.proposal)out.append(p("提案 "+short(f.proposal)+" · "+local(f.proposed_at)+" ET"+
-        (isFirst(f)?" · 请在 "+local(f.expires_at)+" ET 前确认":""),"note"));
+      if(f.proposal)out.append(p("提案 "+short(f.proposal)+" · "+local(f.proposed_at)+" ET","note"));
       const news=new Map((f.news??d.research?.news??[]).map(a=>[a.ref,a]));
       for(const t of f.directions||[]){
         const chosen=f.selected?.includes(t.ref);
-        out.append(node("h4",(chosen?"已确认 · ":"")+t.category+" · "+short(t.ref)),direction(t,news));
+        const prefix=chosen?(f.automatic?"已自动交接 · ":"历史已选 · "):f.choice?"历史未选 · ":"待核验 · ";
+        out.append(node("h4",prefix+trendLabel(t),"owner-direction"),direction(t,news));
       }
-      if(f.choice)out.append(p("方向确认版 "+short(f.choice),"note"));
       if(f.census)out.append(p("公司普查版 "+short(f.census),"note"));
       if(f.needed?.length)out.append(p("待补资料　"+f.needed.join(" · "),"warn"));
       for(const g of f.groups||[])out.append(censusGroup(g,d));
@@ -378,7 +390,7 @@
       }
     }
     if(f.pending?.length)out.append(hypotheses(f,d));
-    if(!waiting(f))out.append(actions(d,f,submit));
+    if(!waiting(f)&&f.status!=="awaiting-owner-selection")out.append(actions(d,f,submit));
     return out;
   }
   window.OwnerFlow=Object.freeze({notice,note,panel:panelFor});

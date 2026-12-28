@@ -25,7 +25,7 @@ def clearance(book, settings, at):
 
 
 def selected_trends(state, symbol):
-    """Intersect the owner's actual choices with this company's verified census rows."""
+    """Intersect the handed-off direction versions with the verified census rows."""
     directions = state.get("direction_refs", {}).get(symbol, ())
     return [t for t in state.get("selected", ()) if t["ref"] in directions]
 
@@ -354,7 +354,14 @@ def _packet(book, packet):
     if prior:
         check(instant(prior["at"]) <= instant(packet["at"]), "PACKET_CLOCK")
         return prior
-    book.once("research/issue/" + key, packet["at"], lambda: book.send("research_packet", key, packet))
+    def issue():
+        from .lifecycle import span
+
+        with span(book, "handoff", ["packet", key]) as sent:
+            book.send("research_packet", key, packet)
+            sent("waiting", "approval")
+
+    book.once("research/issue/" + key, packet["at"], issue)
     return packet
 
 
@@ -551,29 +558,41 @@ def _accept(book, packet, approved, at):
     key = packet["draft"]
 
     def work():
-        check(not book.read("research_delivery", key), "ALREADY_DELIVERED")
-        book.send("research_decision", ref(packet), approved)
-        subject = None
-        if approved["decision"] == "approved":
-            check_authority(book, book.read("research_draft", key), at)
-            subject = _commit(book, packet, approved, at)
-            if not subject:
-                return
-        book.send(
-            "research_delivery",
-            key,
-            dict(
-                at=at,
-                subject=subject,
-                draft=key,
-                packet=ref(packet),
-                kind=packet["kind"],
-                status="delivered" if subject else "rejected",
-                receipt=approved["receipt"],
-                production=False,
-                orders=False,
-            ),
-        )
+        from .lifecycle import span
+
+        scope = ["decision", ref(packet)]
+        with span(book, "check", scope) as checked:
+            check(not book.read("research_delivery", key), "ALREADY_DELIVERED")
+            book.send("research_decision", ref(packet), approved)
+            if approved["decision"] == "approved":
+                check_authority(book, book.read("research_draft", key), at)
+            else:
+                checked("paused", "held")
+        with span(book, "handoff", scope) as delivery:
+            subject = None
+            if approved["decision"] == "approved":
+                subject = _commit(book, packet, approved, at)
+                if not subject:
+                    delivery("waiting", "approval")
+                    return
+                delivery("completed", "sent")
+            else:
+                delivery("paused", "held")
+            book.send(
+                "research_delivery",
+                key,
+                dict(
+                    at=at,
+                    subject=subject,
+                    draft=key,
+                    packet=ref(packet),
+                    kind=packet["kind"],
+                    status="delivered" if subject else "rejected",
+                    receipt=approved["receipt"],
+                    production=False,
+                    orders=False,
+                ),
+            )
 
     book.once("research/review/" + ref(packet), at, work)
 
@@ -982,7 +1001,7 @@ class Courier:
         row = book.conn.execute(
             "SELECT coalesce(max(seq),0) FROM messages WHERE topic IN "
             "('research_draft','research_material','financial_review','research_delivery','research_notes','selection',"
-            "'direction_proposal','direction_choice','company_census','company_roster',"
+            "'direction_proposal','direction_choice','direction_handoff','company_census','company_roster',"
             "'direction_restart','direction_withdrawal')"
         ).fetchone()[0]
         active = book.conn.execute(

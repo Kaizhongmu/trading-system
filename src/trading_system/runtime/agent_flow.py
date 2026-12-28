@@ -622,10 +622,18 @@ class _Flow:
         notice = self.read("desk_notice", key)
         if notice.get("subject") != key or notice.get("channel") != "desk":
             return
-        choice = edition("direction_choice", owner.get("choice"))
+        automatic = owner.get("automatic") is True
+        choice = edition("direction_handoff" if automatic else "direction_choice", owner.get("choice"))
         if choice.get("proposal") != key:
-            event("agent1", "waiting", notice["at"], key, "已通知，等本人选择方向")
+            event("agent1", "waiting", notice["at"], key, "方向等待复核与版本核对")
             return
+        if automatic:
+            receipt = self.read("desk_notice", choice["version"])
+            if (choice.get("actor") != "communicate" or owner.get("handoff") != choice["version"]
+                    or receipt.get("subject") != choice["version"] or receipt.get("channel") != "desk"
+                    or receipt.get("status") != "handed-to-agent2"):
+                return
+            event("agent1", "delivered", choice["at"], choice["version"], "方向复核通过，已自动交给 Agent 2")
         census = edition("company_census", owner.get("census"))
         if census.get("choice") != choice["version"]:
             return

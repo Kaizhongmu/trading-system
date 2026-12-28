@@ -95,21 +95,30 @@ class OwnerFlowTests(TestCase):
         }
         return data["owner_flow"]
 
-    def ballot(self):
+    def handoff(self, settings=lab.SETTINGS):
         view = self.view()
-        self.assertEqual(view["status"], "awaiting-owner-selection")
+        book = self.engine.b
+        self.assertTrue(view["automatic"])
+        self.assertEqual(view["choice"], view["handoff"])
+        row = book.read("direction_handoff", view["handoff"])
+        self.assertEqual(row["actor"], "communicate")
+        self.assertEqual(row["proposal"], view["proposal"])
+        self.assertEqual(row["weights"], settings["weights"])
         self.assertEqual(len(view["directions"]), 2)
-        self.assertEqual(self.engine.b.read("desk_notice", view["proposal"])["status"], view["status"])
-        return dict(proposal=view["proposal"], directions=[d["ref"] for d in view["directions"]])
+        self.assertCountEqual(row["directions"], [d["ref"] for d in view["directions"]])
+        self.assertEqual(view["selected"], row["directions"])
+        self.assertEqual(book.read("company_census", view["census"])["choice"], row["version"])
+        self.assertEqual(book.read("desk_notice", view["proposal"])["status"], "reviewed")
+        self.assertEqual(book.read("desk_notice", view["handoff"])["status"], "handed-to-agent2")
+        self.assertIsNone(book.latest("direction_choice", self.at))
+        return dict(proposal=view["proposal"], directions=row["directions"])
 
     @staticmethod
     def company(view, category, symbol):
         group = next(g for g in view["groups"] if g["category"] == category)
         return next(c for c in group["companies"] if c["symbol"] == symbol)
 
-    def choose(self, ballot):
-        first = self.request(ballot)
-        self.assertEqual(first, self.request(dict(ballot, directions=ballot["directions"][::-1])))
+    def choose(self):
         view = self.view()
         self.assertEqual(view["status"], "awaiting-company-selection")
         self.assertEqual(len(view["groups"]), 2)
@@ -159,7 +168,7 @@ class OwnerFlowTests(TestCase):
         b = self.engine.b
         owner_flow.refresh(b, self.at)
         with self.server():
-            self.request(self.ballot())
+            self.handoff()
             view = self.view()
             self.assertEqual(sorted(len(g["included"]) for g in view["groups"]), [5, 6])
             self.assertFalse(view["gaps"])
@@ -182,8 +191,7 @@ class OwnerFlowTests(TestCase):
         owner_flow.refresh(book, at)
         settings = owner_flow.discovery_settings()
         view = owner_flow.project(book, settings, at)
-        ballot = dict(proposal=view["proposal"], directions=[t["ref"] for t in view["directions"]])
-        owner_flow.decide(book, ballot, lambda: instant(at), book.selection_revision())
+        self.assertTrue(view["automatic"])
         before = owner_flow.clearance(book, settings, at)
         self.assertTrue(subscription.allowed("agent2", before, "UNIT"))
         manifest = next(r for r in rows if "directory_manifest" in r)
@@ -244,7 +252,8 @@ class OwnerFlowTests(TestCase):
         news_in(self.engine, lab.checked(fresh))
         owner_flow.refresh(book, later)
         valid = owner_flow.project(book, lab.SETTINGS, later)
-        self.assertEqual(valid["status"], "awaiting-owner-selection")
+        self.assertEqual(valid["status"], "awaiting-directory")
+        self.assertTrue(valid["automatic"])
         self.assertEqual([d["ref"] for d in valid["directions"]], [lab.ref(fresh)])
 
     def test_clock_rollback_cannot_fork_owner_decisions(self):
@@ -252,18 +261,18 @@ class OwnerFlowTests(TestCase):
 
         self.engine = seed(self.root)
         with self.server():
-            ballot = self.ballot()
-            old = self.view()["revision"]
-            wanted = dict(ballot, directions=ballot["directions"][:1])
-            self.at = lab.clock("23:53")
-            approved = self.request(wanted)
-            self.at = lab.clock("23:52")
-            self.request(ballot, 409)
-            self.request(dict(restart=old), 409)
-            self.assertEqual(self.request(wanted), approved)
+            ballot = self.handoff()
+            old = self.view()
+            self.at = lab.clock("23:49")
+            owner_flow.refresh(self.engine.b, self.at)
+            self.assertIsNone(self.engine.b.latest("direction_handoff", self.at))
+            self.request(ballot, 400)
+            self.request(dict(restart=old["revision"]), 409)
             self.at = lab.clock("23:55")
             view = self.view()
-            confirm = dict(census=view["census"], symbols=["UNIT"])
+            self.assertEqual(old["handoff"], view["handoff"])
+            confirm = dict(census=view["census"], symbols=["UNIT"],
+                           profiles={"UNIT": self.company(view, "test", "UNIT")["score_version"]})
             frozen = self.request(confirm)
             self.close_book()
             self.engine = reopen(self.root)
@@ -272,19 +281,20 @@ class OwnerFlowTests(TestCase):
             self.assertIn("OWNER_CLOCK_ROLLBACK", inactive["gaps"])
             self.assertFalse(any(subscription.allowed(role, inactive, "UNIT")
                                  for role in ("agent1", "agent2", "agent3")))
-            self.request(dict(confirm, symbols=["OTHERB"]), 409)
+            self.request(dict(confirm, symbols=["OTHERB"],
+                              profiles={"OTHERB": self.company(view, "test", "OTHERB")["score_version"]}), 409)
             self.request(dict(restart=view["revision"]), 409)
             self.assertEqual(self.request(confirm), frozen)
             self.at = lab.clock("23:57")
             self.assertEqual(self.view()["members"], ["UNIT"])
             self.assertEqual(len(list(self.engine.b.rows("company_roster", self.at))), 1)
-            self.assertEqual(len(list(self.engine.b.rows("direction_choice", self.at))), 1)
+            self.assertEqual(len(list(self.engine.b.rows("direction_handoff", self.at))), 1)
             self.assertIsNone(self.engine.b.latest("direction_restart", self.at))
 
     def test_multiple_profiles_without_chart_require_explicit_valid_version(self):
         self.engine = seed(self.root, selected=False)
         with self.server():
-            self.request(self.ballot())
+            self.handoff()
             view = self.view()
             self.assertIsNone(self.request()["selection"])
             body = dict(census=view["census"], symbols=["UNIT"])
@@ -322,12 +332,74 @@ class OwnerFlowTests(TestCase):
                 self.assertIsNone(self.engine.b.latest(topic, self.at))
             self.assertIsNone(self.request()["selection"])
 
-    def test_single_profile_legacy_request(self):
-        self.engine = seed(self.root, selected=False)
+    def legacy_proposal(self):
+        """Reconstruct the old immutable document from synthetic evidence, before any refresh."""
+        from trading_system.runtime import owner_flow
+
+        self.engine = reopen(self.root)
+        news_in(self.engine, census_records(("test", "second")))
+        b = self.engine.b
+        at = lab.clock("23:48")
+        directions = owner_flow._known(b, at, owner_flow.discovery_settings())[0]
+        self.assertEqual(len(directions), 2)
+        body = dict(at=at, restart=None, weeks=3, expires_at=lab.clock("23:48", "2027-01-14"),
+                    directions=directions, status="awaiting-owner-selection")
+        version = lab.ref(["direction_proposal", body])
+        b.once("legacy-proposal", at,
+               lambda: b.send("direction_proposal", version, dict(body, version=version)))
+        return dict(proposal=version, directions=sorted(d["ref"] for d in directions))
+
+    def test_open_legacy_proposal_requires_fresh_check_and_no_click(self):
+        from trading_system.runtime import owner_flow
+
+        old = self.legacy_proposal()
+        book = self.engine.b
         with self.server():
-            ballot = self.ballot()
-            self.request(dict(ballot, directions=ballot["directions"][:1]))
+            self.assertIsNone(self.view()["handoff"])
+            self.request(old, 400)
+            self.assertIsNone(book.latest("company_census", self.at))
+            owner_flow.refresh(book, self.at)
+            self.assertEqual(self.view()["selected"], old["directions"])
+            self.assertTrue(self.view()["automatic"])
+            self.assertFalse(self.view()["members"])
+            self.assertEqual(len(list(book.rows("company_census", self.at))), 1)
+
+    def test_signed_legacy_subset_is_preserved_without_resigning(self):
+        from trading_system.runtime import owner_flow
+
+        old = self.legacy_proposal()
+        book = self.engine.b
+        subset = dict(old, directions=old["directions"][:1])
+        request = lab.ref(subset)
+        at = lab.clock("23:49")
+        row = dict(subset, at=at, weights=lab.SETTINGS["weights"])
+        version = lab.ref(["direction_choice", row])
+        receipt = dict(at=at, request=request, version=version, action="proposal", effective="research")
+
+        def legacy_choice():
+            book.send("direction_choice", version, dict(row, version=version))
+            book.send("owner_receipt", request, receipt)
+
+        book.once("owner/" + request, at, legacy_choice)
+        owner_flow.refresh(book, self.at)
+        self.close_book()
+        self.engine = reopen(self.root)
+        book = self.engine.b
+        self.at = lab.clock("23:52")
+        owner_flow.refresh(book, self.at)
+        with self.server():
             view = self.view()
+            self.assertEqual(view["choice"], version)
+            self.assertEqual(view["selected"], subset["directions"])
+            self.assertEqual([g["trend_ref"] for g in view["groups"]], subset["directions"])
+            self.assertFalse(view["automatic"])
+            self.assertIsNone(view["handoff"])
+            before = book.verify()
+            self.assertEqual(self.request(subset), receipt)
+            self.request(old, 400)
+            self.assertEqual(book.verify(), before)
+            self.assertEqual(len(list(book.rows("direction_choice", self.at))), 1)
+            self.assertIsNone(book.latest("direction_handoff", self.at))
             body = dict(census=view["census"], symbols=["UNIT"])
             self.request(dict(body, profiles={"UNIT": "0" * 64}), 400)
             receipt = self.request(body)
@@ -337,7 +409,7 @@ class OwnerFlowTests(TestCase):
     def test_chart_cannot_override_mixed_profile_choice_or_bypass_cohort_check(self):
         self.engine = seed(self.root)
         with self.server():
-            self.request(self.ballot())
+            self.handoff()
             view = self.view()
             chosen = {s: self.company(view, cat, s) for s, cat in (("UNIT", "second"), ("OTHERA", "test"))}
             receipt = self.request(dict(census=view["census"], symbols=list(chosen),
@@ -349,7 +421,6 @@ class OwnerFlowTests(TestCase):
             self.assertIn("MIXED_COHORT", self.engine.b.read("task", task.key)["gaps"])
 
     def test_unavailable_alternates_are_not_selectable(self):
-        self.engine = seed(self.root)
         build = company_census.build
 
         def alternatives(*args, **kwargs):
@@ -360,8 +431,10 @@ class OwnerFlowTests(TestCase):
             self.company(result, "second", "UNIT")["score_version"] = None
             return result
 
-        with self.server(), patch.object(company_census, "build", alternatives):
-            self.request(self.ballot())
+        with patch.object(company_census, "build", alternatives):
+            self.engine = seed(self.root)
+        with self.server():
+            self.handoff()
             view = self.view()
             body = dict(census=view["census"], symbols=["UNIT", "OTHERA", "OTHERB"])
             for symbol in body["symbols"]:
@@ -395,8 +468,8 @@ class OwnerFlowTests(TestCase):
             owner_flow.decide(book, body, lambda: instant(self.at), book.selection_revision())
 
         view = owner_flow.project(book, lab.SETTINGS, self.at)
-        choose(proposal=view["proposal"], directions=[view["directions"][0]["ref"]])
-        choose(census=owner_flow.project(book, lab.SETTINGS, self.at)["census"], symbols=["UNIT"])
+        choose(census=view["census"], symbols=["UNIT"],
+               profiles={"UNIT": self.company(view, "test", "UNIT")["score_version"]})
         source = lab.article(article_id="checked-legacy", body_sha256=lab.ref("other source"))
         news_in(self.engine, lab.checked(source))
         for day, when, phase, count in ((SUNDAY, "23:55", "v1", 5), (lab.TARGET, "07:01", "v2", 10)):
@@ -420,14 +493,20 @@ class OwnerFlowTests(TestCase):
     def test_approval_and_night(self):
         self.engine = seed(self.root)
         with self.server():
-            ballot = self.ballot()
-            self.assertFalse(self.engine.b.latest("company_census", self.at))
+            ballot = self.handoff()
+            census = self.view()["census"]
+            self.assertTrue(self.engine.b.read("company_census", census))
+            self.assertFalse(self.engine.b.latest("company_roster", self.at))
         self.close_book()
         self.engine = reopen(self.root)
         with self.server():
-            self.assertEqual(self.ballot(), ballot)
-            self.request(dict(ballot, proposal="0" * 64), 409)
-            version = self.choose(ballot)
+            self.assertEqual(self.handoff(), ballot)
+            self.assertEqual(self.view()["census"], census)
+            self.request(dict(ballot, proposal="0" * 64), 400)
+            self.request(ballot, 400)
+            self.request(dict(ballot, directions=ballot["directions"][:1]), 400)
+            self.assertEqual(self.handoff(), ballot)
+            version = self.choose()
             for day in (lab.DAY, SUNDAY):
                 task = self.night(day)
                 view = self.view()
@@ -474,7 +553,7 @@ class OwnerFlowTests(TestCase):
                     self.assertEqual(self.view()["status"], "awaiting-evidence")
                     self.assertEqual(self.view()["roster"], version)
                     # Reopening the question is not a fresh research result.
-                    # Only a new assessment can produce the next ballot.
+                    # Only a new assessment can produce the next handoff.
                     from trading_system.runtime.owner_flow import refresh
 
                     self.at = lab.clock("23:52", "2026-12-25")
@@ -484,12 +563,14 @@ class OwnerFlowTests(TestCase):
                                 row, available_at=self.at, logic="New assessment"
                             )))
                     refresh(b, self.at)
-                    self.assertNotEqual(self.ballot()["proposal"], ballot["proposal"])
+                    self.assertNotEqual(self.handoff(new)["proposal"], ballot["proposal"])
+                    self.assertEqual(b.read("company_roster", version)["profiles"], frozen)
                     self.assertEqual(self.view()["roster"], version)
                 else:
                     self.assertEqual(lab.ref(b.read("prior", initial["card"])), initial["card"])
                     self.assertEqual(len(list(b.rows("company_roster", self.at))), 1)
-                    self.assertEqual(len(list(b.rows("direction_choice", self.at))), 1)
+                    self.assertEqual(len(list(b.rows("direction_handoff", self.at))), 2)
+                    self.assertFalse(b.latest("direction_choice", self.at))
             self.at = lab.clock("07:30", lab.TARGET)
             self.request(dict(new, symbol="HAND"), route="/api/selection")
         self.close_book()
@@ -511,8 +592,7 @@ class OwnerFlowTests(TestCase):
     def test_incomplete_directory_and_expiry(self):
         self.engine = seed(self.root, complete=False)
         with self.server():
-            ballot = self.ballot()
-            self.request(ballot)
+            self.handoff()
             view = self.view()
             self.assertEqual(view["status"], "awaiting-directory")
             self.assertFalse(view["eligible"])
@@ -539,15 +619,19 @@ class OwnerFlowTests(TestCase):
     def test_superseded_support_before_choice(self):
         self.engine = seed(self.root)
         with self.server():
-            ballot = self.ballot()
+            self.handoff()
+            view = self.view()
             self.supersede()
-            self.request(ballot, 409)
+            self.request(dict(census=view["census"], symbols=["UNIT"],
+                              profiles={"UNIT": self.company(view, "test", "UNIT")["score_version"]}), 409)
             self.assertIsNone(self.engine.b.latest("direction_choice", self.at))
+            self.assertIsNone(self.engine.b.latest("company_roster", self.at))
 
     def test_lost_support_after_freeze_has_no_release(self):
         self.engine = seed(self.root)
         with self.server():
-            version = self.choose(self.ballot())
+            self.handoff()
+            version = self.choose()
             self.supersede()
             task = self.night(lab.DAY)
             b = self.engine.b
@@ -563,7 +647,7 @@ class OwnerFlowTests(TestCase):
     def test_complete_directory_cannot_be_confirmed_at_expiry(self):
         self.engine = seed(self.root)
         with self.server():
-            self.request(self.ballot())
+            self.handoff()
             view = self.view()
             self.assertIn("UNIT", view["eligible"])
             self.assertLess(instant(view["census_expires_at"]), instant(view["expires_at"]))

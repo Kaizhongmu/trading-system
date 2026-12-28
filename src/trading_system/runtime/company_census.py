@@ -1,4 +1,4 @@
-"""Agent 2 census over an owner-confirmed proposal, never the desk selection.
+"""Agent 2 census over a reviewed, versioned mandate, independent of the desk selection.
 
 The independently reviewed official directory article pins the full security
 to issuer map. The analyst's separate directory job classifies that exact

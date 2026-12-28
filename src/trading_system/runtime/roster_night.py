@@ -53,20 +53,32 @@ def run(engine, task, at):
         return result
     prior = book.latest("roster_report/" + key, cutoff)
     previous = book.read("research", prior["research"]) if prior else None
-    row = _analyze(engine, task, settings, roster, previous)
-    report = engine._remember("research", row)
-    subject = dict(roster=key, cutoff=cutoff, target=task.target, at=at, research=report)
-    book.send("roster_report/" + key, cutoff, subject)
-    held = _review(row, roster, cutoff)
-    review = dict(subject, release=row["review"]["release_ref"], holds=held,
-                  decision="return" if held else "research_only")
-    book.send("roster_review", cutoff, review)
-    if not held:
-        message = dict(subject, review=ref(review), release=review["release"])
-        book.send("roster_handoff", cutoff, message)
-        book.send("roster_gate", cutoff, dict(subject, handoff=ref(message)))
-    else:
-        book.send("roster_rework", cutoff, dict(subject, holds=held, tasks=row["tasks"]))
+    from .lifecycle import activity
+
+    with activity("agent3") as result:
+        row = _analyze(engine, task, settings, roster, previous)
+        report = engine._remember("research", row)
+        subject = dict(roster=key, cutoff=cutoff, target=task.target, at=at, research=report)
+        book.send("roster_report/" + key, cutoff, subject)
+        if row["review"]["status"] == "blocked":
+            result("paused", "held")
+        elif not row["event_delta"]:
+            result("completed", "no_update")
+    with activity("check") as checked:
+        held = _review(row, roster, cutoff)
+        review = dict(subject, release=row["review"]["release_ref"], holds=held,
+                      decision="return" if held else "research_only")
+        book.send("roster_review", cutoff, review)
+        if held:
+            checked("paused", "held")
+    with activity("handoff") as handoff:
+        if not held:
+            message = dict(subject, review=ref(review), release=review["release"])
+            book.send("roster_handoff", cutoff, message)
+            book.send("roster_gate", cutoff, dict(subject, handoff=ref(message)))
+        else:
+            book.send("roster_rework", cutoff, dict(subject, holds=held, tasks=row["tasks"]))
+        handoff("paused", "held") if held else handoff("completed", "sent")
     result = dict(
         subject, delivered=not held, status="AGENT3_BLOCKED" if held else "AGENT3_REVIEWED",
         gaps=sorted(set(held + row["gaps"])), symbols=roster["members"],
@@ -162,6 +174,14 @@ def _analyze(engine, task, settings, roster, previous):
 def recheck(engine, task, settings, handed):
     """Only the mandate is inherited. Re-register evidence at the scheduled cutoff."""
     roster = engine.b.read("company_roster", handed["roster"])
-    row = _analyze(engine, task, settings, roster, handed)
-    held = _review(row, roster, task.when.isoformat())
+    from .lifecycle import activity
+
+    with activity("agent3") as result:
+        row = _analyze(engine, task, settings, roster, handed)
+        if row["review"]["status"] == "blocked":
+            result("paused", "held")
+    with activity("check") as checked:
+        held = _review(row, roster, task.when.isoformat())
+        if held:
+            checked("paused", "held")
     return row, held
