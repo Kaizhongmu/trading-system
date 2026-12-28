@@ -14,7 +14,7 @@
 
 早期逐格复盘独立于近期评估。在「盘中预测」点击「取回历史样本」或打开已保存的单格链接时，程序才临时读取该批研究的指定资料。资料仅在私有临时目录保留，闲置两分钟后释放。每次都重查有效期、输入来源和当时的版本。不能核实就撤下结果。日常选股不触发取回。「每日跟踪」可按所选公司和日期打开已存日卡及误差。
 
-已有虚拟环境的 Mac 双击[启动分析工作台](../desktop/start-analysis.command)即可启动计算进程并打开浏览器。重复打开会核实读报和日线是否都已开启。若旧进程缺少任何一项，入口会列出未启用的功能并退出，保留原进程及其权限。若只需默认研究模式，可在没有运行中任务时执行 `./trade restart --reader --fetch-daily --require-active`。已启用其他功能的工作台需保留原有授权参数。终端也可从仓库顶层执行下面两行。
+已有虚拟环境的 Mac 双击[启动分析工作台](../desktop/start-analysis.command)即可启动计算进程并打开浏览器。重复打开只核对已运行的进程。默认桌面入口明确要求读报和日线，若有不符合项会列出并退出，保留原进程及其权限。终端也可从仓库顶层执行下面两行。
 
 ```sh
 ./trade start --reader --fetch-daily --require-active
@@ -28,7 +28,22 @@
 - [本机分钟研究](../desktop/start-minute-analysis.command) 启用 `--minute-stream`。到齐个股、市场和板块三路已闭行情并完成独立核验后，沿用已启用日卡。仅本机研究。
 - [已获准影子运行](../desktop/start-approved-shadow.command) 另启用 `--prior-producer --feature-producer --approved-shadow`，须事先获准运行这些任务。需备好[日卡与开盘材料](runtime-prior-producer.md)和[独立逐格复核](runtime-approved-shadow.md)。启动不签发许可，缺件不发出。
 
-入口用 `--require-active` 核对所需开关。若有未启用项，命令以状态 2 结束，终端列出 `inactive`，原实例继续运行。请先核对已有权限，仅在确需切换且不影响应发时格时停机，之后用相应入口启动。复用已有服务保留它的全部原设置。外部已拆分文件或已有独立签收包时，继续按下文使用对应参数。
+入口用 `--require-active` 核对显式要求的开关。有不符合项时，命令以状态 2 结束，终端列出 `inactive`，原实例继续运行。请先核对已有权限，仅在确需切换且不影响任务时按授权停机，并保留既有启动参数。外部已拆分文件或已有独立签收包时，继续按下文使用对应参数。
+
+### 只读来源和当前实例
+
+从 LIVE-01.57 起，`./trade start`、`restart`、`serve` 创建新进程时默认请求下列已授权的只读资料。复用旧进程不会打开新来源。查看「运行记录 → 只读联网设置」核对当前实例，再看收件或角色回执判断是否真正取得材料。关闭开关作为对应启动参数传入，后续新启动也须保留这些参数。
+
+| 关闭参数 | 影响 |
+| --- | --- |
+| `--no-reader`、`--no-fetch-daily` | 分别关闭已存读报卡片读取和免费日线。 |
+| `--no-public-filings`、`--no-collect-originals` | 分别关闭公告索引与原件收取。缺少获准配置时，相应来源不可用。 |
+| `--no-agent1-search`、`--no-agent2-search`、`--no-agent3-search`、`--no-learning-search` | 分别关闭对应角色的夜间订阅检索。 |
+| `--no-subscription` | 关闭全部订阅检索，优先于单角色开关。 |
+
+例如在尚无服务时，`./trade start --no-subscription --no-public-filings --no-collect-originals` 保留已存读报和免费日线。以上默认值不授予任何新访问权，不开启分钟源、影子签发、付费接口、外部通知或交易。
+
+服务开关只用于 `start`、`restart` 和 `serve`。回放另可选 `--reader` 或 `--no-reader`。手动 `research`、`filings` 等命令带入不适用的开关会在调用前返回 `SOURCE_OPTION_SCOPE`，不预订任务或访问来源。定时收件、盘前、盘中与夜间任务优先，启动时的附加公告请求按[公告收件时钟](runtime-sec.md#随授权的申报索引收件)避让。
 
 「盘中预测」和「运行记录」均可看分钟收件。首根分钟柱闭合前核对来源范围、标的映射和独立开盘凭据，尚未读取分钟行情。格末后显示待核验、最近收件及实收延迟，超时或失效时给出恢复办法。收件不等于发出，预测和同窗误差仍在时格复盘查看。
 
@@ -105,7 +120,7 @@ python3.11 -m venv .venv
 | `--collect-originals` | [研究交接](runtime-briefs.md)处理当日草稿的获准公开原件，每件尝试一次。`./trade briefs` 查看待核与交付状态。 |
 | `./trade financials` | 从本机已授权的一对原件或获准公开地址生成 [SEC 财季待核材料](runtime-sec.md)。 |
 | `--public-filings` | 仅读本人私有 `sources.json` 核准的 SEC 或发行人索引。另有 `financials` 授权时按[财季收件](runtime-sec.md)定时取对应公司数据。单次索引用 `./trade filings`。 |
-| `--subscription` | 明确开启才使用已登录的 ChatGPT 订阅低频检索，可能把关注股票代码发往公共资料检索。检查用 `./trade subscription-status`。额度未知或剩余不超过 5% 时拒绝新批。盘中和回放均不调用。 |
+| `--subscription` | 通过已有 ChatGPT 订阅低频检索获准的公开资料，可能将一个获准股票代码用于查询。检查用 `./trade subscription-status`。额度未知或剩余不超过 5% 时拒绝新批。盘中与回放均不调用。 |
 | `--prior-producer` | 用[独立原件](runtime-prior-producer.md)在盘前生成待复核日卡。不会代替审核。 |
 | `--minute-stream` | 自动读取[三路逐行原件](runtime-minute-stream.md)。已分文件的源用 [`--minute-producer`](runtime-minute-producer.md)。 |
 | `--approved-shadow` | 按[核准影子说明](runtime-approved-shadow.md)读入盘前原件及逐格独立回执，显示预测和同窗误差。 |

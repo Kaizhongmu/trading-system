@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from ..core import check, instant
 from ..slots import MINUTE
+from .lifecycle import activity
 from .learn import propose, review_candidates
 from .signal_factors import RULE, bounds, features, pin, scope
 from .signal_kernel import incumbent, predict, verify_model
@@ -187,15 +188,17 @@ def train(
         baseline = state["active"]
         updated = deepcopy(state["study"])
         updated["gate"] = deepcopy(baseline.get("gate", {}))
-        state["active"] = dict(updated, evidence=baseline["evidence"], effective_from=target)
-        info["validated_rule_refit"] = True
+        with activity("adjust", part="refit"):
+            state["active"] = dict(updated, evidence=baseline["evidence"], effective_from=target)
+            info["validated_rule_refit"] = True
     retirement.sync(state)
     if due and running:
         from .signal_review import factor_watch
 
-        state["factor_reviews"] = factor_watch(panel, names, train_dates, stamp)
-        retirement.review(state, days, panel, stamp)
-        state["last_review"] = latest
+        with activity("review", part="factors"):
+            state["factor_reviews"] = factor_watch(panel, names, train_dates, stamp)
+            retirement.review(state, days, panel, stamp)
+            state["last_review"] = latest
     state["failure_warnings"] = [
         dict(
             factor_id=report["factor"],
@@ -209,7 +212,19 @@ def train(
     if state["shadow"] or waiting or ((refit or due) and (state["study"] or state["active"])):
         from .signal_review import advance
 
-        advance(state, days, panel, waiting, names, at, receipts)
+        with activity("review", part="candidates") as reviewed:
+            advance(state, days, panel, waiting, names, at, receipts)
+            decisions_seen = {item.get("status") for item in state["candidate_decisions"]}
+            if decisions_seen & {"ROLLBACK_ALERT", "UNVERIFIED_RETIREMENT"}:
+                reviewed("paused", "held")
+            elif state["shadow"] or decisions_seen & {"SHADOW", "QUEUED"}:
+                reviewed("waiting", "approval")
+            elif "PENDING" in decisions_seen:
+                reviewed("waiting", "samples")
+            elif decisions_seen & {"REJECTED", "SHADOW_LOSS"}:
+                reviewed("completed", "retained")
+            elif not decisions_seen:
+                reviewed("completed", "empty")
     for item in state["candidate_decisions"]:
         key = item["candidate_id"]
         if key in pending and "INVALID_CANDIDATE_OR_COOLDOWN" not in item["reasons"]:

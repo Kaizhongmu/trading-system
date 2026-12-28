@@ -69,6 +69,7 @@ const words={
   SYMBOL_NO_MINUTES:"缺个股分钟柱",MARKET_NO_MINUTES:"缺市场分钟柱",SECTOR_NO_MINUTES:"缺板块分钟柱",
   SLOT_DEADLINE:"已错过时格时限",LATE_COMPUTE:"计算超过格末十秒",ISSUE_INTERRUPTION:"签发时交易中断",SLOT_CANCEL:"本格已取消",
   SLOT_BINDING:"时格、输入、先验或模型版本不符",
+  SOURCE_CLOCK_WINDOW:"临近夜间日卡准备，未启动来不及完成的公告请求",
   WAIT_NEW_SLOT:"原时格曾中断，等下一合格时格",HOLD_PART2:"盘中停报",HOLD_ALL:"全局停报",HOLD_PART1:"日频停报",PENDING_LABEL:"待标签成熟",LABEL_TIMESTAMP:"登记时刻与收件作业不符，未计误差",SOURCE_CONFIG_INVALID:"公告源配置无效",
   WAITING_REVIEW:"等待复核任务",NO_ELIGIBLE_TASK:"没有满足登记条件的改进任务",REGISTERED:"候选已登记",
   WAIT_NEXT_V1:"等待下一张首版卡",WAITING_DAILY_OUTCOME:"等待日频实际结果",ISOLATED_ERROR:"本次候选已隔离",
@@ -381,13 +382,15 @@ function pendingResearch(d){
     for(const x of d.financial_intake){
       const failure=x.status==="unavailable"||!x.quarters;
       const previous=x.previous||cards.find(a=>a.symbol===x.symbol&&a.quarters?.length&&Date.parse(a.received_at)<=Date.parse(x.finished));
-      const state={missed:"本轮漏收 · 不补采",fault:"收件任务失败",unavailable:"收件失败"}[x.status]||
+      const windowHeld=x.reason==="SOURCE_CLOCK_WINDOW"&&x.status==="unavailable";
+      const state=windowHeld?"本项未启动":{missed:"本轮漏收 · 不补采",fault:"收件任务失败",unavailable:"收件失败"}[x.status]||
         (!x.quarters?"无可核财季":x.fresh?"新收 "+x.quarters+" 季":"与已存版本相同");
       snapshot.append(p(x.symbol+" · "+local(x.finished)+" ET · "+state,failure?"warn":""));
       if(x.planned)snapshot.append(p("原定 "+local(x.planned)+" ET。"+(x.scope==="selection_only"?"仅能核对计划时选股，财季授权待核。":"按计划时选股和检查时配置定位。"),"note"));
       if(failure){
         snapshot.append(p((x.reason||"NO_VERIFIED_QUARTERS")+" · "+(previous?"此前快照 "+short(previous.version)+" 于 "+local(previous.received_at)+" ET 收齐。":"未查到此前可用快照。")+
-          (x.status==="missed"?"保持计算进程运行，等待下一收件周期。":"核对获准主体、公开联系标识和两份原件，下一收件周期重试。"),"note"));
+          (windowHeld?"临近夜间日卡准备，本项留待下次定时收件。":
+           x.status==="missed"?"保持计算进程运行，等待下一收件周期。":"核对获准主体、公开联系标识和两份原件，下一收件周期重试。"),"note"));
       }else snapshot.append(p("快照 "+short(x.version)+" · "+(x.first_received_at?"本版收齐 ":"首次收齐 ")+local(x.received_at)+" ET　·　复核和评分采用情况见下方。","note"));
     }
     entry.append(snapshot);
@@ -468,7 +471,7 @@ function coveragePanel(r){
   const u=r.universe;if(!u)return box("");
   const original=new Map((r.news||[]).map(x=>[x.ref,x]));
   const group=panel("手选研究与原文线索",p((u.category||"尚未指定分类")+" · 已排名 "+u.ranked+" 家 · 待核 "+u.tasks.length+" 家 · 未上市标杆 "+u.benchmarks.length+" 家"));
-  group.append(p("此处仅列已核原文提及的公司与手选股票。编辑分类不会确认方向或更改冻结名单。"));
+  group.append(p("此处仅列已核原文提及的公司与手选股票。编辑分类不会改变方向交接或冻结名单。"));
   if(u.topics.length)group.append(details("方向清单 · "+u.topics.length+" 个",table(["方向","可查代码","已核趋势","研究设置"],
     u.topics.map(g=>[g.category,g.mentions,g.trend_refs.length,g.selected?"手选分类":mode?"—":button("填入选股设置",()=>setup({category:g.category}))]))));
   const stages={related:"关联观察",manual:"手动待核",discovered:"原文线索",restricted:"暂不可用",incomplete:"待补分项",ranked:"可排名"};
@@ -805,7 +808,7 @@ function ownerNotice(d){
   if(area.textContent!==link.textContent)area.replaceChildren(link);
 }
 async function submitOwner(d,body){
-  if(mode||page!=="research"||d.token!==state?.token||d.selection_revision!==state?.selection_revision||
+  if(mode||page!=="research"||!body||'directions' in body||'proposal' in body||d.token!==state?.token||d.selection_revision!==state?.selection_revision||
      d.owner_flow.revision!==state?.owner_flow?.revision)throw Error("CHOICE_CHANGED");
   try{
     const reply=await post("/api/owner-choice",body,{"X-Selection-Revision":d.selection_revision},d.token);
@@ -824,7 +827,7 @@ function research(d){
   if(!d.selection||!mode&&location.hash==="#news"&&owner){
     const actions={};
     const archive=sources({at:d.as_of,news:d.owner_flow?.news??d.research?.news??[]},d,actions);
-    screen(box("",title("01　研究范围","新闻与方向","先核对新闻和趋势，再确认方向与公司。无需先设置股票。"),
+    screen(box("",title("01　研究范围","新闻与方向","复核通过的方向自动交给 Agent 2，最终跟踪公司由你确认。无需先设置股票。"),
       owner||empty("尚未收到方向研究记录。"),box("split",archive,webIndex(d.web_index,actions.lookup))));
     return;
   }
@@ -1296,13 +1299,141 @@ function recoveryPanel(d,scope){
   }
   return panel(title,body);
 }
+function notificationPanel(d){
+  const n=d.notifications;
+  const channels={
+    unavailable:["未接入","目前不会发送短信。接入后不会自动补发历史通知。"],
+    test:["隔离测试","仅模拟投递，不会发送真实短信。"],
+    connected:["通道已连接","通道受理后，仍需另行核实手机是否收到。"]
+  };
+  const states={started:"开始",completed:"完成",waiting:"等待",paused:"暂停",failed:"执行失败",interrupted:"中断"};
+  const delivery={unavailable:"未接入 · 未发送",queued:"排队中",sending:"发送中",accepted:"通道已受理",
+    failed:"发送失败",uncertain:"投递结果待核实"};
+  const known=(map,key)=>typeof key==="string"&&Object.hasOwn(map,key);
+  const amount=v=>Number.isSafeInteger(v)&&v>=0&&v<1e9;
+  if(!n||!known(channels,n.channel)||!Array.isArray(n.rows)||!amount(n.total))
+    return box("panel notification-panel",node("h3","运行通知"),p("暂时无法核对通知记录。","warn"));
+  const [channel,hint]=channels[n.channel], counts=n.counts;
+  const slackTest=n.project_channel==="test";
+  const out=box("panel notification-panel",node("h3","运行通知"),
+    box("notice-channels",pill("短信 · "+channel,n.channel!=="connected"),
+      pill("Slack · #general "+(slackTest?"隔离测试":"自动投递未接通"),true)),
+    p(hint+(slackTest?" Slack 只模拟投递，不会向频道发消息。":"")+
+      " 需要各角色独立机器人完成安装和授权，频道自动投递未接通。频道只允许状态与公开简报，详细报告仅在本机。","note"));
+  if(n.degraded===true)out.append(p("通知日志有缺口，以下记录可能不完整。","warn"));
+  const opened=new Set(Array.from(document.querySelectorAll(".notification-panel details.project-detail[open]"),
+    el=>el.reportKey));
+  const projectDelivery={...delivery,blocked:"已阻止投递",partial:"部分受理"};
+  // The server verifies the source digest. Only keep expansion for this exact revision.
+  function reportFor(r,label){
+    const report=r.project_report;
+    const safe=(v,max)=>typeof v==="string"&&v.trim()&&v.length<=max&&
+      !/[<>@\\\u0000-\u0008\u000b-\u001f\u007f]|https?:|\d{9,}|[a-f0-9]{12,}|[a-f0-9]{6}-[a-f0-9]{6}|\/[a-z._-][\w.-]*\//i.test(v)&&
+      !/[CUDGWT][A-Z0-9]{8,}/.test(v);
+    const body=typeof report?.detail==="string"?
+      report.detail.replace(/\n记录版本\s+[a-f0-9]{6}-[a-f0-9]{6}$/i,""):report?.detail;
+    if(!["unavailable","test"].includes(n.project_channel)||!report||report.id!==r.id||
+      typeof report.version!=="string"||!/^[a-f0-9]{64}$/.test(report.version)||
+      !known(projectDelivery,report.delivery)||!safe(report.title,160)||!safe(report.summary,1000)||
+      !(body===null||safe(body,12000))){
+      return [label,report?"报告待核实":"暂无报告"];
+    }
+    const title=report.title.includes(label)?report.title:label+" · "+report.title;
+    const preview=report.public_summary;
+    const brief=safe(preview,500)&&!(/[\n\u2028\u2029]/.test(preview))?"公开简报预览 · "+preview:"暂无可核实的公开简报";
+    const content=box("project-report",node("strong",title),p(brief,"project-public"),
+      p("本机摘要 · "+report.summary,"note project-local"));
+    if(body){
+      const detail=node("details",undefined,"project-detail");
+      detail.reportKey=r.id+":"+report.version;
+      detail.open=opened.has(detail.reportKey);
+      detail.append(node("summary","详细报告（仅本机）"),p(body,"project-body"));
+      content.append(detail);
+    }
+    const status=report.delivery==="unavailable"?"未接入 · 未发送":
+      report.delivery==="accepted"?"模拟受理":"模拟 · "+projectDelivery[report.delivery];
+    return [content,status];
+  }
+  // Mirror runtime/lifecycle.py. Never interpolate unknown free text or identifiers.
+  const labels={
+    agent:["总控","Communicate","Agent 1","Agent 2","Agent 3","事件复核","行情适配","Part 1","Part 2",
+      "标签与评估","Learning","Training","模型复核"],
+    stage:["工作台服务","交易日历","资料收件","方向研究","方向自动交接","方向确认","公司普查","公司研究","名单确认",
+      "夜间增量","原件核对","学习研究","研究交接","日卡准备","盘前修订","日卡激活","盘中研究",
+      "盘后复盘","日终结算","候选训练","日终备份","同类估计","个股基线","日卡计算",
+      "日线输入核对","基线变动核对","事件响应估计","日卡复盘","研究参数调整","盘中因子转换"]
+  };
+  const reasons=["服务已就绪","服务已正常停止","上次运行缺少结束回执","服务停止，任务未完成","执行异常",
+    "任务已取消","错过时限","来源未齐","等待核实材料","等待独立复核","等待本人确认","等待公司目录",
+    "等待公司资料","等待市场与板块设置","日卡不可用","行情不齐","准入条件未满足","有效样本不足",
+    "保留原版","暂无新候选","已交接","本段没有可用预测","休市","委托已变更","没有可交付更新","本段记录不完整",
+    "独立备份未核齐","部分时格停报"];
+  const seen=new Set(), rows=[];
+  for(const r of n.rows){
+    if(!r||typeof r.id!=="string"||!/^[a-f0-9]{64}$/.test(r.id)||seen.has(r.id)||
+      !["agent","stage"].includes(r.kind)||!known(states,r.state)||!known(delivery,r.delivery)||
+      !known(channels,r.channel)||typeof r.at!=="string"||!(Date.parse(r.at)<=Date.parse(d.as_of)))continue;
+    seen.add(r.id);
+    const test=r.channel==="test", accepted=r.delivery==="accepted";
+    const receipt=r.channel==="unavailable" ? delivery.unavailable :
+      test ? (accepted?"模拟受理":"模拟 · "+delivery[r.delivery]) :
+      accepted ? "通道已受理 · 送达未证实" : delivery[r.delivery];
+    const result=r.state==="interrupted"&&r.kind==="stage"&&r.label==="工作台服务"?"上次运行缺少正常停止回执":
+      states[r.state]+(reasons.includes(r.reason)?" · "+r.reason:"");
+    const tries=amount(r.attempts)&&r.attempts>1?" · 尝试 "+r.attempts+" 次":"";
+    const label=labels[r.kind].includes(r.label)?r.label:r.kind==="stage"?"工作流阶段":"运行角色";
+    const [report,slack]=reportFor(r,label);
+    rows.push([local(r.at),report,
+      node("span",result,["failed","interrupted"].includes(r.state)?"warn":""),
+      box("notice-status",node("span","短信 · "+receipt+tries,["failed","uncertain"].includes(r.delivery)?"warn":""),
+        node("span","Slack · "+slack,"project-delivery"))]);
+  }
+  if(!rows.length)out.append(n.total||n.rows.length||n.degraded?p("通知明细待核实。","warn"):p("尚无运行通知。","note"));
+  else{
+    const summary=[(rows.length<n.total?"最近 "+rows.length+" 条 / ":"")+"共 "+n.total+" 条"];
+    for(const key of ["queued","sending","failed","uncertain"]){
+      if(amount(counts?.[key])&&counts[key])summary.push("短信"+delivery[key]+" "+counts[key]+" 条");
+    }
+    out.append(p(summary.join("　·　"),"note"),table(["时间（美东）","角色与报告","任务状态","投递状态"],rows));
+  }
+  return out;
+}
+function networkPanel(d){
+  const out=box("panel network-panel",node("h3","只读联网设置"),
+    p("已开启只表示允许按条件运行，实际收件见来源记录。订阅检索与外部逐题搜索分别运行。","note"));
+  const states={off:"已关闭",ready:"已开启",waiting:"等待条件",blocked:"运行受阻"};
+  const rows=d.service.network;
+  if(!Array.isArray(rows)||!rows.length){
+    out.append(p("暂时无法核对逐项设置。","warn"));
+    return out;
+  }
+  const list=box("network-list");
+  for(const row of rows){
+    if(!row||typeof row.label!=="string"||!row.label.trim()||typeof row.enabled!=="boolean"||
+      typeof row.state!=="string"||!Object.hasOwn(states,row.state)||
+      (row.state==="ready"&&!row.enabled)||(row.state==="off"&&row.enabled)){
+      list.append(p("此项联网设置待核实。","warn"));continue;
+    }
+    const held=["waiting","blocked"].includes(row.state);
+    const status=(held?(row.enabled?"开 · ":"关 · "):"")+states[row.state];
+    const reason=typeof row.reason==="string"&&row.reason.trim()?row.reason:held?"原因待核实":"";
+    const flag=typeof row.flag==="string"&&/^--no-[a-z][a-z0-9-]{1,63}$/.test(row.flag)?row.flag:null;
+    list.append(box("network-row",box("row",node("strong",row.label),pill(status,held)),
+      ...(reason?[p(reason,"note")]:[]),
+      ...(flag?[node("code",flag,"network-flag")]:[])));
+  }
+  out.append(list,p("各项所列参数用于启动时单独关闭对应功能。此页只读。","note"));
+  return out;
+}
 function logPage(d){
   const t=d.training,s=d.service,q=d.intake;
   const last=d.tasks[0];
+  const {scrollTop,scrollLeft}=(hasNotifications(d)&&document.querySelector?.(".notification-panel .scroll"))||{};
   screen(box("",title("05　运行记录",mode?"隔离回放":"本机服务",mode?"仅核回放内的任务和反馈。":
     last?"最近任务回执　"+local(last.at)+" ET · "+tr(last.task)+" · "+tr(last.status||last.session||"已记录"):"暂无任务回执。"),
     (!mode&&globalThis.OwnerFlow?.note(d))||box(""),
     stats([["已记任务",d.counts.task||0,"包含休市与停报"],["训练记录",d.counts.training||0,"独立保留模型版本"],["事件版本",d.counts.event||0,"另表回填标签"],["正式影子",d.shadow_days+" / 10","历史不计天"]]),
+    ...(hasNotifications(d)?[notificationPanel(d)]:[]),
     forwardView(d),
     recoveryPanel(d,"log"),
     box("cols",panel("学习与训练",p(t?t.symbol+"　最近训练 "+local(t.at)+" · 分钟样本 "+count(t.samples)+" · 完整交易日 "+count(t.complete_sessions):"当前设置尚无训练结果，等待首个训练周期。"),
@@ -1311,19 +1442,24 @@ function logPage(d){
       details("训练与复核记录",view(t)),details("日频候选与前向检验",view(d.daily_study)),
       details("已隔离的候选故障",view(d.study_fault))),
     panel("来源与恢复",p(mode?"回放只读当时可用记录。":"自动匿名日线 "+(s.automatic_daily?"开":"关")+"　·　读取已存读报卡片 "+(s.reader?"开":"关")),
-      mode?p(""):box("",p("SEC 与公司公告 "+(s.public_filings?"开":"关")),minutePanel(d)),
+      mode?p(""):box("",...(hasNetwork(d)?[]:[p("SEC 与公司公告 "+(s.public_filings?"开":"关"))]),minutePanel(d)),
       gaps(q?.gaps),details("最近分钟接收",view(d.minute_pull)),details("公开公告收件",view(d.filings)),
       details("最近导入",view(d.inbox)),details("最近故障",view(d.fault)),
       details("覆盖与缺失检查",view(d.safety)),
       details("备份状态",view(d.retention)),details("研究配置",view(d.selection)),
       p("记录保存在本机私有目录。已验证的独立加密备份数以另行核验结果为准。"))),
-    panel("夜间研究与用量",p(mode?"历史时钟不调用大模型。":(s.subscription?"订阅研究已开启":"订阅研究未开启")),
+    ...(hasNetwork(d)?[networkPanel(d)]:[]),
+    panel("夜间研究与用量",p(mode?"历史时钟不调用大模型。":hasNetwork(d)?"以下只列实际登记的调用与用量。":(s.subscription?"订阅研究已开启":"订阅研究未开启")),
       d.provider_block?p("最近阻断记录　"+local(d.provider_block.at)+" ET · "+tr(d.provider_block.reason),"warn"):p("无已登记的阻断。"),
       d.usage.length?table(["完成时间","岗位","状态","输入","输出","合计","估算"],d.usage.map(x=>
         [local(x.finished_at),x.role,x.status,x.tokens?.input_tokens??"缺测",x.tokens?.output_tokens??"缺测",
          x.tokens?.total??"缺测",x.estimate])):p("此环境暂无订阅会话调用。"),
       details("逐次用量及原因",view({用量:d.usage,补充记录:d.usage_notes})),details("待核的订阅研究线索",view(safeNotes(d.notes))),d.briefs?.papers?.length?paperHandoff(d.briefs.papers):box("")),
     panel("最近任务",table(["时间","任务","目标","阶段","结果"],d.tasks.map(x=>[local(x.at),tr(x.task),x.target,x.part||"—",tr(x.status||x.session||"已记录")])))));
+  if(scrollTop||scrollLeft){
+    const next=document.querySelector(".notification-panel .scroll");
+    if(next){next.scrollTop=scrollTop;next.scrollLeft=scrollLeft;}
+  }
 }
 const expertFields=[
   ["research","sigma_days","波动窗口",20,10,60,1],["research","match_days","形态匹配窗口",252,20,504,1],
@@ -1402,7 +1538,7 @@ function dayVersion(d){
 function frontVersion(d){
   if(page==="day")return JSON.stringify([dayVersion(d),d.live,d.slot_status?.state,
     d.approved?.live?.expires_at,d.approved?.daily?.valid_until,d.selection_revision]);
-  if(page==="log")return JSON.stringify([dayVersion(d),d.briefs?.papers,d.training?.model_ref]);
+  if(page==="log")return JSON.stringify([dayVersion(d),d.briefs?.papers,d.training?.model_ref,d.notifications,d.service?.network]);
   if(page!=="research")return dayVersion(d);
   const f=d.owner_flow;
   return JSON.stringify([dayVersion(d),d.token,d.selection_revision,d.research?.version,d.research?.updates_pending,
@@ -1772,7 +1908,8 @@ function render(poll=false){
     if(body.firstElementChild!==group)screen(group);
     return;
   }
-  const independent=!mode&&["research","log"].includes(page)&&d.owner_flow&&globalThis.OwnerFlow;
+  const independent=page==="log"&&(hasNotifications(d)||hasNetwork(d))||
+    !mode&&["research","log"].includes(page)&&d.owner_flow&&globalThis.OwnerFlow;
   if(!d.selection&&page!=="report"&&!independent){beforeSelection(d,poll);return;}
   const mismatch=d.active_settings&&d.selection&&d.active_settings.symbol!==d.selection.symbol;
   if(mismatch&&["live","day"].includes(page)){
@@ -1785,7 +1922,7 @@ function render(poll=false){
   const deadlines=[["day","research","live"].includes(page)&&!mode?d.market?.refresh_at:null,["live","day"].includes(page)&&d.live?.valid?d.live.prediction.expires_at:null,
     d.owner_flow?.expires_at,d.owner_flow?.census_expires_at,
     ...(d.prior_drafts||[]).map(x=>x.valid_until),
-    d.research.archive?.valid_until,...(d.research.old_changes||[]).map(x=>x.valid_until),
+    d.research?.archive?.valid_until,...(d.research?.old_changes||[]).map(x=>x.valid_until),
     page==="live"?d.approved?.live?.expires_at:null,
     page==="live"?d.approved?.live?.cost_proof?.valid_until:null,
     ["day","live"].includes(page)?d.live?.quality?.cost_receipt?.valid_until:null,
@@ -1802,6 +1939,15 @@ function render(poll=false){
       }else{screen(empty("正在核对时效…"));reload();}
     },Math.min(2147483600,Date.parse(deadline)-Date.now()+10));
   }
+}
+function currentLog(d){
+  return !mode&&d.mode==="local"&&d.view==="current"&&!("run" in d)&&!d.report;
+}
+function hasNetwork(d){
+  return currentLog(d)&&d.service?.network!==undefined;
+}
+function hasNotifications(d){
+  return currentLog(d)&&d.notifications!==undefined;
 }
 function retryDay(id,delay){
   const entry=location.hash;
@@ -1864,8 +2010,14 @@ async function reload(quietDay=false){
       screen(empty("正在核对所选回放。已归档的账本会从私有存档临时取回。"));
     }
     const quoteTicket=globalThis.DayTape?.begin();
-    let r=await fetch("/api/desk?"+params.toString(),{cache:"no-store",signal:AbortSignal.timeout(mode||opening?145000:endpoint?.current_view?10000:25000)});
+    const livePanel=current&&endpoint?.current_view===true&&location.hash==="#live"&&!location.search;
+    let r=await fetch("/api/desk?"+params.toString(),{
+      cache:"no-store",headers:livePanel?{"X-Desk-Panel":"live"}:{},
+      signal:AbortSignal.timeout(mode||opening?145000:endpoint?.current_view?10000:25000)
+    });
     if(!r.ok)throw Error("read");const d=await r.json();if(id!==epoch)return;
+    if(livePanel&&location.hash!=="#live")return;
+    if("panel" in d&&(!livePanel||d.panel!=="live"))throw Error("panel");
     globalThis.DayTape?.bind(d.chart,quoteTicket);
     if(!mode&&!opening&&(d.run||!["local","fixture"].includes(d.mode)))throw Error("cursor");
     if(current){

@@ -15,6 +15,7 @@ from ..core import canonical, check, decode, digest
 from .book import Book, selection
 from .inputs import Feed
 from .service import contact, serve
+from .subscription import ROLES
 from .workspace import (
     ARCHIVE,
     DEFAULT_PORT,
@@ -30,6 +31,54 @@ from .workspace import (
     snapshot,
     stamp,
 )
+
+_SOURCES = {
+    "fetch_daily": ("automatic_daily", "请求免费匿名日线"),
+    "reader": ("reader", "读取本机已保存的 Apple News 卡片"),
+    "public_filings": ("public_filings", "读取私有配置中获准的 SEC 和公司公告地址"),
+    "collect_originals": ("collect_originals", "夜间为草稿读取已核准的 SEC 与发行人公开材料"),
+}
+_SOURCE_SCOPE = (
+    "来源开关用于 start、restart、serve。replay 另支持 --reader 和 --no-reader。"
+    "手动 research、filings 等命令不接受服务开关。"
+)
+
+
+def _resolve_sources(args):
+    """Only service commands default on. Remember explicit requirements separately."""
+    starting = args.action in ("start", "restart", "serve")
+    explicit = set()
+    for flag, (name, _) in _SOURCES.items():
+        if getattr(args, flag) is None:
+            setattr(args, flag, starting)
+        else:
+            explicit.add(name)
+    if args.subscription or args.no_subscription:
+        explicit.add("subscription")
+    roles = []
+    for role in ROLES:
+        key = role + "_search"
+        value = getattr(args, key)
+        if value is not None and not args.no_subscription:
+            explicit.add(key)
+        if not args.no_subscription and (value if value is not None else starting):
+            roles.append(role)
+    if not starting:
+        # Manual requests dispatch directly, outside the service's source policy.
+        allowed = {"reader"} if args.action == "replay" else set()
+        check(not args.require_active and explicit <= allowed, "SOURCE_OPTION_SCOPE")
+    args.search_roles = tuple(roles)
+    args.subscription = bool(roles)
+    args.explicit_sources = explicit
+    return args
+
+
+def _source_options(args):
+    for flag in _SOURCES:
+        yield ("--" if getattr(args, flag) else "--no-") + flag.replace("_", "-")
+    yield "--subscription" if args.subscription else "--no-subscription"
+    for role in ROLES:
+        yield ("--" if role in args.search_roles else "--no-") + role + "-search"
 
 
 def _options():
@@ -74,13 +123,16 @@ def _options():
     parser.add_argument("--root", type=Path, default=HOME)
     parser.add_argument("--archive", type=Path, default=ARCHIVE)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--require-active", action="store_true", help="所选启动开关未生效时返回失败，不自动替换运行中的实例")
-    parser.add_argument("--fetch-daily", action="store_true", help="启用免费匿名日线请求")
-    parser.add_argument("--subscription", action="store_true", help="夜间使用已登录的 ChatGPT 订阅研究公开资料，含所选证券代码")
-    parser.add_argument(
-        "--public-filings", action="store_true", help="从私有 sources.json 读取获准的 SEC 和公司公告地址"
-    )
-    parser.add_argument("--collect-originals", action="store_true", help="夜间为本日草稿读取已核准的 SEC 与发行人公开材料")
+    sources = parser.add_argument_group("只读来源", _SOURCE_SCOPE)
+    sources.add_argument("--require-active", action="store_true", help="所选启动开关未生效时返回失败，不自动替换运行中的实例")
+    for flag, (_, description) in _SOURCES.items():
+        sources.add_argument("--" + flag.replace("_", "-"), action=argparse.BooleanOptionalAction,
+                             help=description + "，启动服务时默认请求开启")
+    sources.add_argument("--subscription", action="store_true", help="夜间通过已登录的 ChatGPT 订阅检索获准的公开资料")
+    sources.add_argument("--no-subscription", action="store_true", help="关闭全部订阅检索，优先于单角色开关")
+    for role in ROLES:
+        sources.add_argument("--" + role + "-search", action=argparse.BooleanOptionalAction,
+                             help=role + " 的公开资料检索，启动服务时默认请求开启")
     parser.add_argument("--prior-producer", action="store_true", help="盘前用已审核的周包、增量和前收生成待审日卡，不启用投递")
     parser.add_argument("--minute-stream", action="store_true", help="从获准的本机逐行导出读取已闭分钟并送入受核通道")
     parser.add_argument("--feature-producer", action="store_true", help="按盘前核定的 R02 原件生成待核特征，仍须由独立渠道验收")
@@ -100,8 +152,7 @@ def _options():
     parser.add_argument("--title")
     parser.add_argument("--url")
     parser.add_argument("--delay", type=int, default=0)
-    parser.add_argument("--role", choices=("agent1", "agent2", "agent3", "learning"))
-    parser.add_argument("--reader", action="store_true", help="仅读取本机已保存的 Apple News 卡片")
+    parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--run", help="回放名称")
     parser.add_argument("--horizons", type=int, nargs="+", help="研究跨度（整分钟，包含原版 6）")
     parser.add_argument("--groups", nargs="+", help="盘中研究的主因子组")
@@ -134,7 +185,7 @@ def _options():
     parser.add_argument("--location", type=Path)
     parser.add_argument("--first")
     parser.add_argument("--last")
-    return parser.parse_args()
+    return _resolve_sources(parser.parse_args())
 
 
 def show(obj):
@@ -284,6 +335,7 @@ def main():
             fetch=args.fetch_daily,
             reader=args.reader,
             subscription=args.subscription,
+            search_roles=args.search_roles,
             filings=args.public_filings,
             minutes=args.minute_bridge or args.minute_producer,
             producer=args.minute_producer,
@@ -332,14 +384,7 @@ def main():
                 "--port",
                 str(port),
             ]
-            if args.fetch_daily:
-                cmd.append("--fetch-daily")
-            if args.reader:
-                cmd.append("--reader")
-            if args.subscription:
-                cmd.append("--subscription")
-            if args.public_filings:
-                cmd.append("--public-filings")
+            cmd.extend(_source_options(args))
             if args.prior_producer:
                 cmd.append("--prior-producer")
             if args.feature_producer:
@@ -352,8 +397,6 @@ def main():
                 cmd.append("--minute-producer")
             elif args.minute_bridge:
                 cmd.append("--minute-bridge")
-            if args.collect_originals:
-                cmd.append("--collect-originals")
             with (home / "service.log").open("ab") as log:
                 process = subprocess.Popen(
                     cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True
@@ -372,26 +415,31 @@ def main():
             "feature_producer": args.feature_producer,
             "minute_bridge": args.minute_bridge,
             "approved_shadow": args.approved_shadow,
-            "automatic_daily": args.fetch_daily,
-            "reader": args.reader,
-            "subscription": args.subscription,
-            "public_filings": args.public_filings,
-            "collect_originals": args.collect_originals,
         }
-        absent = [key for key, enabled in requested.items() if enabled and not active.get(key)]
+        required = {key for key, enabled in requested.items() if enabled} | args.explicit_sources
+        network = {name: getattr(args, flag) for flag, (name, _) in _SOURCES.items()}
+        network["subscription"] = args.subscription
+        absent = [k for k, enabled in {**requested, **network}.items() if enabled and not active.get(k)]
+        different = [k for k, enabled in network.items() if not enabled and active.get(k)]
+        configured = active.get("search_roles")
+        for role in ROLES:
+            key = role + "_search"
+            if role in args.search_roles:
+                if not active.get("subscription") or role not in (configured or ()):
+                    absent.append(key)
+            elif (configured is None and active.get("subscription")) or role in (configured or ()):
+                different.append(key)
+        result = dict(url=url, status=active)
         if absent:
-            show(
-                dict(
-                    url=url,
-                    status=active,
-                    inactive=absent,
-                    instructions="原服务仍在运行。核对权限与完整参数后，用 restart 启用所列功能。",
-                )
-            )
-            if args.require_active:
-                raise SystemExit(2)
-            return
-        return show(dict(url=url, status=active))
+            result["inactive"] = absent
+        if different:
+            result["configuration_mismatch"] = different
+        if absent or different:
+            result["instructions"] = "服务保持当前配置。请查看来源权限及实际状态，修改启动参数需手动重启。"
+        show(result)
+        if args.require_active and required.intersection(absent + different):
+            raise SystemExit(2)
+        return
     if action == "daily-evidence":
         from .daily_shadow import evidence
         from .clock import date_at
@@ -737,6 +785,7 @@ def failure(exc):
     else:
         code = "IO_ERROR" if isinstance(exc, OSError) else "INVALID_INPUT"
     guidance = {
+        "SOURCE_OPTION_SCOPE": _SOURCE_SCOPE,
         "RESTORE_CONFIG": "默认工作区的恢复程序与本机登记版本不符，未创建新账本。请检查私有恢复工具。",
         "WORKSPACE_RESTORE": "此工作区需要先恢复原有数据。请从桌面启动入口取回，勿新建空账本。",
         "LOCAL_SERVICE_ACCESS_DENIED": "当前环境禁止访问本机端口。请在允许访问本机回环地址的终端重试 ./trade status，服务状态未知。",

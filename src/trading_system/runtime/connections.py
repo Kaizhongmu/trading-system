@@ -91,7 +91,13 @@ def financial_scope(home, selection):
     ]
 
 
-def public_filings(home, *, selected=(), snapshots=None):
+def _room_for_request(deadline):
+    # Reserve the existing SEC transport timeout (18 s) plus the rate-limit
+    # pause and receipt work. Do not launch a new request across preparation.
+    return deadline is None or instant(stamp()) + timedelta(seconds=20) <= deadline
+
+
+def public_filings(home, *, selected=(), snapshots=None, deadline=None):
     """Only dedicated public files specified by the operator. No redirects or paid feeds."""
     try:
         config = private_config(home, "sources.json")
@@ -118,6 +124,8 @@ def public_filings(home, *, selected=(), snapshots=None):
             sleep(0.25)
         if not current():
             return rows + [sources.gap(WEB, "SEC / IR", "SOURCE_CONFIG_CHANGED")]
+        if not _room_for_request(deadline):
+            return rows + [sources.gap(WEB, "SEC / IR", "SOURCE_CLOCK_WINDOW")]
         if snapshots is not None and cik in targets:
             entry = dict(symbol=targets[cik], cik=cik)
             snapshots.append(entry)
@@ -127,18 +135,25 @@ def public_filings(home, *, selected=(), snapshots=None):
     for item in feeds:
         if not current():
             return rows + [sources.gap(WEB, "SEC / IR", "SOURCE_CONFIG_CHANGED")]
+        if not _room_for_request(deadline):
+            return rows + [sources.gap(WEB, "SEC / IR", "SOURCE_CLOCK_WINDOW")]
         # Contact details supplied to SEC are never forwarded to issuers.
         rows.extend(sources.issuer_records(**item, agent="LocalResearch/1"))
     return rows
 
 
-def _financial_snapshots(book, snapshots, rejected):
+def _financial_snapshots(book, snapshots, rejected, *, deadline=None):
     """Observe both clocks. Failed pairs leave public headlines and previous approvals intact."""
     from .financials import receive
 
     results = []
     for row in snapshots:
         start = stamp()
+        if not _room_for_request(deadline):
+            rejected.append("SOURCE_CLOCK_WINDOW")
+            results.append(dict(symbol=row["symbol"], status="unavailable",
+                                started=start, finished=stamp(), reason="SOURCE_CLOCK_WINDOW"))
+            continue
         try:
             check(row.get("submissions"), "SEC_SUBMISSIONS_MISSING")
             packet = receive(
@@ -174,7 +189,10 @@ def receive_public(feed, home, at, *, scheduled=False):
     selection = feed.book.latest("selection", at) if scheduled and feed.book.mode == "local" else None
     selected = {selection["symbol"], *selection["peers"]} if selection else set()
     snapshots = []
-    rows = public_filings(home, selected=selected, snapshots=snapshots)
+    observed = instant(at).astimezone(ET)
+    deadline = (observed.replace(hour=23, minute=59, second=0, microsecond=0)
+                if selection and observed.hour == 23 else None)
+    rows = public_filings(home, selected=selected, snapshots=snapshots, deadline=deadline)
     finished = stamp()
 
     def identity(row):
@@ -222,7 +240,7 @@ def receive_public(feed, home, at, *, scheduled=False):
     ref = digest(canonical(rows))
     n = feed.news(fresh, ref=ref, received=finished) if fresh else 0
     index_hits = sum(r.get("kind") != "gap" for r in rows)
-    paired = _financial_snapshots(feed.book, snapshots, rejected) if snapshots else []
+    paired = _financial_snapshots(feed.book, snapshots, rejected, deadline=deadline) if snapshots else []
     if paired:
         finished = stamp()
     elif selection and (
@@ -236,13 +254,14 @@ def receive_public(feed, home, at, *, scheduled=False):
                     "SOURCE_CONFIG_CHANGED",
                     "FINANCIAL_CONFIG",
                     "SEC_CONTACT_REQUIRED",
+                    "SOURCE_CLOCK_WINDOW",
                 )
             ),
             None,
         )
     ):
-        # An invalid profile has no trustworthy symbol mapping. Identify the
-        # affected selection from the journal, never from rejected input.
+        # A skipped or invalid request cannot prove the remote mapping. Identify
+        # the affected selection from the journal, never from rejected input.
         affected = {
             x["symbol"] for _, x, _ in feed.book.rows("financial_review", at) if x["symbol"] in selected
         }

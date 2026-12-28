@@ -6,7 +6,7 @@ from time import monotonic
 
 from ..core import ET, check, instant
 from ..slots import HORIZON, MINUTE
-from . import guard, outcomes, review_io, restrictions
+from . import guard, lifecycle, outcomes, review_io, restrictions
 from .clock import calendar, date_at, day_tasks, et
 from .inputs import Feed, utc
 from .outcomes import bind
@@ -200,12 +200,17 @@ class Engine:
         late = (
             elapsed > limits["slot"] if task.name == "slot" else elapsed >= limits.get(task.name, 86400)
         )
+        with lifecycle.task_run(self, task, at, late) as activity:
+            return self._execute_due(task, at, late, financial_scope, activity)
+
+    def _execute_due(self, task, at, late, financial_scope, activity):
+        intake = None
         if not late and self.shadow and task.name == "slot":
             # Freeze only the two prequalified branches, before the research
             # estimator and settlements advance the transaction clock.
             self.shadow.lock_due(self, task, at)
         if not late and task.name == "intake" and self.intake:
-            self.intake(self.feed, self.b.latest("selection", at), at)
+            intake = self.intake(self.feed, self.b.latest("selection", at), at)
             at = self.clock().astimezone(ET).isoformat()
 
         def job():
@@ -254,7 +259,10 @@ class Engine:
 
                     advance(self.b, settings, at)
                 if task.name == "review":
-                    result["review"] = self.review(task.target, at)
+                    with lifecycle.activity("evaluation") as evaluation:
+                        result["review"] = self.review(task.target, at)
+                        if not result["review"]["slots"] and not result["review"]["daily"]:
+                            evaluation("waiting", "samples")
             if self.shadow and not late and not discovery:
                 reviewed = self.shadow.execute(self, task, at)
                 if reviewed is not None:
@@ -272,6 +280,8 @@ class Engine:
             )
             self.b.send("task", task.key, result)
             self.b.send("timing", task.key, dict(task=task.name, seconds=monotonic() - t0))
+            if activity:
+                activity.commit(result, intake)
 
         if self.shadow and task.name == "slot":
             with self.feed.slot_reads():
@@ -492,7 +502,10 @@ class Engine:
                 return dict(
                     status="NO_PRIOR", fit=False, gaps=holds, inactive_peers=peers, settled=status
                 )
-        panel = self.feed.panel(settings, at, target)
+        with lifecycle.activity("day_inputs") as loaded:
+            panel = self.feed.panel(settings, at, target)
+            if not panel:
+                loaded("waiting", "prices")
         common = dict(settings=settings, calendar=self.calendar, at=at, target=target, panel=panel)
         roster_holds = []
         if handed:
@@ -550,126 +563,143 @@ class Engine:
         weekly = task.part == "friday"
         fitted = not revision and (weekly or not previous)
         attempt = None
-        if fitted:
-            labels = [
-                label
-                for _, _, label in b.rows("event_window", at, labeled=True)
-                if label["symbol"] in (settings["symbol"], *settings["peers"])
-            ]
-            attempt = daily.fit(**common, labels=labels, previous=previous)
-            baseline_ref = self._remember("baseline", attempt)
-            b.send(
-                "fit_review",
-                task.key,
-                dict(
-                    baseline=baseline_ref,
-                    review=attempt.get("review"),
-                    status=attempt["status"],
-                    gaps=attempt["gaps"],
-                    n_labels=len(labels),
-                ),
+        with lifecycle.activity("part1") as daily_result:
+            if fitted:
+                labels = [
+                    label
+                    for _, _, label in b.rows("event_window", at, labeled=True)
+                    if label["symbol"] in (settings["symbol"], *settings["peers"])
+                ]
+                attempt = daily.fit(**common, labels=labels, previous=previous)
+                baseline_ref = self._remember("baseline", attempt)
+                b.send(
+                    "fit_review",
+                    task.key,
+                    dict(
+                        baseline=baseline_ref,
+                        review=attempt.get("review"),
+                        status=attempt["status"],
+                        gaps=attempt["gaps"],
+                        n_labels=len(labels),
+                    ),
+                )
+            accepted = fitted and attempt["status"] != "blocked"
+            baseline = attempt if accepted else previous
+            source = baseline or attempt
+            if source is None:
+                daily_result("paused", "prior")
+                return dict(
+                    status="NO_V1_BASELINE",
+                    fit=False,
+                    gaps=["REVISION_NEEDS_BASELINE"],
+                    research=article_ref,
+                    settled=status,
+                )
+            errors = self._errors(settings, at)
+            with lifecycle.activity("card") as card_result:
+                card = daily.prior(**common, baseline=source, errors=errors)
+                if card.get("sigma_day") is None:
+                    card_result("paused", "prior")
+            old_model = b.read("model", state["model"]) if state.get("model") else None
+            receipts = review_io.admitted(b, self.feed, at, settings, old_model)
+            if status["daily"] or weekly:
+                last_closed = self.dates[target]["previous_session"]
+                monitor = guard.assess(b, settings, self.dates, at, last_closed)
+                b.send("safety", task.key, dict(day=last_closed, at=at, parts=monitor))
+            holds = [gap for gap in card["gaps"] if gap.startswith("T16_")]
+            guard.trip(b, at, "PART1", settings["symbol"], holds)
+            holds.extend(
+                sorted(
+                    set(card["gaps"])
+                    & {
+                        "INACTIVE_MEMBER",
+                        "START_IN_COHORT",
+                        "INACTIVE_TARGET",
+                        "FUTURE_COMPANY",
+                        "DUPLICATE_MEMBER",
+                    }
+                )
             )
-        accepted = fitted and attempt["status"] != "blocked"
-        baseline = attempt if accepted else previous
-        source = baseline or attempt
-        if source is None:
-            return dict(
-                status="NO_V1_BASELINE",
-                fit=False,
-                gaps=["REVISION_NEEDS_BASELINE"],
-                research=article_ref,
-                settled=status,
-            )
-        errors = self._errors(settings, at)
-        card = daily.prior(**common, baseline=source, errors=errors)
-        old_model = b.read("model", state["model"]) if state.get("model") else None
-        receipts = review_io.admitted(b, self.feed, at, settings, old_model)
-        if status["daily"] or weekly:
-            last_closed = self.dates[target]["previous_session"]
-            monitor = guard.assess(b, settings, self.dates, at, last_closed)
-            b.send("safety", task.key, dict(day=last_closed, at=at, parts=monitor))
-        holds = [gap for gap in card["gaps"] if gap.startswith("T16_")]
-        guard.trip(b, at, "PART1", settings["symbol"], holds)
-        holds.extend(
-            sorted(
-                set(card["gaps"])
-                & {
-                    "INACTIVE_MEMBER",
-                    "START_IN_COHORT",
-                    "INACTIVE_TARGET",
-                    "FUTURE_COMPANY",
-                    "DUPLICATE_MEMBER",
-                }
-            )
-        )
-        if guard.outstanding(b, at, settings["symbol"], "PART1"):
-            holds.append("HOLD_PART1")
-        if not findings["review"]["allow_prior"]:
-            holds.append("AGENT3_BLOCKED")
-        holds.extend(reason for reason in roster_holds if reason not in holds)
-        if handed and revision and (
-            card.get("sigma_day") is None or any(g.endswith("_PRE") for g in card["gaps"])
-        ):
-            # No fallback to a parent whose reviewed evidence is no longer current.
-            current = {event["version"] for event in findings["events"]}
-            if any(event["version"] not in current for event in handed["events"]):
-                holds.append("EVENT_SUPPORT_WITHDRAWN")
-        if restrictions.blocked(self.feed, settings, at):
-            holds.append("INACTIVE_TARGET")
-        if "INACTIVE_MEMBER" not in holds and restrictions.inactive_peers(self.feed, settings, at):
-            holds.append("INACTIVE_MEMBER")
-        usable = card.get("sigma_day") is not None and not holds
+            if guard.outstanding(b, at, settings["symbol"], "PART1"):
+                holds.append("HOLD_PART1")
+            if not findings["review"]["allow_prior"]:
+                holds.append("AGENT3_BLOCKED")
+            holds.extend(reason for reason in roster_holds if reason not in holds)
+            if handed and revision and (
+                card.get("sigma_day") is None or any(g.endswith("_PRE") for g in card["gaps"])
+            ):
+                # No fallback to a parent whose reviewed evidence is no longer current.
+                current = {event["version"] for event in findings["events"]}
+                if any(event["version"] not in current for event in handed["events"]):
+                    holds.append("EVENT_SUPPORT_WITHDRAWN")
+            if restrictions.blocked(self.feed, settings, at):
+                holds.append("INACTIVE_TARGET")
+            if "INACTIVE_MEMBER" not in holds and restrictions.inactive_peers(self.feed, settings, at):
+                holds.append("INACTIVE_MEMBER")
+            usable = card.get("sigma_day") is not None and not holds
+            if not usable:
+                daily_result("paused", "held" if holds else "prior")
         model = old_model
         if not revision and (
             task.part in ("v1", "friday", "initialization", "initial") or old_model is None
         ):
-            sources = self.feed.records("learning", at)
-            candidates = signal.propose(
-                settings=settings, at=at, calendar=self.calendar, previous=old_model, sources=sources
-            )
-            b.send(
-                "learning",
-                task.key,
-                dict(
-                    target=target,
+            with lifecycle.activity("learning") as learned:
+                sources = self.feed.records("learning", at)
+                candidates = signal.propose(
+                    settings=settings, at=at, calendar=self.calendar, previous=old_model, sources=sources
+                )
+                b.send(
+                    "learning",
+                    task.key,
+                    dict(
+                        target=target,
+                        at=at,
+                        prior=card["version"],
+                        cards=candidates,
+                        evidence=len(sources),
+                        reason=None if candidates else "NO_ELIGIBLE_NEW_EVIDENCE",
+                    ),
+                )
+                if not candidates:
+                    learned("completed", "empty")
+            with lifecycle.activity("train") as trained, lifecycle.activity("training") as training:
+                samples = self._samples(settings, at)
+                model = signal.train(
+                    settings=settings,
                     at=at,
-                    prior=card["version"],
-                    cards=candidates,
-                    evidence=len(sources),
-                    reason=None if candidates else "NO_ELIGIBLE_NEW_EVIDENCE",
-                ),
-            )
-            samples = self._samples(settings, at)
-            model = signal.train(
-                settings=settings,
-                at=at,
-                samples=samples,
-                previous=old_model,
-                weekly=weekly,
-                candidates=candidates,
-                calendar=self.calendar,
-                mode=b.mode,
-                receipts=receipts,
-                observed=self._observed(settings, at),
-            )
-            b.send(
-                "training",
-                task.key,
-                dict(
-                    target=target,
-                    at=at,
+                    samples=samples,
+                    previous=old_model,
                     weekly=weekly,
-                    model_version=model["version"],
-                    samples=len(samples),
-                    gaps=model["gaps"],
-                    receipts=len(receipts),
-                    executions=sum(bool(x["execution"]) for x in samples),
-                    decisions=model.get("candidate_decisions", []),
-                    review=model.get("training", {}),
-                    active=bool(model.get("active")),
-                    shadow=bool(model.get("shadow")),
-                ),
-            )
+                    candidates=candidates,
+                    calendar=self.calendar,
+                    mode=b.mode,
+                    receipts=receipts,
+                    observed=self._observed(settings, at),
+                )
+                b.send(
+                    "training",
+                    task.key,
+                    dict(
+                        target=target,
+                        at=at,
+                        weekly=weekly,
+                        model_version=model["version"],
+                        samples=len(samples),
+                        gaps=model["gaps"],
+                        receipts=len(receipts),
+                        executions=sum(bool(x["execution"]) for x in samples),
+                        decisions=model.get("candidate_decisions", []),
+                        review=model.get("training", {}),
+                        active=bool(model.get("active")),
+                        shadow=bool(model.get("shadow")),
+                    ),
+                )
+                if not samples or "NO_COMPLETE_OUT_OF_SAMPLE" in model["gaps"]:
+                    training("waiting", "samples")
+                    trained("waiting", "samples")
+                elif old_model and old_model["version"] == model["version"]:
+                    training("completed", "retained")
+                    trained("completed", "retained")
         model_ref = self._remember("model", model)
         ref = self._remember("prior", card)
         fixed = state.get("initial")
@@ -882,7 +912,10 @@ class Engine:
         row, model, fixed = self._load(day)
         if row:
             settings = row["settings"]
+        lifecycle.leg("intraday")
+        lifecycle.leg("evaluation")
         matured = outcomes.settle_minutes(self.b, self.feed, at, day=day)
+        lifecycle.leg("market")
         recovered_gap = self.restored_minutes.gap(settings, at, day, end)
         minutes = {} if recovered_gap else self.feed.minutes(settings, at, day, end.isoformat())
         before = (end - timedelta(microseconds=1)).isoformat()
@@ -905,6 +938,7 @@ class Engine:
                     quality={},
                 )
             else:
+                lifecycle.leg("transform")
                 features = signal.features(**context, minutes=minutes)
             gaps = list(features["gaps"])
             gaps.extend(guard.slot_holds(self.b, settings["symbol"], at, gaps))
@@ -918,6 +952,7 @@ class Engine:
                 return features, stopped(*gaps)
             return features, signal.predict(**context, slot=slot, features=features, event=event)
 
+        lifecycle.leg("part2")
         features, prediction = predict(row["card"] if row and row["issued"] else None, model)
         frozen, frozen_features = None, None
         if fixed and row["frozen"] and row["frozen"].get("sigma_day"):
@@ -996,6 +1031,7 @@ class Engine:
                 if check_point is not None:
                     rec["shrink_comparison"] = check_point
         self.b.send("slot", key, rec)
+        lifecycle.slot_result(features, prediction)
         if prediction.get("mean_bps") is not None and not features["gaps"] and features.get("close"):
             due = utc((end + HORIZON).isoformat())
             self.b.conn.execute(
@@ -1011,7 +1047,10 @@ class Engine:
         from .daily import review
 
         result = report(self.b, day, day, at)
-        result["part1_review"] = review(report=result)
+        with lifecycle.activity("day_review") as evaluated:
+            result["part1_review"] = review(report=result)
+            if not any(r.get("n") for r in result["part1_review"]["targets"].values()):
+                evaluated("waiting", "samples")
         self.b.send("review", day, result)
         locked = self.b.read("daily", day)
         study = None

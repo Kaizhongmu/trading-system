@@ -42,14 +42,16 @@ window.AgentFlow = (() => {
     const sources = ["本机收件箱"];
     if (s.reader) sources.push("已存题卡");
     if (s.automatic_daily && s.status!=="select") sources.push("日线");
-    if (s.public_filings && s.status!=="select") sources.push("获准公告");
+    const filings = s.network===undefined ? s.public_filings :
+      Array.isArray(s.network)&&s.network.some(r=>r?.key==="filings"&&r.state==="ready"&&r.enabled===true);
+    if (filings && s.status!=="select") sources.push("获准公告");
     const jobs = {
       calendar:["总控 · 核对交易日历", "交易日历 → 登记开休市状态，供当天调度使用。"],
       intake:["总控 · 资料收件", sources.join("、")+" → 待核资料与缺项记录。收件不会启动订阅检索。"],
       agent3:["总控 · 核对夜间名单", d.owner_flow?.roster && !d.selection ?
         "跟踪名单已冻结。需补单股及市场、板块基准，暂不向 Part 1 交接。" : d.owner_flow?.roster ?
         "Agent 3 按已冻结名单补事件和市场观测 → 复核 → Communicate → 总控。日卡按日历另行准备。" :
-        "等待本人确认方向和公司。没有冻结名单时只记录等待，保留原有单股研究。"],
+        "合格方向自动交给 Agent 2，跟踪公司由本人确认。没有冻结名单时只记录等待，保留原有单股研究。"],
       prepare:["Part 1 · 准备日卡", "截止前的行情与 Agent 3 资料 → 程序复核 → 日卡或缺项记录。日卡须另行激活。"],
       activate:["总控 · 核对日卡", "已准备的日卡与模型 → 核对准入 → 锁定给 Part 2 或停报。"],
       slot:["Part 2 · 盘中预测", "已激活日卡与三路已核闭柱 → 六分钟预测或停报 → 到期核对。"],
@@ -65,7 +67,9 @@ window.AgentFlow = (() => {
       s.status === "fault" ? "调度异常，下一项待核对" :
       s.status === "select" ? (d.owner_flow ? "新闻研究可用 · 行情等待选股" : "等待选股") :
       s.status === "working" || job && due <= now ? "等待本次任务回执" : "等待调度器确认下一项";
-    const roles = "Agent 1、Agent 2、Agent 3 和 Learning";
+    const names={agent1:"Agent 1",agent2:"Agent 2",agent3:"Agent 3",learning:"Learning"};
+    const roles = Object.keys(names).filter(role=>s.search_roles===undefined||
+      Array.isArray(s.search_roles)&&s.search_roles.includes(role)).map(role=>names[role]).join("、");
     let research = "夜间订阅状态未确认";
     if (s.subscription_error) {
       const code = s.subscription_error;
@@ -75,9 +79,13 @@ window.AgentFlow = (() => {
           "会话未就绪，已停派" : "调用受阻，已停派，请查看夜间研究记录";
       research = "订阅研究 · "+why+"。";
     } else if (s.subscription === false) {
-      research = "订阅研究未开启，"+roles+" 不会自动检索。程序仍可按条件准备日卡和训练。";
+      research = "订阅研究未开启。"+(roles?roles+" 不会自动检索。":"")+"程序仍可按条件准备日卡和训练。";
+    } else if (!roles) {
+      research = "未设置可用的订阅检索角色。请查看运行记录中的联网设置。";
     } else if (s.subscription === true) {
-      research = "订阅研究已开启。20:00–23:00 ET 核对到期、已选范围、额度与当日回执。"+roles+" 每岗每天最多一次，实际启动看回执。";
+      research = "已设置订阅检索 · "+roles+"。20:00–23:00 ET 核对到期、上游资料、范围、额度与当日回执。每岗每天最多一次，实际启动看回执。";
+      if (!d.selection) research += roles.includes("Agent 1") ?
+        "未选股时只核对 Agent 1 的运行条件。" : "当前配置的检索角色需先选股。";
     }
     return {title, route:pending ? job[1] : "", research, log:window.location.hash === "#log"};
   }

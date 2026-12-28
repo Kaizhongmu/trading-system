@@ -230,10 +230,13 @@ def assess_shadow(state, days, panel, at, receipts):
     ):
         # A reviewed research version can become the next book's comparator.
         # No authority to publish, alter an external model or place an order.
-        state["active"] = dict(
-            current["fit"], evidence=current["version"], effective_from=state["effective_from"]
-        )
-        status = "VALIDATED_RESEARCH"
+        from .lifecycle import activity
+
+        with activity("adjust", part="research"):
+            state["active"] = dict(
+                current["fit"], evidence=current["version"], effective_from=state["effective_from"]
+            )
+            status = "VALIDATED_RESEARCH"
     else:
         status = "ROLLBACK_ALERT" if trend["shadow_alert"] else "SHADOW_LOSS"
         pending = state.get("candidate_pool", {}).get(name)

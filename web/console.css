@@ -389,3 +389,31 @@ details[data-studies]{margin:14px 0;padding:14px 18px;border:1px solid var(--lin
   .boardHead,.pairTop{gap:7px}
   .frameSwitch button{padding-inline:9px}
 }
+.notice-channels{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.network-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px 18px;margin:12px 0}
+.network-row{min-width:0;border-top:1px solid var(--line);padding-top:8px;font-size:14px;overflow-wrap:anywhere}
+.network-row .row{display:flex;align-items:baseline;justify-content:space-between;gap:4px;flex-wrap:wrap}
+.network-row .note{margin:3px 0}
+.network-flag{font-size:12px;color:var(--dim);white-space:normal;overflow-wrap:anywhere}
+.notification-panel .scroll{max-height:26rem}
+.notification-panel th{position:sticky;top:0;background:#202328;z-index:1}
+.notification-panel td{vertical-align:top;white-space:normal}
+.notification-panel td:nth-child(2){width:39%}
+.notice-status{display:grid;gap:3px}
+.notice-status,.project-report{overflow-wrap:anywhere}
+.project-report .note{margin:3px 0 0}
+.project-report .project-public{font-size:13px;margin-top:3px}
+.project-report .project-local{border-left:2px solid var(--line);padding-left:7px}
+.project-report .project-detail{margin:5px 0 0;padding:0;border:0}
+.project-detail summary{color:var(--teal);font-size:13px}
+.project-body{white-space:pre-wrap;margin-top:7px}
+@media(max-width:900px){
+  .notification-panel table,.notification-panel tbody{display:block}
+  .notification-panel thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .notification-panel tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .notification-panel tbody td{padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+  .notification-panel td:nth-child(3){text-align:right}
+  .notification-panel td:nth-child(2){grid-row:2;grid-column:1/-1;width:auto}
+  .notification-panel td:last-child{grid-column:1/-1;color:var(--dim);font-size:13px}
+  .notice-status{display:flex;gap:4px 14px;flex-wrap:wrap}
+}

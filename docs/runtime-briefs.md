@@ -21,7 +21,7 @@
 
 Agent 1 的 `readings` 可标记 `originator` 和 `source_event`，填实际披露者和同一项目或事件的统一名称，未知填 `null`。转载、同一次公告和同一项目进展不重复计独立支持。需求阶段、时点、出处与缺项写入 `drivers`，把证伪条件写入 `falsifiers`。已核资料不会因重新调查而删除，旧草稿的迟审不能作为新调查。
 
-方向普查的本地 Agent 2 稿件另带 `authorization`，其中 `proposal` 和 `choice` 必须对应本人确认且仍有效的版本。仅可提交核过目录中与该方向对应的公司。Agent 3 的授权对象包含 `roster`，绑定已确认名单及其公司版本。手动单股资料不能替代本轮评分，已核停牌等状态仍生效。
+方向普查的本地 Agent 2 稿件另带 `authorization`，其中 `proposal` 指向提案，`choice` 指向仍有效的方向交接。新运行使用 `direction_handoff`，兼容已有 `direction_choice`。系统交接不会生成本人签名。仅可提交核过目录中与该方向对应的公司。Agent 3 的授权对象包含 `roster`，绑定已确认名单及其公司版本。手动单股资料不能替代本轮评分，已核停牌等状态仍生效。
 
 ### 夜间方法和证据版本
 
@@ -57,7 +57,7 @@ Agent 1 的 `readings` 可标记 `originator` 和 `source_event`，填实际披�
 
 - Web 接受一份已经合法持有的完整 UTF-8 HTML 或 PDF，核对页面结构、规范网址和明确的发布时间。`--published-at` 填带时区的 ISO 时间，只能来自原文。日期不明确的财经文章继续待核。文件格式检查不能判断阅读是否完整。程序只登记来源、版本和摘要。独立复核者应持有对应原件。
 - `--download` 只访问 [sources.json](runtime-research.md) 核准的 HTTPS 发行人主机，或指定 CIK 的 SEC 申报文件。SEC 须有申报用的联系标识。拒绝查询串、重定向和授权范围外的地址，不发送 Cookie、订阅信息或账户数据。
-- `./trade restart --reader --fetch-daily --subscription --collect-originals` 可明确开启夜间订阅草稿和公开原件收取。不要在不希望发送单个标的代码时开启订阅。程序只尝试美东当日、当前标的、未完成草稿引用的获准 Web 线索及符合下列关联条件的 8-K 主文，每条一次。错误在「公开原文收件」列出。缺发布时间的原件由持有人查明后另行绑定。该开关不读取 Apple 受限正文。
+- 新工作台进程默认请求夜间订阅草稿和获准公开原件。若不希望发送单个标的代码，启动时加 `--no-subscription`。关闭原件收取用 `--no-collect-originals`。详见[启动设置](runtime.md#只读来源和当前实例)。程序只尝试美东当日、当前标的、未完成草稿引用的获准 Web 线索及符合下列关联条件的 8-K 主文，每条一次。错误在「公开原文收件」列出。缺发布时间的原件由持有人查明后另行绑定。该开关不读取 Apple 受限正文。
 - [Apple 原件核对](runtime-apple-material.md)要求本地授权正文目录与独立凭据。`$APPLE_REQUEST` 为私有 JSON，含 `published_at,edition,entities,authorized` 和可选 `fragment_offset`。`entities` 按代码映射到原件中的实体名称。仅在已获授权时填 `authorized=true`。`apple-proof` 只生成待核申请，原凭据由独立保管人提供。发布、首次观察、看到全文、核权、入账按各自时钟保存，题卡沿用原状态。过期凭据不能放行。
 - [SEC 财季](runtime-sec.md)仅在原件齐全、全部对应同一家公司和相同申报文档、收件时间合格时并入 Agent 2 待核包。缺字段不填零。与草稿同时提供的数值冲突会阻断该件。
 

@@ -166,23 +166,28 @@ def _estimates(panel, settings, params, weighting):
     recent = recent_third(days)
     weight = weighting["multiplier"]
     rows = _rows(panel, [symbol, *peers], settings["market"], settings["sector"])
+    from .lifecycle import activity
+
     if peers:
-        vectors, moments = _common_moments(peers, days, rows)
-        estimates, precision, reason = _segment_parameters(
-            rows, symbol, peers, days, recent, vectors, moments, weight
-        )
-        check(reason is None, reason)
-        sigma = _pool(
-            [[rows[s, d].intraday[0] for d in days] for s in peers],
-            [rows[symbol, d].intraday[0] for d in recent],
-            weight,
-            scale=True,
-        )
-        check(sigma is not None, "ZERO_INTRADAY_VARIANCE")
-        estimates["sigma_id_bps"], precision["sigma_id_bps"] = sigma
-    else:
-        moments = None
-        estimates, precision = _single(rows, symbol, days, recent, weight, params)
+        with activity("cohort"):
+            vectors, moments = _common_moments(peers, days, rows)
+    with activity("instrument"):
+        if peers:
+            estimates, precision, reason = _segment_parameters(
+                rows, symbol, peers, days, recent, vectors, moments, weight
+            )
+            check(reason is None, reason)
+            sigma = _pool(
+                [[rows[s, d].intraday[0] for d in days] for s in peers],
+                [rows[symbol, d].intraday[0] for d in recent],
+                weight,
+                scale=True,
+            )
+            check(sigma is not None, "ZERO_INTRADAY_VARIANCE")
+            estimates["sigma_id_bps"], precision["sigma_id_bps"] = sigma
+        else:
+            moments = None
+            estimates, precision = _single(rows, symbol, days, recent, weight, params)
     cohort = dict(
         peers=peers,
         excludes_target=True,
@@ -302,7 +307,10 @@ def fit(*, settings, at, target, calendar, panel, research, labels, previous):
             profiles=variance_profiles(frozen, symbol, cal, p),
             **_estimates(frozen, settings, p, weighting),
         )
-        row["review"] = _changes(previous, row, research, cutoff)
+        from .lifecycle import activity
+
+        with activity("fit_check"):
+            row["review"] = _changes(previous, row, research, cutoff)
         if "diagnostic_status" in research:
             row["review"]["diagnostics"] = research["diagnostic_status"]
             row["gaps"].extend(research["diagnostic_status"]["gaps"])
@@ -323,7 +331,10 @@ def fit(*, settings, at, target, calendar, panel, research, labels, previous):
             )
             and instant(x["available_at"]) <= cutoff
         }
-        row["responses"] = fit_curves(settings, cal, labels, cutoff, config, held=held)
+        with activity("responses") as fitted:
+            row["responses"] = fit_curves(settings, cal, labels, cutoff, config, held=held)
+            if "SHORT_EVENT_LIBRARY" in row["responses"]["gaps"]:
+                fitted("waiting", "samples")
         row["gaps"].extend(row["responses"]["gaps"])
         row["review"].update(
             response_version=pin(row["responses"]), cohort_version=row["cohort"]["version"]

@@ -1,0 +1,19 @@
+{
+  "display_information": {
+    "name": "Research Desk Agent 1",
+    "description": "新闻与方向研究的运行状态提醒。仅发送简报，详情留在研究工作台。"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "Desk Agent 1",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "chat:write"
+      ]
+    }
+  }
+}

@@ -147,7 +147,7 @@ def preview(engine, settings, at):
             ),
         )
 
-    book.once("preview/" + at, at, publish_preview)
+    return book.once("preview/" + at, at, publish_preview)
 
 
 def _wait_for_job(queue, current, shadow=None):
@@ -192,6 +192,29 @@ def _backup(book, home, day):
     )
 
 
+def _startup_intake(engine, settings, current):
+    """Leave the real intake, pre-open and session clock ahead of optional index I/O."""
+    day = current.date().isoformat()
+    # Leave one intake window for the scheduled work. Use the actual calendar
+    # for the first pre-open cutoff and for the review after an early close.
+    reserve = timedelta(minutes=9)
+    tasks = engine.tasks(day, settings)
+    opening = next((t.when for t in tasks if t.name in ("prepare", "activate")
+                    and t.target == day), None)
+    review = next((t.when for t in tasks if t.name == "review"), None)
+    index_ok = not (opening and review and opening - reserve <= current <= review)
+    for item in tasks:
+        if item.name == "intake":
+            if (item.when <= current < item.when + reserve and not engine.b.has(item.key)
+                    and engine.b.latest("selection", item.when.isoformat())):
+                # The scheduled receipt owns the timestamp and its provenance.
+                return False, False
+            if (item.when - reserve <= current < item.when + reserve
+                    or (item.when.hour == 23 and current >= item.when)):
+                index_ok = False
+    return True, index_ok
+
+
 def _dispatch(book, settings, revision, current, runtime, stop):
     """Share the same role reservations whether or not a stock has been selected."""
     dispatch_at = now() if runtime["subscription"] else current
@@ -206,6 +229,8 @@ def _dispatch(book, settings, revision, current, runtime, stop):
 
         permissions = None
         for role in (ROLES if settings.get("symbol") else ("agent1",)):
+            if role not in runtime.get("search_roles", ROLES):
+                continue
             key = current.date().isoformat() + "/" + role
             if book.has("request/" + key) or book.has("provider_block/" + key):
                 continue
@@ -237,7 +262,16 @@ def _dispatch(book, settings, revision, current, runtime, stop):
                     gap["at"],
                     lambda: book.send("provider_block", key, gap),
                 )
-                runtime.update(subscription=False, subscription_error=gap["reason"])
+                # Do not expose exceptions or account information in the HTTP snapshot.
+                code = gap["reason"]
+                runtime.update(subscription=False, subscription_error=(
+                    code if re.fullmatch("[A-Z_]{1,60}", code) else "PROVIDER_UNAVAILABLE"
+                ))
+                if "network" in runtime:
+                    from .network import status, source_gap
+
+                    runtime["network"] = status(runtime, bool(settings.get("symbol")),
+                                                source_gap(book.root.parent))
             break
 
 
@@ -249,6 +283,7 @@ def serve(
     fetch,
     reader,
     subscription=False,
+    search_roles=None,
     filings=False,
     minutes=False,
     producer=False,
@@ -257,9 +292,13 @@ def serve(
     approved_shadow=False,
     features=False,
     originals=False,
+    notice_sender=None,
+    project_bridge=None,
 ):
     from .connections import MinutePoll
+    from . import network
 
+    search_roles = network.enabled_roles(subscription, search_roles)
     producer = producer or stream
     approved_shadow = approved_shadow or features
     minutes = minutes or producer or approved_shadow
@@ -293,7 +332,8 @@ def serve(
         refreshing_daily=False,
         refreshed_at=None,
         reader=reader,
-        subscription=subscription,
+        subscription=bool(search_roles),
+        search_roles=list(search_roles),
         public_filings=filings,
         collect_originals=originals,
         minute_bridge=minutes,
@@ -308,6 +348,11 @@ def serve(
     )
     with lock(home, "application"):
         book = Book(private(home / "local"), "local")
+        # Switches request only existing, read-only paths. Missing source approval
+        # must neither burn a one-shot original attempt nor block unrelated work.
+        source_error = network.source_gap(home) if filings or originals else None
+        source_check = None
+        runtime["network"] = network.status(runtime, False, source_error)
 
         # Inbox receipts and scheduled imports may arrive during a live slot.
         # Keep the refresh owed until a successful preview, even on a mid-session start.
@@ -333,6 +378,8 @@ def serve(
                 home=home,
                 archive=archive,
                 reader=reader,
+                # receive_public checks the private allowlist before any network
+                # call and records a rejected configuration on this exact receipt.
                 filings=filings,
                 scheduled=True,
                 local_daily=fetch,
@@ -350,6 +397,7 @@ def serve(
             book, day.isoformat(), (day + 7 * DAY).isoformat(), clock=now, intake=load, shadow=shadow
         )
         book.verify()
+        from .lifecycle import Session as NoticeSession
         from .replay_request import ReplayRequest
 
         studies = ReplayRequest(home, archive, reader, now, stop)
@@ -374,11 +422,41 @@ def serve(
         from .briefs import Courier
 
         courier = Courier()
+        previewed = None
+
+        def preview_key(cutoff, receipt):
+            local_day = date_at(cutoff)
+            session = engine.dates[local_day]
+            moment = instant(cutoff)
+            opened = bool(session["open_at"] and moment >= instant(session["open_at"]))
+            closed = bool(session["close_at"] and moment >= instant(session["close_at"]))
+            return revision, local_day, opened, closed, receipt
+
+        def refresh_preview():
+            nonlocal preview_pending, previewed
+            cutoff = stamp()
+            # A review or correction arriving during calculation still needs a turn.
+            receipt = courier.visible_state(book, cutoff)
+            key = preview_key(cutoff, receipt)
+            if preview(engine, settings, cutoff):
+                # On startup the first poll may already see a newer receipt.
+                if courier.marker is None:
+                    courier.marker = receipt
+                previewed = key
+                preview_pending = False
+            else:
+                # A different update won the same timestamp. Retry on a fresh clock.
+                preview_pending = True
+
         from .daily_refresh import DailyRefresh, complete_refresh, request_close
 
         prices = DailyRefresh(home, clock=stamp, stop=stop) if fetch else None
         startup, queue, rebuild = True, [], True
         last_selection = close_check = discovery_day = None
+        notices = None
+        if book.mode == "local":
+            notices = NoticeSession(book, clock=stamp, sender=notice_sender, project_bridge=project_bridge)
+            runtime["_notices"] = notices
         try:
             while not stop.is_set():
                 executing = None
@@ -392,6 +470,11 @@ def serve(
                     at = current.isoformat()
                     revision = book.selection_revision(at)
                     settings = book.read("selection", revision)
+                    check_key = (revision, at[:16])
+                    if check_key != source_check:
+                        source_error = network.source_gap(home) if filings or originals else None
+                        runtime["network"] = network.status(runtime, bool(settings), source_error)
+                        source_check = check_key
                     if day != current.date():
                         day = current.date()
                         engine = Engine(
@@ -431,7 +514,7 @@ def serve(
                             intake(engine.feed, public, at, home=home, archive=archive, reader=reader)
                         else:
                             changed = bool(inbox(engine.feed, home))
-                        if collector and not opened and 20 <= current.hour < 23:
+                        if collector and not source_error and not opened and 20 <= current.hour < 23:
                             changed |= bool(collector.tick(book, public, clock=stamp))
                         changed |= courier.tick(book, stamp(), session_open=opened)
                         if changed:
@@ -440,6 +523,8 @@ def serve(
                         runtime.update(status="select", job=queue[0].name if queue else None,
                                        next=queue[0].when.isoformat() if queue else None,
                                        error=None, refreshed_at=at)
+                        if notices and not stop.is_set() and thread.is_alive():
+                            notices.on_ready(book)
                         notify.wait(1)
                         continue
                     if prior_poll:
@@ -464,19 +549,23 @@ def serve(
                             runtime.update(refreshing_daily=True)
                         # Browser changes can request new symbols. Fetch prices off
                         # the clock thread and reuse private receipts immediately.
-                        intake(
-                            engine.feed,
-                            settings,
-                            at,
-                            home=home,
-                            archive=archive,
-                            reader=reader,
-                            filings=filings and startup,
-                            local_daily=fetch,
+                        collect, index_ok = (
+                            _startup_intake(engine, settings, current) if filings and startup
+                            else (True, False)
                         )
+                        if collect:
+                            intake(
+                                engine.feed,
+                                settings,
+                                at,
+                                home=home,
+                                archive=archive,
+                                reader=reader,
+                                filings=filings and not source_error and startup and index_ok,
+                                local_daily=fetch,
+                            )
                         engine.settle_received(stamp())
-                        preview(engine, settings, stamp())
-                        preview_pending = False
+                        refresh_preview()
                         runtime.update(refreshed_at=at)
                         startup, rebuild = False, True
                         last_selection = settings
@@ -485,8 +574,7 @@ def serve(
                         if fresh:
                             engine.settle_received(stamp())
                             if not fresh["interrupted"]:
-                                preview(engine, settings, stamp())
-                                preview_pending = False
+                                refresh_preview()
                         close_check = request_close(
                             prices, book, settings, engine.dates[day.isoformat()], stamp(), close_check
                         )
@@ -505,13 +593,17 @@ def serve(
                         <= current
                         < instant(engine.dates[day.isoformat()]["close_at"])
                     )
-                    if collector and not session_open and 20 <= current.hour < 23 and not stop.is_set():
+                    if (collector and not source_error and not session_open
+                            and 20 <= current.hour < 23 and not stop.is_set()):
                         collector.tick(book, settings, clock=stamp)
-                    published = courier.tick(book, stamp(), session_open=session_open)
-                    preview_pending = preview_pending or published
+                    checked = stamp()
+                    published = courier.tick(book, checked, session_open=session_open)
+                    # Only coalesce the Courier wake-up. Prices, inbox changes,
+                    # explicit refreshes and work owed from a live session stay independent.
+                    if published and preview_key(checked, courier.marker) != previewed:
+                        preview_pending = True
                     if preview_pending and not session_open:
-                        preview(engine, settings, stamp())
-                        preview_pending = False
+                        refresh_preview()
                     if rebuild:
                         selected = book.conn.execute(
                             "SELECT min(at) FROM messages WHERE topic='selection'"
@@ -551,7 +643,12 @@ def serve(
                             )
                         engine.execute(job, **scope)
                         if job.name == "end":
-                            _backup(book, home, job.target)
+                            from .lifecycle import span
+
+                            with span(book, "backup", job.key) as result:
+                                _backup(book, home, job.target)
+                                if not (book.read("retention", job.target) or {}).get("independent_media_verified"):
+                                    result("waiting", "copies")
                         queue.pop(0)
                         executing = None
                         if job.name == "activate":
@@ -563,6 +660,8 @@ def serve(
                         job=queue[0].name if queue else None,
                         error=None,
                     )
+                    if notices and not stop.is_set() and thread.is_alive():
+                        notices.on_ready(book)
                     if bridge and queue and queue[0].name == "slot" and not stop.is_set():
                         idle = now()
                         if engine.restored_minutes.prepare_recovery(queue[0], idle) and shadow:
@@ -598,8 +697,18 @@ def serve(
                         startup = False
                     notify.wait(2)
         finally:
+            import sys
+
+            requested_stop = stop.is_set() and sys.exc_info()[0] is None
             stop.set()
-            studies.close()
-            http.shutdown()
-            http.server_close()
-            book.close()
+            orderly = False
+            try:
+                studies.close()
+                http.shutdown()
+                http.server_close()
+                orderly = requested_stop
+            finally:
+                if notices:
+                    notices.close(book, orderly=orderly)
+                runtime.pop("_notices", None)
+                book.close()

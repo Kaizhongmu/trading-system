@@ -1,4 +1,4 @@
-"""Opt-in low-frequency subscription client, never used by the models or replay.
+"""Permission-checked low-frequency client, never used by intraday models or replay.
 
 Only the installed ChatGPT session is eligible. No API fallback. The process
 does not read credential files, export logs, or expose account details.
@@ -321,7 +321,7 @@ def _invoke(prompt, entry, stop, *, launch=nullcontext):
             "--json",
             "-",
         ]
-        with launch(), subprocess.Popen(
+        with launch() as started, subprocess.Popen(
             cmd,
             cwd=tmp,
             env=env,
@@ -332,6 +332,8 @@ def _invoke(prompt, entry, stop, *, launch=nullcontext):
             deadline = monotonic() + 240
             data = prompt.encode()
             try:
+                if started is not None:
+                    started()
                 while True:
                     try:
                         raw, _ = child.communicate(data, timeout=1)
@@ -397,7 +399,9 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
     start = _now()
     hour = instant(start).astimezone(ET).hour
     deferred = dict(status="DEFERRED", role=role, tokens=None, reason="WORK_ORDER_CHANGED")
-    if runtime is not None and not 20 <= hour < 23:
+    if runtime is not None and (runtime.get("subscription") is not True
+                                or role not in runtime.get("search_roles", ROLES)
+                                or not 20 <= hour < 23):
         return deferred
     check(hour >= 18 or hour < 7, "NIGHT_ONLY")
     key = start[:10] + "/" + role
@@ -416,15 +420,20 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
     if role != "learning" and selection_revision is None:
         selection_revision = book.selection_revision(start)
 
+    withdrawal = "changed"
+
     def current(at):
+        nonlocal withdrawal
         point = instant(at).astimezone(ET)
         window = 20 <= point.hour < 23 if runtime is not None else point.hour >= 18 or point.hour < 7
-        if not (
-            window
-            and at[:10] == key[:10]
-            and instant(at) >= instant(start)
-            and not (stop and stop())
-        ):
+        if runtime is not None and (runtime.get("subscription") is not True
+                                    or role not in runtime.get("search_roles", ROLES)):
+            return False
+        if not window or at[:10] != key[:10] or instant(at) < instant(start):
+            withdrawal = "late"
+            return False
+        if stop and stop():
+            withdrawal = "cancelled"
             return False
         if role == "agent1":
             # The desk selection is only a display cursor. A stock change must
@@ -495,6 +504,22 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
         )
     entry = dict(request, tokens=None, status="failed", reason=None, search_actions=0)
     output = None
+    from .lifecycle import attached, emit
+
+    stage = dict(agent1="discovery", agent2="profiles", agent3="night", learning="study")[role]
+    scope = ["subscription", key]
+    started = []
+
+    def launched():
+        # Called inside the child context, never by preflight or reservation.
+        for subject in (stage, role):
+            if emit(book, subject, scope, "started"):
+                started.append(subject)
+
+    def end(state, reason):
+        for subject in reversed(started):
+            emit(book, subject, scope, state, reason)
+
     try:
         from .agent_activity import track
 
@@ -511,15 +536,20 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
             moment = _now()
             check(current(moment), "DISPATCH_CHANGED")
             with track(book, runtime, request, entry, lambda: moment):
-                yield
+                yield launched
 
         if selection_revision is not None:
             output = _invoke(prompt, entry, stop, launch=launch)
+        elif attached(book):
+            output = _invoke(prompt, entry, stop, launch=lambda: nullcontext(launched))
         else:
             output = _invoke(prompt, entry, stop)
         entry["status"] = "leads" if output["items"] else "no_evidence"
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         entry["reason"] = str(exc)[:60] if type(exc) is ValueError else type(exc).__name__
+    except BaseException:
+        end("interrupted", "unconfirmed")
+        raise
     entry["finished_at"] = _now()
     entry["token_status"] = "measured" if entry["tokens"] else "missing"
     if entry["tokens"] and entry["tokens"]["total"] > 2 * ESTIMATE:
@@ -599,7 +629,32 @@ def run(book, settings, role, *, stop=None, runtime=None, selection_revision=Non
             ),
         )
 
-    book.once("response/" + key, entry["finished_at"], finish)
+    def record():
+        # Commit the outcome with the usage and source receipts. A public lead
+        # completes the search only, not the original-source verification.
+        finish()
+        if entry["status"] == "leads":
+            for subject in reversed(started):
+                if subject == role:
+                    emit(book, subject, scope, "completed")
+                else:
+                    emit(book, subject, scope, "waiting", "evidence")
+        elif entry["status"] == "no_evidence":
+            end("waiting", "sources")
+        elif entry["reason"] == "DISPATCH_CHANGED":
+            end("interrupted", withdrawal)
+        elif entry["reason"] == "SESSION_CANCELLED":
+            end("interrupted", "cancelled")
+        elif entry["reason"] == "SESSION_TIMEOUT":
+            end("failed", "late")
+        else:
+            end("failed", "error")
+
+    try:
+        book.once("response/" + key, entry["finished_at"], record)
+    except BaseException:
+        end("failed", "incomplete")
+        raise
     if output and output.get("drafts"):
         from .briefs import advance
 

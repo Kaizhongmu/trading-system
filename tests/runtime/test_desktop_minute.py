@@ -17,13 +17,17 @@ DAY, END, MINUTE, SECOND = source.DAY, source.END, source.MINUTE, source.SECOND
 BASIC = "start-analysis.command"
 STREAM = "start-minute-analysis.command"
 SHADOW = "start-approved-shadow.command"
+SOURCES = dict(subscription=True, public_filings=True, collect_originals=True,
+               search_roles=["agent1", "agent2", "agent3", "learning"])
 
 
 def command(name):
     path = Path(__file__).resolve().parents[2] / "desktop" / name
     assert path.stat().st_mode & 0o100
     (row,) = [line for line in path.read_text().splitlines() if line.startswith("./trade ")]
-    return shlex.split(row)
+    args = shlex.split(row)
+    assert args[-1] == "$@"
+    return args[:-1]
 
 
 def cold_start(name, home):
@@ -36,6 +40,7 @@ def cold_start(name, home):
         prior_producer=name == SHADOW,
         feature_producer=name == SHADOW,
         approved_shadow=name == SHADOW,
+        **SOURCES,
     )
     with patch.object(cli, "contact", side_effect=[None, ready]), patch.object(cli, "show"), patch.object(
         cli.subprocess, "Popen"
@@ -160,6 +165,14 @@ def run_clock(
         service, "Engine", side_effect=engine
     ), patch.object(
         service, "intake"
+    ), patch.object(
+        service, "_dispatch"
+    ), patch(
+        "trading_system.runtime.subscription.preflight", side_effect=AssertionError("unexpected call")
+    ), patch(
+        "trading_system.runtime.brief_material.NightIntake.tick", return_value=False
+    ), patch(
+        "trading_system.runtime.daily_refresh.DailyRefresh.request", side_effect=AssertionError("unexpected fetch")
     ), patch(
         "trading_system.runtime.daily_refresh.complete_refresh", return_value=True
     ):
@@ -197,12 +210,14 @@ class Desktop(TestCase):
                 self.assertTrue(call.call_args.kwargs["ready"])
         self.assertEqual(
             {k for k, v in cold_start(SHADOW, self.c.home).kwargs.items() if v},
-            {"fetch", "reader", "stream", "features", "drafts", "approved_shadow"},
+            {"fetch", "reader", "stream", "features", "drafts", "approved_shadow",
+             "subscription", "search_roles", "filings", "originals"},
         )
 
     def test_basic_desktop_requires_daily_and_reader_without_altering_a_running_worker(self):
         for missing in ({"reader", "automatic_daily"}, {"reader"}, {"automatic_daily"}, set()):
             ready = {key: key not in missing for key in ("reader", "automatic_daily", "minute_stream")}
+            ready.update(SOURCES)
             with self.subTest(missing=missing), patch.object(
                 cli, "contact", return_value=ready
             ) as call, patch.object(cli, "show") as report, patch.object(
@@ -223,7 +238,8 @@ class Desktop(TestCase):
                 self.assertEqual(call.call_count, 1)
                 self.assertTrue(call.call_args.kwargs["ready"])
         self.assertEqual(
-            {k for k, v in cold_start(BASIC, self.c.home).kwargs.items() if v}, {"fetch", "reader"}
+            {k for k, v in cold_start(BASIC, self.c.home).kwargs.items() if v},
+            {"fetch", "reader", "subscription", "search_roles", "filings", "originals"},
         )
 
     def test_default_stays_off_despite_complete_input_files(self):

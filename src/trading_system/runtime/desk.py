@@ -234,7 +234,7 @@ def _financial_intake(book, at):
     return rows
 
 
-def project(book, *, at, day=None, slot=None, archive=None, first=None, with_basis=True):
+def project(book, *, at, day=None, slot=None, archive=None, first=None, with_basis=True, live_panel=False):
     wall = at
     # Navigation can list other dates. All detail panels share one strict cursor.
     days = [r["target"] for r in book.history("calendar", at, 40)]
@@ -751,8 +751,9 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         visible["daily_news"] = daily_news(visible, symbol=visible["symbol"])
         if slot is None:
             visible["event_status"] = event_status(analysis, card)
-            visible["comparisons"] = comparisons(visible.get("companies") or [])
-        if slot is None and visible.get("observations"):
+            if not live_panel:
+                visible["comparisons"] = comparisons(visible.get("companies") or [])
+        if slot is None and not live_panel and visible.get("observations"):
             from .research_market import observation_inputs
 
             visible["observation_inputs"] = observation_inputs(Feed(book), visible)
@@ -785,7 +786,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
                     market=selection_at_issue["market"],
                     sector=selection_at_issue["sector"],
                 )
-    if settings and archive and book.mode == "local" and day == date_at(wall) and slot is None:
+    if not live_panel and settings and archive and book.mode == "local" and day == date_at(wall) and slot is None:
         from .research_visible import history
 
         # Only the local present-time view can read historical originals. Never
@@ -944,12 +945,13 @@ def study_key(name):
     return digest(name.encode("utf-8"))[:24]
 
 
-def display(home, params, archive, clock, mode, *, approved=False, runtime=None, tape=None):
+def display(home, params, archive, clock, mode, *, approved=False, runtime=None, tape=None, live_panel=False):
     run, day, slot = (params.get(k, [None])[0] for k in ("run", "day", "slot"))
     # Research, intraday and log pages need the current journal and the menu,
     # not a second verification of the last historical simulation at startup.
     requested_report = params == {"view": ["report"]}
     current = "view" in params and not requested_report
+    live_panel = live_panel and params == {"view": ["current"]} and mode in ("local", "fixture")
     if "view" in params:
         check(
             mode in ("local", "fixture") and (requested_report or params == {"view": ["current"]}),
@@ -1017,6 +1019,7 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None,
             archive=archive,
             first=summary["first"] if run else None,
             with_basis=not current,
+            live_panel=live_panel,
         )
         value["report"] = None if day or slot is not None else summary
         if run:
@@ -1071,6 +1074,22 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None,
                 value["web_index"] = search_display(book, at, value["owner_flow"]["news"])
             value["prior_drafts"] = draft_current(book, value["selection"], date_at(at), at)
             value["local_history"] = navigation(book, at)
+            if current and mode == "local":
+                from .notification_delivery import project as notice_log
+
+                session = (runtime or {}).get("_notices")
+                try:
+                    value["notifications"] = notice_log(
+                        book, at, channel=getattr(session, "channel", "unavailable"), limit=48,
+                        bindings=getattr(session, "project_bindings", {}),
+                    )
+                    if value["notifications"] is not None:
+                        value["notifications"].update(
+                            project_channel="test" if getattr(session, "project_bindings", None) else "unavailable",
+                            degraded=bool(getattr(session, "degraded", False)),
+                        )
+                except (ValueError, KeyError, TypeError, sqlite3.Error, OSError):
+                    value["notifications"] = None
             value["approved"] = shadow_current(book, at, enabled=approved)
         if mode == "local" and not day and slot is None:
             from .streak_view import summarize
@@ -1094,6 +1113,12 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None,
             agent_activity.apply(book, value, runtime)
         except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError, OSError):
             value["agent_flow"] = None
+        if live_panel and value.get("selection"):
+            # Keep the selector, approvals, agent receipts and expiry checks intact.
+            # Article indexes are only rendered after a new read on the research page.
+            value["panel"] = "live"
+            value["research"].pop("news", None)
+            value["owner_flow"].pop("news", None)
         return value
 
 
@@ -1105,6 +1130,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
     def service_snapshot():
         data = runtime.copy()
         data.pop("_agent_activity", None)
+        data.pop("_notices", None)
         if "workspace" not in data:
             data["workspace"] = digest(str(home.resolve()).encode())
         if mode in ("local", "fixture"):
@@ -1264,6 +1290,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                         approved=runtime.get("approved_shadow") is True,
                         runtime=runtime,
                         tape=tape,
+                        live_panel=self.headers.get_all("X-Desk-Panel") == ["live"],
                     )
                     return self.reply(
                         200,
@@ -1320,6 +1347,7 @@ def handler(home, archive, mode, clock, token, stopped, notify, runtime, studies
                     )
                     with closing(Book(home / mode, mode)) as book:
                         try:
+                            book.notices = runtime.get("_notices")
                             receipt = decide(book, body, clock, self.headers["X-Selection-Revision"])
                         except ValueError as exc:
                             if str(exc) == "CHOICE_CHANGED":
