@@ -791,9 +791,10 @@ function progressRefresh(d){
   }else if(awaitingRefresh){
     awaitingRefresh=null;
     const gaps=d.daily_refresh?.gaps||[],m=d.market;
-    const incomplete=m?.instruments?.length>0&&m.complete<m.instruments.length;
-    const daily=incomplete&&m.last_close?"尚缺 "+m.last_close+" 的可用日线，详见收盘面板。":
-      gaps.length?"本轮行情有缺口，详见收盘面板。":"本轮行情核对完成。";
+    const known=m?.last_close&&Array.isArray(m.instruments)&&m.instruments.length>0&&
+      Number.isInteger(m.complete)&&m.complete>=0&&m.complete<=m.instruments.length;
+    const daily=known&&m.complete<m.instruments.length?"尚缺 "+m.last_close+" 的可用日线，详见收盘面板。":
+      gaps.length?"本轮行情有缺口，详见收盘面板。":known?"本轮行情核对完成。":"缺少日线核对结果。";
     message(label+(service.error?"更新异常，请检查运行日志。":timed?"更新尚未完成，请稍后查看运行日志。":
       service.automatic_daily?daily:"已读取本机资料。"));
   }

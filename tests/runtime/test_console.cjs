@@ -1644,11 +1644,14 @@ test("a successful fetch of old bars still reports a missing close",()=>{
   vm.runInNewContext(code.slice(code.indexOf("let awaitingRefresh="),code.indexOf("function priceStudyLine(")),ctx);
   const at="2026-11-27T16:00:19-05:00",service={automatic_daily:true,status:"ready",refreshed_at:at};
   const market={last_close:"2026-11-27",complete:0,instruments:[{state:"late",as_of:"2026-11-25"}]};
-  function show(){
+  function show(current=market){
     ctx.trackRefresh({requested_at:at},"");
-    ctx.progressRefresh({service,market,daily_refresh:{gaps:[]}});
+    ctx.progressRefresh({service,market:current,daily_refresh:{gaps:[]}});
     return notes.at(-1);
   }
+  assert.match(show(null),/缺少日线核对结果/);
+  assert.match(show({...market,complete:undefined}),/缺少日线核对结果/);
+  assert.match(show({...market,complete:2}),/缺少日线核对结果/);
   assert.match(show(),/尚缺 2026-11-27 的可用日线/);
   market.complete=1;market.instruments[0].state="current";
   assert.match(show(),/核对完成/);
