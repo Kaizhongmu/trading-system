@@ -102,6 +102,7 @@ function tr(v){
   const ownerLabels={agent3:"Agent 3 · 跟踪增量",AGENT3_REVIEWED:"研究增量已复核",WAITING_OWNER:"等待本人确认",
     ROSTER_SETTINGS_REQUIRED:"等待设置单股及市场、板块基准",DISCOVERY_INTAKE:"新闻收件已检查",
     REVIEWED_DIRECTORY_MISSING:"缺少经复核的证券目录及本方向的逐项归类",DIRECTORY_CONFLICT:"同方向存在多份目录，待核对",
+    CENSUS_RECHECK_REQUIRED:"目录、交易资格或研究范围发生变化，等待重新核对",
     DIRECTORY_ROSTER_CONFLICT:"各方向目录范围不同，需核对同一批目录",DIRECTORY_CLOCK:"目录已过期或时点不符",
     DIRECTORY_PAIR:"缺同批两份官方证券目录",DIRECTORY_SCOPE:"目录范围尚未核实",DIRECTORY_CRITERIA:"缺纳入标准",
     CLASSIFICATION_MISSING:"未归类",CLASSIFICATION_DUPLICATE:"归类重复",CLASSIFICATION_EVIDENCE:"分类依据不足",

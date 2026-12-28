@@ -26,8 +26,8 @@ def clearance(book, settings, at):
 
 def selected_trends(state, symbol):
     """Intersect the owner's actual choices with this company's verified census rows."""
-    categories = state.get("categories", {}).get(symbol, ())
-    return [t for t in state.get("selected", ()) if t["category"] in categories]
+    directions = state.get("direction_refs", {}).get(symbol, ())
+    return [t for t in state.get("selected", ()) if t["ref"] in directions]
 
 
 def binding(role, state, symbol):
@@ -40,6 +40,8 @@ def binding(role, state, symbol):
             proposal=state["proposal"],
             choice=state["choice"],
             directions=[t["ref"] for t in trends],
+            directories={t["ref"]: state["directory_refs"][t["ref"]] for t in trends
+                         if t["ref"] in state.get("directory_refs", {})},
             category_refs=sorted({ref(t["category"]) for t in trends}),
             originals=sorted({k for t in trends for k in t["article_refs"]}),
         )

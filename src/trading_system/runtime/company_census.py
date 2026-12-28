@@ -285,7 +285,9 @@ def _analyze(settings, jobs, evidence, timeline, group, issuers, at, venues, pro
     profiles = [
         job for job in jobs["company"]
         if job.get("category") == group["category"]
-        and (not job.get("packet_ref") or job["packet_ref"] in profile_packets)
+        and (job.get("packet_ref") is None
+             or isinstance(job["packet_ref"], str)
+             and group["trend_ref"] in profile_packets.get(job["packet_ref"], ()))
         and (job.get("symbol") is None or job["symbol"] in selected)
         and not job.get("start")
     ]
@@ -336,10 +338,10 @@ def _group(settings, selected, evidence, jobs, timeline, at, mode, profile_packe
     return group
 
 
-def build(settings, selected, evidence, jobs, timeline, at, *, mode="local", profile_packets=()):
+def build(settings, selected, evidence, jobs, timeline, at, *, mode="local", profile_packets=None):
     """Consume only confirmed trends and as-of register() outputs. Coverage != scoring."""
     groups = [
-        _group(settings, trend, evidence, jobs, timeline, at, mode, profile_packets)
+        _group(settings, trend, evidence, jobs, timeline, at, mode, profile_packets or {})
         for trend in selected
     ]
     gaps = [f"{group['category']}:{gap}" for group in groups for gap in group["gaps"]]

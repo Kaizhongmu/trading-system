@@ -493,22 +493,30 @@ class Engine:
                     status="NO_PRIOR", fit=False, gaps=holds, inactive_peers=peers, settled=status
                 )
         panel = self.feed.panel(settings, at, target)
-        old = self.previous_research(settings, at) if not handed else None
         common = dict(settings=settings, calendar=self.calendar, at=at, target=target, panel=panel)
-        # Historic list access only covers daily prices. Raw news can still veto
-        # an issue through restrictions.blocked, but cannot supply a positive input.
-        records = [] if self.price_study or handed else self.feed.records("news", at)
-        from .after_hours import for_research
+        roster_holds = []
+        if handed:
+            findings = handed
+            if revision:
+                from .roster_night import recheck
 
-        monitored = panel if self.price_study or handed else for_research(self.feed, panel, at)
-        findings = handed or research.analyze(
-            **dict(common, panel=monitored),
-            records=records,
-            previous=old,
-            monitor=lambda symbols: for_research(
-                self.feed, self.feed.panel(settings, at, target, only=symbols), at
-            ),
-        )
+                findings, roster_holds = recheck(self, task, settings, handed)
+            record_count = findings["quality"]["news"]
+        else:
+            from .after_hours import for_research
+
+            # Historic list access only covers daily prices. News can veto, never contribute.
+            records = [] if self.price_study else self.feed.records("news", at)
+            record_count = len(records)
+            monitored = panel if self.price_study else for_research(self.feed, panel, at)
+            findings = research.analyze(
+                **dict(common, panel=monitored),
+                records=records,
+                previous=self.previous_research(settings, at),
+                monitor=lambda symbols: for_research(
+                    self.feed, self.feed.panel(settings, at, target, only=symbols), at
+                ),
+            )
         from .daily_diagnostics import supplement
 
         findings = supplement(
@@ -531,11 +539,11 @@ class Engine:
                 review=findings["review"],
                 quality=findings["quality"],
                 at=at,
-                records=len(records) if not handed else handed["quality"]["news"],
+                records=record_count,
                 target=target,
             ),
         )
-        if findings["review"]["allow_prior"]:
+        if findings["review"]["allow_prior"] and not roster_holds:
             outcomes.register_events(b, self.feed, settings, self.dates, findings["events"], at)
         common["research"] = findings
         previous = b.read("baseline", state["baseline"]) if state.get("baseline") else None
@@ -598,6 +606,14 @@ class Engine:
             holds.append("HOLD_PART1")
         if not findings["review"]["allow_prior"]:
             holds.append("AGENT3_BLOCKED")
+        holds.extend(reason for reason in roster_holds if reason not in holds)
+        if handed and revision and (
+            card.get("sigma_day") is None or any(g.endswith("_PRE") for g in card["gaps"])
+        ):
+            # No fallback to a parent whose reviewed evidence is no longer current.
+            current = {event["version"] for event in findings["events"]}
+            if any(event["version"] not in current for event in handed["events"]):
+                holds.append("EVENT_SUPPORT_WITHDRAWN")
         if restrictions.blocked(self.feed, settings, at):
             holds.append("INACTIVE_TARGET")
         if "INACTIVE_MEMBER" not in holds and restrictions.inactive_peers(self.feed, settings, at):
@@ -690,6 +706,8 @@ class Engine:
                 at=at, target=target, roster=handed["roster"], cutoff=handed["at"],
                 symbol=settings["symbol"], research=bind(handed), card=ref,
                 revision=task.part, eligible=usable,
+                **(dict(rechecked_research=article_ref, rechecked_at=at,
+                        review_holds=roster_holds) if revision else {}),
             ))
         b.send("memory/" + scope, task.key, memory)
         b.send("checkpoint", task.key, memory)

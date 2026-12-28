@@ -139,6 +139,126 @@ class OwnerFlowTests(TestCase):
         self.assertEqual(receipt["effective"], "next_night")
         return receipt["version"]
 
+    def test_same_category_does_not_authorize_excluded_subsector(self):
+        from trading_system.runtime import briefs, owner_flow
+
+        self.engine = reopen(self.root)
+        rows = census_records()
+        extra = dict(rows[0], article_id="different", source_url="https://fixture.invalid/out",
+                     facts=["UNIT outside B"], body_sha256=lab.ref("outside B"))
+        first = next(r for r in rows if r.get("kind") == "trend")
+        second = dict(first, subsector="different")
+        directory = next(r for r in rows if r.get("kind") == "directory")
+        members = [dict(m, matches=False, source_ref=lab.ref(extra), reason=extra["facts"][0])
+                   if m["symbol"] == "UNIT" else m for m in directory["members"]]
+        rows += lab.checked(extra) + lab.checked(second) + lab.checked(dict(
+            directory, trend_ref=lab.ref(second), members=members,
+            article_refs=directory["article_refs"] + [lab.ref(extra)],
+        ))
+        news_in(self.engine, rows)
+        b = self.engine.b
+        owner_flow.refresh(b, self.at)
+        with self.server():
+            self.request(self.ballot())
+            view = self.view()
+            self.assertEqual(sorted(len(g["included"]) for g in view["groups"]), [5, 6])
+            self.assertFalse(view["gaps"])
+            state = owner_flow.clearance(b, owner_flow.discovery_settings(), self.at)
+            one = briefs.binding("agent2", state, "UNIT")
+            self.assertEqual(one["directions"], [lab.ref(first)])
+            self.assertEqual(set(briefs.binding("agent2", state, "OTHERA")["directions"]),
+                             {lab.ref(first), lab.ref(second)})
+
+    def test_revised_directory_blocks_dispatch_even_before_refresh(self):
+        from test_company_census import dual_directory_records, replace_job
+        from trading_system.runtime import owner_flow, subscription
+
+        self.engine = reopen(self.root)
+        rows = dual_directory_records()
+        profile = next(r for r in rows if r.get("symbol") == "UNIT")
+        news_in(self.engine, replace_job(rows, profile, kind="listing"))
+        book = self.engine.b
+        at = lab.clock("20:00")
+        owner_flow.refresh(book, at)
+        settings = owner_flow.discovery_settings()
+        view = owner_flow.project(book, settings, at)
+        ballot = dict(proposal=view["proposal"], directions=[t["ref"] for t in view["directions"]])
+        owner_flow.decide(book, ballot, lambda: instant(at), book.selection_revision())
+        before = owner_flow.clearance(book, settings, at)
+        self.assertTrue(subscription.allowed("agent2", before, "UNIT"))
+        manifest = next(r for r in rows if "directory_manifest" in r)
+        update = dict(manifest, revision=2, updated_at=lab.clock("20:01"), body_seen_at=lab.clock("20:02"),
+                      first_knowable_at=lab.clock("20:03"), available_at=lab.clock("20:04"),
+                      body_sha256=lab.ref("correction"))
+        news_in(self.engine, lab.checked(update, reviewer="directory-checker"))
+        at = lab.clock("20:15")
+        stale = owner_flow.clearance(book, settings, at)
+        self.assertFalse(subscription.allowed("agent2", stale, "UNIT"))
+        self.assertIn("CENSUS_RECHECK_REQUIRED", stale["gaps"])
+        owner_flow.refresh(book, at)
+        self.assertFalse(subscription.allowed("agent2", owner_flow.clearance(book, settings, at), "UNIT"))
+        self.assertEqual(owner_flow.project(book, settings, at)["status"], "awaiting-directory")
+
+    def test_one_malformed_legacy_origin_isolated_across_preview_and_night(self):
+        from trading_system.runtime import service
+
+        self.engine = reopen(self.root)
+        self.engine.b.select(lab.clock("14:00"), **lab.SETTINGS)
+        rows = lab.checked(lab.article())
+        for i, fields in enumerate((dict(source_event="—"), dict(original_publisher="!!!"),
+                                    dict(source_event=[]), dict(original_publisher=False))):
+            rows += lab.checked(lab.article(article_id=f"bad-{i}", domains=["unrelated"],
+                                            body_sha256=lab.ref(i), **fields))
+        news_in(self.engine, rows)
+        at = lab.clock("20:10")
+        service.preview(self.engine, lab.SETTINGS, at)
+        result = self.engine.b.read("preview", at)
+        self.assertEqual(len(result["news"]), 5)
+        self.assertEqual([r["ref"] for r in result["news"] if r["usable"]], [lab.ref(rows[0])])
+        self.close_book()
+        self.engine = reopen(self.root)
+        task = next(t for t in self.engine.tasks(lab.DAY, lab.SETTINGS)
+                    if t.name == "prepare" and t.when.hour == 23)
+        self.assertTrue(self.engine.execute(task))
+        self.assertFalse(self.engine.execute(task))
+        checkpoint = self.engine.b.read("checkpoint", task.key)
+        night = self.engine.b.read("research", checkpoint["research"])
+        self.assertEqual([r["ref"] for r in night["news"] if r["usable"]], [lab.ref(rows[0])])
+
+    def test_clock_rollback_cannot_fork_owner_decisions(self):
+        from trading_system.runtime import owner_flow, subscription
+
+        self.engine = seed(self.root)
+        with self.server():
+            ballot = self.ballot()
+            old = self.view()["revision"]
+            wanted = dict(ballot, directions=ballot["directions"][:1])
+            self.at = lab.clock("23:53")
+            approved = self.request(wanted)
+            self.at = lab.clock("23:52")
+            self.request(ballot, 409)
+            self.request(dict(restart=old), 409)
+            self.assertEqual(self.request(wanted), approved)
+            self.at = lab.clock("23:55")
+            view = self.view()
+            confirm = dict(census=view["census"], symbols=["UNIT"])
+            frozen = self.request(confirm)
+            self.close_book()
+            self.engine = reopen(self.root)
+            self.at = lab.clock("23:54")
+            inactive = owner_flow.clearance(self.engine.b, lab.SETTINGS, self.at)
+            self.assertIn("OWNER_CLOCK_ROLLBACK", inactive["gaps"])
+            self.assertFalse(any(subscription.allowed(role, inactive, "UNIT")
+                                 for role in ("agent1", "agent2", "agent3")))
+            self.request(dict(confirm, symbols=["OTHERB"]), 409)
+            self.request(dict(restart=view["revision"]), 409)
+            self.assertEqual(self.request(confirm), frozen)
+            self.at = lab.clock("23:57")
+            self.assertEqual(self.view()["members"], ["UNIT"])
+            self.assertEqual(len(list(self.engine.b.rows("company_roster", self.at))), 1)
+            self.assertEqual(len(list(self.engine.b.rows("direction_choice", self.at))), 1)
+            self.assertIsNone(self.engine.b.latest("direction_restart", self.at))
+
     def test_multiple_profiles_without_chart_require_explicit_valid_version(self):
         self.engine = seed(self.root, selected=False)
         with self.server():

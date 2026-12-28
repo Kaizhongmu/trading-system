@@ -15,7 +15,7 @@ from ..events import _TIERS
 from ..intake import disposition, usable_claims
 from ..news_routes import APPLE, WEB, _MAGAZINES, merge_routes
 from .research_archive import archive_display, archive_item
-from .source_rules import subjects, count_origins, principal, independent_person
+from .source_rules import subjects, count_origins, principal, independent_person, origin_keys
 from .research_sources import WEB_TOPICS, _https, reference
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
@@ -105,6 +105,9 @@ def _claims(row):
         == "evidence",
         "PUBLICATION",
     )
+    # Older imported receipts can bypass the draft schema. Reject just that
+    # body before it can reach any cross-article calculation or scheduled job.
+    origin_keys(row)
     facts, opinions = row["facts"], row["attributed_opinions"]
     check(
         type(facts) is type(opinions) is list

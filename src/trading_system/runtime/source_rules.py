@@ -41,14 +41,15 @@ def publisher(value):
     return _ALIASES.get(key, key)
 
 
-def _identity(row):
+def origin_keys(row):
+    """Validate provenance on individual intake before aggregating any origins."""
     owner = publisher(row["publisher"])
     keys = {("publisher", owner), ("body", row["body_sha256"])}
     # These extra links can only join reports, never split two previously
     # dependent pieces of evidence. Edition, site and publisher checks remain.
-    if row.get("original_publisher"):
+    if row.get("original_publisher") is not None:
         keys.add(("publisher", publisher(row["original_publisher"])))
-    if row.get("source_event"):
+    if row.get("source_event") is not None:
         keys.add(("event", publisher(row["source_event"])))
     url = row.get("source_url")
     if url:
@@ -67,7 +68,7 @@ def _identity(row):
 def count_origins(rows):
     groups = []
     for row in rows:
-        merged = _identity(row)
+        merged = origin_keys(row)
         rest = []
         for group in groups:
             if merged.isdisjoint(group):

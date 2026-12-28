@@ -171,9 +171,17 @@
       render();
     }))));
   }
+  function trendLabel(t){
+    return [t.category,t.subsector,t.duration==="structural"?"结构性":"短期",t.expected_window,short(t.ref)]
+      .filter(Boolean).join(" · ");
+  }
+  function groupLabel(g,directions){
+    const t=g.trend_ref&&directions?.find(x=>x.ref===g.trend_ref);
+    return t?trendLabel(t):g.category;
+  }
   function censusGroup(g,d){
     const rows=g.companies||[], marks=g.benchmarks||[];
-    const out=box("owner-group",node("h4",g.category),
+    const out=box("owner-group",node("h4",groupLabel(g,d.owner_flow?.directions)),
       p("纳入标准　"+(g.criteria||"待核对")),
       p("目录 "+(g.denominator??"未知")+" · 纳入 "+g.included.length+" · 排除 "+g.excluded.length,"note"));
     if(g.gaps?.length)out.append(gaps(g.gaps));
@@ -193,7 +201,7 @@
       const body=box("",p("资料 "+short(c.source_version)+" · 评分 "+short(c.score_version),"note"));
       if(q<4)body.append(p("四季财务未齐 · 已列 "+q+" 季","warn"));
       if(c.detail&&c.weights&&c.scores&&c.contributions)
-        body.append(reviewedCompany(c,c.score_at,d.research?.news||[]));
+        body.append(reviewedCompany(c,c.score_at,[...(d.owner_flow?.news||[]),...(d.research?.news||[])]));
       else body.append(p("等待完整资料与评分。"),gaps(c.gaps));
       return details(title,body);
     }
@@ -202,13 +210,13 @@
     return out;
   }
 
-  function profileChoices(groups){
+  function profileChoices(groups,directions){
     const options=new Map(), valid=v=>version(v)&&v===v.toLowerCase();
     for(const g of groups)for(const c of g.companies||[]){
       const id=c.score_version??c.source_version;
       if(c.status!=="active"||c.start!==false||!valid(c.source_version)||!valid(id))continue;
       if(!options.has(c.symbol))options.set(c.symbol,new Map());
-      options.get(c.symbol).set(id,(c.category||g.category)+" · "+short(id));
+      options.get(c.symbol).set(id,(groupLabel(g,directions)||c.category)+" · 评分 "+short(id));
     }
     return new Map([...options].filter(([,rows])=>rows.size>1));
   }
@@ -221,13 +229,13 @@
     if(d.owner_flow.status!==f.status)return p("请刷新以读取最新研究状态。","warn");
     const id=first?f.proposal:second?f.census:f.revision;
     const abandoned=["awaiting-directory","awaiting-profiles"].includes(f.status);
-    const choices=first?f.directions.map(t=>[t.ref,t.category+" · "+t.subsector+" · "+t.expected_window]):
+    const choices=first?f.directions.map(t=>[t.ref,trendLabel(t)]):
       second?(f.eligible||[]).map(s=>[s,s]):[];
     if(!version(id)||waiting(f)&&!choices.length||typeof submit!=="function")
       return p("等待可核对的完整版本。","note");
     const key=["owner",d.mode,f.status,id].join(".");
     const keys=choices.map(([v])=>v).sort();
-    const variants=profileChoices(second?f.groups:[]);
+    const variants=profileChoices(second?f.groups:[],f.directions);
     const versions=k=>[...(variants.get(k)?.keys()||[])].sort();
     if(draft?.key!==key){
       let bits="", positions=[];
@@ -354,7 +362,7 @@
       const news=new Map((f.news??d.research?.news??[]).map(a=>[a.ref,a]));
       for(const t of f.directions||[]){
         const chosen=f.selected?.includes(t.ref);
-        out.append(node("h4",(chosen?"已确认 · ":"")+t.category),direction(t,news));
+        out.append(node("h4",(chosen?"已确认 · ":"")+t.category+" · "+short(t.ref)),direction(t,news));
       }
       if(f.choice)out.append(p("方向确认版 "+short(f.choice),"note"));
       if(f.census)out.append(p("公司普查版 "+short(f.census),"note"));

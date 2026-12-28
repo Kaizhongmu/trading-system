@@ -964,7 +964,7 @@ class Packets(TestCase):
             proposal="batch",
             choice="choice",
             needed=["UNIT"],
-            categories={"UNIT": ["test"]},
+            direction_refs={"UNIT": ["trend"]},
             selected=[dict(ref="trend", category="test", article_refs=[])],
             roster="freeze",
             members=["UNIT"],

@@ -34,8 +34,6 @@ def _review(row, roster, cutoff):
 
 
 def run(engine, task, at):
-    from .research import analyze
-
     book, cutoff = engine.b, task.when.isoformat()
     roster = book.latest("company_roster", cutoff)
     if not roster:
@@ -53,32 +51,9 @@ def run(engine, task, at):
         )
         book.send("roster_night", cutoff, result)
         return result
-    records = engine.feed.records("news", cutoff)
-    # Do not reuse a packet from a one-off manual lookup or a previous mandate.
-    if any(r.get("record", r).get("packet_ref") for r in records):
-        packets = {ref(p): p for _, p, _ in book.rows("research_packet", cutoff)}
-
-        def relevant(envelope):
-            row = envelope.get("record", envelope)
-            if row.get("kind") not in ("event", "structure", "upcoming", "weak", "indicator"):
-                return True
-            packet = row.get("packet_ref")
-            source = packets.get(packet, {})
-            if row.get("kind") == "indicator" and source.get("role") == "agent1":
-                return True
-            return not packet or source.get("context", {}).get("roster") == key
-
-        records = [r for r in records if relevant(r)]
     prior = book.latest("roster_report/" + key, cutoff)
     previous = book.read("research", prior["research"]) if prior else None
-    panel = engine.feed.panel(settings, cutoff, task.target, only=[
-        *roster["members"], settings["market"], settings["sector"]
-    ])
-    row = analyze(
-        settings=settings, at=cutoff, target=task.target, calendar=engine.calendar,
-        panel=for_research(engine.feed, panel, cutoff), records=records,
-        previous=previous, frozen=roster,
-    )
+    row = _analyze(engine, task, settings, roster, previous)
     report = engine._remember("research", row)
     subject = dict(roster=key, cutoff=cutoff, target=task.target, at=at, research=report)
     book.send("roster_report/" + key, cutoff, subject)
@@ -139,3 +114,42 @@ def received(book, task, settings, base):
     ):
         return None, "AGENT3_RELEASE"
     return report, None
+
+
+def _analyze(engine, task, settings, roster, previous):
+    """Night and pre-open share the same roster and packet admission rules."""
+    from .research import analyze
+
+    book, cutoff, key = engine.b, task.when.isoformat(), roster["version"]
+    records = engine.feed.records("news", cutoff)
+    # Do not reuse a packet from a one-off manual lookup or a previous mandate.
+    if any(r.get("record", r).get("packet_ref") for r in records):
+        packets = {ref(p): p for _, p, _ in book.rows("research_packet", cutoff)}
+
+        def relevant(envelope):
+            row = envelope.get("record", envelope)
+            if row.get("kind") not in ("event", "structure", "upcoming", "weak", "indicator"):
+                return True
+            packet = row.get("packet_ref")
+            source = packets.get(packet, {})
+            if row.get("kind") == "indicator" and source.get("role") == "agent1":
+                return True
+            return not packet or source.get("context", {}).get("roster") == key
+
+        records = [r for r in records if relevant(r)]
+    panel = engine.feed.panel(settings, cutoff, task.target, only=[
+        *roster["members"], settings["market"], settings["sector"]
+    ])
+    return analyze(
+        settings=settings, at=cutoff, target=task.target, calendar=engine.calendar,
+        panel=for_research(engine.feed, panel, cutoff), records=records,
+        previous=previous, frozen=roster,
+    )
+
+
+def recheck(engine, task, settings, handed):
+    """Only the mandate is inherited. Re-register evidence at the scheduled cutoff."""
+    roster = engine.b.read("company_roster", handed["roster"])
+    row = _analyze(engine, task, settings, roster, handed)
+    held = _review(row, roster, task.when.isoformat())
+    return row, held

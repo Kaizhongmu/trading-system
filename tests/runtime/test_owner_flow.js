@@ -115,6 +115,21 @@ test("restarting an incomplete census requires confirmation; a failed save can b
     await page.send.click();assert.equal(calls,2);assert.match(page.text,/OLD/);
   }
 });
+test("same-name proposals expose duration and exact versions across both decisions",()=>{
+  const {d,f,panel}=boot();
+  f.directions.forEach((trend,i)=>Object.assign(trend,{category:"同类",duration:i?"short_term":"structural",
+    ref:(i?"e":"d").repeat(64)}));
+  const labels=panel(d,()=>{}).all.filter(n=>n.tag==="label").map(n=>n.text);
+  assert.equal(labels.length,2);
+  assert.match(labels[0],/同类.*应用.*结构性.*dddddddddddd/);
+  assert.match(labels[1],/同类.*应用.*短期.*eeeeeeeeeeee/);
+  f.groups=f.directions.map(t=>({trend_ref:t.ref,category:t.category,companies:[{symbol:"AAA",
+    status:"active",start:false,source_version:t.ref}],included:["AAA"],excluded:[],denominator:1}));
+  Object.assign(f,{status:"awaiting-company-selection",census,eligible:["AAA"]});
+  const versions=panel(d,()=>{}).all.filter(n=>n.tag==="option").map(n=>n.text);
+  assert.match(versions[1],/结构性.*dddddddddddd/);
+  assert.match(versions[2],/短期.*eeeeeeeeeeee/);
+});
 test("incomplete, expired or inconsistent directories cannot offer a choice",()=>{
   const {d,f,panel,notice}=boot();
   const group={included:["AAA"],excluded:[],denominator:1,companies:[]};

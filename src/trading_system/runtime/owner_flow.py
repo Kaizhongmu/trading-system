@@ -144,28 +144,43 @@ def _after_restart(book, known, since, at):
     return [t for t in trends if t["ref"] in ready], evidence, timeline, jobs
 
 
+def _census_inputs(book, at, proposal, choice, jobs):
+    """Identical pins at census construction, request reservation, and review."""
+    # Status receipts apply across research batches. Only scoring is scoped
+    # to this choice. Keep the shared register intact for other consumers.
+    requested = {j["packet_ref"] for j in jobs["company"] if _version(j.get("packet_ref"))}
+    profile_packets = {}
+    if requested:
+        directories = {}
+        for row in jobs["directory"]:
+            if isinstance(row.get("trend_ref"), str):
+                directories.setdefault(row["trend_ref"], []).append(row["ref"])
+        for _, packet, _ in book.rows("research_packet", at):
+            context = packet.get("context", {})
+            if (not isinstance(context, dict) or context.get("manual") or context.get("choice") != choice["version"]
+                    or context.get("proposal") != proposal["version"]):
+                continue
+            key = ref(packet)
+            directions = context.get("directions")
+            pinned = context.get("directories")
+            if (key in requested and type(directions) is list and directions
+                    and type(pinned) is dict
+                    and all(isinstance(d, str) and d in choice["directions"]
+                            and directories.get(d) == [pinned.get(d)] for d in directions)):
+                profile_packets[key] = sorted(set(directions))
+    pins = sorted(
+        [k, r["ref"], r["reviewed_at"]] for k in ("directory", "listing", "company", "retired_stops")
+        for r in jobs.get(k, ())
+    )
+    return ref([choice["version"], pins, profile_packets]), profile_packets
+
+
 def _census(book, settings, at, proposal, choice, known, previous):
     from .company_census import build
 
     _, evidence, timeline, jobs = known
     selected = _selected(proposal, choice)
-    # Status receipts apply across research batches. Only scoring is scoped
-    # to this choice. Keep the shared register intact for other consumers.
-    requested = {j["packet_ref"] for j in jobs["company"] if j.get("packet_ref")}
-    profile_packets = set()
-    if requested:
-        for _, packet, _ in book.rows("research_packet", at):
-            context = packet.get("context", {})
-            if context.get("manual") or context.get("choice") != choice["version"]:
-                continue
-            key = ref(packet)
-            if key in requested:
-                profile_packets.add(key)
-    pins = sorted(
-        [k, r["ref"], r["reviewed_at"]] for k in ("directory", "listing", "company", "retired_stops")
-        for r in jobs.get(k, ())
-    )
-    stamp = ref([choice["version"], pins, sorted(profile_packets)])
+    stamp, profile_packets = _census_inputs(book, at, proposal, choice, jobs)
     if previous and previous["inputs"] == stamp and not _expired(previous, at):
         return previous
     result = build(dict(settings, weights=choice["weights"]), selected, evidence, jobs, timeline, at,
@@ -205,11 +220,23 @@ def _retired(book, proposal, at):
     return bool(withdrawn and proposal and withdrawn["proposal"] == proposal["version"])
 
 
+def _later_decision(book, at):
+    """Called under the same writer lock as a new decision, even after a clock reset."""
+    return book.conn.execute(
+        """SELECT 1 FROM messages WHERE at>? AND topic IN (
+            'direction_restart','direction_proposal','direction_withdrawal',
+            'direction_choice','company_census','company_roster','owner_receipt'
+        ) LIMIT 1""", (instant(at).isoformat(timespec="microseconds"),),
+    ).fetchone() is not None
+
+
 def advance(book, settings, at):
     """Run at intake/preview, inside its transaction. Never dispatch a model here."""
     if book.mode not in ("local", "fixture"):
         return
     check(book.job, "OWNER_TRANSACTION")
+    if _later_decision(book, at):
+        return
     restart, proposal, choice, census, roster = _context(book, settings, at)
     closed = census and roster.get("census") == census["version"]
     known = _known(book, at, settings, publish=True)
@@ -289,17 +316,35 @@ def _view(book, settings, at):
 
 def clearance(book, settings, at):
     row = _view(book, settings, at)
+    # A historical display is fine, an outbound request on an older mandate is not.
+    if _later_decision(book, at):
+        return dict(
+            due=False, restart=None, proposal=None, choice=None, selected=[], roster=None,
+            members=[], needed=[], company_versions={}, direction_refs={}, directory_refs={},
+            gaps=["OWNER_CLOCK_ROLLBACK"],
+        )
     enabled = row["status"] in ("awaiting-profiles", "awaiting-company-selection")
     groups = row["groups"] if enabled else []
     selected = [t for t in row["directions"] if enabled and t["ref"] in row["selected"]]
-    if selected and not _current(dict(directions=selected), _known(book, at, settings)):
-        selected, groups = [], []
+    if selected:
+        known = _known(book, at, settings)
+        _, proposal, choice, census, _ = _context(book, settings, at)
+        if (not _current(dict(directions=selected), known)
+                or census.get("version") != row["census"] or not choice
+                or _expired(census, at)
+                or _census_inputs(book, at, proposal, choice, known[3])[0] != census["inputs"]):
+            selected, groups = [], []
+            row["gaps"] = [*row["gaps"], "CENSUS_RECHECK_REQUIRED"]
+    scope = {}
+    for group in groups:
+        for symbol in group["included"]:
+            scope.setdefault(symbol, set()).add(group["trend_ref"])
     return dict(
         due=row["due"], restart=row["restart"], proposal=row["proposal"], choice=row["choice"] if selected else None,
         selected=selected, roster=row["roster"], members=row["members"],
         needed=row["needed"] if selected else [], company_versions=row["company_versions"],
-        categories={s: sorted({g["category"] for g in groups if s in g["included"]})
-                    for s in {s for g in groups for s in g["included"]}},
+        direction_refs={s: sorted(refs) for s, refs in scope.items()},
+        directory_refs={g["trend_ref"]: g["directory_ref"] for g in groups},
         gaps=row["gaps"],
     )
 
@@ -507,6 +552,7 @@ def decide(book, body, clock, expected):
 
     def save():
         at = clock().astimezone(ET).isoformat()
+        check(not _later_decision(book, at), "CHOICE_CHANGED")
         book.advance(at)
         check(expected == book.selection_revision() == book.selection_revision(at), "CHOICE_CHANGED")
         receipt = _confirm(book, book.latest("selection", at) or discovery_settings(), body, at)

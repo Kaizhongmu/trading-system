@@ -20,7 +20,7 @@ def grants():
         proposal="batch",
         choice="owner-choice",
         needed=["UNIT", "ALT"],
-        categories={"UNIT": ["test", "other"], "ALT": ["other"]},
+        direction_refs={"UNIT": ["t1", "t2"], "ALT": ["t2"]},
         selected=[
             dict(ref="t1", category="test", article_refs=[]),
             dict(ref="t2", category="other", article_refs=[]),
@@ -39,7 +39,7 @@ class NightRoles(TestCase):
         state = self.state
         self.assertTrue(subscription.allowed("agent1", state, "UNKNOWN"))
         self.assertFalse(subscription.allowed("agent1", dict(state, due=False), "UNIT"))
-        for key in ("proposal", "choice", "selected", "needed", "categories"):
+        for key in ("proposal", "choice", "selected", "needed", "direction_refs"):
             missing = dict(state)
             missing.pop(key)
             self.assertFalse(subscription.allowed("agent2", missing, "UNIT"))
@@ -325,6 +325,7 @@ class Handoff(TestCase):
         friday = prepare("2026-12-25")
         state = grants()
         first_subject = self.b.read("research_delivery", first)["subject"]
+        state["direction_refs"] = {"UNIT": [first_subject]}
         state["selected"] = [
             t for t in self.b.read("research", friday)["trends"] if t["ref"] == first_subject
         ]

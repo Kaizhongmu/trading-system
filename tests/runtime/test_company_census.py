@@ -329,7 +329,13 @@ class CensusCacheTests(TestCase):
         initial = refresh(rows, {})
         self.assertIn("UNIT", initial["eligible"])
         original = next(r for r in rows if r.get("symbol") == "UNIT")
-        for context in (dict(manual=True), dict(choice="old"), dict(choice="b")):
+        directory = next(r for r in rows if r.get("kind") == "directory")
+        valid = dict(choice="b", proposal="a", directions=choice["directions"],
+                     directories={directory["trend_ref"]: ref(directory)})
+        for context in (dict(manual=True), dict(choice="old"), dict(choice="b"),
+                        dict(valid, directories={directory["trend_ref"]: ref("earlier directory")}),
+                        dict(valid, directories={}),
+                        dict(valid, directions=["wrong"]), valid):
             packet = dict(context=context)
             book.rows.return_value = [("old", packet, None)]
             for status in ("halted", "active"):
@@ -345,6 +351,6 @@ class CensusCacheTests(TestCase):
                         self.assertIn("halted", [r["reason"] for r in group["excluded"]])
                     else:
                         profile = next(r for r in group["companies"] if r["symbol"] == "UNIT")
-                        expected = update if context.get("choice") == choice["version"] else original
+                        expected = update if context == valid else original
                         self.assertEqual(profile["source_version"], ref(expected))
                     self.assertEqual(current, refresh(records, current))
