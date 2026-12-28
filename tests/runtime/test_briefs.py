@@ -926,7 +926,13 @@ class Packets(TestCase):
         b.select(clock("13:00"), **SETTINGS)
         result = []
 
-        def invoke(prompt, entry, stop):
+        def invoke(prompt, entry, stop, *, launch=None):
+            from contextlib import nullcontext
+
+            with (launch or nullcontext)():
+                return provider(entry)
+
+        def provider(entry):
             role = entry["role"]
             items = [
                 dict(
@@ -953,7 +959,19 @@ class Packets(TestCase):
             ]
             return subscription._response(b"\n".join(map(canonical, messages)), entry)
 
-        with patch.object(subscription, "preflight"), patch.object(
+        state = dict(
+            due=True,
+            proposal="batch",
+            choice="choice",
+            needed=["UNIT"],
+            direction_refs={"UNIT": ["trend"]},
+            selected=[dict(ref="trend", category="test", article_refs=[])],
+            roster="freeze",
+            members=["UNIT"],
+        )
+        with patch.object(briefs, "clearance", return_value=state), patch.object(
+            subscription, "preflight"
+        ), patch.object(
             subscription, "_invoke", side_effect=invoke
         ), patch.object(subscription, "_now", return_value=clock("21:30")):
             for role in subscription.ROLES:

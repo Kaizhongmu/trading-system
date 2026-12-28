@@ -1,0 +1,14 @@
+.owner-notice{display:block;margin:0 0 14px;padding:11px 16px;background:var(--paper);border-left:3px solid var(--teal);color:var(--teal);font-weight:600;text-decoration:underline;text-underline-offset:4px}
+.owner-panel,.owner-note{min-width:0;overflow-wrap:anywhere}
+.owner-note strong{color:var(--teal)}
+.owner-group,.owner-confirm{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.owner-weights,.owner-options{display:grid;gap:10px;margin:12px 0;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr))}
+.owner-options label{display:flex;align-items:center;gap:9px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.owner-options input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--teal)}
+.owner-options label:has(:checked){border-color:var(--teal)}
+.owner-confirm button:disabled{cursor:default}
+.owner-coverage,.owner-pending:not(:empty){margin-top:16px;padding-top:10px;border-top:1px solid var(--line)}
+.owner-hypothesis{margin:12px 0;padding:12px 16px;border-left:3px solid currentColor;background:var(--paper)}
+.owner-hypothesis p{margin:5px 0}
+.owner-profile-choice{min-width:0}
+.owner-profile-choice select{margin-top:6px;width:100%;min-width:0;text-overflow:ellipsis}

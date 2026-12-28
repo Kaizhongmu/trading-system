@@ -170,8 +170,15 @@ STREAMS = {
 
 def report_schema(role):
     check(role in STREAMS, "RESEARCH_ROLE")
+    reading = ABSTRACT
+    if role == "agent1":
+        # Old receipts retain their exact bytes. New readings can identify the
+        # actual originator and event even when the outlet rewrote the headline.
+        reading = dict(anyOf=[ABSTRACT, obj(
+            **ABSTRACT["properties"], originator=optional(S), source_event=optional(S)
+        )])
     return obj(
-        **({} if role == "learning" else {"readings": arr(ABSTRACT)}),
+        **({} if role == "learning" else {"readings": arr(reading)}),
         **{k: arr(spec) for k, spec in STREAMS[role].items()},
     )
 
@@ -211,6 +218,10 @@ def validate(role, research, n):
             stack.extend(item.values())
     readings = research.get("readings", [])
     check(len({r["item"] for r in readings}) == len(readings), "DUPLICATE_READING")
+    for r in readings:
+        for k in ("originator", "source_event"):
+            if r.get(k) is not None:
+                check(len(r[k]) <= 200 and any(c.isalnum() for c in r[k]), "ORIGIN")
     return research
 
 
@@ -232,8 +243,13 @@ COMPANY_METHOD = "skill3-company-research"
 METHODS = {
     INTAKE: "公开网页检索不能计作 Apple News 阅读。按原出版方、原件与修订分路，同源转载不能互证。"
     "题卡、摘要和部分阅读只作线索，缺原件或时钟逐项写 gaps。事实、作者观点与研究推断分别记录。",
-    TREND_METHOD: "区分短期热度与结构需求，逐项写变化、驱动、期限、规模或未知、概率依据、反例和可观察的失效条件。"
-    "只提待审假设。独立核对原件及版本后才可交公司研究。没有可核趋势时留空并写明缺口。",
+    TREND_METHOD: "跨行业广搜，不由个股反推方向。逐项列大方向 sector、细分 subsector、可选择主题 category。"
+    "读到原始出处时在 readings 填 originator（原始披露者）及 source_event（主体、项目或统计期与事件）。同一事件用同一名称，证据不足填 null。"
+    "首轮按来源和日期独立检索，后续只循已登记的公开线索扩查，补充材料也先列入 items、readings 与 sources。"
+    "同一事件的转载只算一次。drivers 写需求方证据的出处、时点、阶段及缺项，区分意向、试点、已采购、部署和付费。"
+    "缺直接需求证据仅列观察。新闻热度不是有效需求或股价预测。因素按证据开放取舍，不设封闭行业或打分清单。"
+    "用 logic 和 expected_window 分列短期与未来约一季度的变化、驱动、需求规模或未知、置信依据、反例和可观察的失效条件。"
+    "只提待审假设。独立核对原件及版本后仍须本人按当批提案明确选择。没有可核趋势时留空并写明缺口。",
     COMPANY_METHOD: "分列手选公司、同业与未上市标杆。核四季独立财报、竞争壁垒、风险与失效依据，"
     "区分公司说法、事实和第三方观点。13F 是滞后季末持仓，拟售不作成交。"
     "壁垒、增长、盈利、成熟度、需求契合和 Rule of 40 的依据缺项留空，不填零，不调权打分。",

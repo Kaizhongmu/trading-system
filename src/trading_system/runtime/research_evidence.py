@@ -15,7 +15,7 @@ from ..events import _TIERS
 from ..intake import disposition, usable_claims
 from ..news_routes import APPLE, WEB, _MAGAZINES, merge_routes
 from .research_archive import archive_display, archive_item
-from .source_rules import subjects, count_origins, principal, independent_person
+from .source_rules import subjects, count_origins, principal, independent_person, origin_keys
 from .research_sources import WEB_TOPICS, _https, reference
 
 ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
@@ -29,6 +29,7 @@ _KINDS = (
     "weak",
     "event_prior",
     "listing",
+    "directory",
 )
 _PUBLIC = (
     "channel",
@@ -64,6 +65,10 @@ def number(value, low, high):
 
 def ref(row):
     return digest(canonical(row))
+
+
+def packet_reference(value):
+    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
 def _verified(row, receipts, arrivals):
@@ -104,6 +109,9 @@ def _claims(row):
         == "evidence",
         "PUBLICATION",
     )
+    # Older imported receipts can bypass the draft schema. Reject just that
+    # body before it can reach any cross-article calculation or scheduled job.
+    origin_keys(row)
     facts, opinions = row["facts"], row["attributed_opinions"]
     check(
         type(facts) is type(opinions) is list
@@ -208,6 +216,11 @@ def _load(records, end):
                 )
                 reviews[row["source_sha256"]][key] = row
             elif kind in _KINDS:
+                # An omitted key is a legacy direct receipt. An explicit invalid
+                # key cannot become a direct receipt, even with a valid review.
+                if "packet_ref" in row and not packet_reference(row["packet_ref"]):
+                    errors["INVALID_PACKET_REF"] += 1
+                    continue
                 jobs.append(row)
             elif kind == "gap":
                 check(
@@ -408,6 +421,9 @@ def register(records, *, at, start, _recover_stops=True):
                         facts=row["facts"],
                         attributed_opinions=row["attributed_opinions"],
                     )
+                    if row.get("source_event"):
+                        public.update(source_event=row["source_event"],
+                                      original_publisher=row.get("original_publisher"))
                 except ERRORS:
                     errors["BODY_NOT_VERIFIED"] += 1
             public["in_window"] = instant(public["observed_at"]) >= start

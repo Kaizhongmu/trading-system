@@ -581,6 +581,70 @@ class _Flow:
                 self.set("review", "waiting", waiting="等待可验样本" if pending else "等待独立审核回执")
             break
 
+    def discovery(self):
+        """Project actual broad desk receipts, independent of the chart's cursor."""
+        owner = self.value.get("owner_flow") or {}
+        if not owner or self.book.mode == "replay" or date_at(self.at) != self.day:
+            return
+
+        def edition(topic, key):
+            record = self.read(topic, key)
+            if record and record.get("version") == key == bind(
+                [topic, {k: v for k, v in record.items() if k != "version"}]
+            ):
+                return record
+            return {}
+
+        def event(role, state, when, version, message):
+            if date_at(when) != self.day:
+                return
+            latest = self.nodes[role].get("at")
+            if not latest or instant(when) >= instant(latest):
+                self.nodes[role]["scope"] = "全局"
+                self.set(role, state, when, version, message,
+                         waiting=message if state in ("review", "waiting") else None)
+
+        night = owner.get("last_night") or {}
+        if (night.get("status") == "ROSTER_SETTINGS_REQUIRED"
+                and night.get("roster") == owner.get("roster")
+                and self.read("roster_night", night["cutoff"]) == night):
+            event("agent3", "waiting", night["at"], night["roster"], "名单已冻结，等待单股与市场、板块基准")
+        for item in owner.get("pending", ()):
+            if item.get("packet") and date_at(item["at"]) == self.day:
+                event("agent1", "review", item["at"], item["packet"], "趋势稿已送独立复核")
+                break
+        if owner["status"] in ("expired", "withdrawn"):
+            return
+        proposal = edition("direction_proposal", owner.get("proposal"))
+        if not proposal:
+            return
+        key = proposal["version"]
+        notice = self.read("desk_notice", key)
+        if notice.get("subject") != key or notice.get("channel") != "desk":
+            return
+        choice = edition("direction_choice", owner.get("choice"))
+        if choice.get("proposal") != key:
+            event("agent1", "waiting", notice["at"], key, "已通知，等本人选择方向")
+            return
+        census = edition("company_census", owner.get("census"))
+        if census.get("choice") != choice["version"]:
+            return
+        when = census["at"]
+        if date_at(when) == self.day:
+            self.link("agent1", "agent2", when, choice["version"])
+        waiting = owner["status"] != "tracking"
+        message = {
+            "awaiting-directory": "等待完整目录及逐项核对",
+            "awaiting-profiles": "等待公司证据与复核",
+            "awaiting-company-selection": "已通知，等本人选择公司",
+        }.get(owner["status"], "公司页已交付")
+        event("agent2", "waiting" if waiting else "delivered", when, census["version"], message)
+        if (not waiting and night.get("status") != "ROSTER_SETTINGS_REQUIRED"
+                and night.get("roster") == owner.get("roster")
+                and self.symbol in night.get("symbols", ()) and date_at(night["at"]) == self.day
+                and self.read("roster_night", night["cutoff"]) == night):
+            self.link("agent2", "agent3", night["at"], night["roster"])
+
     def result(self, current):
         v = self.value
         events = sorted(self.events[::-1], key=lambda e: instant(e["at"]), reverse=True)[:5]
@@ -654,4 +718,6 @@ def project(book, value, *, current):
                 missing = _Flow(book, value).result(current)
                 missing["headline"] = "运行回执不完整"
                 return missing
+    if current:
+        flow.discovery()
     return flow.result(current)

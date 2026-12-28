@@ -270,7 +270,8 @@ def _assess(settings, at, previous, jobs, evidence, metrics, policy, errors, sta
     return assessed, trends, leads, companies, cycle
 
 
-def analyze(*, settings, at, target, calendar, panel, records, previous, policy=None, monitor=None):
+def analyze(*, settings, at, target, calendar, panel, records, previous, policy=None, monitor=None,
+            frozen=None):
     """Consume as-of receipts. Only the review-approved research subset reaches daily."""
     cutoff = instant(at)
     dates, start = _calendar(calendar, target, cutoff)
@@ -279,7 +280,8 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
     if previous:
         check(
             instant(previous["at"]) <= cutoff
-            and previous.get("symbol") == settings["symbol"]
+            and (previous.get("roster") == frozen["version"] if frozen
+                 else previous.get("symbol") == settings["symbol"])
             and previous["version"] == ref({k: v for k, v in previous.items() if k != "version"}),
             "PREVIOUS_RESEARCH",
         )
@@ -290,12 +292,34 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         if row.get("purpose", "measurement") == "measurement"
     ]
     states = listing_states(settings, jobs, at, errors, timeline)
-    major = _major_events(settings, jobs, timeline, states, dates, target)
-    assessed, trends, leads, companies, cycle = _assess(
-        settings, at, previous, jobs, evidence, metrics, policy, errors, states, major
-    )
     symbol = settings["symbol"]
-    selected = next(c for c in companies if c["symbol"] == symbol)
+    if frozen:
+        # Compute the two nightly deltas on the owner's set. Do not run the
+        # company assessor, reweight, discover peers or admit a new start.
+        assessed, trends, leads, cycle = frozen["at"], [], [], {}
+        companies = []
+        current = {j["ref"] for j in jobs["company"]}
+        for name in frozen["members"]:
+            row = deepcopy(frozen["profiles"][name])
+            state = states.get(name)
+            if row["source_version"] not in current or not state or state.get("awaiting_resumption"):
+                row["status"] = "invalid"
+            else:
+                row.update(state)
+            companies.append(row)
+        # Only names in the signed population can contribute events.
+        for kind in ("event", "structure", "upcoming", "weak"):
+            jobs[kind] = [r for r in jobs[kind] if r.get("symbol") in frozen["profiles"]]
+    else:
+        major = _major_events(settings, jobs, timeline, states, dates, target)
+        assessed, trends, leads, companies, cycle = _assess(
+            settings, at, previous, jobs, evidence, metrics, policy, errors, states, major
+        )
+    selected = next((c for c in companies if c["symbol"] == symbol), None)
+    if selected is None:
+        check(frozen, "MISSING_COMPANY")
+        # Tracking a roster never changes the single stock selected on the desk.
+        selected = dict(rank=None, start=False, status="unverified")
     event_data = events(jobs["event"], timeline, companies, dates, target, previous, errors)
     calendar_changes = []
     upcoming = schedules(
@@ -308,6 +332,12 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
     )
     priors = event_priors(jobs["event_prior"], cutoff, errors)
     roster = coverage(settings, at, evidence, trends, companies, states)
+    if frozen:
+        tracked = [r for r in roster["companies"] if r["symbol"] in frozen["profiles"]]
+        roster.update(
+            companies=tracked, tasks=[], ranked=sum(r["stage"] == "ranked" for r in tracked),
+            scope="owner_roster", roster=frozen["version"],
+        )
     # Only the monitoring screen receives extra, previously imported prices.
     # The daily fit and all official comparisons retain the exact selected basket.
     extras = {
@@ -318,7 +348,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         and r["status"] == "active"
     }
     monitoring = panel
-    if extras and monitor:
+    if extras and monitor and not frozen:
         additions = monitor(extras)
         monitoring = {d: dict(items) for d, items in panel.items()}
         for day, more in additions.items():
@@ -343,10 +373,16 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
     for row in market:
         row["article_refs"] = [r["ref"] for r in news if r["in_window"] and row["symbol"] in r["symbols"]]
     tasks = _tasks(quality, companies, market, event_data["event_ledger"], errors, trends, symbol)
-    tasks.extend(roster["tasks"])
+    if frozen:
+        tasks = [x for x in tasks if x["owner"] != "Agent1"]
+    else:
+        tasks.extend(roster["tasks"])
     gaps = sorted({r["reason"] for r in tasks})
     eligible_score = selected["rank"] is not None
     blocked = _blocked(selected) or bool(errors["EVENT_INPUT_REMOVED"])
+    if frozen and any(_blocked(r) for r in companies):
+        gaps = sorted(set(gaps) | {"FROZEN_COMPANY_INACTIVE"})
+        blocked = True
     if _blocked(selected):
         gaps = sorted(set(gaps) | {"INACTIVE_TARGET"})
     status = "blocked" if blocked else "degraded" if gaps else "ready"
@@ -376,6 +412,7 @@ def analyze(*, settings, at, target, calendar, panel, records, previous, policy=
         next_step="hold" if blocked else "research_prior",
     )
     out = dict(
+        **(dict(roster=frozen["version"]) if frozen else {}),
         at=at,
         symbol=symbol,
         target=target,

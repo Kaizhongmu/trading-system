@@ -34,7 +34,55 @@ window.AgentFlow = (() => {
          && (e.state !== "delivered" || (e.at && e.version)));
   }
 
-  let frame = null, identity = "", picked = "", folded = false, expanded = false;
+  // Only the ready queue binds job to next. While a subscription call is being
+  // dispatched, job can name the caller but next still belongs to the calendar.
+  function planFor(d, now) {
+    const s = d.service;
+    if (d.mode !== "local" || d.run || !d.agent_flow.current || !s) return null;
+    const sources = ["本机收件箱"];
+    if (s.reader) sources.push("已存题卡");
+    if (s.automatic_daily && s.status!=="select") sources.push("日线");
+    if (s.public_filings && s.status!=="select") sources.push("获准公告");
+    const jobs = {
+      calendar:["总控 · 核对交易日历", "交易日历 → 登记开休市状态，供当天调度使用。"],
+      intake:["总控 · 资料收件", sources.join("、")+" → 待核资料与缺项记录。收件不会启动订阅检索。"],
+      agent3:["总控 · 核对夜间名单", d.owner_flow?.roster && !d.selection ?
+        "跟踪名单已冻结。需补单股及市场、板块基准，暂不向 Part 1 交接。" : d.owner_flow?.roster ?
+        "Agent 3 按已冻结名单补事件和市场观测 → 复核 → Communicate → 总控。日卡按日历另行准备。" :
+        "等待本人确认方向和公司。没有冻结名单时只记录等待，保留原有单股研究。"],
+      prepare:["Part 1 · 准备日卡", "截止前的行情与 Agent 3 资料 → 程序复核 → 日卡或缺项记录。日卡须另行激活。"],
+      activate:["总控 · 核对日卡", "已准备的日卡与模型 → 核对准入 → 锁定给 Part 2 或停报。"],
+      slot:["Part 2 · 盘中预测", "已激活日卡与三路已核闭柱 → 六分钟预测或停报 → 到期核对。"],
+      settle:["标签与评估 · 核对到期结果", "已发预测与到期行情 → 成熟标签，缺行情继续等待。"],
+      review:["标签与评估 · 盘后复核", "同窗口预测和成熟标签 → 误差与基准对照 → 后续学习。"],
+      end:["总控 · 日终结算", "到期记录与可核行情 → 结算、备份。"]
+    };
+    const due = Date.parse(s.next);
+    const discovery = s.status==="select" && ["intake","agent3"].includes(s.job);
+    const job = (s.status === "ready"||discovery) && Object.hasOwn(jobs,s.job) && jobs[s.job];
+    const pending = job && due > now;
+    const title = pending ? "下一个任务　"+time(s.next)+" ET · "+job[0] :
+      s.status === "fault" ? "调度异常，下一项待核对" :
+      s.status === "select" ? (d.owner_flow ? "新闻研究可用 · 行情等待选股" : "等待选股") :
+      s.status === "working" || job && due <= now ? "等待本次任务回执" : "等待调度器确认下一项";
+    const roles = "Agent 1、Agent 2、Agent 3 和 Learning";
+    let research = "夜间订阅状态未确认";
+    if (s.subscription_error) {
+      const code = s.subscription_error;
+      const why = code === "SUBSCRIPTION_HOLD" ? "额度限制，已停派" :
+        /^(QUOTA_|WEEKLY_LIMIT_|USAGE_LIMIT_)/.test(code) ? "额度无法核实，已停派" :
+        /^(CHATGPT_SESSION_REQUIRED|NO_SUBSCRIPTION_CLIENT|LOGIN_CHECK_TIMEOUT)$/.test(code) ?
+          "会话未就绪，已停派" : "调用受阻，已停派，请查看夜间研究记录";
+      research = "订阅研究 · "+why+"。";
+    } else if (s.subscription === false) {
+      research = "订阅研究未开启，"+roles+" 不会自动检索。程序仍可按条件准备日卡和训练。";
+    } else if (s.subscription === true) {
+      research = "订阅研究已开启。20:00–23:00 ET 核对到期、已选范围、额度与当日回执。"+roles+" 每岗每天最多一次，实际启动看回执。";
+    }
+    return {title, route:pending ? job[1] : "", research, log:window.location.hash === "#log"};
+  }
+
+  let frame = null, plan = null, identity = "", picked = "", folded = false, expanded = false;
   let expiry = null, received = 0, leaseMs = 0, stamp = "", workspace = "", prior = "";
   function el(parent, tag, text, cls) {
     const x = document.createElement(tag);
@@ -140,8 +188,17 @@ window.AgentFlow = (() => {
           b.title = at + " ET · " + (event.version || "版本未记录");
         }
       }
-      if (f.hint) el(panel, "div", f.hint, "af-hint");
+      if (f.hint || plan && !plan.log) {
+        const hint = el(panel, "div", f.hint, "af-hint");
+        if (plan && !plan.log) el(hint, "a", plan.title+" →", "af-next").href = "#log";
+      }
       if (expanded) inspect(panel, f);
+    }
+    if (plan?.log) {
+      const section = el(panel, "div", null, "af-plan");
+      el(section, "strong", plan.title);
+      if (plan.route) el(section, "div", plan.route);
+      el(section, "div", plan.research);
     }
     root.replaceChildren(panel);
     root.hidden = false;
@@ -157,7 +214,7 @@ window.AgentFlow = (() => {
     clearTimeout(expiry);
     root.hidden = true;
     root.replaceChildren();
-    frame = null; prior = "";
+    frame = null; plan = null; prior = "";
     for (const k of ["symbol","day","mode","status"]) delete root.dataset[k];
   }
   function unavailable(reason = "连接中断") {
@@ -193,7 +250,8 @@ window.AgentFlow = (() => {
       received = now; leaseMs = limit - age;
       if (current) expiry = setTimeout(() => unavailable("状态已过期"), limit - age);
       stamp = (f.symbol || "全局") + " · " + f.mode_label + " · " + time(f.as_of) + " ET";
-      const fingerprint = JSON.stringify({...f, as_of:undefined});
+      plan = planFor(d, now);
+      const fingerprint = JSON.stringify([{...f, as_of:undefined},plan]);
       frame = f;
       if (prior !== fingerprint) render();
       prior = fingerprint;

@@ -52,7 +52,7 @@ class Task:
         return "/".join((self.when.isoformat(), self.name, self.target, self.part))
 
 
-def day_tasks(day, dates, width, *, deploy=False):
+def day_tasks(day, dates, width, *, deploy=False, research_night=False, discovery_only=False):
     session = dates[day]
     opened = bool(session["open_at"])
     target = session["next_session"]
@@ -60,7 +60,7 @@ def day_tasks(day, dates, width, *, deploy=False):
     if deploy:
         result.append(Task(et(day, "00:01"), "prepare", day if opened else target, "initialization"))
     result.append(Task(et(day, "07:10"), "intake", day))
-    if opened:
+    if opened and not discovery_only:
         previous = date.fromisoformat(session["previous_session"])
         for point in _plan(previous, date.fromisoformat(day), session["open_at"]):
             if point.version == "v2":
@@ -78,6 +78,9 @@ def day_tasks(day, dates, width, *, deploy=False):
         result.append(Task(end + timedelta(minutes=1), "review", day))
     result.append(Task(et(day, "23:50"), "intake", day))
     if target in dates:
+        # Stable sort keeps this independent receipt before a same-clock preparation.
+        if research_night:
+            result.append(Task(et(day, "23:59"), "agent3", target))
         nxt = dates[target]
         plan = _plan(
             date.fromisoformat(nxt["previous_session"]), date.fromisoformat(target), nxt["open_at"]
@@ -88,4 +91,6 @@ def day_tasks(day, dates, width, *, deploy=False):
                     Task(instant(point.cutoff_at).astimezone(ET), "prepare", target, point.version)
                 )
     result.append(Task(et(day, "23:59:45"), "end", day))
+    if discovery_only:
+        result = [t for t in result if t.name in ("intake", "agent3")]
     return sorted(result, key=lambda x: x.when)

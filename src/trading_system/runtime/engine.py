@@ -79,6 +79,8 @@ class Engine:
         )
 
     def tasks(self, day, settings):
+        if not settings and self.b.mode in ("local", "fixture") and not self.price_study:
+            return day_tasks(day, self.dates, None, research_night=True, discovery_only=True)
         state = self.b.read("daily", day)
         prepared = self._base(day, et(day, "09:00").isoformat())
         width = (state["settings"] if state else prepared["settings"] if prepared else settings)[
@@ -87,7 +89,11 @@ class Engine:
         deploy = self.b.mode != "local" and (
             day == self.begin or (day == self.first and not self._base(day, et(day, "00:00").isoformat()))
         )
-        scheduled = day_tasks(day, self.dates, width, deploy=deploy)
+        scheduled = day_tasks(
+            day, self.dates, width, deploy=deploy,
+            research_night=self.b.mode in ("local", "fixture") and not self.price_study
+            and day >= self.first,
+        )
         if not self.minute_scheduled(day):
             scheduled = [t for t in scheduled if t.name not in ("slot", "settle")]
         return scheduled
@@ -189,7 +195,7 @@ class Engine:
         actual = self.clock() if self.clock else task.when
         check(actual >= task.when, "TASK_NOT_DUE")
         at = actual.astimezone(ET).isoformat()
-        limits = {"prepare": 60, "activate": 1800, "slot": 2, "intake": 540}
+        limits = {"prepare": 60, "agent3": 60, "activate": 1800, "slot": 2, "intake": 540}
         elapsed = (actual - task.when).total_seconds()
         late = (
             elapsed > limits["slot"] if task.name == "slot" else elapsed >= limits.get(task.name, 86400)
@@ -204,7 +210,9 @@ class Engine:
 
         def job():
             settings = self.b.latest("selection", at)
-            check(settings, "NO_SELECTION")
+            discovery = (not settings and self.b.mode in ("local", "fixture") and not self.price_study
+                         and task.name in ("intake", "agent3"))
+            check(settings or discovery, "NO_SELECTION")
             t0 = monotonic()
             if not late and task.name in ("prepare", "activate", "slot"):
                 self.receive_clearances(at, settings)
@@ -217,6 +225,15 @@ class Engine:
                     guard.slot_holds(
                         self.b, (scoped or {}).get("symbol", settings["symbol"]), at, ["SLOT_DEADLINE"]
                     )
+            elif task.name == "agent3":
+                from .roster_night import run
+
+                result = run(self, task, at)
+            elif discovery:
+                from .owner_flow import advance, discovery_settings
+
+                advance(self.b, discovery_settings(), at)
+                result = dict(status="DISCOVERY_INTAKE", scope="public_news")
             elif task.name == "prepare":
                 cutoff = task.when.isoformat()
                 result = self.prepare(task, self.b.latest("selection", cutoff), cutoff)
@@ -232,9 +249,13 @@ class Engine:
                     self.b.send("calendar", task.target, dict(target=task.target, **result))
             else:
                 result = self.settle(at)
+                if task.name == "intake" and not self.price_study:
+                    from .owner_flow import advance
+
+                    advance(self.b, settings, at)
                 if task.name == "review":
                     result["review"] = self.review(task.target, at)
-            if self.shadow and not late:
+            if self.shadow and not late and not discovery:
                 reviewed = self.shadow.execute(self, task, at)
                 if reviewed is not None:
                     result["approved_shadow"] = reviewed
@@ -448,6 +469,13 @@ class Engine:
             return dict(status="NO_V1", fit=False, gaps=["REVISION_NEEDS_V1"])
         if revision:
             settings = base["settings"]
+        handed = None
+        if b.mode in ("local", "fixture") and not self.price_study:
+            from .roster_night import received
+
+            handed, gap = received(b, task, settings, base)
+            if gap:
+                return dict(status="NO_PRIOR", fit=False, gaps=[gap])
         scope = bind(settings)
         state = base if revision else b.latest("memory/" + scope, at) or {}
         status = self.settle(at)
@@ -465,22 +493,30 @@ class Engine:
                     status="NO_PRIOR", fit=False, gaps=holds, inactive_peers=peers, settled=status
                 )
         panel = self.feed.panel(settings, at, target)
-        old = self.previous_research(settings, at)
         common = dict(settings=settings, calendar=self.calendar, at=at, target=target, panel=panel)
-        # Historic list access only covers daily prices. Raw news can still veto
-        # an issue through restrictions.blocked, but cannot supply a positive input.
-        records = [] if self.price_study else self.feed.records("news", at)
-        from .after_hours import for_research
+        roster_holds = []
+        if handed:
+            findings = handed
+            if revision:
+                from .roster_night import recheck
 
-        monitored = panel if self.price_study else for_research(self.feed, panel, at)
-        findings = research.analyze(
-            **dict(common, panel=monitored),
-            records=records,
-            previous=old,
-            monitor=lambda symbols: for_research(
-                self.feed, self.feed.panel(settings, at, target, only=symbols), at
-            ),
-        )
+                findings, roster_holds = recheck(self, task, settings, handed)
+            record_count = findings["quality"]["news"]
+        else:
+            from .after_hours import for_research
+
+            # Historic list access only covers daily prices. News can veto, never contribute.
+            records = [] if self.price_study else self.feed.records("news", at)
+            record_count = len(records)
+            monitored = panel if self.price_study else for_research(self.feed, panel, at)
+            findings = research.analyze(
+                **dict(common, panel=monitored),
+                records=records,
+                previous=self.previous_research(settings, at),
+                monitor=lambda symbols: for_research(
+                    self.feed, self.feed.panel(settings, at, target, only=symbols), at
+                ),
+            )
         from .daily_diagnostics import supplement
 
         findings = supplement(
@@ -503,11 +539,11 @@ class Engine:
                 review=findings["review"],
                 quality=findings["quality"],
                 at=at,
-                records=len(records),
+                records=record_count,
                 target=target,
             ),
         )
-        if findings["review"]["allow_prior"]:
+        if findings["review"]["allow_prior"] and not roster_holds:
             outcomes.register_events(b, self.feed, settings, self.dates, findings["events"], at)
         common["research"] = findings
         previous = b.read("baseline", state["baseline"]) if state.get("baseline") else None
@@ -570,6 +606,14 @@ class Engine:
             holds.append("HOLD_PART1")
         if not findings["review"]["allow_prior"]:
             holds.append("AGENT3_BLOCKED")
+        holds.extend(reason for reason in roster_holds if reason not in holds)
+        if handed and revision and (
+            card.get("sigma_day") is None or any(g.endswith("_PRE") for g in card["gaps"])
+        ):
+            # No fallback to a parent whose reviewed evidence is no longer current.
+            current = {event["version"] for event in findings["events"]}
+            if any(event["version"] not in current for event in handed["events"]):
+                holds.append("EVENT_SUPPORT_WITHDRAWN")
         if restrictions.blocked(self.feed, settings, at):
             holds.append("INACTIVE_TARGET")
         if "INACTIVE_MEMBER" not in holds and restrictions.inactive_peers(self.feed, settings, at):
@@ -656,6 +700,15 @@ class Engine:
             parent=base["card"] if base else None,
             fit_gaps=source["gaps"],
         )
+        if handed:
+            memory.update(roster=handed["roster"], roster_cutoff=handed["at"])
+            b.send("roster_consumed", task.key, dict(
+                at=at, target=target, roster=handed["roster"], cutoff=handed["at"],
+                symbol=settings["symbol"], research=bind(handed), card=ref,
+                revision=task.part, eligible=usable,
+                **(dict(rechecked_research=article_ref, rechecked_at=at,
+                        review_holds=roster_holds) if revision else {}),
+            ))
         b.send("memory/" + scope, task.key, memory)
         b.send("checkpoint", task.key, memory)
         from . import daily_shadow

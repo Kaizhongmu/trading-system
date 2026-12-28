@@ -162,7 +162,13 @@ def apply(book, value, runtime):
 def _augment(book, value, runtime):
     flow = value.get("agent_flow") or {}
     revision = value.get("selection_revision")
-    settings = value.get("selection") or {}
+    selection = value.get("selection")
+    if not selection and revision == "empty":
+        from .owner_flow import discovery_settings
+
+        settings = discovery_settings()
+    else:
+        settings = selection or {}
     if not (
         book.mode == flow.get("mode") == value.get("mode") == "local"
         and flow.get("current") is True
@@ -174,7 +180,7 @@ def _augment(book, value, runtime):
         and flow.get("day") == value["day"] == date_at(value["as_of"])
         and revision
         and flow.get("selection_revision") == revision == book.selection_revision(value["as_of"])
-        and book.read("selection", revision) == settings
+        and book.read("selection", revision) == selection
     ):
         return
     flow = dict(flow, nodes=[n.copy() for n in flow["nodes"]])
@@ -182,7 +188,7 @@ def _augment(book, value, runtime):
     scope = bind(["agent-activity/1", revision, settings])
     events = []
     for role in ROLES:
-        if role not in nodes:
+        if role not in nodes or (not selection and role != "agent1"):
             continue
         try:
             item = _activity(book, runtime or {}, role, scope, flow["day"], flow["as_of"])
@@ -208,7 +214,7 @@ def _augment(book, value, runtime):
                 at=item["at"],
                 text=label,
                 state=item["state"],
-                scope=flow["symbol"],
+                scope=flow["symbol"] or "全局",
                 version=item["output"] or item["input"],
                 started_at=item["started_at"],
                 ended_at=item["ended_at"],

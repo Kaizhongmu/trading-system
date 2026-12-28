@@ -17,7 +17,11 @@
 - Agent 3 分开交接日程、事件、已观测指标和结构推断。只有 `purpose=consensus`、同公司、指标、日期与单位一致、且在事件第一份原文发布前已经复核交付的指标才可用于预期差。取当时最近的一致值，以实际数值与预期数值的高低比较。同刻矛盾、单位不符和事后补件均无基准。预期不触发实际观测的失效检查。
 - Learning 提供来源、页码或章节、适用性、定性属性及已实现的规则键。独立核验后才送入夜间候选流程，仍受每日上限、验证和影子门槛约束。
 
-本机已授权的研究岗也可用 `./trade draft --role agent1 --file "$HOME/private-research/draft.json"`。文件含且仅含 `mode`、`symbol`、`role`、`lead_refs`、`findings`、`research`。实机模式填 `local`。标的须与当前选择一致。来源摘要可从「新闻档案」展开或从「研究交接」复制。摘要与逐条短评顺序一致，`research` 采用上述对应岗位的结构，引用从 0 开始。仅写事实和短评，勿粘贴受限原文。无需填底层登记、时钟、审核或评分记录。
+获准的本机研究岗用 `./trade draft --role agent1 --file "$HOME/private-research/draft.json"`。文件包含 `mode`、`symbol`、`role`、`lead_refs`、`findings`、`research`。实机模式填 `local`。Agent 1 广泛发现时 `symbol` 可为 `null`，单股研究与当前选择一致。来源摘要可从“新闻档案”或“研究交接”核对。摘要与逐条短评顺序一致，引用从 0 开始。不要复制受限原文。
+
+Agent 1 的 `readings` 可标记 `originator` 和 `source_event`，填实际披露者和同一项目或事件的统一名称，未知填 `null`。转载、同一次公告和同一项目进展不重复计独立支持。需求阶段、时点、出处与缺项写入 `drivers`，把证伪条件写入 `falsifiers`。已核资料不会因重新调查而删除，旧草稿的迟审不能作为新调查。
+
+方向普查的本地 Agent 2 稿件另带 `authorization`，其中 `proposal` 和 `choice` 必须对应本人确认且仍有效的版本。仅可提交核过目录中与该方向对应的公司。Agent 3 的授权对象包含 `roster`，绑定已确认名单及其公司版本。手动单股资料不能替代本轮评分，已核停牌等状态仍生效。
 
 ### 夜间方法和证据版本
 

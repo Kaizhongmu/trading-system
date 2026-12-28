@@ -239,7 +239,12 @@ def intake(
     """Collect only enabled sources. All failures retain an actual observation time."""
     if not settings:
         return
-    delivery = sources(feed, settings, at, market=archive / "行情探测", news=archive / "本期新闻")
+    market = archive / "行情探测" if settings.get("symbol") else None
+    if not market:
+        check(not (fetch or local_daily or filings), "SELECTION_REQUIRED")
+    delivery = sources(feed, settings, at, market=market, news=archive / "本期新闻")
+    if not market and "NO_DAILY_RECEIPTS" in delivery["gaps"]:
+        delivery["gaps"].remove("NO_DAILY_RECEIPTS")
     if fetch:
         configure_ca()
         path = private(home / "received")

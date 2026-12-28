@@ -73,7 +73,8 @@ def _article(lead, data, summary, material, at, author, editions, created):
         article_id=identity,
         revision=len(chain) + 1,
         publisher=latest["publisher"] if chain else lead["publisher"],
-        original_publisher=lead["publisher"],
+        original_publisher=data.get("originator") or lead["publisher"],
+        **({"source_event": data["source_event"]} if data.get("source_event") else {}),
         source_edition=material.get("edition", material["id"]),
         title=lead["title"],
         translated_title=data["translated_title"] or None,
@@ -380,8 +381,9 @@ def pending_papers(book, at, lookup, head, assigned, limit):
 
 def assemble(book, draft, at):
     """Build a content-addressed proposal only from documents visible at this cutoff."""
-    settings = book.latest("selection", at)
-    check(settings and settings["symbol"] == draft["symbol"], "SELECTION_CHANGED")
+    from .briefs import check_authority
+
+    settings = check_authority(book, draft, at)
     kind = draft["kind"]
     lookup, head = material_sources(book, at)
     editions, filings = {}, []

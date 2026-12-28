@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from trading_system.core import canonical
+from trading_system.core import canonical, decode
 from trading_system.runtime import brief_material, briefs, service, subscription, workspace
 from trading_system.runtime.book import Book
 from trading_system.runtime.clock import et
@@ -14,7 +14,77 @@ import test_briefs as samples
 from test_research_runtime import DAY, SETTINGS, TARGET, clock
 
 
+def grants():
+    return dict(
+        due=True,
+        proposal="batch",
+        choice="owner-choice",
+        needed=["UNIT", "ALT"],
+        direction_refs={"UNIT": ["t1", "t2"], "ALT": ["t2"]},
+        selected=[
+            dict(ref="t1", category="test", article_refs=[]),
+            dict(ref="t2", category="other", article_refs=[]),
+        ],
+        roster="owner-roster",
+        members=["UNIT", "ALT"],
+    )
+
+
 class NightRoles(TestCase):
+    def setUp(self):
+        self.state = grants()
+        self.enterContext(patch.object(briefs, "clearance", return_value=self.state))
+
+    def test_no_owner_no_private_calls_independent_roster_and_due_date(self):
+        state = self.state
+        self.assertTrue(subscription.allowed("agent1", state, "UNKNOWN"))
+        self.assertFalse(subscription.allowed("agent1", dict(state, due=False), "UNIT"))
+        for key in ("proposal", "choice", "selected", "needed", "direction_refs"):
+            missing = dict(state)
+            missing.pop(key)
+            self.assertFalse(subscription.allowed("agent2", missing, "UNIT"))
+            self.assertTrue(subscription.allowed("agent3", missing, "UNIT"))
+        for key in ("roster", "members"):
+            missing = dict(state)
+            missing.pop(key)
+            self.assertFalse(subscription.allowed("agent3", missing, "UNIT"))
+            self.assertTrue(subscription.allowed("agent2", missing, "UNIT"))
+        for role in ("agent2", "agent3"):
+            self.assertFalse(subscription.allowed(role, state, "UNKNOWN"))
+
+    def test_blocked_before_preflight_and_withdrawn_before_response(self):
+        tmp = self.enterContext(TemporaryDirectory())
+        book = Book(Path(tmp).resolve() / "local", "local")
+        self.addCleanup(book.close)
+        book.select(clock("20:00"), **SETTINGS)
+        state = self.state
+        self.enterContext(patch.object(subscription, "_now", return_value=clock("20:01")))
+        pre = self.enterContext(patch.object(subscription, "preflight"))
+        state.update(choice=None, roster=None, due=False)
+        for role in ("agent1", "agent2", "agent3"):
+            self.assertEqual(subscription.run(book, SETTINGS, role)["status"], "DEFERRED")
+            self.assertFalse(book.has("request/" + DAY + "/" + role))
+        pre.assert_not_called()
+        state.update(grants())
+        pre.side_effect = lambda: state.update(choice="different")
+        self.assertEqual(subscription.run(book, SETTINGS, "agent2")["status"], "DEFERRED")
+        self.assertFalse(book.has("request/" + DAY + "/agent2"))
+        pre.side_effect = None
+
+        def withdraw(prompt, entry, stop, *, launch):
+            with launch():
+                state.update(choice="replacement")
+                entry.update(tokens=dict(total=19))
+                return dict(items=[{}], gaps=[])
+
+        with patch.object(subscription, "_invoke", side_effect=withdraw):
+            result = subscription.run(book, SETTINGS, "agent2")
+        self.assertEqual(result["reason"], "DISPATCH_CHANGED")
+        self.assertEqual(result["tokens"]["total"], 19)
+        self.assertFalse(book.latest("research_notes", clock("20:02")))
+        self.assertFalse(book.latest("research_draft", clock("20:02")))
+        book.verify()
+
     def test_empty_search_has_a_gap_without_a_reviewable_trend(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -30,6 +100,28 @@ class NightRoles(TestCase):
         self.assertEqual(notes["gaps"], ["NO_PUBLIC_EVIDENCE"])
         self.assertFalse(book.latest("research_draft", clock("20:02")))
         self.assertEqual(entry["token_status"], "missing")
+
+    def test_discovery_survives_stock_change_but_not_owner_restart(self):
+        tmp = self.enterContext(TemporaryDirectory())
+        book = Book(Path(tmp).resolve() / "local", "local")
+        self.addCleanup(book.close)
+        book.select(clock("20:00"), **SETTINGS)
+        self.enterContext(patch.object(subscription, "_now", return_value=clock("20:01")))
+        pre = self.enterContext(patch.object(subscription, "preflight"))
+        pre.side_effect = lambda: self.state.update(restart="new")
+        self.assertEqual(subscription.run(book, SETTINGS, "agent1")["status"], "DEFERRED")
+        self.assertFalse(book.has("request/" + DAY + "/agent1"))
+        pre.side_effect = lambda: book.select(clock("20:01"), **dict(SETTINGS, symbol="NEXT"))
+
+        def invoke(prompt, entry, stop, *, launch):
+            with launch():
+                self.assertNotIn("NEXT", prompt)
+                self.assertNotIn("UNIT", prompt)
+                return dict(items=[], gaps=[])
+
+        with patch.object(subscription, "_invoke", side_effect=invoke):
+            self.assertEqual(subscription.run(book, SETTINGS, "agent1")["status"], "no_evidence")
+        self.assertEqual(book.latest("research_notes", clock("20:02"))["context"]["restart"], "new")
 
     def test_scheduler_typed_drafts_and_restart_without_privileged_calls(self):
         tmp = TemporaryDirectory()
@@ -52,6 +144,8 @@ class NightRoles(TestCase):
             calls.append(role)
             self.assertNotIn("private-topic", prompt)
             self.assertNotIn("OTHERA", prompt)
+            self.assertNotIn("owner-choice", prompt)
+            self.assertNotIn("ALT", prompt)
             self.assertNotIn(".codex", prompt)
             if role != "learning":
                 self.assertIn("skill1-intake", prompt)
@@ -60,6 +154,7 @@ class NightRoles(TestCase):
                 )
             if role == "agent1":
                 self.assertIn("5 周", prompt)
+                self.assertIn("短期与未来约一季度", prompt)
                 self.assertNotIn("UNIT", prompt)
             items = [
                 dict(
@@ -128,9 +223,11 @@ class NightRoles(TestCase):
             self.assertEqual(draft["method"]["version"], request["method"]["version"])
             if role == "agent3":
                 self.assertEqual(draft["method"]["skills"], ["skill1-intake"])
-                self.assertIn("NO_FROZEN_COMPANY", notes["gaps"])
+                self.assertEqual(notes["context"]["roster"], "owner-roster")
+                self.assertNotIn("choice", notes["context"])
             if role == "agent2":
-                self.assertIn("NO_REVIEWED_DIRECTION", notes["gaps"])
+                self.assertEqual(notes["context"]["choice"], "owner-choice")
+                self.assertEqual(notes["context"]["directions"], ["t1", "t2"])
         self.assertFalse(book.latest("research_delivery", stamp))
         self.assertFalse(book.latest("research_decision", stamp))
         book.verify()
@@ -143,6 +240,56 @@ class Handoff(TestCase):
     file = samples.Packets.file
     row = samples.Packets.row
     review = samples.Packets.review
+
+    def authorized(self, role, report, symbol="UNIT", **pins):
+        path = self.file(role, report)
+        return samples.write(path, dict(decode(path.read_bytes()), symbol=symbol, authorization=pins))
+
+    def test_manual_scope_cannot_borrow_category_or_other_company(self):
+        manual = self.send("agent2")
+        context = self.b.read("research_draft", manual)["context"]
+        self.assertTrue(context["manual"])
+        self.assertFalse({"choice", "proposal", "directions", "roster"} & context.keys())
+        unrelated = samples.report("agent2")
+        unrelated["company"][0]["symbol"] = "OTHERA"
+        peer = self.b.read("research_draft", self.send("agent2", unrelated))
+        self.assertEqual(peer["symbol"], "OTHERA")
+        self.assertTrue(peer["context"]["manual"])
+        unrelated["company"][0]["symbol"] = "OUTSIDE"
+        with self.assertRaisesRegex(ValueError, "MANUAL_SCOPE"):
+            self.send("agent2", unrelated)
+        unrelated["company"].append(samples.report("agent2")["company"][0])
+        with self.assertRaisesRegex(ValueError, "MANUAL_SINGLE_COMPANY"):
+            self.send("agent2", unrelated)
+
+    def test_local_work_order_subject_must_match_census_and_survive_review(self):
+        state = grants()
+        self.enterContext(patch.object(briefs, "clearance", return_value=state))
+        body = samples.report("agent2")
+        body["company"][0].update(symbol="ALT")
+        for reading in body["readings"]:
+            reading["symbols"] = ["ALT"]
+
+        def submit():
+            path = self.authorized("agent2", body, "ALT", proposal="batch", choice="owner-choice")
+            return briefs.submit(self.b, "agent2", path, clock=lambda: clock("13:04"))
+
+        with self.assertRaisesRegex(ValueError, "INCOMPLETE_DRAFT"):
+            submit()
+        body["company"][0].update(category="other")
+        for reading in body["readings"]:
+            reading["domains"] = ["other"]
+        sent = submit()["drafts"][0]
+        self.assertEqual(self.b.read("research_draft", sent)["context"]["directions"], ["t2"])
+        self.material()
+        self.material(1)
+        self.review(self.row(sent, "13:06")["packet"])
+        state.update(choice="new")
+        self.assertEqual(self.row(sent, "13:09")["reason"], "OWNER_VERSION_CHANGED")
+        self.assertFalse(self.b.read("research_delivery", sent))
+        with self.assertRaisesRegex(ValueError, "OWNER_VERSION_CHANGED"):
+            submit()
+        self.b.verify()
 
     def test_start_only_and_unrelated_subjects_do_not_share_permissions_or_versions(self):
         body = samples.report("agent3")
@@ -176,15 +323,23 @@ class Handoff(TestCase):
             return self.b.read("agent3_review", task.key)["research"]
 
         friday = prepare("2026-12-25")
+        state = grants()
+        first_subject = self.b.read("research_delivery", first)["subject"]
+        state["direction_refs"] = {"UNIT": [first_subject]}
+        state["selected"] = [
+            t for t in self.b.read("research", friday)["trends"] if t["ref"] == first_subject
+        ]
+        self.assertTrue(state["selected"][0]["article_refs"])
+        self.enterContext(patch.object(briefs, "clearance", return_value=state))
         sat = "2026-12-26"
         second = briefs.submit(
             self.b,
             "agent2",
-            self.file("agent2", samples.report("agent2")),
+            self.authorized("agent2", samples.report("agent2"), proposal="batch", choice="owner-choice"),
             clock=lambda: clock("13:10", sat),
         )["drafts"][0]
         company = self.b.read("research_draft", second)
-        self.assertEqual(company["context"]["assessment"], friday)
+        self.assertEqual(company["context"]["choice"], "owner-choice")
         self.assertEqual(
             company["context"]["directions"], [self.b.read("research_delivery", first)["subject"]]
         )
@@ -193,21 +348,26 @@ class Handoff(TestCase):
         self.assertEqual(pending["context"], company["context"])
         self.review(pending["packet"], reviewed_at=clock("13:12", sat))
         briefs.advance(self.b, clock("13:13", sat))
-        sunday = prepare("2026-12-27")
+        prepare("2026-12-27")
+        state["company_versions"] = {"UNIT": self.b.read("research_delivery", second)["subject"]}
         events = samples.report("agent3")
         events["event"].append(dict(events["event"][0], symbol="OTHERA"))
         events["readings"][0]["symbols"].append("OTHERA")
-        third, unrelated = briefs.submit(
+        with self.assertRaisesRegex(ValueError, "INCOMPLETE_DRAFT"):
+            briefs.submit(
+                self.b,
+                "agent3",
+                self.authorized("agent3", events, roster="owner-roster"),
+                clock=lambda: clock("06:00", TARGET),
+            )
+        third = briefs.submit(
             self.b,
             "agent3",
-            self.file("agent3", events),
+            self.authorized("agent3", samples.report("agent3"), roster="owner-roster"),
             clock=lambda: clock("06:00", TARGET),
-        )["drafts"]
-        peer = self.b.read("research_draft", unrelated)["context"]
-        self.assertEqual(peer["gap"], "NO_FROZEN_COMPANY")
-        self.assertNotIn("originals", peer)
+        )["drafts"][0]
         handoff = self.b.read("research_draft", third)["context"]
-        self.assertEqual(handoff["assessment"], sunday)
+        self.assertEqual(handoff["roster"], "owner-roster")
         self.assertEqual(handoff["company"], self.b.read("research_delivery", second)["subject"])
         ready = briefs.advance(self.b, clock("06:01", TARGET))
         live = next(r for r in ready["rows"] if r["draft"] == third)
