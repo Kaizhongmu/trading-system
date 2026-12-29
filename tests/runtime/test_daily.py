@@ -149,6 +149,19 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(b["status"], "blocked")
         self.assertIn("MISSING_DAILY_SESSION:" + days[-4], b["gaps"])
 
+    def test_peer_only_gap_does_not_mean_the_day_card_is_lagged(self):
+        for missing, lagged in (("PD", False), ("MB", True)):
+            with self.subTest(missing=missing):
+                args = sample()
+                days = list(args["panel"])
+                del args["panel"][days[-1]][missing]
+                record = card(args)
+                self.assertIn("LAGGED_DAILY", record["gaps"])
+                self.assertEqual(record["day_slot"]["status"] == "lagged", lagged)
+                self.assertEqual(record["day_slot"]["through"], days[-2 if lagged else -1])
+                self.assertEqual(record["implied_close"] is None, lagged)
+                self.assertEqual(record["day_slot"]["p_up"] is None, lagged)
+
     def test_unknown_future_cannot_change_forecast(self):
         args = sample()
         b = estimate(args)

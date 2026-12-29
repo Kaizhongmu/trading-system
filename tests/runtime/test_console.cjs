@@ -1705,4 +1705,15 @@ test("daily card and results explain a lag in common history without guessing th
   const metrics=right.children[1].children.find(row=>row.className==="modelMetrics");
   assert.deepEqual(metrics.children.map(row=>row.children[1].textContent),["—","—","—"]);
   assert.equal(card.day_slot,slot);
+  // A peer-only gap can be inherited from the weekly baseline while the
+  // selected stock, market and sector have all arrived for the day card.
+  vm.runInNewContext(code.slice(code.indexOf("const words="),code.indexOf("function stats(")),ctx);
+  assert.equal(ctx.tr("LAGGED_DAILY"),"部分日线历史未齐");
+  const current={...card,gaps:["LAGGED_DAILY"],version:"peer-gap",implied_close:76.5,
+    day_slot:{...slot,through:"2026-01-13",status:"ready",p_up:.49,heat:{status:"ready",probability:.2}}};
+  ctx.window.PriceBoard.modelPair({day,as_of:at,chart:{phase:"before"}},
+    {card:current,label:"诊断卡",symbol:current.symbol});
+  const ready=JSON.stringify(right.children[1]);
+  assert.doesNotMatch(ready,/日线未齐|仅供诊断/);
+  assert.match(ready,/76\.50.*49\.0%.*20\.0%/);
 });
