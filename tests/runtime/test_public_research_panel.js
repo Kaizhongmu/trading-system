@@ -22,6 +22,22 @@ function boot(){
   return {d:{as_of:at,mode:"fixture",owner_flow:{public_research:r}},r,panel:env.window.PublicResearch.panel};
 }
 function toggle(input){input.checked=!input.checked;input.onchange();}
+test("blocked directory shows source and retry clocks, never a new company choice",()=>{
+  const {panel,r,d}=boot();
+  delete r.census;
+  Object.assign(r,{status:"blocked",reason:"交易所目录超出时效。",retry_at:"2026-01-05T15:00:00Z",
+    directory_check:{version:ref(7),files:[
+      {kind:"listed",generated_at:"2026-01-04T21:31:00-05:00",observed_at:at,error:"DIRECTORY_PREVIOUS_DAY"},
+      {kind:"other",observed_at:at,error:"HTTP"}]}});
+  const view=panel(d);
+  assert.match(view.text,/超出时效.*沿用原交接.*重取目录/);
+  assert.match(view.text,/Nasdaq.*非当日目录.*生成.*21:31.*实收.*其他交易所.*HTTP 请求失败.*时间待核/);
+  assert.equal(view.inputs.length,0);
+  delete r.directory_check;
+  assert.doesNotMatch(panel(d).text,/非当日目录|目录核对|HTTP/);
+  r.handoff.proposal=ref(8);
+  assert.doesNotMatch(panel(d).text,/重取目录/);
+});
 test("owner action pins census and prior preference, no default, duplicate or stale send",async()=>{
   const {panel,r,d}=boot(), calls=[],save=body=>calls.push(JSON.parse(JSON.stringify(body)));
   const page=panel(d,save);

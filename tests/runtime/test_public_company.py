@@ -7,6 +7,7 @@ import unittest
 from trading_system import symbol_status
 from trading_system.core import canonical
 from trading_system.runtime import public_company as company, public_discovery
+from trading_system.runtime.public_research import _directory_detail
 
 
 def clock():
@@ -83,11 +84,43 @@ class PublicCompany(unittest.TestCase):
         url = company._URLS["other"]
         self.files[url] = directory("other", "SKY|Test Sky Inc. Common Stock|N|SKY|N|100|N|SKY",
                                     stamp="1228202610:02")
-        self.assertEqual(self.collect()["status"], "directory_unavailable")
+        mismatched = self.collect()
+        self.assertEqual(mismatched["status"], "directory_unavailable")
+        self.assertTrue(company.verify(self.home, self.proposal, mismatched, unavailable=True))
+        self.assertEqual(len({r["generated_at"] for r in mismatched["sources"]}), 2)
+        self.assertIn("生成时间不一致", _directory_detail(mismatched)[0])
         del self.files[url]
         result = self.collect()
         self.assertEqual(result["companies"], [])
+        self.assertTrue(company.verify(self.home, self.proposal, result, unavailable=True))
+        self.assertIn("未取得两份", _directory_detail(result)[0])
+        self.assertEqual(result["sources"][1]["error"], "TRANSPORT")
+        self.assertNotIn("generated_at", result["sources"][1])
         self.assertFalse(company.verify(self.home, self.proposal, result))
+
+    def test_refused_files_keep_the_two_clocks_without_relaxing_screening(self):
+        url = company._URLS["listed"]
+        original = self.files[url]
+        for stamp, reason in ((b"1227202623:35", "DIRECTORY_PREVIOUS_DAY"),
+                              (b"1228202608:59", "DIRECTORY_STALE"),
+                              (b"1228202611:01", "DIRECTORY_FUTURE"),
+                              (b"missing", "DIRECTORY_FOOTER")):
+            with self.subTest(stamp=stamp):
+                self.files[url] = original.replace(b"1228202610:01", stamp)
+                rejected = self.collect()
+                self.assertTrue(company.verify(self.home, self.proposal, rejected, unavailable=True))
+                self.assertFalse(company.verify(self.home, self.proposal, rejected))
+                self.assertIsNone(rejected["directory_at"])
+                self.assertEqual(rejected["companies"], [])
+                source = rejected["sources"][0]
+                self.assertEqual(source["observed_at"], clock())
+                self.assertEqual(source["error"], reason)
+                self.assertEqual("generated_at" in source, reason != "DIRECTORY_FOOTER")
+                with self.assertRaises(ValueError):
+                    company._read_directory("listed", self.files[url], clock())
+        path = self.home / "companies" / source["sha256"]
+        path.write_bytes(original)
+        self.assertFalse(company.verify(self.home, self.proposal, rejected, unavailable=True))
 
     def test_ambiguous_class_does_not_auto_select(self):
         self.files[company._URLS["listed"]] = directory(

@@ -166,6 +166,7 @@ class PublicCycleTest(TestCase):
         job.set_result((dict(result, version=ref(result)), False, None))
         rejected = self.tick()
         self.assertEqual(rejected["status"], "blocked")
+        self.assertNotIn("directory_check", self.front()["owner_flow"]["public_research"])
         self.worker = research.PublicCycle(self.root)
         self.now = instant(rejected["next_at"]).astimezone(ET)
         retry = self.tick()
@@ -173,3 +174,80 @@ class PublicCycleTest(TestCase):
         self.assertEqual(self.pending[2][1], proposal)
         self.assertEqual(len(list(self.book.rows("direction_handoff", self.at))), 1)
         self.assertEqual(len(list(self.book.rows("public_consumed", self.at))), 0)
+
+    def test_overnight_retry_waits_for_idle_without_expiring_the_handoff(self):
+        self.now += timedelta(hours=15)
+        self.source.proposal = example.public_discovery.collect(
+            self.source.home, clock=lambda:self.at, fetch=lambda query: example.canonical(
+                dict(results=self.source.rows if query["order"] == "desc" else [],
+                     page_metadata=dict(page=1, hasNext=False))))
+        state = self.first()
+        job, proposal = self.pending[1]
+
+        def fetch(url):
+            return self.source.files[url].replace(b"1228202610:01", b"1228202621:00")
+
+        declined = example.company.collect(self.source.home, proposal, clock=lambda:self.at, fetch=fetch)
+        with patch.object(example.company, "collect", return_value=declined):
+            job.set_result(research._collect(self.source.home, self.settings["weeks"], proposal))
+        blocked = self.tick()
+        self.assertTrue(blocked["retry_directory"])
+        report = self.front()["owner_flow"]["public_research"]
+        self.assertEqual(report["handoff"]["version"], state["handoff"])
+        self.assertEqual(report["retry_at"], blocked["next_at"])
+        self.assertNotEqual(report["next_at"], report["retry_at"])
+        self.assertIn("超出时效", report["reason"])
+        files = report["directory_check"]["files"]
+        self.assertEqual([r["generated_at"] for r in files], ["2026-12-28T21:00:00-05:00"] * 2)
+        self.assertTrue(all(f["observed_at"] == self.at and "sha256" not in f for f in files))
+        self.now = instant(report["retry_at"]).astimezone(ET)
+        self.assertEqual(self.tick(opened=True), blocked)
+        self.assertEqual(self.tick(queue=[SimpleNamespace(when=self.now + timedelta(minutes=2))]), blocked)
+        flow = self.front()["owner_flow"]
+        waiting = flow["public_research"]
+        self.assertEqual(waiting["status"], "blocked")
+        self.assertIn("等待空闲", waiting["reason"])
+        self.assertEqual(flow["next_at"], report["next_at"])
+        self.assertFalse(flow["due"])
+        self.assertEqual(waiting["handoff"], report["handoff"])
+        self.assertEqual(len(self.pending), 2)
+        self.assertEqual(self.tick()["handoff"], state["handoff"])
+        self.assertEqual(self.pending[-1][1], proposal)
+        self.assertIsNone(self.book.latest("public_consumed", self.at))
+        self.source.files[example.company._AWARD + self.source.award + "/"] = example.canonical(self.source.detail)
+
+        def fresh(url):
+            return self.source.files[url].replace(b"1228202610:01", b"1229202603:00")
+
+        updated = example.company.collect(self.source.home, proposal, clock=lambda:self.at, fetch=fresh)
+        self.assertTrue(example.company.verify(self.source.home, proposal, updated))
+        self.pending[-1][0].set_result((updated, True, None))
+        ready = self.tick()
+        self.assertEqual(ready["status"], "ready")
+        shown = self.front()["owner_flow"]["public_research"]
+        self.assertEqual(shown["census"]["version"], updated["version"])
+        self.assertNotIn("directory_check", shown)
+        self.assertEqual(len(list(self.book.rows("direction_handoff", self.at))), 1)
+        self.assertEqual(self.book.latest("public_consumed", self.at)["handoff"], state["handoff"])
+        self.assertIsNone(self.book.latest("company_roster", self.at))
+
+    def test_interrupted_agent2_keeps_original_proposal(self):
+        before = self.first()
+        self.worker = research.PublicCycle(self.root)
+        self.now += timedelta(minutes=6)
+        interrupted = self.tick()
+        self.assertTrue(interrupted["retry_directory"])
+        self.now = instant(interrupted["next_at"]).astimezone(ET)
+        self.assertEqual(self.tick()["handoff"], before["handoff"])
+        self.assertEqual(self.pending[-1][1], self.source.proposal)
+        self.assertEqual(len(list(self.book.rows("direction_handoff", self.at))), 1)
+
+    def test_wrong_proposal_cannot_supply_a_directory_reason(self):
+        self.first()
+        result = dict(at=self.at, started_at=self.at, proposal="x" * 64,
+                      status="directory_unavailable", companies=[])
+        self.pending[-1][0].set_result((dict(result, version=ref(result)), True, None))
+        state = self.tick()
+        self.assertFalse(state["retry_directory"])
+        self.assertNotIn("directory_check", state)
+        self.assertIsNone(self.book.latest("public_consumed", self.at))

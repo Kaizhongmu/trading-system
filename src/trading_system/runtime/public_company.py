@@ -1,12 +1,13 @@
 """Agent 2 public procurement leads. No trade clearance, roster or score approval."""
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 import re
 import subprocess
 
 from .. import symbol_status as directory
-from ..core import canonical, check, decode, digest, instant
+from ..core import ET, canonical, check, decode, digest, instant
 from . import public_discovery
 from .book import WEIGHTS
 from .company_census import _read_directory, _screen_issue
@@ -63,6 +64,29 @@ def _name(value):
     return " ".join(value.split())
 
 
+def _rejection(raw, observed, exc):
+    """Explain a refused public file only. No company or eligibility can come from here."""
+    if str(exc) not in ("DIRECTORY_TIME", "DIRECTORY_ROW"):
+        return dict(error="DIRECTORY_FORMAT")
+    footer = re.fullmatch(rb"File Creation Time: ([0-9]{10}:[0-9]{2})\|+", raw.splitlines()[-1])
+    if not footer:
+        return dict(error="DIRECTORY_FOOTER")
+    try:
+        stamp = datetime.strptime(footer[1].decode("ascii"), "%m%d%Y%H:%M").replace(tzinfo=ET)
+    except ValueError:
+        return dict(error="DIRECTORY_FOOTER")
+    seen = instant(observed).astimezone(ET)
+    if str(exc) == "DIRECTORY_ROW":
+        reason = "DIRECTORY_ROW"
+    elif stamp > seen:
+        reason = "DIRECTORY_FUTURE"
+    elif stamp.date() != seen.date():
+        reason = "DIRECTORY_PREVIOUS_DAY"
+    else:
+        reason = "DIRECTORY_STALE"
+    return dict(error=reason, generated_at=stamp.isoformat())
+
+
 def _index(fd, sources):
     rows, excluded = {}, Counter()
     for source in sources:
@@ -71,10 +95,14 @@ def _index(fd, sources):
         try:
             key = source["kind"]
             raw = directory._read(fd, source["sha256"])
-            info, rows[key] = _read_directory(key, raw, source["observed_at"])
+            try:
+                info, rows[key] = _read_directory(key, raw, source["observed_at"])
+            except ValueError as exc:
+                source.update(_rejection(raw, source["observed_at"], exc))
+                continue
             source["generated_at"] = info["directory_generated_at"]
         except _ERRORS:
-            source["error"] = "DIRECTORY_FORMAT_OR_TIME"
+            source["error"] = "CACHE"
     total = sum(map(len, rows.values()))
     coverage = dict(securities=total, screened=0, excluded={}, complete=False)
     if rows.keys() != _URLS.keys() or len({s["generated_at"] for s in sources}) != 1:
@@ -232,8 +260,8 @@ def collect(home, proposal, *, clock=directory._now, fetch=_fetch):
         return dict(result, version=version)
 
 
-def verify(home, proposal, result):
-    """No network. Recheck exact local product, linked proposal and all source bytes."""
+def verify(home, proposal, result, *, unavailable=False):
+    """Replay source bytes. Verifying a rejection never verifies companies."""
     try:
         if not public_discovery.verify(home, proposal) or proposal["version"] != result["proposal"]:
             return False
@@ -241,7 +269,8 @@ def verify(home, proposal, result):
             return False
         data = {k: v for k, v in result.items() if k != "version"}
         version = ref(data)
-        if version != result["version"] or result["status"] != "research_candidates":
+        expected = "directory_unavailable" if unavailable else "research_candidates"
+        if version != result["version"] or result["status"] != expected:
             return False
         with directory._vault(Path(home) / "companies") as fd:
             if directory._read(fd, version + ".json") != canonical(data):
@@ -273,6 +302,8 @@ def verify(home, proposal, result):
                 return rows
 
             rebuilt = _build(fd, proposal, result["started_at"], lambda: result["at"], replay)
-            return bool(rebuilt["companies"]) and ref(rebuilt) == version
+            if rebuilt["status"] != expected or ref(rebuilt) != version:
+                return False
+            return not rebuilt["companies"] if unavailable else bool(rebuilt["companies"])
     except _ERRORS:
         return False

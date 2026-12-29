@@ -31,6 +31,26 @@
         p("把握 · "+t.confidence),p("失效条件 · "+t.invalidation),
         ...cuts.map(observation),...t.evidence.map(observation)));
   }
+  function retry(r){
+    const when=Date.parse(r.retry_at);
+    if(r.status!=="blocked"||!Number.isFinite(when)||!r.handoff)return null;
+    const out=box("",p("沿用原交接，最早于 "+time(r.retry_at)+" 在空闲时重取目录。"));
+    const check=r.directory_check;
+    if(!valid(check?.version))return out;
+    const issues={TLS:"证书核验失败",HTTP:"HTTP 请求失败",TRANSPORT:"连接未完成",SIZE:"文件大小不符",
+      CACHE:"原件未通过核对",DIRECTORY_FORMAT:"文件格式不符",DIRECTORY_FOOTER:"页尾时间缺失或格式不符",
+      DIRECTORY_ROW:"目录行有误",DIRECTORY_FUTURE:"生成时间晚于收件",DIRECTORY_PREVIOUS_DAY:"非当日目录",
+      DIRECTORY_STALE:"已超过两小时"};
+    const rows=box("");
+    for(const f of check.files){
+      const name=f.kind==="listed"?"Nasdaq":"其他交易所";
+      const result=f.error?(issues[f.error]||"待核"):"单份时效通过";
+      rows.append(p(name+" · "+result+" · 生成 "+time(f.generated_at)+
+        (f.error&&!f.generated_at?" · 检查 ":" · 实收 ")+time(f.observed_at)));
+    }
+    out.append(details("目录核对 · "+short(check.version),rows));
+    return out;
+  }
   function coverage(proposal,census){
     const a=proposal.coverage||{},b=census?.coverage;
     const out=box("",p((a.start||"—")+" 至 "+(a.end||"—")+" · 收到 "+(a.received??"—")+" 笔交易 · "+
@@ -154,6 +174,8 @@
     if(!linked(d,r)){
       draft=null;return p("公开采购研究已过期或版本无法对应，请重新读取。","warn");
     }
+    const pending=retry(r);
+    if(pending)out.append(pending);
     const byRef=new Map(a.directions.map(t=>[t.ref,t]));
     out.append(p("Agent 1 · "+byRef.size+" 个方向"+(h?" → 已自动交接":" · 尚无交接回执")+
       (c?" → Agent 2 · "+c.companies.length+" 家匹配公司":"")+" · "+time(c?.at||h?.at||a.at)),

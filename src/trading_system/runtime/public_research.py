@@ -77,14 +77,41 @@ def _state(book, state, at, status, **fields):
     return _send(book, "public_cycle", dict(body, at=at, status=status, **fields))
 
 
-def _block(book, state, at, err):
+def _directory_detail(data):
+    """Store only clocks and reason codes from a replayed, rejected source pair."""
+    files = [{k: row[k] for k in ("kind", "generated_at", "observed_at", "error") if k in row}
+             for row in data["sources"] if row["kind"] in ("listed", "other")]
+    errors = {row.get("error") for row in files} - {None}
+    if errors and errors <= {"DIRECTORY_STALE", "DIRECTORY_PREVIOUS_DAY"}:
+        reason = "交易所目录超出时效，须为美东当天生成且实收时不超过两小时。"
+    elif errors & {"TLS", "HTTP", "SIZE", "TRANSPORT", "CACHE"}:
+        reason = "未取得两份可核对的交易所目录。"
+    elif errors:
+        reason = "交易所目录内容或生成时间未通过核对。"
+    else:
+        reason = ""
+    if len({f["generated_at"] for f in files if "generated_at" in f}) > 1:
+        reason += "两份交易所目录的生成时间不一致。"
+    return reason or _BLOCKED["directory_unavailable"], dict(version=data["version"], files=files)
+
+
+def _block(book, state, at, err, *, rejected=None):
     # A stale overnight directory needs a new directory, not another search
     # or another handoff. Preserve the original proposal and its expiry.
-    retry_directory = err == "directory_unavailable" and "handoff" in state
+    retry_directory = (err in ("directory_unavailable", "interrupted")
+                       and state["status"] == "running-agent2" and "handoff" in state
+                       and instant(at) < instant(_due(state["started_at"], state["scope"]["weeks"])))
+    reason, detail = _BLOCKED[err], {}
+    if retry_directory:
+        if err == "interrupted":
+            _proposal(book, state, at)
+            reason = "公司目录核对中断，保留原方向交接。"
+        elif rejected is not None:
+            reason, detail["directory_check"] = _directory_detail(rejected)
     delay = timedelta(hours=1 if retry_directory else 6)
     retry = (instant(at).astimezone(ET) + delay).isoformat()
-    return _state(book, state, at, "blocked", reason=_BLOCKED[err], next_at=retry,
-                  retry_directory=retry_directory)
+    return _state(book, state, at, "blocked", reason=reason, next_at=retry,
+                  retry_directory=retry_directory, **detail)
 
 
 def _news(book, item, at):
@@ -138,9 +165,12 @@ def _deliver(book, state, at, result):
         _notice(book, at, "handed-to-agent2", handoff["version"])
         return _state(book, state, at, "running-agent2", proposal=data["version"], handoff=handoff["version"])
     proposal, handoff = _proposal(book, state, at)
-    if not verified or data["proposal"] != proposal["version"] or not data["companies"]:
+    if data.get("proposal") != proposal["version"]:
+        return _block(book, state, at, "company")
+    if not verified or data.get("status") != "research_candidates" or not data["companies"]:
         err = data.get("status")
-        return _block(book, state, at, err if err in ("directory_unavailable", "no_match") else "company")
+        return _block(book, state, at, err if err in ("directory_unavailable", "no_match") else "company",
+                      rejected=data if verified and err == "directory_unavailable" else None)
     book.send("public_companies", data["version"], data)
     used = _send(book, "public_consumed", dict(
         at=at, actor="agent2", handoff=handoff["version"], census=data["version"], proposal=data["proposal"],
@@ -155,7 +185,8 @@ def _collect(folder, weeks, proposal):
 
     if proposal:
         data = public_company.collect(folder, proposal)
-        return data, public_company.verify(folder, proposal, data), None
+        unavailable = data["status"] == "directory_unavailable"
+        return data, public_company.verify(folder, proposal, data, unavailable=unavailable), None
     try:
         news = public_headlines.collect(folder, weeks=weeks)
     except (ValueError, OSError, KeyError, TypeError):
@@ -257,7 +288,17 @@ def project(book, settings, at, runtime, *, compact=False):
     status = state["status"]
     result = {k:state[k] for k in ("at", "status", "version", "next_at", "reason", "headlines")
               if k in state}
-    if state.get("next_at") and instant(at) >= instant(state["next_at"]):
+    if state.get("retry_directory"):
+        # A scheduled retry can wait through market hours. Only the research
+        # window ends this handoff, never an individual directory attempt.
+        result["next_at"] = _due(state["started_at"], state["scope"]["weeks"])
+        if instant(state["next_at"]) < instant(result["next_at"]):
+            result["retry_at"] = state["next_at"]
+            if instant(at) >= instant(state["next_at"]):
+                result["reason"] += " 已到重试时间，等待空闲时段。"
+        if not compact and "directory_check" in state:
+            result["directory_check"] = state["directory_check"]
+    if result.get("next_at") and instant(at) >= instant(result["next_at"]):
         return dict(status="expired", reason="资料已到期，等待下一批。", version=state["version"])
     if status in _RUNNING and instant(at) - instant(state["at"]) > timedelta(minutes=5):
         return dict(status="blocked", reason=_BLOCKED["interrupted"], version=state["version"])
