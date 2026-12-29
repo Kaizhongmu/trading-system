@@ -309,7 +309,7 @@ def serve(
     stop, notify = threading.Event(), threading.Event()
     runtime = dict(
         status="starting",
-        schedule_build="LIVE-01.56-research.1",
+        schedule_build="LIVE-01.56-research.2",
         public_research=public_research,
         current_view=True,
         started=stamp(),
