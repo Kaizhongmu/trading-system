@@ -1,5 +1,6 @@
 """Synthetic source fixtures exercise the product worker, journal and desk projection."""
 from copy import deepcopy
+from datetime import timedelta
 from functools import partial
 import unittest
 from unittest.mock import patch
@@ -75,7 +76,7 @@ class PressTest(unittest.TestCase):
         self.assertEqual(state["status"], "running-agent2")
         job, data = desk.pending[1]
         self.assertEqual(data, result[0])
-        self.assertEqual(data["coverage"]["contracts"], 0)
+        self.assertTrue(all(d.get("origin") == "buyer_news" for d in data["directions"]))
         response = research._collect(self.home, 3, data)
         job.set_result(response)
         final = desk.tick()
@@ -151,6 +152,32 @@ class PressTest(unittest.TestCase):
         self.assertIn("修订时间不合 2 项", "".join(summary["gaps"]))
         self.assertIsNone(desk.book.latest("direction_handoff", desk.at))
         self.assertEqual(len(desk.pending), 1)
+
+    def test_one_failed_federal_read_keeps_the_news_check_and_existing_six_hour_retry(self):
+        def query(q):
+            if q["order"] == "asc":
+                raise ValueError("SOURCE_TRANSPORT")
+            return canonical(dict(results=self.desk.source.rows, page_metadata=dict(page=1, hasNext=True)))
+
+        with patch.object(discovery, "collect", partial(discovery.collect, fetch=query)):
+            view = self.through([release(_USE)])
+        self.assertIn("asc/SOURCE_TRANSPORT", view["proposal"]["gaps"])
+        self.assertEqual(view["proposal"]["coverage"]["contracts"], 3)
+        self.assertEqual(len(view["proposal"]["directions"]), 1)
+        self.assertEqual(view["news_review"][0]["unknown"], 1)
+        self.assertIn("部分来源未收齐", view["reason"])
+        desk = self.desk
+        desk.now += timedelta(hours=6)
+        self.assertEqual(desk.at, view["next_at"])
+        self.assertEqual(desk.tick(opened=True)["version"], view["version"])
+        waiting = desk.front()["owner_flow"]["public_research"]
+        self.assertEqual(waiting["status"], "blocked")
+        self.assertEqual(waiting["news_checked"], view["news_checked"])
+        self.assertEqual(waiting["source_retry_at"], view["next_at"])
+        self.assertEqual(len(desk.pending), 2)
+        self.assertEqual(desk.tick()["status"], "running-agent1")
+        self.assertEqual(len(desk.pending), 3)
+        self.assertIsNone(desk.pending[2][1])
 
     def test_receipt_origin_time_digest_and_review_scope(self):
         data, verified, _ = self.collect([release(_SALE)])

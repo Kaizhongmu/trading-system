@@ -176,14 +176,20 @@ def _deliver(book, state, at, result):
         return _block(book, state, at, "company")
     if verified and data.get("status") == "no_match" and data.get("news_review") and not data["companies"]:
         # A complete empty lookup is a real Agent 2 receipt, not a company delivery.
-        # Keep its direction evidence visible without polling the same news every six hours.
+        # A failed scan must still get the existing six-hour source retry.
         checked = _send(book, "public_news_checked", dict(
             at=at, actor="agent2", handoff=handoff["version"], proposal=proposal["version"],
             census=data["version"], directory_at=data["directory_at"], news_review=data["news_review"],
         ))
+        missing = any("error" in r for r in proposal["receipts"] + proposal["buyer_receipts"])
+        reason = "Agent 2 已核对本版，未找到可唯一匹配的同名证券。未具名项目不推定受益公司。"
+        next_at = _due(proposal["at"], proposal["weeks"])
+        if missing:
+            reason += "部分来源未收齐，等待空闲时段重新检索。"
+            retry = (instant(at).astimezone(ET) + timedelta(hours=6)).isoformat()
+            next_at = min(next_at, retry, key=instant)
         return _state(book, state, at, "blocked", checked=checked["version"],
-                      reason="Agent 2 已核对本版，未找到可唯一匹配的同名证券。未具名项目不推定受益公司。",
-                      next_at=_due(proposal["at"], proposal["weeks"]))
+                      reason=reason, next_at=next_at)
     if not verified or data.get("status") != "research_candidates" or not data["companies"]:
         err = data.get("status")
         return _block(book, state, at, err if err in ("directory_unavailable", "no_match") else "company",
@@ -316,6 +322,12 @@ def project(book, settings, at, runtime, *, compact=False):
                 result["reason"] += " 已到重试时间，等待空闲时段。"
         if not compact and "directory_check" in state:
             result["directory_check"] = state["directory_check"]
+    if state.get("checked") and instant(at) >= instant(state["next_at"]):
+        # A partial-source retry can be due while the market is open. Keep
+        # the checked, nonselectable edition visible until its true expiry.
+        proposal = book.read("public_proposal", state["proposal"])
+        result["next_at"] = _due(proposal["at"], proposal["weeks"])
+        result["source_retry_at"] = state["next_at"]
     if result.get("next_at") and instant(at) >= instant(result["next_at"]):
         return dict(status="expired", reason="资料已到期，等待下一批。", version=state["version"])
     if status in _RUNNING and instant(at) - instant(state["at"]) > timedelta(minutes=5):

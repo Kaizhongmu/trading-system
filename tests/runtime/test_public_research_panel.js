@@ -194,3 +194,15 @@ test("revision after receipt and mixed news editions withdraw the cards",()=>{
   e.updated_at="2026-01-05T14:00:01Z";
   assert.equal(panel(d).inputs.length,0);
 });
+test("a news-only lookup with one failed federal read shows the source gap, receipt and retry",()=>{
+  const {r,d,panel,t}=newsFixture();
+  delete r.census;r.status="blocked";r.proposal.directions=[t];
+  r.proposal.gaps=["asc/SOURCE_TRANSPORT","NO_CROSS_BUYER_EVIDENCE"];
+  r.news_checked=ref(1);r.checked_census=ref(2);r.directory_at=at;
+  r.news_review=[{direction:t.ref,suppliers:0,matched:[],unknown:1}];
+  const page=panel(d);
+  assert.match(page.text,/核对版.*未产生可选公司.*下次公开检索最早时间/);
+  assert.match(page.text,/由低到高抽样未收齐/);
+  assert.doesNotMatch(page.text,/未达到两个独立采购机关/);
+  assert.equal(page.inputs.length,0);
+});

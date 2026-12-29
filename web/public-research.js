@@ -123,8 +123,14 @@
         out.append(line);
       }
     }
-    for(const gap of [...(proposal.gaps||[]),...(census?.gaps||[])])
-      out.append(p(gap==="NO_CROSS_BUYER_EVIDENCE"?"联邦合同未达到两个独立采购机关的要求。":gap,"warn"));
+    const failures=(proposal.gaps||[]).filter(g=>/^(asc|desc)\//.test(g));
+    for(const gap of [...(proposal.gaps||[]),...(census?.gaps||[])]){
+      if(failures.includes(gap)){
+        const side=gap.startsWith("asc/")?"由低到高":"由高到低";
+        out.append(p("联邦合同"+side+"抽样未收齐，本轮不据此判断方向。"+gap.split("/")[1],"warn"));
+      }else if(gap!=="NO_CROSS_BUYER_EVIDENCE")out.append(p(gap,"warn"));
+      else if(!failures.length)out.append(p("联邦合同未达到两个独立采购机关的要求。","warn"));
+    }
     return details("抽样范围、目录版本与缺项",out);
   }
 
@@ -273,7 +279,9 @@
       if(r.pending_count)out.append(pendingPanel(r.pending_companies,byRef));
     }
     if(!c&&valid(r.news_checked)&&valid(r.checked_census))out.append(
-      p("Agent 2 核对版 "+short(r.checked_census)+" · 目录生成 "+time(r.directory_at)+" · 未产生可选公司。"));
+      p("Agent 2 核对版 "+short(r.checked_census)+" · 目录生成 "+time(r.directory_at)+" · 未产生可选公司。"),
+      p(r.source_retry_at?"已到重新检索时间 · "+time(r.source_retry_at)+" · 等待空闲时段":
+        "下次公开检索最早时间 · "+time(r.next_at)));
     out.append(node("h4","方向依据与反证"),...a.directions.map(t=>trend(t,r)),
       p("方向版 "+short(a.version)+" · 交接版 "+short(h?.version)+" · 公司版 "+short(c?.version)+
         (r.status==="ready"?" · 有效至 "+time(r.next_at):"")),
