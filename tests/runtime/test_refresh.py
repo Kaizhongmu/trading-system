@@ -316,7 +316,7 @@ class Daily(TestCase):
         return engine
 
     def test_live_poll_skips_historical_detail_but_keeps_selection_and_agent_inputs(self):
-        from trading_system.runtime import desk, research_market, research_visible
+        from trading_system.runtime import desk, research_market, research_visible, search_index
 
         now = et(FRI, "23:00")
         engine = self.prepared_engine(lambda: now)
@@ -324,8 +324,11 @@ class Daily(TestCase):
         self.b.once("sources", now.isoformat(), lambda: self.b.send(
             "discovery_sources", "sample", dict(weeks=CFG["weeks"], coverage={}, news=[{"ref": "lead"}])
         ))
-        trial = dict(companies=[dict(symbol=CFG["symbol"], category="test", scores={})],
-                     as_of=AT, valid_until=et(FRI, "23:59").isoformat())
+        company = dict(symbol=CFG["symbol"], category="test", scores={"rule40": 63})
+        preview = dict(companies=[company], as_of=AT, valid_until=et(FRI, "23:59").isoformat(),
+                       version="tested", preview_only=True, precision_eligible=False, gaps=[])
+        trial = dict(preview, companies=[dict(company, detail={"facts": ["detail"]})],
+                     comparisons={CFG["symbol"]: ["peer"]})
 
         def show(live=False):
             return desk.display(
@@ -334,21 +337,29 @@ class Daily(TestCase):
 
         with (
             patch.object(desk, "_company_preview", return_value=trial),
+            patch.object(search_index, "display", wraps=search_index.display) as index,
             patch.object(research_visible, "history", return_value={"changes": []}) as history,
             patch.object(research_market, "observation_inputs", wraps=research_market.observation_inputs) as observation,
         ):
             fast = show(True)
             history.assert_not_called()
             observation.assert_not_called()
-            self.assertEqual(fast["research"]["archive"], trial)
+            index.assert_not_called()
+            self.assertEqual(fast["research"]["archive"], preview)
             self.assertNotIn("news", fast["owner_flow"])
             self.assertNotIn("news", fast["research"])
             full = show()
+            index.assert_called_once()
+            self.assertEqual(full["research"]["archive"], trial)
+            self.assertEqual(trial["companies"][0]["detail"]["facts"], ["detail"])
+            full["research"]["archive"] = preview
             self.assertEqual(history.call_count, 2)
             observation.assert_called_once()
             self.assertEqual(full["owner_flow"].pop("news"), [{"ref": "lead"}])
             self.assertEqual(fast.pop("panel"), "live")
-            for key in ("history", "old_changes", "comparisons", "observation_inputs", "news"):
+            for key in ("briefs", "notes", "web_index"):
+                full.pop(key)
+            for key in ("history", "old_changes", "comparisons", "observation_inputs", "news", "quality"):
                 full["research"].pop(key)
             self.assertEqual(fast, full)
 
