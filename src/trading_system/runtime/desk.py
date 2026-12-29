@@ -895,7 +895,7 @@ def project(book, *, at, day=None, slot=None, archive=None, first=None, with_bas
         financials=financials(book, at, companies=visible.get("companies") or []),
         material_receipts=book.history("material_attempt", at, 16),
         web_index=search_display(book, at, visible.get("news", []))
-        if slot is None and book.mode == "local"
+        if slot is None and book.mode == "local" and not (live_panel and settings)
         else None,
         production=False,
         orders=False,
@@ -1113,11 +1113,25 @@ def display(home, params, archive, clock, mode, *, approved=False, runtime=None,
         except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError, OSError):
             value["agent_flow"] = None
         if live_panel and value.get("selection"):
-            # Keep the selector, approvals, agent receipts and expiry checks intact.
-            # Article indexes are only rendered after a new read on the research page.
+            # Only trim after Agent/owner projection. The research and log tabs
+            # fetch their own full snapshot. Never trim live.quality or the card.
             value["panel"] = "live"
-            value["research"].pop("news", None)
+            for key in ("briefs", "notes", "web_index"):
+                value.pop(key, None)
             value["owner_flow"].pop("news", None)
+            research = value["research"]
+            research.pop("news", None)
+            research.pop("quality", None)
+            trial = research.get("archive")
+            if trial and trial.get("companies"):
+                # Settings can open without a round trip. Preserve the same
+                # verified scores, version, scope and expiry for preview.
+                preview = {k: v for k, v in trial.items() if k not in ("companies", "comparisons")}
+                preview["companies"] = [
+                    {k: c[k] for k in ("symbol", "category", "scores") if k in c}
+                    for c in trial["companies"]
+                ]
+                research["archive"] = preview
         return value
 
 

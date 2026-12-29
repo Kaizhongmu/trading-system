@@ -199,7 +199,9 @@ class Integration(unittest.TestCase):
         live = self.request(path, headers=headers)
         self.assertEqual(live.pop("panel"), "live")
         self.assertIsNotNone(live["live"]["prediction"]["mean_bps"])
-        for field in ("news", "comparisons", "observation_inputs"):
+        for field in ("briefs", "notes", "web_index"):
+            full.pop(field)
+        for field in ("news", "quality", "comparisons", "observation_inputs"):
             full["research"].pop(field, None)
         full["owner_flow"].pop("news", None)
         self.assertEqual(live, full)
