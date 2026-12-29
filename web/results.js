@@ -151,6 +151,11 @@ function candleContext(c){
   if(c.window)flags.push(c.window.direction>0?"上升窗口":"下降窗口");
   return [...turns,...flags].join("、")||"未见特定形态";
 }
+function dayHistoryGap(slot){
+  const through=slot.through&&slot.through<slot.target?"，三路共同历史截至 "+slot.through:"";
+  return "制卡时，上一交易日的个股、市场和板块日线未齐"+through+
+    "。本卡无法推算收盘价、上涨概率和放量概率，预期收益仅供诊断。";
+}
 function dayCandleView(x,price,mu,version,y=null,closeGap=null){
   if(!x)return box("");
   const h=x.heat, c=x.candle, spec=x.parameters;
@@ -158,7 +163,7 @@ function dayCandleView(x,price,mu,version,y=null,closeGap=null){
      (y&&(y.version!==version||y.parameters!==spec.ref)))return p("日线版本不一致，暂不显示该项。","warn");
   const out=box("day-terms",box("row",node("h4",x.target+" · 下一交易日"),pill(spec.version)));
   if(x.status==="lagged"){
-    out.append(p("缺上一交易日行情。暂不计算收盘方向和交易热度。","note"));
+    out.append(p(dayHistoryGap(x),"note"));
     return out;
   }
   const hot=h?.status==="ready";

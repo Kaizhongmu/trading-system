@@ -185,12 +185,17 @@ window.PriceBoard=(()=>{
       return;
     }
     const strip=add(group,"div",undefined,"modelMetrics");
+    if(slot.status==="lagged"){
+      for(const label of ["推算收盘价","上涨概率","放量概率"])metric(strip,label,"—");
+      add(group,"p","预期收益 "+bp(c.mu_close),"pairSources");
+      add(group,"p",dayHistoryGap(slot),"pairWarning");
+      return;
+    }
     metric(strip,"推算收盘价",price(c.implied_close));
     metric(strip,"上涨概率",pct(slot.p_up));
     metric(strip,"放量概率",slot.heat?.status==="ready"?pct(slot.heat.probability):"—");
-    add(group,"p","预期收益 "+bp(c.mu_close)+(Number.isFinite(slot.contribution_bps)?"　日线蜡烛 "+bp(slot.contribution_bps):"")+(Number.isFinite(c.implied_close)?"　·　按前收换算":"　·　缺前收，仅收益诊断"),"pairSources");
-    if(slot.status==="lagged")add(group,"p","缺上一交易日行情，暂不计算上涨和放量概率。","pairWarning");
-    else if(slot.heat?.status!=="ready")add(group,"p","可比成交量不足，暂不计算放量概率。","pairWarning");
+    add(group,"p","预期收益 "+bp(c.mu_close)+(Number.isFinite(slot.contribution_bps)?"　日线蜡烛 "+bp(slot.contribution_bps):"")+(Number.isFinite(c.implied_close)?"　·　按前收换算":"　·　本卡未提供推算收盘价，收益仅供诊断"),"pairSources");
+    if(slot.heat?.status!=="ready")add(group,"p","可比成交量不足，暂不计算放量概率。","pairWarning");
   }
   // Model inputs only. Never borrow a chart candle or a later polling receipt.
   function minuteLegs(d,s){

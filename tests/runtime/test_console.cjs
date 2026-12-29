@@ -1679,3 +1679,30 @@ test("the day view separates a covered event window from a missing receipt and r
   assert.match(mixed,/覆盖不足.*Web Search 没有关联到本股的已核正文/);
   assert.doesNotMatch(mixed,/无已知事件/);
 });
+
+test("daily card and results explain a lag in common history without guessing the missing feed",()=>{
+  const fs=require("node:fs"),results=fs.readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const board=fs.readFileSync(require.resolve("../../web/price-board.js"),"utf8");
+  const box=(tag,...children)=>({tag,children,dataset:{},append(...xs){children.push(...xs);},
+    get firstElementChild(){return children[0];},setAttribute(){},replaceChildren(...xs){children.splice(0,children.length,...xs);}});
+  const right=box("right"),ctx={document:{getElementById:id=>id==="modelPair"?right:null,createElement:box},
+    box,node:box,p:x=>x,pill:x=>x,short:x=>x,local:x=>x,window:{}};
+  vm.runInNewContext(results.slice(results.indexOf("function dayHistoryGap("),results.indexOf("function minuteCandleView(")),ctx);
+  vm.runInNewContext(board.slice(0,board.indexOf("  function hide()"))+"return {modelPair};})();",ctx);
+  const day="2026-01-14",at="2026-01-13T23:59:00-05:00";
+  const slot={status:"lagged",parameters:{ref:"test"},target:day,through:"2026-01-12"};
+  const card={version:"test-v1",symbol:"AAA",target:day,at,mu_close:2.5,day_slot:slot};
+  ctx.window.PriceBoard.modelPair({day,chart:{phase:"before",daily:{close:123.45}},as_of:day+"T08:00:00-05:00"},
+    {card,label:"诊断卡",symbol:card.symbol});
+  const detail=JSON.stringify(ctx.dayCandleView(slot,null,card.mu_close,card.version));
+  const pane=JSON.stringify(right.children[1]);
+  for(const text of [pane,detail]){
+    assert.match(text,/制卡时.*个股、市场和板块日线未齐.*共同历史截至 2026-01-12.*收盘价、上涨概率和放量概率.*收益仅供诊断/);
+    assert.doesNotMatch(text,/缺上一交易日行情|缺前收|123\.45|2026-01-14T08/);
+  }
+  assert.ok(pane.includes("生成于 "+at+" ET"));
+  assert.match(pane,/预期收益 \+2\.50 bp/);
+  const metrics=right.children[1].children.find(row=>row.className==="modelMetrics");
+  assert.deepEqual(metrics.children.map(row=>row.children[1].textContent),["—","—","—"]);
+  assert.equal(card.day_slot,slot);
+});
