@@ -52,7 +52,7 @@ const words={
   INACTIVE_MEMBER:"指定同业停牌、退市或资格失效，需有效复核后重新制卡",INACTIVE_TARGET:"目标股停牌或资格失效，需有效复核后重新制卡",
   DAY_INTERRUPTED:"当日窗口包含停复牌或资格中断，保留原预测，不计入误差",
   LIST_NOT_AVAILABLE_YET:"制卡时研究名单尚未核验，等待原名单生效后的下一次准备",LIST_EXPIRED:"研究名单已过期，需重新核验",
-  ADJUSTMENT_VERSION_MISSING:"缺少复权版本，不能跨日计算",NO_CHECKPOINT:"缺少当日版本",NO_USABLE_PRIOR:"无可用先验卡",LAGGED_DAILY:"最新日线晚到",RAW_PRICES:"原价口径",
+  ADJUSTMENT_VERSION_MISSING:"缺少复权版本，不能跨日计算",NO_CHECKPOINT:"缺少当日版本",NO_USABLE_PRIOR:"无可用先验卡",LAGGED_DAILY:"制卡时三路日线未齐",RAW_PRICES:"原价口径",
   SHORT_SIGMA_HISTORY:"波动分位样本不足",RANGE_PROXY:"高低价区间代理",RV_5MIN:"五分钟已实现方差",IV_OFF:"未用隐含波动率",
   AGENT3_INCOMPLETE:"事件或结构数据不全",SINGLE_PEER:"单一同业",SCORE_UNAVAILABLE:"评分缺失",NO_TREND_EVIDENCE:"暂无已核趋势",
   BASELINE_BLOCKED:"个股基线未通过",R02_WARMUP:"时段样本不足",S28_WARMUP:"缩尾窗口未满",
@@ -878,7 +878,8 @@ function daily(d){
   if(d.lock_changed)out.append(p("下一交易日已按原设置准备 v1。当前选择仅作试算，不能替换原设置的开盘先验。","note"));
   if(d.activated&&c?.sigma_day){
     out.append(stats([["隔夜预期",ret(c.mu_on),bp(c.mu_on)],["日内预期",ret(c.mu_id),bp(c.mu_id)],
-      ["日内波动",bp(c.sigma_day),tr(c.rv_basis)],["隐含收盘价",num(c.implied_close),c.previous_close?"参考前收 "+num(c.previous_close):"前收尚不可得"]]));
+      ["日内波动",bp(c.sigma_day),tr(c.rv_basis)],["隐含收盘价",num(c.implied_close),c.previous_close?"参考前收 "+num(c.previous_close):
+        c.day_slot?.status==="lagged"?tr("LAGGED_DAILY"):"本卡缺少参考前收"]]));
     out.append(panel("先验卡 · "+d.revision,p(local(c.at)+"　/　版本 "+short(c.version)+"　/　数据截至 "+c.window_end),
       table(["趋势","震荡","事件","市场 β","板块 β","90% 日内区间"],[[pct(c.regime.trend),pct(c.regime.range),pct(c.regime.event),
       num(c.beta_market),num(c.beta_sector),c.bands?.id?.["90"]?.map(bp).join(" 至 ")||"样本不足"]]),gaps(c.gaps),
