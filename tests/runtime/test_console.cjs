@@ -1475,6 +1475,40 @@ test("one issued slot binds the clock, selection, verified digest, window and da
   assert.equal(ctx.boardContext(d).prediction,null);
 });
 
+test("both panels retire the last slot on the selected cadence even on an early close",()=>{
+  const day="2026-11-27",symbol="AAA",end=day+"T12:54:00-05:00";
+  let now=Date.parse(end);
+  const ctx=vm.createContext({page:"live",mode:"",study:()=>null,separateDayTrial:()=>null,tr:x=>x,
+    Date:class extends Date{static now(){return now;}},previousIssue:()=>null,hm:x=>x,window:{},
+    panel:t=>({lines:[t],classList:{add(){}},append(x){this.lines.push(x);}}),p:x=>x,gaps:x=>x});
+  const part=(a,b)=>code.slice(code.indexOf(a),code.indexOf(b));
+  vm.runInContext(part("function currentLocal(","function dayFresh(")+part("function boardContext(","function showBoard(")+
+    part("function slotMessage(","function minuteText("),ctx);
+  const selection={symbol,minutes:2},status={symbol,slot:101,day,end,state:"STOPPED",next_end:null,next_due:null};
+  const live={day,symbol,slot:101,end,at:day+"T12:54:08-05:00",prediction:{status:"NO_PREDICTION",gaps:["MARKET_NO_MINUTES"]}};
+  const d={mode:"local",day,selection,slot_status:status,market:{phase:"during"},live};
+  const line=()=>ctx.slotNotice(d,selection,live.prediction).lines.join(" ");
+  now=Date.parse(end)+119999;
+  assert.match(ctx.boardContext(d).reason,/本格停报/);assert.doesNotMatch(line(),/已结束/);
+  now++;
+  assert.match(ctx.boardContext(d).reason,/当日预测窗口已结束.*仅结算.*末格停报.*MARKET_NO_MINUTES/);
+  assert.match(line(),/当日预测窗口已结束.*只结算到期结果/);
+  assert.equal(ctx.boardContext(d).prediction,null);
+  for(const patch of [{mode:"replay"},{chart:{historical:true}},{selection:{symbol,minutes:3}},
+    {slot_status:{...status,next_due:day+"T12:56:08-05:00"}},{slot_status:{...status,symbol:"ZZZ"}}]){
+    assert.doesNotMatch(ctx.boardContext({...d,...patch}).reason,/当日预测窗口已结束/);
+  }
+  assert.match(ctx.boardContext({...d,market:{phase:"after"}}).reason,/已收盘/);
+  for(const state of ["FAULT","NO_RECEIPT"]){
+    const message=ctx.boardContext({...d,slot_status:{...status,state}}).reason;
+    assert.match(message,/末格.*运行记录/);assert.doesNotMatch(message,/MARKET_NO_MINUTES/);
+  }
+  const expired={...live,prediction:{mean_bps:.2,expires_at:day+"T12:56:00-05:00"}};
+  const past={...d,live:expired,slot_status:{...status,state:"ISSUED"}};
+  assert.match(ctx.boardContext(past).reason,/末格记录请在历史区查阅/);
+  assert.doesNotMatch(ctx.slotNotice(past,selection,expired.prediction).lines.join(" "),/等待下一格/);
+});
+
 test("a visible desk reads the existing slot at its due time and retires old selections",()=>{
   const now=Date.parse("2026-11-27T09:36:04-05:00");
   let timer=null, n=0;

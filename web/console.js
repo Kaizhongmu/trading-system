@@ -984,8 +984,7 @@ function slotNotice(d,s,model){
   let state=info.state;
   const streaming=!mode&&d.mode==="local";
   const close=streaming&&d.market?.phase==="after";
-  const afterLast=streaming&&d.market?.phase==="during"&&info.end&&!info.next_end&&
-    Date.now()>=Date.parse(info.end)+s.minutes*60000;
+  const afterLast=pastLastSlot(d,Date.now());
   if(state==="ISSUED"&&model?.mean_bps!=null)state=Date.parse(a.at)>Date.now()?"FUTURE":"EXPIRED";
   if(state==="PROCESSING"&&mode&&slot!=="")state="NO_RECEIPT";
   const reasons=[...new Set([...(model?.gaps||[]),...(model?.gaps?.includes("NO_USABLE_PRIOR")?d.day_gaps||[]:[])])];
@@ -1013,7 +1012,8 @@ function slotNotice(d,s,model){
   if(["MISSED","FAULT","NO_RECEIPT"].includes(state))region.append(
     p("检查运行记录中的计算任务与收件时钟。恢复后从下一合格时格继续，已过时格不补发。"),
     button("查看运行记录",()=>{location.hash="log"}));
-  if(state==="FUTURE"||state==="EXPIRED")region.append(p(state==="FUTURE"?"核对设备与服务时钟后重新读取。":"等待下一格按时完成，旧值仅在标明日期的历史区查阅。"));
+  if(state==="FUTURE"||state==="EXPIRED")region.append(p(state==="FUTURE"?"核对设备与服务时钟后重新读取。":
+    afterLast||close?"已失效的预测仅在历史区查阅。":"等待下一格按时完成，旧值仅在标明日期的历史区查阅。"));
   if(reasons.some(k=>k.startsWith("HOLD_")))region.append(p("停报范围须通过健康检查和独立复核，解除后才能恢复。","note"));
   if(reasons.includes("NO_USABLE_PRIOR"))region.append(p("当日缺有效先验，需在后续交易日重新制卡并启用。"));
   if(paused||reasons.includes("NO_USABLE_PRIOR"))region.append(button("查看每日估计",()=>{location.hash="day"}));
@@ -1730,25 +1730,38 @@ function boardContext(d){
     Date.parse(m.horizon_end)===Date.parse(issue.end)+360000;
   const prediction=eligible&&bound&&m.status!=="NO_PREDICTION"?currentCost(issue,d.mode==="local",now):null;
   const issueReasons=[...(issue?.prediction?.gaps||[]),...(d.day_gaps||[])];
+  const gaps=()=>[...new Set(issueReasons)].slice(0,3).map(tr).join(" · ");
   const stopped=issue&&(issue.prediction?.status==="NO_PREDICTION"||d.slot_status?.state==="STOPPED");
+  const ended=pastLastSlot(d,now);
   const reason=d.active_settings?.symbol&&d.active_settings.symbol!==symbol?"选股已切换，等待下一次准备。当前标的尚未签发。":
     d.price_study?"本次仅回放日线。":
     !archived&&phase==="closed"?"今日休市。":
     !archived&&phase==="after"?"已收盘，过往时格请在历史区查看。":
     !archived&&phase==="before"?"盘前准备，等待常规交易开始。":
+    ended?"当日预测窗口已结束，剩余时段仅结算。"+(slot.state==="FAULT"?"末格计算失败，请查看运行记录。":
+      ["MISSED","NO_RECEIPT"].includes(slot.state)?"末格无签发回执，请查看运行记录。":
+      stopped&&issue.slot===slot.slot?"末格停报 · "+(gaps()||"未签发。"):"末格记录请在历史区查阅。"):
     slot?.state==="PROCESSING"?"正在核对本格签发回执。":
     slot?.state==="MISSED"?"本格停报 · 已错过签发时间，不补发。":
     slot?.state==="FAULT"?"本格停报 · 计算失败，请查看运行记录。":
     slot?.state==="NO_RECEIPT"?"本格停报 · 未收到签发回执。":
     slot?.state==="FIRST_SLOT"?"等待首个时格闭合并完成核验。":
-    stopped?"本格停报 · "+([...new Set(issueReasons)].slice(0,3).map(tr).join(" · ")||"尚无合格预测。"):
+    stopped?"本格停报 · "+(gaps()||"尚无合格预测。"):
     issue&&!eligible?"上一格已失效，等待下一次合格签发。":
     issue&&!bound?"本格停报 · 时格、先验或模型版本不符。":
-    issueReasons.length?"本格停报 · "+[...new Set(issueReasons)].slice(0,3).map(tr).join(" · "):
+    issueReasons.length?"本格停报 · "+gaps():
     phase==="closed"?"今日休市。":phase==="after"?"已收盘，过往时格请在历史区查看。":
     active&&card?"日卡已锁定，等待合格的闭合分钟行情。":"等待日卡和已闭合行情。";
   return {symbol,card,label,trial:separateDayTrial(d,card),prediction,issue:issue?.end,modelAt:issue?.at,page,reason,
     authority:archived?"历史模拟":d.mode==="fixture"?"隔离测试":"本机研究"};
+}
+function pastLastSlot(d,now){
+  // Only the scheduler can tell us which slot is last, including early closes.
+  const s=d.active_settings||d.selection,slot=d.slot_status;
+  return d.mode==="local"&&!d.run&&!d.chart?.historical&&(d.chart?.phase??d.market?.phase)==="during"&&
+    slot?.day===d.day&&slot?.symbol===s?.symbol&&s?.symbol===d.selection?.symbol&&
+    slot?.next_end===null&&slot.next_due===null&&Number.isInteger(s?.minutes)&&s.minutes>0&&
+    now>=Date.parse(slot.end)+s.minutes*60000;
 }
 function showBoard(d){
   if(typeof PriceBoard==="undefined")return;
