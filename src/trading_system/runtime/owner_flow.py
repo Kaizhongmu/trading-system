@@ -606,10 +606,19 @@ def decide(book, body, clock, expected):
             effective=receipt.get("effective", "research"),
         ))
 
+    written = False
     if not book.has(job):
         try:
-            book.once(job, clock().astimezone(ET).isoformat(), save)
+            written = book.once(job, clock().astimezone(ET).isoformat(), save)
         except ValueError as exc:
             if str(exc) != "JOB_CLOCK_CONFLICT" or not book.has(job):
                 raise
-    return book.read("owner_receipt", request)
+    receipt = book.read("owner_receipt", request)
+    if key == "public_census" and not written:
+        from .public_research import current_preference
+
+        at = clock().astimezone(ET).isoformat()
+        check(not _later_decision(book, at) and expected == book.selection_revision() == book.selection_revision(at),
+              "CHOICE_CHANGED")
+        return current_preference(book, book.latest("selection", at) or discovery_settings(), body, at, receipt)
+    return receipt

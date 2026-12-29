@@ -33,6 +33,19 @@ function boot(store=new Map()){
   return {d,f,navigator,window:env.window,...env.window.OwnerFlow};
 }
 function tick(input){input.checked=true;input.onchange();}
+test("compact public notice counts only direct choices and labels a pending-only result",()=>{
+  const {d,f,notice}=boot();
+  f.public_research={status:"ready",next_at:f.expires_at,matched:2,pending_count:4};
+  assert.equal(notice(d),null);
+  f.public_research.choice_basis="supplier-name/1";
+  assert.match(notice(d).text,/可选 2 家.*与承约方同名/);
+  assert.equal(notice(d).href,"#research");
+  f.public_research.matched=0;
+  assert.match(notice(d).text,/关系待核/);assert.doesNotMatch(notice(d).text,/选择/);
+  assert.equal(notice({...d,mode:"replay"}),null);
+  assert.equal(notice({...d,as_of:f.expires_at}),null);
+  f.public_research.pending_count=0;assert.equal(notice(d),null);
+});
 test("legacy pending directions are read-only until rechecked; replay and expiry are suppressed",()=>{
   const {d,f,panel,notice,note}=boot();
   for(const v of [{...d,mode:"replay"},{...d,run:"archive"},{...d,owner_flow:null}])

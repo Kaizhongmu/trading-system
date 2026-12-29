@@ -19,6 +19,7 @@ _AWARD = "https://api.usaspending.gov/api/v2/awards/"
 _SHARE = re.compile(r"(?:(?:Class [A-Z0-9]+ )?(?:Common (?:Stock|Shares)|Ordinary Shares)|REIT)$", re.I)
 _LIMIT = directory._LIMIT
 _ERRORS = (ValueError, KeyError, TypeError, OSError, OverflowError, AttributeError)
+CHOICE_BASIS = "supplier-name/1"
 
 
 def _fetch(url):
@@ -201,6 +202,39 @@ def _companies(fd, proposal, index, details, pins):
         row["source_version"] = ref([proposal["version"], pins, row])
         row["weighted_score"] = None
     return reweight(list(matched.values()), WEIGHTS), unresolved, len(customers)
+
+
+def choice_rows(proposal, census):
+    """Read a sealed census without treating an award's parent field as proof of ownership."""
+    originals = {(d["ref"], e["ref"]): e for d in proposal["directions"] for e in d["evidence"]}
+    eligible, pending = [], []
+    check(census["proposal"] == proposal["version"], "PUBLIC_HANDOFF")
+    for company in census["companies"]:
+        direct, other = [], []
+        for e in company["evidence"]:
+            item = originals.get((e["direction"], e["ref"]))
+            check(item and e["direction"] in company["directions"]
+                  and all(e.get(k) == v for k, v in item.items()), "PUBLIC_EVIDENCE")
+            if (e.get("match") == "supplier_name" and "parent" in e and e["parent"] is None
+                    and _name(item["supplier"]) == _name(company["name"])):
+                direct.append(e)
+            else:
+                other.append(e)
+        if direct:
+            directions = list(dict.fromkeys(e["direction"] for e in direct))
+            row = dict(company, evidence=direct, direction=directions[0], directions=directions)
+            # Mixed rows may cite the same issuer under different directions.
+            # Keep only score support attributable to the direct awards.
+            if other:
+                refs = {e["ref"] for e in direct}
+                row["reasons"] = {k: dict(v, article_refs=[r for r in v["article_refs"] if r in refs])
+                                  for k, v in company["reasons"].items() if refs.intersection(v["article_refs"])}
+                row["scores"] = {k: v if k in row["reasons"] else None for k, v in company["scores"].items()}
+                row = reweight([row], census["weights"])[0]
+            eligible.append(row)
+        if other:
+            pending.append(dict(symbol=company["symbol"], name=company["name"], evidence=other))
+    return eligible, pending
 
 
 def _build(fd, proposal, started, clock, read_batch):

@@ -15,13 +15,69 @@ function boot(){
   vm.runInNewContext(consoleScript.slice(0,consoleScript.indexOf("const words="))+
     consoleScript.split("\n").filter(line=>/^function (button|details)\(/.test(line)).join("\n")+read("public-research"),env);
   const e={observed_at:at,stage:"采购承诺",fact:"某机构的合同",url:"https://www.usaspending.gov/award/CONT_AWD_TEST"};
-  const r={status:"ready",next_at:"2026-01-26T14:00:00Z",proposal:{at,version:ref(1),directions:[
+  const r={status:"ready",next_at:"2026-01-26T14:00:00Z",choice_basis:"supplier-name/1",
+    matched:1,pending_count:0,pending_companies:[],proposal:{at,version:ref(1),directions:[
     {ref:ref(2),sector:"部门",segment:"服务",demand:"多方承诺",evidence:[e],counterevidence:[{...e,url:e.url+"?private=1"}]}]},
     handoff:{at,version:ref(3),proposal:ref(1)},census:{at,version:ref(4),proposal:ref(1),companies:[
-      {symbol:"EX",name:"示例",directions:[ref(2)],scores:{growth:0},evidence:[e]}]}};
+      {symbol:"EX",name:"示例",directions:[ref(2)],scores:{growth:0},
+        evidence:[{...e,direction:ref(2),match:"supplier_name",parent:null,supplier:"示例"}]}]}};
   return {d:{as_of:at,mode:"fixture",owner_flow:{public_research:r}},r,panel:env.window.PublicResearch.panel};
 }
 function toggle(input){input.checked=!input.checked;input.onchange();}
+function pending(symbol="PX"){
+  return {symbol,name:"待核示例",scores:{growth:5},evidence:[{observed_at:at,direction:ref(2),
+    supplier:"独立承约单位",parent:"上级名称示例",match:"parent_name",fact:"仅采购记录",
+    url:"https://www.usaspending.gov/award/CONT_AWD_PARENT_EXAMPLE"}]};
+}
+test("only direct names are selectable, even with a previously saved parent and overlapping evidence",async()=>{
+  const {panel,r,d}=boot(), calls=[];
+  r.pending_companies=[pending(),pending("EX")];r.pending_count=2;
+  r.preference={at,census:r.census.version,version:ref(6),symbols:["PX"]};
+  const before=JSON.stringify(r),page=panel(d,body=>calls.push(JSON.parse(JSON.stringify(body))));
+  assert.match(page.text,/可选 1 家.*历史已存、现待核 · PX.*母公司关系待核 · 2 家/);
+  assert.match(page.text,/采购记录不足以确认集团归属.*独立承约单位.*仅采购记录.*上级名称示例/);
+  assert.doesNotMatch(page.text,/本版已保存 · PX|增速 5/);
+  assert.equal(page.all.filter(x=>x.href?.endsWith("PARENT_EXAMPLE")).length,2);
+  assert.equal(page.inputs.length,1);assert.equal(page.inputs[0].checked,false);
+  toggle(page.inputs[0]);await page.save.click();
+  assert.deepEqual(calls,[{public_census:ref(4),previous:ref(6),symbols:["EX"]}]);
+  assert.equal(JSON.stringify(r),before);
+  r.preference={...r.preference,version:ref(7),symbols:["EX","PX"]};
+  const mixed=panel(d);
+  assert.equal(mixed.inputs[0].checked,true);
+  assert.match(mixed.text,/历史已存、现待核 · PX.*本版已保存 · EX ·/);
+  assert.doesNotMatch(mixed.text,/本版已保存 · EX、PX/);
+});
+test("an entirely unconfirmed set remains visible but read-only and rejects late records",()=>{
+  const {panel,r,d}=boot();
+  r.census.companies=[];r.matched=0;r.pending_companies=[pending()];r.pending_count=1;
+  r.preference={at,census:r.census.version,version:ref(6),symbols:["PX"]};
+  const page=panel(d);
+  assert.match(page.text,/历史已存、现待核.*暂无可直接匹配.*独立承约单位/);
+  assert.doesNotMatch(page.text,/五分制|保存研究意向/);
+  assert.equal(page.inputs.length,0);assert.equal(page.save,undefined);
+  r.pending_companies[0].evidence[0].observed_at=r.next_at;
+  assert.doesNotMatch(panel(d).text,/独立承约单位/);
+});
+test("eligibility change invalidates the open draft and stale displays cannot save",async()=>{
+  const {panel,r,d}=boot(), calls=[],save=body=>calls.push(body);
+  const old=panel(d,save);toggle(old.inputs[0]);
+  r.census.companies=[{...r.census.companies[0],symbol:"EY"}];
+  r.pending_companies=[pending("EX")];r.pending_count=1;
+  const next=panel(d,save);
+  assert.equal(next.inputs[0].checked,false);
+  await old.save.click();assert.equal(calls.length,0);
+  toggle(next.inputs[0]);delete r.choice_basis;
+  assert.equal(panel(d,save).inputs.length,0);assert.match(panel(d,save).text,/未区分直接承约方/);
+  await next.save.click();assert.equal(calls.length,0);
+  r.choice_basis="supplier-name/1";r.matched=2;
+  assert.equal(panel(d,save).inputs.length,0);
+  r.matched=1;
+  const e=r.census.companies[0].evidence[0];
+  e.match="parent_name";assert.equal(panel(d,save).inputs.length,0);
+  e.match="supplier_name";e.parent="无证据";assert.equal(panel(d,save).inputs.length,0);
+  e.parent=null;delete e.match;assert.equal(panel(d,save).inputs.length,0);
+});
 test("blocked directory shows source and retry clocks, never a new company choice",()=>{
   const {panel,r,d}=boot();
   delete r.census;
@@ -48,6 +104,7 @@ test("owner action pins census and prior preference, no default, duplicate or st
   await Promise.all([page.save.click(),page.save.click()]);
   assert.deepEqual(calls,[{public_census:ref(4),previous:null,symbols:["EX"]}]);
   r.census.companies.push({...r.census.companies[0],symbol:"EY"});
+  r.matched=r.census.companies.length;
   r.preference={at,census:ref(4),version:ref(5),symbols:["EX"]};
   const second=panel(d,save);
   toggle(second.inputs[1]);await second.save.click();
@@ -69,6 +126,7 @@ test("mismatched, late, expired and replay projections never enable a choice",()
 test("maximum 50, rejected save stays unconfirmed and retries do not imply success",async()=>{
   const {panel,r,d}=boot(), rows=r.census.companies;
   for(let i=1;i<=50;i++)rows.push({...rows[0],symbol:"EX"+i});
+  r.matched=rows.length;
   const page=panel(d,async()=>{throw Error("changed")});
   const inputs=page.inputs;
   for(const input of inputs.slice(0,50))toggle(input);

@@ -87,7 +87,11 @@ class PublicCycleTest(TestCase):
         self.assertEqual(report["status"], "ready")
         self.assertEqual(report["handoff"]["version"], second["handoff"])
         self.assertEqual(report["census"]["proposal"], proposal["version"])
-        self.assertEqual(report["census"]["companies"][1]["scores"]["demand_fit"], 2)
+        self.assertEqual(report["choice_basis"], "supplier-name/1")
+        self.assertEqual([x["symbol"] for x in report["census"]["companies"]], ["TLA"])
+        self.assertEqual(report["census"]["companies"][0]["scores"]["demand_fit"], 2)
+        self.assertEqual([x["symbol"] for x in report["pending_companies"]], ["SKY"])
+        self.assertNotIn("scores", report["pending_companies"][0])
         self.assertEqual(self.book.latest("public_consumed", self.at)["handoff"], second["handoff"])
         self.assertIsNone(report["preference"])
         self.assertIsNone(self.book.latest("owner_receipt", self.at))
@@ -101,8 +105,11 @@ class PublicCycleTest(TestCase):
             choose(dict(body, symbols=["SKY"]))
         with self.assertRaisesRegex(ValueError, "INELIGIBLE_COMPANY"):
             choose(dict(body, symbols=["UNKNOWN"], previous=reply["version"]))
-        choice = choose(dict(body, symbols=["SKY"], previous=reply["version"]))
-        self.assertEqual(choice["effective"], "research")
+        for symbols in (["SKY"], ["TLA", "SKY"]):
+            with self.assertRaisesRegex(ValueError, "INELIGIBLE_COMPANY"):
+                choose(dict(body, symbols=symbols, previous=reply["version"]))
+        self.assertEqual(reply["effective"], "research")
+        self.assertEqual(len(list(self.book.rows("public_preference", self.at))), 1)
         for topic in ("selection", "direction_choice", "company_roster", "research_decision", "research_delivery"):
             self.assertIsNone(self.book.latest(topic, self.at), topic)
         self.book.verify()
@@ -146,7 +153,9 @@ class PublicCycleTest(TestCase):
         live = self.front(True)
         self.assertEqual(live["panel"], "live")
         self.assertNotIn("census", live["owner_flow"]["public_research"])
-        self.assertEqual(live["owner_flow"]["public_research"]["matched"], 2)
+        self.assertEqual(live["owner_flow"]["public_research"]["matched"], 1)
+        self.assertEqual(live["owner_flow"]["public_research"]["pending_count"], 1)
+        self.assertNotIn("pending_companies", live["owner_flow"]["public_research"])
         self.assertTrue(any(edge["version"] == ready["handoff"] and edge["state"] == "delivered"
                             for edge in live["agent_flow"]["edges"]))
         self.assertEqual(self.book.selection_revision(), revision)
@@ -251,3 +260,40 @@ class PublicCycleTest(TestCase):
         self.assertFalse(state["retry_directory"])
         self.assertNotIn("directory_check", state)
         self.assertIsNone(self.book.latest("public_consumed", self.at))
+
+    def test_existing_parent_bookmark_is_history_not_a_replayable_choice(self):
+        self.first()
+        original = self.source.collect()
+        self.pending[-1][0].set_result((original, True, None))
+        state = self.tick()
+        body = dict(public_census=state["census"], symbols=["SKY"], previous=None)
+        request = ref(body)
+
+        def legacy_receipt():
+            old = owner_flow._send(self.book, "public_preference", dict(
+                at=self.at, census=state["census"], proposal=state["proposal"], symbols=body["symbols"],
+                previous=None, effective="research", production=False))
+            self.book.send("owner_receipt", request, dict(
+                at=self.at, request=request, version=old["version"], action="public_census", effective="research"))
+
+        self.book.once("owner/" + request, self.at, legacy_receipt)
+        self.worker = research.PublicCycle(self.root)
+        self.assertEqual(self.tick(), state)
+        old = self.front()["owner_flow"]["public_research"]["preference"]
+        self.assertEqual(old["symbols"], ["SKY"])
+        choose = lambda data: owner_flow.decide(self.book, data, lambda:self.now, "empty")
+        with self.assertRaisesRegex(ValueError, "INELIGIBLE_COMPANY"):
+            choose(body)
+        direct = dict(body, symbols=["TLA"], previous=old["version"])
+        self.assertEqual(choose(direct), choose(direct))
+        with self.assertRaisesRegex(ValueError, "CHOICE_CHANGED"):
+            choose(body)
+        self.assertEqual(self.book.read("public_preference", old["version"]), old)
+        self.assertEqual(self.book.read("public_companies", state["census"]), original)
+        self.assertEqual(self.book.latest("public_preference", self.at)["symbols"], ["TLA"])
+        self.assertEqual(len(list(self.book.rows("public_consumed", self.at))), 1)
+        self.assertIsNone(self.book.latest("company_roster", self.at))
+        self.now = instant(state["next_at"]).astimezone(ET)
+        with self.assertRaisesRegex(ValueError, "CHOICE_CHANGED"):
+            choose(direct)
+        self.book.verify()

@@ -45,9 +45,13 @@
     return f;
   }
   function notice(d){
-    const f=current(d);
-    if(f?.public_research?.status==="ready"&&f.public_research.matched&&!waiting(f)){
-      const link=node("a","公开研究 · "+f.public_research.matched+" 家公司候选　查看与选择 →","owner-notice");
+    const f=current(d),r=f?.public_research;
+    const now=d?.mode==="fixture"?Date.parse(d.as_of):Date.now();
+    if(r?.status==="ready"&&r.choice_basis==="supplier-name/1"&&now<Date.parse(r.next_at)&&!waiting(f)&&
+       Number.isInteger(r.matched)&&r.matched>=0&&Number.isInteger(r.pending_count)&&r.pending_count>=0&&
+       (r.matched||r.pending_count)){
+      const link=node("a","公开研究 · "+(r.matched?"可选 "+r.matched+" 家（与承约方同名）　查看与选择 →":
+        "母公司关系待核　查看依据 →"),"owner-notice");
       link.href="#research";
       return link;
     }

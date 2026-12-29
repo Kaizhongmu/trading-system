@@ -80,6 +80,47 @@ class PublicCompany(unittest.TestCase):
             self.assertEqual([c["symbol"] for c in result["companies"]], ["TLA"])
             self.assertEqual(result["coverage"]["unmatched"], 1)
 
+    def test_indirect_awards_do_not_change_a_direct_company_scope(self):
+        self.detail["recipient"]["parent_recipient_name"] = "Test Lantern Corp"
+        result = self.collect()
+        self.assertTrue(company.verify(self.home, self.proposal, result))
+        self.assertEqual(len(result["companies"]), 1)
+        proposal = copy.deepcopy(self.proposal)
+        row = result["companies"][0]
+        more = next(e for e in row["evidence"] if e["match"] == "parent_name")
+        extra = company.ref(["other sector", more["ref"]])
+        destination = proposal["directions"][0]
+        indirect = next(e for e in destination["evidence"] if e["ref"] == more["ref"])
+        destination["evidence"].remove(indirect)
+        proposal["directions"].append(dict(ref=extra, evidence=[indirect]))
+        row["directions"].append(extra)
+        more["direction"] = row["direction"] = extra
+        before = copy.deepcopy(result)
+        direct, indirect = company.choice_rows(proposal, result)
+        self.assertEqual(direct[0]["directions"], [destination["ref"]])
+        self.assertEqual(direct[0]["direction"], destination["ref"])
+        self.assertEqual([e["match"] for e in direct[0]["evidence"]], ["supplier_name"] * 2)
+        self.assertNotIn(more["ref"], direct[0]["reasons"]["demand_fit"]["article_refs"])
+        self.assertEqual(indirect[0]["evidence"], [more])
+        self.assertEqual(result, before)
+
+    def test_parent_only_or_inconsistent_identity_never_enables_a_choice(self):
+        self.files[company._URLS["listed"]] = directory(
+            "listed", "ALT|Unrelated Assets - Common Stock|Q|N|N|100|N|N")
+        result = self.collect()
+        self.assertTrue(company.verify(self.home, self.proposal, result))
+        direct, pending = company.choice_rows(self.proposal, result)
+        self.assertFalse(direct)
+        self.assertEqual([r["symbol"] for r in pending], ["SKY"])
+        e = result["companies"][0]["evidence"][0]
+        e["match"] = "supplier_name"
+        self.assertFalse(company.choice_rows(self.proposal, result)[0])
+        e["parent"] = None
+        self.assertFalse(company.choice_rows(self.proposal, result)[0])
+        e["supplier"] = result["companies"][0]["name"]
+        with self.assertRaisesRegex(ValueError, "PUBLIC_EVIDENCE"):
+            company.choice_rows(self.proposal, result)
+
     def test_missing_or_inconsistent_pair(self):
         url = company._URLS["other"]
         self.files[url] = directory("other", "SKY|Test Sky Inc. Common Stock|N|SKY|N|100|N|SKY",

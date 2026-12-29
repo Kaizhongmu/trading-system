@@ -19,7 +19,7 @@
   }
   function observation(e){
     const body=box("public-observation",p(e.fact||[e.buyer,e.supplier].join(" → ")));
-    if(e.parent)body.append(p("合同所列母公司 · "+e.parent+"，未核实对母公司收入的影响。"));
+    if(e.parent)body.append(p("采购记录所列上级单位 · "+e.parent+"（关系待核）"));
     const line=p((e.stage||"阶段待核")+" · 实收 "+time(e.observed_at)+" · ");
     line.append(source(e.url,"查看合同 ↗",award));body.append(line);
     return body;
@@ -74,13 +74,27 @@
     return details("抽样范围、目录版本与缺项",out);
   }
 
-  // An edit lives only in this tab and only for this exact census and saved preference.
+  function pendingPanel(rows,byRef){
+    const list=box("public-companies");
+    for(const row of rows){
+      const card=box("public-pending",p(row.symbol+" · "+row.name));
+      for(const e of row.evidence){
+        const t=byRef.get(e.direction);
+        card.append(details("承约方 · "+(e.supplier||"待核")+" · "+t.segment,observation(e)));
+      }
+      list.append(card);
+    }
+    return box("",node("h4","母公司关系待核 · "+rows.length+" 家"),
+      p("采购记录不足以确认集团归属。需另核发行人披露，本栏线索不计分、不可勾选。","warn"),list);
+  }
+
+  // Only the same version, policy and eligible set may reuse an unsaved edit.
   let draft=null;
   const fresh=(d,r)=>d.mode==="fixture"?Date.parse(d.as_of)<Date.parse(r.next_at):Date.now()<Date.parse(r.next_at);
-  function chooser(d,r,submit,byRef){
-    const c=r.census, pref=r.preference?.census===c.version?r.preference:null;
-    const key=[d.mode,c.version,pref?.version].join("/");
-    const saved=new Set(pref?.symbols||[]);
+  function chooser(d,r,submit,byRef,eligible){
+    const c=r.census,pref=r.preference;
+    const key=JSON.stringify([d.mode,c.version,pref?.version,r.choice_basis,[...eligible].sort()]);
+    const saved=new Set((pref?.symbols||[]).filter(s=>eligible.has(s)));
     if(draft?.key!==key)draft={key,picks:new Set(saved)};
     const edit=draft, inputs=[],list=box("public-companies"), message=p("");
     message.setAttribute("role","status");
@@ -88,7 +102,7 @@
       if(draft!==edit||!send.isConnected||send.disabled||edit.busy||edit.done)return;
       if(!fresh(d,r)){message.textContent="本轮已过期，请读取新一批候选。";send.disabled=true;return;}
       const symbols=[...edit.picks].sort();
-      if(!symbols.length||symbols.length>50)return;
+      if(!symbols.length||symbols.length>50||!symbols.every(s=>eligible.has(s)))return;
       edit.busy=true;edit.error=false;sync();
       try{await submit({public_census:c.version,previous:pref?.version??null,symbols});edit.done=true;}
       catch{edit.error=true;}
@@ -124,12 +138,12 @@
       for(const item of Object.values(row.reasons||{}))if(item.reason)evidence.append(p(item.reason));
       for(const item of row.gaps||[])evidence.append(p(item));
       for(const item of row.evidence)evidence.append(observation(item));
-      body.append(details((row.evidence.some(e=>!e.parent)?"承约方同名":"母公司线索")+" · 依据与六项初评",evidence));
+      body.append(details("承约方同名 · 依据与六项初评",evidence));
       list.append(body);inputs.push(check);
     }
     edit.sync=sync;sync();
     const out=box("",list,p("仅保存在本机，正式跟踪名单和盘中标的保持不变。"),box("buttons",send,message));
-    if(pref)out.append(p("本版已保存 · "+pref.symbols.join("、")+" · "+time(pref.at)));
+    if(saved.size)out.append(p("本版已保存 · "+[...saved].join("、")+" · "+time(pref.at)));
     return out;
   }
   function linked(d,r){
@@ -143,18 +157,26 @@
        !(Date.parse(a.at)<=Date.parse(h.at)&&Date.parse(h.at)<=limit)))return false;
     if(r.status==="ready"&&(!c||!fresh(d,r)))return false;
     if(!c)return !pref;
-    if(!h||!valid(c.version)||c.proposal!==a.version||!Array.isArray(c.companies)||
+    if(r.status!=="ready"||!h||!valid(c.version)||c.proposal!==a.version||!Array.isArray(c.companies)||
+       r.choice_basis!=="supplier-name/1"||r.matched!==c.companies.length||
+       !Array.isArray(r.pending_companies)||r.pending_count!==r.pending_companies.length||
        !(Date.parse(h.at)<=Date.parse(c.at)&&Date.parse(c.at)<=limit))return false;
     const symbols=new Set(c.companies.map(row=>row.symbol));
+    const pending=new Set(r.pending_companies.map(row=>row.symbol));
     if(pref&&(pref.census!==c.version||!valid(pref.version)||!Array.isArray(pref.symbols)||
-       !(Date.parse(c.at)<=Date.parse(pref.at)&&Date.parse(pref.at)<=limit)||!pref.symbols.every(s=>symbols.has(s))))return false;
+       !(Date.parse(c.at)<=Date.parse(pref.at)&&Date.parse(pref.at)<=limit)||
+       !pref.symbols.every(s=>symbols.has(s)||pending.has(s))))return false;
+    const visible=e=>refs.has(e.direction)&&Date.parse(e.observed_at)<=Date.parse(c.at);
+    if(pending.size!==r.pending_count||!r.pending_companies.every(row=>
+       row.evidence?.length&&row.evidence.every(visible)))return false;
     return symbols.size===c.companies.length&&c.companies.every(row=>
       row.directions?.length&&row.directions.every(k=>refs.has(k))&&row.evidence?.length&&
-      row.evidence.every(e=>Date.parse(e.observed_at)<=Date.parse(c.at)&&(!e.direction||row.directions.includes(e.direction))));
+      row.evidence.every(e=>visible(e)&&row.directions.includes(e.direction)&&
+        e.match==="supplier_name"&&e.parent===null));
   }
   function panel(d,submit){
     const r=d?.owner_flow?.public_research;
-    if(!r||!["local","fixture"].includes(d.mode)||"run" in d)return null;
+    if(!r||!["local","fixture"].includes(d.mode)||"run" in d){draft=null;return null;}
     const {proposal:a,handoff:h,census:c}=r;
     const out=box("public-research",node("h4","公开采购 · "+(statuses[r.status]||"状态待核")));
     if(r.reason)out.append(p(r.reason,"warn"));
@@ -166,10 +188,13 @@
           s.status==="NO_HITS"?"索引为空":"未取得可用索引")));
       out.append(details("新闻索引 · 新增 "+h.inserted+" 条线索 · "+sources.length+" 家媒体",stats));
     }
-    if(r.status!=="ready")draft=null;
+    if(r.status!=="ready"||!c?.companies?.length)draft=null;
     if(!["ready","running-agent2","blocked"].includes(r.status)||(!a&&r.status!=="ready")){
       if(r.next_at)out.append(p("下次检查 · "+time(r.next_at)));
       return out;
+    }
+    if(r.status==="ready"&&r.choice_basis!=="supplier-name/1"){
+      draft=null;return p("当前版本未区分直接承约方和待核线索，请更新后再保存研究意向。","warn");
     }
     if(!linked(d,r)){
       draft=null;return p("公开采购研究已过期或版本无法对应，请重新读取。","warn");
@@ -178,10 +203,17 @@
     if(pending)out.append(pending);
     const byRef=new Map(a.directions.map(t=>[t.ref,t]));
     out.append(p("Agent 1 · "+byRef.size+" 个方向"+(h?" → 已自动交接":" · 尚无交接回执")+
-      (c?" → Agent 2 · "+c.companies.length+" 家匹配公司":"")+" · "+time(c?.at||h?.at||a.at)),
+      (c?" → Agent 2 · 可选 "+r.matched+" 家（与承约方同名）":"")+" · "+time(c?.at||h?.at||a.at)),
       p("仅抽样美国联邦采购。承诺金额不代表公司收入。交易资格与财务资料待核，缺分不排名。","note"));
-    if(c?.companies.length&&r.status==="ready")out.append(chooser(d,r,submit,byRef));
-    else if(c&&!c.companies.length)out.append(p("尚无可唯一匹配的公司。"));
+    if(c){
+      const eligible=new Set(c.companies.map(row=>row.symbol));
+      const held=(r.preference?.symbols||[]).filter(s=>!eligible.has(s));
+      if(held.length)out.append(p("历史已存、现待核 · "+held.join("、")+" · "+time(r.preference.at)+
+        "。这些代码不会随新选择提交。","warn"));
+      if(eligible.size)out.append(chooser(d,r,submit,byRef,eligible));
+      else out.append(p("本轮暂无可直接匹配的承约方。"));
+      if(r.pending_count)out.append(pendingPanel(r.pending_companies,byRef));
+    }
     out.append(node("h4","方向依据与反证"),...a.directions.map(trend),
       p("方向版 "+short(a.version)+" · 交接版 "+short(h?.version)+" · 公司版 "+short(c?.version)+
         (r.status==="ready"?" · 有效至 "+time(r.next_at):"")),

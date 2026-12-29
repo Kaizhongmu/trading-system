@@ -310,38 +310,62 @@ def project(book, settings, at, runtime, *, compact=False):
             result["active_since"] = active[2]
         else:
             result.update(status="waiting", reason="等待本轮研究实际执行或交接回执。")
+    if status == "ready":
+        from .public_company import CHOICE_BASIS, choice_rows
+
+        proposal, handoff, census = _ready(book, state, at)
+        eligible, pending = choice_rows(proposal, census)
+        result.update(matched=len(eligible), pending_count=len(pending), choice_basis=CHOICE_BASIS)
     if compact:
-        # The live tab needs only a notice and versioned activity, not article or directory data.
+        # The full and compact views must count the same selectable companies, including older editions.
         result.pop("headlines", None)
-        if status == "ready":
-            result.update(matched=state["matched"])
         return result
     if "handoff" not in state:
         return result
     if status == "ready":
-        proposal, handoff, census = _ready(book, state, at)
         preference = _pinned(book, "public_preference", at)
-        result.update(census={k:v for k,v in census.items() if k != "unresolved"},
-                      preference=preference if preference.get("census") == state["census"] else None,
-                      matched=len(census["companies"]))
+        visible = {k:v for k,v in census.items() if k not in ("unresolved", "companies")}
+        result.update(census=dict(visible, companies=eligible), pending_companies=pending,
+                      preference=preference if preference.get("census") == state["census"] else None)
     else:
         proposal, handoff = _proposal(book, state, at)
     result.update(proposal={k:v for k,v in proposal.items() if k != "receipts"}, handoff=handoff)
     return result
 
 
+def _selectable(book, settings, body, at):
+    from .public_company import choice_rows
+
+    state = _pinned(book, "public_cycle", at)
+    check(state.get("status") == "ready" and state["scope"] == _scope(book, settings, at)
+          and state["census"] == body["public_census"] and instant(at) < instant(state["next_at"]),
+          "CHOICE_CHANGED")
+    proposal, _, census = _ready(book, state, at)
+    eligible, _ = choice_rows(proposal, census)
+    check(0 < len(body["symbols"]) <= 50 and set(body["symbols"]) <= {r["symbol"] for r in eligible},
+          "INELIGIBLE_COMPANY")
+    return state
+
+
+def current_preference(book, settings, body, at, receipt):
+    """Idempotent retries must not report a superseded or ineligible bookmark as saved."""
+    latest = _pinned(book, "public_preference", at)
+    check(receipt and receipt.get("action") == "public_census" and receipt["version"] == latest.get("version")
+          and latest.get("symbols") == body["symbols"] and latest.get("census") == body["public_census"]
+          and latest.get("previous") == body["previous"],
+          "CHOICE_CHANGED")
+    state = _selectable(book, settings, body, at)
+    check(latest.get("proposal") == state["proposal"], "CHOICE_CHANGED")
+    return receipt
+
+
 def preference(book, settings, body, at):
     """A local research bookmark, never an Agent 3 scope or formal decision."""
-    state = _pinned(book, "public_cycle", at)
     last = _pinned(book, "public_preference", at)
-    check(state.get("status") == "ready" and state["scope"] == _scope(book, settings, at)
-          and state["census"] == body["public_census"] and instant(at) < instant(state["next_at"])
-          and body["previous"] == (last.get("version") if last.get("census") == state["census"] else None),
+    check(body["previous"] == (last.get("version") if last.get("census") == body["public_census"] else None),
           "CHOICE_CHANGED")
-    _, _, census = _ready(book, state, at)
-    check(0 < len(body["symbols"]) <= 50 and set(body["symbols"]) <= {r["symbol"] for r in census["companies"]},
-          "INELIGIBLE_COMPANY")
+    state = _selectable(book, settings, body, at)
     return _send(book, "public_preference", dict(
-        at=at, census=census["version"], proposal=state["proposal"], symbols=body["symbols"],
+        at=at, census=state["census"], proposal=state["proposal"], symbols=body["symbols"],
         previous=body["previous"], effective="research", production=False,
     ))
