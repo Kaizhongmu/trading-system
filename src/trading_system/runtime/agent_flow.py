@@ -620,7 +620,7 @@ class _Flow:
                         and used.get("census") == state.get("census") and state["status"] == "ready"):
                     self.link("agent1", "agent2", used["at"], handoff["version"])
                     count, pending = research.get("matched"), research.get("pending_count")
-                    detail = (f"已核同版目录，可选 {count} 家，另有 {pending} 家关系待核"
+                    detail = (f"已核同版目录，可选 {count} 家，关系待核 {pending} 家（可重叠）"
                               if count is not None and pending is not None else "已核同版目录，匹配资格待查")
                     event("agent2", "delivered", used["at"], used["census"], detail)
             if state["status"] == "blocked":
