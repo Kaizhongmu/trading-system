@@ -19,6 +19,7 @@ _RUNNING = ("running-agent1", "running-agent2")
 _BLOCKED = {
     "source": "未取得完整采购收件，或原件、时间核对未通过。",
     "evidence": "未找到两家不同采购机关对同一细分的独立正向合同。",
+    "no_demand": "本批未取得合格的买方新闻或跨机关合同。请查看各来源缺项。",
     "directory_unavailable": "交易所目录不完整、过期或版本不一致。",
     "no_match": "目录中未找到能够核对的承约方或母公司，不能据此判为未上市。",
     "company": "公司材料与交接版本无法核对，暂停展示。",
@@ -72,7 +73,8 @@ def _ready(book, state, at):
 
 
 def _state(book, state, at, status, **fields):
-    body = {key: state[key] for key in ("scope", "batch", "started_at", "headlines", "proposal", "handoff")
+    body = {key: state[key] for key in ("scope", "batch", "started_at", "headlines", "proposal",
+                                        "handoff", "buyer_news")
             if key in state}
     return _send(book, "public_cycle", dict(body, at=at, status=status, **fields))
 
@@ -150,11 +152,16 @@ def _deliver(book, state, at, result):
         return _block(book, state, at, "source" if first else "company")
     if first:
         passed = verified and data["weeks"] == state["scope"]["weeks"] and bool(data["directions"])
+        if verified and "buyer_news" in data:
+            state = dict(state, buyer_news=data["buyer_news"])
         review = _send(book, "public_source_check", dict(
             at=at, batch=state["batch"], proposal=data["version"], passed=passed, kind="machine",
             coverage=data["coverage"], gaps=data["gaps"], method=_METHOD,
+            **({"buyer_news": state["buyer_news"]} if "buyer_news" in state else {}),
         ))
         if not passed:
+            if not data["directions"] and "buyer_news" in state:
+                return _block(book, state, at, "no_demand")
             empty = not data["directions"] and not any(r.get("error") for r in data["receipts"])
             return _block(book, state, at, "evidence" if empty else "source")
         book.send("public_proposal", data["version"], data)
@@ -167,6 +174,16 @@ def _deliver(book, state, at, result):
     proposal, handoff = _proposal(book, state, at)
     if data.get("proposal") != proposal["version"]:
         return _block(book, state, at, "company")
+    if verified and data.get("status") == "no_match" and data.get("news_review") and not data["companies"]:
+        # A complete empty lookup is a real Agent 2 receipt, not a company delivery.
+        # Keep its direction evidence visible without polling the same news every six hours.
+        checked = _send(book, "public_news_checked", dict(
+            at=at, actor="agent2", handoff=handoff["version"], proposal=proposal["version"],
+            census=data["version"], directory_at=data["directory_at"], news_review=data["news_review"],
+        ))
+        return _state(book, state, at, "blocked", checked=checked["version"],
+                      reason="Agent 2 已核对本版，未找到可唯一匹配的同名证券。未具名项目不推定受益公司。",
+                      next_at=_due(proposal["at"], proposal["weeks"]))
     if not verified or data.get("status") != "research_candidates" or not data["companies"]:
         err = data.get("status")
         return _block(book, state, at, err if err in ("directory_unavailable", "no_match") else "company",
@@ -181,18 +198,19 @@ def _deliver(book, state, at, result):
 
 
 def _collect(folder, weeks, proposal):
-    from . import public_company, public_discovery, public_headlines
+    from . import buyer_news, public_company, public_discovery, public_headlines
 
     if proposal:
         data = public_company.collect(folder, proposal)
         unavailable = data["status"] == "directory_unavailable"
-        return data, public_company.verify(folder, proposal, data, unavailable=unavailable), None
+        empty = data["status"] == "no_match" and bool(data.get("news_review"))
+        return data, public_company.verify(folder, proposal, data, unavailable=unavailable, empty=empty), None
     try:
         news = public_headlines.collect(folder, weeks=weeks)
     except (ValueError, OSError, KeyError, TypeError):
         news = None
-    data = public_discovery.collect(folder, weeks=weeks)
-    return data, public_discovery.verify(folder, data), news
+    data = public_discovery.collect(folder, weeks=weeks, buyer_fetch=buyer_news.fetch)
+    return data, public_discovery.verify(folder, data, empty=not data["directions"]), news
 
 
 def _background(*args):
@@ -320,6 +338,8 @@ def project(book, settings, at, runtime, *, compact=False):
         # The full and compact views must count the same selectable companies, including older editions.
         result.pop("headlines", None)
         return result
+    if "buyer_news" in state:
+        result["buyer_news"] = state["buyer_news"]
     if "handoff" not in state:
         return result
     if status == "ready":
@@ -327,9 +347,20 @@ def project(book, settings, at, runtime, *, compact=False):
         visible = {k:v for k,v in census.items() if k not in ("unresolved", "companies")}
         result.update(census=dict(visible, companies=eligible), pending_companies=pending,
                       preference=preference if preference.get("census") == state["census"] else None)
+        if "news_review" in census:
+            result["news_review"] = census["news_review"]
     else:
         proposal, handoff = _proposal(book, state, at)
-    result.update(proposal={k:v for k,v in proposal.items() if k != "receipts"}, handoff=handoff)
+        if "checked" in state:
+            checked = _edition(book, "public_news_checked", state["checked"], at)
+            check(checked["proposal"] == proposal["version"] and checked["handoff"] == handoff["version"]
+                  and checked["actor"] == "agent2" and instant(handoff["at"]) <= instant(checked["at"])
+                  <= instant(state["at"]), "NEWS_HANDOFF")
+            result.update(news_review=checked["news_review"], news_checked=checked["version"],
+                          directory_at=checked["directory_at"], checked_census=checked["census"])
+    check(state.get("buyer_news") == proposal.get("buyer_news"), "NEWS_VERSION")
+    result.update(proposal={k:v for k,v in proposal.items() if k not in ("receipts", "buyer_receipts")},
+                  handoff=handoff)
     return result
 
 

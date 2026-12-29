@@ -167,12 +167,17 @@ def _parent(fd, source, item):
 def _companies(fd, proposal, index, details, pins):
     matched, unresolved, customers = {}, [], set()
     for direction in proposal["directions"]:
+        news = direction.get("origin") == "buyer_news"
         for item in direction["evidence"]:
+            if news and not item["supplier"]:
+                unresolved.append(dict(supplier=None, direction=direction["ref"], ref=item["ref"],
+                                       parent=None, reason="NO_NAMED_SUPPLIER"))
+                continue
             supplier = _name(item["supplier"])
             customers.add(supplier)
             rows = index.get(supplier, [])
             parent = None
-            if not rows:
+            if not rows and not news:
                 parent = _parent(fd, details.get(item["award_id"]), item)
                 if parent:
                     rows = index.get(_name(parent), [])
@@ -193,7 +198,9 @@ def _companies(fd, proposal, index, details, pins):
     for row in matched.values():
         # A contract is an early demand clue only. Never impute sales, adoption,
         # issuer-level demand from a subsidiary, or scores from the industry tag.
-        refs = [e["ref"] for e in row["evidence"] if not e["parent"]]
+        refs = [e["ref"] for e in row["evidence"] if not e["parent"] and e.get("origin") != "buyer_news"]
+        if any(e.get("origin") == "buyer_news" for e in row["evidence"]):
+            row["gaps"].append("新闻所列供应商仅核对同名证券，未核发行人身份，不据此评分。")
         basis = {}
         if refs:
             basis["demand_fit"] = dict(stage="early_signal", article_refs=refs,
@@ -237,8 +244,21 @@ def choice_rows(proposal, census):
     return eligible, pending
 
 
+def _news_review(directions, companies):
+    for direction in directions:
+        if direction.get("origin") != "buyer_news":
+            continue
+        items = direction["evidence"]
+        key = direction["ref"]
+        matched = sorted(c["symbol"] for c in companies
+                         if any(e["direction"] == key for e in c["evidence"]))
+        yield dict(direction=key, suppliers=len({_name(e["supplier"]) for e in items if e["supplier"]}),
+                   unknown=sum(not e["supplier"] for e in items), matched=matched)
+
+
 def _build(fd, proposal, started, clock, read_batch):
     gaps = []
+    has_news = any(d.get("origin") == "buyer_news" for d in proposal["directions"])
     sources = read_batch(_URLS.items())
     index, coverage = _index(fd, sources)
     requests = {}
@@ -246,6 +266,8 @@ def _build(fd, proposal, started, clock, read_batch):
         gaps.append("交易所目录缺失、格式不符、过期或两份版本不一致，暂不匹配。")
     else:
         for direction in proposal["directions"]:
+            if direction.get("origin") == "buyer_news":
+                continue  # Never look for news suppliers in the federal awards API.
             for item in direction["evidence"]:
                 key = _name(item["supplier"])
                 request = _parent_request(item)
@@ -265,13 +287,20 @@ def _build(fd, proposal, started, clock, read_batch):
                     parent_requested=len(details), parent_deferred=max(0, len(requests) - len(details)))
     if any("error" in s for s in details):
         gaps.append("部分合同详情未取到，母公司关系待核。")
-    gaps.extend(["仅比对联邦采购样本和 Nasdaq、NYSE 普通证券名称，非行业全覆盖。未命中不代表未上市。",
+    sample = "新闻及联邦采购样本" if has_news else "联邦采购样本"
+    gaps.extend([f"仅比对{sample}和 Nasdaq、NYSE 普通证券名称，非行业全覆盖。未命中不代表未上市。",
                  "未核停牌、发行人身份及近四季财务。仅供研究，缺分不排名。"])
     status = "directory_unavailable" if index is None else "research_candidates" if companies else "no_match"
-    return dict(status=status, proposal=proposal["version"], started_at=started, at=clock(),
-                directory_at=directory_at, directory_observed_at=observed,
-                coverage=coverage, sources=sources, companies=companies, unresolved=unresolved,
-                weights=WEIGHTS.copy(), gaps=gaps)
+    result = dict(status=status, proposal=proposal["version"], started_at=started, at=clock(),
+                  directory_at=directory_at, directory_observed_at=observed,
+                  coverage=coverage, sources=sources, companies=companies, unresolved=unresolved,
+                  weights=WEIGHTS.copy(), gaps=gaps)
+    if has_news:
+        coverage["matched_contracts"] = sum(e.get("origin") != "buyer_news"
+                                            for c in companies for e in c["evidence"])
+        if index is not None:
+            result["news_review"] = list(_news_review(proposal["directions"], companies))
+    return result
 
 
 def collect(home, proposal, *, clock=directory._now, fetch=_fetch):
@@ -294,7 +323,7 @@ def collect(home, proposal, *, clock=directory._now, fetch=_fetch):
         return dict(result, version=version)
 
 
-def verify(home, proposal, result, *, unavailable=False):
+def verify(home, proposal, result, *, unavailable=False, empty=False):
     """Replay source bytes. Verifying a rejection never verifies companies."""
     try:
         if not public_discovery.verify(home, proposal) or proposal["version"] != result["proposal"]:
@@ -303,7 +332,8 @@ def verify(home, proposal, result, *, unavailable=False):
             return False
         data = {k: v for k, v in result.items() if k != "version"}
         version = ref(data)
-        expected = "directory_unavailable" if unavailable else "research_candidates"
+        check(not (unavailable and empty), "PUBLIC_STATUS")
+        expected = "directory_unavailable" if unavailable else "no_match" if empty else "research_candidates"
         if version != result["version"] or result["status"] != expected:
             return False
         with directory._vault(Path(home) / "companies") as fd:
@@ -338,6 +368,6 @@ def verify(home, proposal, result, *, unavailable=False):
             rebuilt = _build(fd, proposal, result["started_at"], lambda: result["at"], replay)
             if rebuilt["status"] != expected or ref(rebuilt) != version:
                 return False
-            return not rebuilt["companies"] if unavailable else bool(rebuilt["companies"])
+            return not rebuilt["companies"] if unavailable or empty else bool(rebuilt["companies"])
     except _ERRORS:
         return False

@@ -133,3 +133,64 @@ test("maximum 50, rejected save stays unconfirmed and retries do not imply succe
   assert.ok(inputs[50].disabled);await page.save.click();
   assert.match(page.text,/尚未确认保存/);assert.equal(page.save.disabled,false);
 });
+function newsFixture(){
+  const env=boot(),r=env.r;
+  r.buyer_news={version:ref(7),observed_at:at,indexed:4,opened:3,accepted:1,observations:1,
+    duplicates:1,unconfirmed:1,unknown_supplier:1,gaps:["有一份公告未披露供应商"]};
+  const e={origin:"buyer_news",ref:ref(8),buyer:"示例需求方",supplier:null,title:"公告标题",fact:"项目投入使用",
+    stage:"已上线",url:"https://www.gov.uk/government/news/test-1",publisher:"示例机构",
+    published_at:"2026-01-04T12:00:00Z",observed_at:at};
+  const t={ref:ref(9),origin:"buyer_news",sector:"公共服务",segment:"样例项目",demand:"单项目观察",evidence:[e]};
+  r.proposal.directions.push(t);
+  return {...env,e,t};
+}
+test("buyer coverage remains visible without a proposal and keeps news separate from contracts",()=>{
+  const {r,d,panel}=newsFixture();
+  const page=panel(d);
+  assert.match(page.text,/GOV.UK.*Open Government Licence.*读取正文 3 篇.*有一份公告未披露供应商/);
+  assert.match(page.text,/1 份合同.*样例项目 · 需求方新闻 · 1 项观察.*单项目观察.*公告标题.*项目投入使用/);
+  assert.match(page.text,/供应商未知，不匹配证券.*示例机构.*发布.*实收/);
+  assert.equal(page.all.filter(x=>x.href==="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/").length,1);
+  assert.equal(page.all.filter(x=>x.href==="https://www.gov.uk/government/news/test-1").length,1);
+  assert.equal(page.inputs.length,1);
+  delete r.proposal;delete r.handoff;delete r.census;r.status="blocked";
+  assert.match(panel(d).text,/需求方新闻.*未注明供应商 1 项/);
+  r.buyer_news.observed_at=r.next_at;
+  assert.doesNotMatch(panel(d).text,/有一份公告/);
+});
+test("news results count only the same direction and supplier in a company card",()=>{
+  const {r,d,panel,e,t}=newsFixture();
+  r.news_review=[{direction:ref(2),suppliers:1,matched:["EX"],unknown:0}];
+  assert.match(panel(d).text,/暂无本方向的公司核对回执/);
+  r.news_review=[{direction:t.ref,suppliers:0,matched:["EX"],unknown:1}];
+  assert.match(panel(d).text,/缺供应商 1 项.*暂无同版公司匹配/);
+  const row=r.census.companies[0];
+  row.directions.push(t.ref);
+  assert.equal(panel(d).inputs.length,0);
+  e.supplier="示例";
+  row.evidence.push({...e,direction:t.ref,match:"supplier_name",parent:null});
+  Object.assign(r.news_review[0],{suppliers:1,unknown:0});
+  assert.match(panel(d).text,/公司卡同版匹配 EX/);
+  row.evidence[1].ref=ref(1);
+  assert.equal(panel(d).inputs.length,0);
+});
+test("only exact GOV.UK news links are clickable and future publications are hidden",()=>{
+  const {d,panel,e}=newsFixture();
+  for(const url of [e.url+"?bad=1",e.url+"/extra",e.url+"X",e.url.replace("www.gov.uk","example.org")]){
+    e.url=url;
+    assert.equal(panel(d).all.some(x=>x.href===url),false);
+    assert.match(panel(d).text,/原始链接待核/);
+  }
+  e.published_at="2026-01-07T00:00:00Z";
+  assert.doesNotMatch(panel(d).text,/项目投入使用/);
+});
+test("revision after receipt and mixed news editions withdraw the cards",()=>{
+  const {r,d,panel,e}=newsFixture();
+  r.proposal.buyer_news={version:ref(8)};
+  assert.equal(panel(d).inputs.length,0);
+  r.proposal.buyer_news.version=r.buyer_news.version;
+  e.updated_at="2026-01-05T10:30:00Z";
+  assert.match(panel(d).text,/发布.*修订.*实收/);
+  e.updated_at="2026-01-05T14:00:01Z";
+  assert.equal(panel(d).inputs.length,0);
+});

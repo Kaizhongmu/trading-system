@@ -2,6 +2,12 @@
 
 [工作台](http://127.0.0.1:8769/#research)的「研究交接」显示原件、复核、盲评、驳回和交付状态。收件路径都在本机私有工作台根目录下，以下命令从仓库顶层运行。`$HOME` 下示例中的路径由使用者指定。原件使用仅本人可读的实文件，目录权限 `0700`、文件权限 `0600`。请勿把原文、真实名单或申请单放进仓库。
 
+## 公开研究中的需求方新闻
+
+在「方向与公司」展开「公开需求」。沿用公开研究的空闲时段和周期，启动时传入 `--no-public-research` 可整条停用。财经 RSS 仍只登记标题。另从 [GOV.UK 跨部门新闻](https://www.gov.uk/search/news-and-communications)按时间读取前 150 条新闻稿索引，按采购、扩容、上线或取消等动作，最多打开 8 篇[原文](https://content-api.publishing.service.gov.uk/get-started.html)。不发送公司、股票或持仓信息。资料来源为 GOV.UK，© Crown copyright，按 [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/) 使用。
+
+同一项目的转载只计一次。标题、引用、意向和试点不能单独证明采购或上线。单个项目只列观察。展开方向可查原文、首次发布、修订和本机收件时间。与美国联邦合同分开计数，不计入七刊正文覆盖。Agent 2 按同一方向版本匹配已具名的供应商，未命名或无法唯一匹配时说明原因。名称相同不能证明发行人身份、收入、交易资格或量化准入。保存研究意向不修改正式名单。
+
 ## 从线索到草稿
 
 ```sh
