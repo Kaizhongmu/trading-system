@@ -1475,6 +1475,40 @@ test("one issued slot binds the clock, selection, verified digest, window and da
   assert.equal(ctx.boardContext(d).prediction,null);
 });
 
+test("both panels retire the last slot on the selected cadence even on an early close",()=>{
+  const day="2026-11-27",symbol="AAA",end=day+"T12:54:00-05:00";
+  let now=Date.parse(end);
+  const ctx=vm.createContext({page:"live",mode:"",study:()=>null,separateDayTrial:()=>null,tr:x=>x,
+    Date:class extends Date{static now(){return now;}},previousIssue:()=>null,hm:x=>x,window:{},
+    panel:t=>({lines:[t],classList:{add(){}},append(x){this.lines.push(x);}}),p:x=>x,gaps:x=>x});
+  const part=(a,b)=>code.slice(code.indexOf(a),code.indexOf(b));
+  vm.runInContext(part("function currentLocal(","function dayFresh(")+part("function boardContext(","function showBoard(")+
+    part("function slotMessage(","function minuteText("),ctx);
+  const selection={symbol,minutes:2},status={symbol,slot:101,day,end,state:"STOPPED",next_end:null,next_due:null};
+  const live={day,symbol,slot:101,end,at:day+"T12:54:08-05:00",prediction:{status:"NO_PREDICTION",gaps:["MARKET_NO_MINUTES"]}};
+  const d={mode:"local",day,selection,slot_status:status,market:{phase:"during"},live};
+  const line=()=>ctx.slotNotice(d,selection,live.prediction).lines.join(" ");
+  now=Date.parse(end)+119999;
+  assert.match(ctx.boardContext(d).reason,/本格停报/);assert.doesNotMatch(line(),/已结束/);
+  now++;
+  assert.match(ctx.boardContext(d).reason,/当日预测窗口已结束.*仅结算.*末格停报.*MARKET_NO_MINUTES/);
+  assert.match(line(),/当日预测窗口已结束.*只结算到期结果/);
+  assert.equal(ctx.boardContext(d).prediction,null);
+  for(const patch of [{mode:"replay"},{chart:{historical:true}},{selection:{symbol,minutes:3}},
+    {slot_status:{...status,next_due:day+"T12:56:08-05:00"}},{slot_status:{...status,symbol:"ZZZ"}}]){
+    assert.doesNotMatch(ctx.boardContext({...d,...patch}).reason,/当日预测窗口已结束/);
+  }
+  assert.match(ctx.boardContext({...d,market:{phase:"after"}}).reason,/已收盘/);
+  for(const state of ["FAULT","NO_RECEIPT"]){
+    const message=ctx.boardContext({...d,slot_status:{...status,state}}).reason;
+    assert.match(message,/末格.*运行记录/);assert.doesNotMatch(message,/MARKET_NO_MINUTES/);
+  }
+  const expired={...live,prediction:{mean_bps:.2,expires_at:day+"T12:56:00-05:00"}};
+  const past={...d,live:expired,slot_status:{...status,state:"ISSUED"}};
+  assert.match(ctx.boardContext(past).reason,/末格记录请在历史区查阅/);
+  assert.doesNotMatch(ctx.slotNotice(past,selection,expired.prediction).lines.join(" "),/等待下一格/);
+});
+
 test("a visible desk reads the existing slot at its due time and retires old selections",()=>{
   const now=Date.parse("2026-11-27T09:36:04-05:00");
   let timer=null, n=0;
@@ -1678,4 +1712,42 @@ test("the day view separates a covered event window from a missing receipt and r
   const mixed=lines({state:"uncovered",routes:[{stage:"symbol",channel:"Web Search"}]});
   assert.match(mixed,/覆盖不足.*Web Search 没有关联到本股的已核正文/);
   assert.doesNotMatch(mixed,/无已知事件/);
+});
+
+test("daily card and results explain a lag in common history without guessing the missing feed",()=>{
+  const fs=require("node:fs"),results=fs.readFileSync(require.resolve("../../web/results.js"),"utf8");
+  const board=fs.readFileSync(require.resolve("../../web/price-board.js"),"utf8");
+  const box=(tag,...children)=>({tag,children,dataset:{},append(...xs){children.push(...xs);},
+    get firstElementChild(){return children[0];},setAttribute(){},replaceChildren(...xs){children.splice(0,children.length,...xs);}});
+  const right=box("right"),ctx={document:{getElementById:id=>id==="modelPair"?right:null,createElement:box},
+    box,node:box,p:x=>x,pill:x=>x,short:x=>x,local:x=>x,window:{}};
+  vm.runInNewContext(results.slice(results.indexOf("function dayHistoryGap("),results.indexOf("function minuteCandleView(")),ctx);
+  vm.runInNewContext(board.slice(0,board.indexOf("  function hide()"))+"return {modelPair};})();",ctx);
+  const day="2026-01-14",at="2026-01-13T23:59:00-05:00";
+  const slot={status:"lagged",parameters:{ref:"test"},target:day,through:"2026-01-12"};
+  const card={version:"test-v1",symbol:"AAA",target:day,at,mu_close:2.5,day_slot:slot};
+  ctx.window.PriceBoard.modelPair({day,chart:{phase:"before",daily:{close:123.45}},as_of:day+"T08:00:00-05:00"},
+    {card,label:"诊断卡",symbol:card.symbol});
+  const detail=JSON.stringify(ctx.dayCandleView(slot,null,card.mu_close,card.version));
+  const pane=JSON.stringify(right.children[1]);
+  for(const text of [pane,detail]){
+    assert.match(text,/制卡时.*个股、市场和板块日线未齐.*共同历史截至 2026-01-12.*收盘价、上涨概率和放量概率.*收益仅供诊断/);
+    assert.doesNotMatch(text,/缺上一交易日行情|缺前收|123\.45|2026-01-14T08/);
+  }
+  assert.ok(pane.includes("生成于 "+at+" ET"));
+  assert.match(pane,/预期收益 \+2\.50 bp/);
+  const metrics=right.children[1].children.find(row=>row.className==="modelMetrics");
+  assert.deepEqual(metrics.children.map(row=>row.children[1].textContent),["—","—","—"]);
+  assert.equal(card.day_slot,slot);
+  // A peer-only gap can be inherited from the weekly baseline while the
+  // selected stock, market and sector have all arrived for the day card.
+  vm.runInNewContext(code.slice(code.indexOf("const words="),code.indexOf("function stats(")),ctx);
+  assert.equal(ctx.tr("LAGGED_DAILY"),"部分日线历史未齐");
+  const current={...card,gaps:["LAGGED_DAILY"],version:"peer-gap",implied_close:76.5,
+    day_slot:{...slot,through:"2026-01-13",status:"ready",p_up:.49,heat:{status:"ready",probability:.2}}};
+  ctx.window.PriceBoard.modelPair({day,as_of:at,chart:{phase:"before"}},
+    {card:current,label:"诊断卡",symbol:current.symbol});
+  const ready=JSON.stringify(right.children[1]);
+  assert.doesNotMatch(ready,/日线未齐|仅供诊断/);
+  assert.match(ready,/76\.50.*49\.0%.*20\.0%/);
 });

@@ -1170,6 +1170,14 @@ def _daily(book, row, at, feed, base):
         _forecast(key, _point(row["card"], field), values[key])
         for key, field in (("overnight", "on"), ("intraday", "id"), ("close", "close"))
     ]
+    # A stale three-series window still permits a return diagnostic. Do not
+    # reconstruct a binary forecast or vote that the locked card withheld.
+    close = next(p for p in points if p["target"] == "close")
+    cards = {"model": row["card"], "frozen": row.get("frozen")}
+    for line in (close["model"], *close["controls"]):
+        slot = (cards.get(line["method"]) or {}).get("day_slot")
+        if slot and slot.get("status") == "lagged" and line["available"]:
+            line.update(p_up=None, hit=None)
     panel = feed.panel(row["settings"], base["cutoff"], row["day"])
     source = [
         _bar(panel.get(base["window_end"], {}).get(symbol)) for symbol in names(row["settings"])[:3]

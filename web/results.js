@@ -151,6 +151,11 @@ function candleContext(c){
   if(c.window)flags.push(c.window.direction>0?"上升窗口":"下降窗口");
   return [...turns,...flags].join("、")||"未见特定形态";
 }
+function dayHistoryGap(slot){
+  const through=slot.through&&slot.through<slot.target?"，三路共同历史截至 "+slot.through:"";
+  return "制卡时，上一交易日的个股、市场和板块日线未齐"+through+
+    "。本卡无法推算收盘价、上涨概率和放量概率，预期收益仅供诊断。";
+}
 function dayCandleView(x,price,mu,version,y=null,closeGap=null){
   if(!x)return box("");
   const h=x.heat, c=x.candle, spec=x.parameters;
@@ -158,7 +163,7 @@ function dayCandleView(x,price,mu,version,y=null,closeGap=null){
      (y&&(y.version!==version||y.parameters!==spec.ref)))return p("日线版本不一致，暂不显示该项。","warn");
   const out=box("day-terms",box("row",node("h4",x.target+" · 下一交易日"),pill(spec.version)));
   if(x.status==="lagged"){
-    out.append(p("缺上一交易日行情。暂不计算收盘方向和交易热度。","note"));
+    out.append(p(dayHistoryGap(x),"note"));
     return out;
   }
   const hot=h?.status==="ready";
@@ -553,12 +558,14 @@ function pricingResult(r){
   out.append(stats([[isSlot?"六分钟估计":"日内估计",ret(item.model.mean_bps),bp(item.model.mean_bps)],
       ["实际",ret(item.actual_bps),bp(item.actual_bps)],
       ["实际减预测",bp(item.model.error_bps),item.actual_bps==null?"未计分":hitText(item.model.hit)],
-      ["上涨概率",pct(item.model.p_up,2),"预测波动 "+bp(item.model.sigma_bps)]]));
+      [isSlot?"上涨概率":"日内上涨概率",pct(item.model.p_up,2),"预测波动 "+bp(item.model.sigma_bps)]]));
   const mismatch=!isSlot&&r.close_gap==="CLOSE_ANCHOR_MISMATCH";
   const actual=v=>mismatch&&v.target!=="intraday"?null:v.actual_bps;
   if(mismatch)out.append(p("制卡前收 "+money(r.card_previous_close)+" 与结算前收 "+money(r.prices?.previous?.close)+
     " 不一致。保留原预测，前收到开盘、前收到收盘及上涨概率不计分。日内与交易热度单独核算。","warn"));
   if(!isSlot&&r.day_slot)out.append(dayCandleView(r.day_slot,r.implied_close,r.points.find(v=>v.target==="close")?.model?.mean_bps,r.card_version,r.day_outcome,r.close_gap));
+  if(!isSlot&&r.day_slot?.status==="lagged")out.append(p(
+    "前收至收盘仅核对收益和分布误差。原日卡未给出收盘上涨概率，不计收盘方向命中。隔夜和日内概率按各自时段的收益分布换算。","note"));
   const cols=["目标或基准","预测","上涨概率","波动","实际","实际减预测","方向","对数得分"];
   out.append(table(cols,r.points.map(v=>scoreLine(v.target,v.model,actual(v)))));
   if(r.prices){
