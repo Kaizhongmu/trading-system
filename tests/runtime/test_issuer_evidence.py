@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest import TestCase
 
 from trading_system.core import canonical, digest
-from trading_system.runtime import issuer_evidence, public_discovery
+from trading_system.runtime import issuer_evidence, owner_flow, public_discovery
 
 import test_public_cycle as cycle
 
@@ -70,6 +70,26 @@ class IssuerEvidenceTest(TestCase):
         self.assertEqual(before, self.flow.front()["owner_flow"]["public_research"])
         self.assertEqual([c["symbol"] for c in before["census"]["companies"]], ["TLA"])
         self.assertEqual([c["symbol"] for c in before["pending_companies"]], [result["symbol"]])
+
+    def test_restart_before_next_tick_supersedes_the_ready_edition(self):
+        book = self.flow.book
+        after = "2026-12-28T11:03:00-05:00"
+        book.once("restart", after, lambda: owner_flow._send(
+            book, "direction_restart", dict(at=after, previous=self.state["version"])))
+        self.assertEqual(self.inspect(at=after)["reason"], "CENSUS_EDITION")
+        self.assertEqual(self.inspect()["status"], "listed_in_exhibit_21")
+
+    def test_period_change_without_new_research_invalidates_old_packet(self):
+        self.flow.book.select(self.cutoff, symbol="UNIT", market="MARK", sector="SECT", weeks=2)
+        self.assertEqual(self.inspect()["reason"], "CENSUS_EDITION")
+
+    def test_index_never_substitutes_for_a_separate_exhibit(self):
+        index = self.fields["index"]
+        same_page = dict(index=dict(document=index["accession"] + "-index.htm"),
+                         exhibit=dict(url=index["url"]))
+        self.assertEqual(self.inspect(same_page)["reason"], "FILING_EDITION")
+        for extra in (dict(cik="456"), dict(accession="other"), dict(document_type="EX-99")):
+            self.assertEqual(self.inspect({"exhibit": extra})["reason"], "EXTRACT_KIND")
 
     def test_unknown_on_missing_mismatched_or_late_sources(self):
         for k, changes in (

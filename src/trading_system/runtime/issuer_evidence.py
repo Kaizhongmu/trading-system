@@ -9,13 +9,19 @@ from __future__ import annotations
 import re
 
 from ..core import ET, check, decode, digest, instant
-from .owner_flow import _pinned
-from .public_company import _name, choice_rows
-from .public_research import _ready
+from .owner_flow import discovery_settings
+from .public_company import _name
+from .public_research import project
 from .research_evidence import packet_reference, ref, text
 from .sec_facts import _cik, _date
 
 VERSION = "subsidiary-disclosure/1"
+_COMMON = {"kind", "reading", "recorded_at", "url"}
+_FIELDS = {
+    "sam_award": {"notice_type", "award", "recipient", "uei", "award_date", "published_at", "precision"},
+    "sec_index": {"accession", "cik", "issuer", "accepted_at", "document", "document_type"},
+    "sec_subsidiaries": {"issuer", "as_of", "subsidiary", "jurisdiction"},
+}
 
 
 def _extract(read, pin, kind, cutoff):
@@ -23,7 +29,8 @@ def _extract(read, pin, kind, cutoff):
     raw = read(pin)
     check(type(raw) is bytes and len(raw) <= 8192 and digest(raw) == pin, "EXTRACT_REF")
     row = decode(raw)
-    check(row["kind"] == kind and row["reading"] == "official_page_fields", "EXTRACT_KIND")
+    check(type(row) is dict and row.keys() == _COMMON | _FIELDS[kind]
+          and row["kind"] == kind and row["reading"] == "official_page_fields", "EXTRACT_KIND")
     check(instant(row["recorded_at"]) <= cutoff, "LATE_EXTRACT")
     return row
 
@@ -52,7 +59,8 @@ def _relationship(index, exhibit, company, item):
           and index["document_type"] == "EX-21"
           and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,150}\.html?", document), "EXHIBIT")
     base = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/"
-    check(index["url"] == base + accession + "-index.htm" and exhibit["url"] == base + document,
+    check(index["url"] == base + accession + "-index.htm" and exhibit["url"] == base + document
+          and not document.lower().endswith(("-index.htm", "-index.html")),
           "FILING_EDITION")
     accepted = instant(index["accepted_at"])
     check(_date(exhibit["as_of"]) <= accepted.astimezone(ET).date()
@@ -69,12 +77,13 @@ def _classify(book, packet, read, at):
     cutoff = instant(at)
     check(book.mode in ("local", "fixture")
           and set(packet) == {"census", "evidence", "sam", "index", "exhibit"}, "RELATION_SCOPE")
-    state = _pinned(book, "public_cycle", at)
-    check(state.get("status") == "ready" and state["census"] == packet["census"]
+    # Reuse the desk's actual scope, expiry and same-edition consumption checks,
+    # including a restart or a period change before the next discovery tick.
+    settings = book.latest("selection", at) or discovery_settings()
+    state = project(book, settings, at, runtime=None)
+    check(state.get("status") == "ready" and state["census"]["version"] == packet["census"]
           and instant(state["at"]) <= cutoff < instant(state["next_at"]), "CENSUS_EDITION")
-    proposal, handoff, census = _ready(book, state, at)
-    _, pending = choice_rows(proposal, census)
-    candidates = [(company, e) for company in pending for e in company["evidence"]
+    candidates = [(company, e) for company in state["pending_companies"] for e in company["evidence"]
                   if e["ref"] == packet["evidence"] and e.get("match") == "parent_name"
                   and e.get("origin") != "buyer_news"]
     check(len(candidates) == 1, "INDIRECT_REFERENCE")
@@ -88,7 +97,8 @@ def _classify(book, packet, read, at):
     # corroborates the contractor's identity and never adds a demand vote.
     available = max(state["at"], *(r["recorded_at"] for r in (sam, index, exhibit)), key=instant)
     return dict(method=VERSION, status="listed_in_exhibit_21", scope="relationship_only",
-                proposal=proposal["version"], handoff=handoff["version"], census=census["version"],
+                proposal=state["proposal"]["version"], handoff=state["handoff"]["version"],
+                census=state["census"]["version"],
                 evidence=item["ref"], symbol=company["symbol"], issuer_cik=cik,
                 supplier=item["supplier"], subsidiary_as_of=exhibit["as_of"], available_at=available,
                 sources=[dict(extract=packet[k], url=row["url"], recorded_at=row["recorded_at"])
