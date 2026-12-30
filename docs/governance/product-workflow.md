@@ -34,7 +34,7 @@
 [方向与公司](http://127.0.0.1:8769/#research) 的“公开需求”或“公开采购”由 [PublicCycle](https://github.com/Kaizhongmu/trading-system/blob/19c3082ea828a6eb06237b1c516546ff0bd76cc0/src/trading_system/runtime/public_research.py) 调用。标准启动默认启用这条只读路径，`--no-public-research` 可单独关闭。服务启动一分钟后，在非交易时段且距下一项任务至少三分钟时检查。默认周期三周。订阅检索有独立开关。
 
 1. Agent 1 不用行业或选股作种子。美国联邦采购按日期抽样。GOV.UK 线索按日期和部门广搜，限量读取具名需求方的原文。核对发布、修订和实收时刻，转载按事件去重。单项目观察单列，意向与试点不证明交付。新闻索引只计标题，不计七刊覆盖。详见[公开来源范围](https://github.com/Kaizhongmu/trading-system/blob/19c3082ea828a6eb06237b1c516546ff0bd76cc0/docs/runtime-briefs.md)。
-2. 核对 `public_source_check` 的来源、时点、覆盖和缺项。合格方向以 `public_proposal.version` 对应 `direction_handoff.proposal`，由 `communicate` 自动交给 Agent 2。按同版采购记录或新闻中的具名供应商核对证券目录。两份目录须同版，在实收当天生成且不超过两小时。阻断时查看文件级原因和 `retry_at`，在有效期内沿用同一次交接。`next_at` 表示页面上的下次研究时间。
+2. 核对 `public_source_check` 的来源、时点、覆盖和缺项。合格方向以 `public_proposal.version` 对应 `direction_handoff.proposal`，由 `communicate` 自动交给 Agent 2。按同版采购记录或新闻中的具名供应商核对证券目录。两份目录须同版，在实收当天生成且不超过两小时。目录受阻时看文件级原因，页面的 `retry_at` 是最早重取时间，`next_at` 是原交接有效期。新闻核对后无匹配且部分来源失败时，最早在六小时后重查或随更早到期的下一批重查。此时 `next_at` 先显示最早重查时间。若到点仍在等空闲且提案有效，`source_retry_at` 显示已到的重查时间，`next_at` 改为提案有效期。
 3. 以 `public_consumed` 的 `proposal`、`handoff`、`census` 和同版公司页核对交付。若只有新闻核对回执且无可选公司，查看 `public_news_checked` 及未匹配原因。仅有上级单位字段的线索另列待核区，不计分、不再提交。已存意向仍可回看。旧批次不补新闻。程序核对同名无法证明发行人身份、交易资格、行业覆盖或四季度评分，`public_preference` 仅代表研究意向。
 
 **安装与实际产出的区别**　已有采购批次可以核对方向、交接、公司和待核分组。新闻带动的方向须等实际有正文的新批次，按发布和实收时间、方向引用、同版本供应商核对回执及页面共同确认。安装更新不会提前启动下一轮。
