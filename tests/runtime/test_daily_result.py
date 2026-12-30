@@ -15,6 +15,50 @@ import test_daily as estimates
 
 
 class DailyResult(TestCase):
+    def test_late_sector_cannot_create_a_close_probability_or_vote_in_the_journal(self):
+        from test_application import FIRST, LAST, SETTINGS, fill
+        from trading_system.runtime.book import Book
+        from trading_system.runtime.clock import et
+        from trading_system.runtime.engine import Engine
+
+        with TemporaryDirectory() as folder:
+            book = Book(Path(folder).resolve() / "fixture", "fixture")
+            try:
+                book.select(et(FIRST, "00:00").isoformat(), **SETTINGS)
+                engine = Engine(book, FIRST, LAST)
+                previous = engine.dates[FIRST]["previous_session"]
+                put = engine.feed.put
+
+                def delay(row):
+                    if row["kind"] == "daily" and row["day"] == previous and row["symbol"] == "CCC":
+                        row["available_at"] = et(FIRST, "11:20").isoformat()
+                    return put(row)
+
+                with patch.object(engine.feed, "put", side_effect=delay):
+                    fill(engine, n=1)
+                engine.run(through=et(FIRST, "13:07").isoformat())
+                before = book.verify()
+                for clock, status in (("10:00", "pending"), ("13:07", "mature")):
+                    view = result.project(book, et(FIRST, clock).isoformat(), symbol="AAA", day=FIRST)
+                    self.assertEqual((view["status"], view["day_slot"]["status"]), (status, "lagged"))
+                    self.assertIsNone(view["day_slot"]["p_up"])
+                    points = {v["target"]: v for v in view["points"]}
+                    close = points["close"]["model"]
+                    self.assertIsNone(close["p_up"])
+                    self.assertIsNone(close["hit"])
+                    self.assertIsNotNone(points["intraday"]["model"]["p_up"])
+                    self.assertIsNotNone(points["overnight"]["model"]["p_up"])
+                self.assertAlmostEqual(close["error_bps"], points["close"]["actual_bps"] - close["mean_bps"])
+                self.assertIsNotNone(close["log_score"])
+                controls = {x["method"]: x for x in points["close"]["controls"]}
+                self.assertIsNone(controls["frozen"]["p_up"])
+                self.assertIsNone(controls["frozen"]["hit"])
+                self.assertEqual(controls["zero"]["p_up"], 0.5)
+                self.assertNotIn("up_brier", view["day_outcome"])
+                self.assertEqual(book.verify(), before)
+            finally:
+                book.close()
+
     def test_exact_inputs_and_components_for_regular_and_early_closes(self):
         for target, bars in (("2026-12-07", 195), ("2026-12-24", 105)):
             with self.subTest(target=target):
@@ -75,6 +119,9 @@ class DailyResult(TestCase):
                 day = result.project(e.b, when, symbol="UNIT", day=case.day)
                 detail = day["attribution"]
                 self.assertEqual(day["status"], "mature")
+                close = next(x["model"] for x in day["points"] if x["target"] == "close")
+                self.assertIsNotNone(close["p_up"])
+                self.assertAlmostEqual(close["p_up"], day["day_slot"]["p_up"])
                 self.assertEqual(day["downstream"]["count"], 4)
                 self.assertEqual(day["card_version"], detail["version"])
                 self.assertTrue(day["basis"]["events"])
