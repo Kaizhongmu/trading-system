@@ -147,7 +147,7 @@ def preview(engine, settings, at):
             ),
         )
 
-    book.once("preview/" + at, at, publish_preview)
+    return book.once("preview/" + at, at, publish_preview)
 
 
 def _wait_for_job(queue, current, shadow=None):
@@ -190,6 +190,29 @@ def _backup(book, home, day):
             "retention", day, dict(limit_days=30, review_required=sorted(expired), **paired)
         ),
     )
+
+
+def _startup_intake(engine, settings, current):
+    """Leave the real intake, pre-open and session clock ahead of optional index I/O."""
+    day = current.date().isoformat()
+    # Leave one intake window for the scheduled work. Use the actual calendar
+    # for the first pre-open cutoff and for the review after an early close.
+    reserve = timedelta(minutes=9)
+    tasks = engine.tasks(day, settings)
+    opening = next((t.when for t in tasks if t.name in ("prepare", "activate")
+                    and t.target == day), None)
+    review = next((t.when for t in tasks if t.name == "review"), None)
+    index_ok = not (opening and review and opening - reserve <= current <= review)
+    for item in tasks:
+        if item.name == "intake":
+            if (item.when <= current < item.when + reserve and not engine.b.has(item.key)
+                    and engine.b.latest("selection", item.when.isoformat())):
+                # The scheduled receipt owns the timestamp and its provenance.
+                return False, False
+            if (item.when - reserve <= current < item.when + reserve
+                    or (item.when.hour == 23 and current >= item.when)):
+                index_ok = False
+    return True, index_ok
 
 
 def _dispatch(book, settings, revision, current, runtime, stop):
@@ -257,6 +280,7 @@ def serve(
     approved_shadow=False,
     features=False,
     originals=False,
+    public_research=False,
 ):
     from .connections import MinutePoll
 
@@ -285,6 +309,8 @@ def serve(
     stop, notify = threading.Event(), threading.Event()
     runtime = dict(
         status="starting",
+        schedule_build="LIVE-01.56-research.1",
+        public_research=public_research,
         current_view=True,
         started=stamp(),
         next=None,
@@ -374,6 +400,38 @@ def serve(
         from .briefs import Courier
 
         courier = Courier()
+        from .public_research import PublicCycle
+
+        research_cycle = PublicCycle(home) if public_research else None
+        if research_cycle:
+            # Let the installed service finish startup and its first health check.
+            research_cycle.after = now() + timedelta(minutes=1)
+        previewed = None
+
+        def preview_key(cutoff, receipt):
+            local_day = date_at(cutoff)
+            session = engine.dates[local_day]
+            moment = instant(cutoff)
+            opened = bool(session["open_at"] and moment >= instant(session["open_at"]))
+            closed = bool(session["close_at"] and moment >= instant(session["close_at"]))
+            return revision, local_day, opened, closed, receipt
+
+        def refresh_preview():
+            nonlocal preview_pending, previewed
+            cutoff = stamp()
+            # A review or correction arriving during calculation still needs a turn.
+            receipt = courier.visible_state(book, cutoff)
+            key = preview_key(cutoff, receipt)
+            if preview(engine, settings, cutoff):
+                # On startup the first poll may already see a newer receipt.
+                if courier.marker is None:
+                    courier.marker = receipt
+                previewed = key
+                preview_pending = False
+            else:
+                # A different update won the same timestamp. Retry on a fresh clock.
+                preview_pending = True
+
         from .daily_refresh import DailyRefresh, complete_refresh, request_close
 
         prices = DailyRefresh(home, clock=stamp, stop=stop) if fetch else None
@@ -440,6 +498,8 @@ def serve(
                         runtime.update(status="select", job=queue[0].name if queue else None,
                                        next=queue[0].when.isoformat() if queue else None,
                                        error=None, refreshed_at=at)
+                        if research_cycle and not stop.is_set():
+                            research_cycle.tick(book, public, now(), queue, opened, runtime)
                         notify.wait(1)
                         continue
                     if prior_poll:
@@ -464,19 +524,23 @@ def serve(
                             runtime.update(refreshing_daily=True)
                         # Browser changes can request new symbols. Fetch prices off
                         # the clock thread and reuse private receipts immediately.
-                        intake(
-                            engine.feed,
-                            settings,
-                            at,
-                            home=home,
-                            archive=archive,
-                            reader=reader,
-                            filings=filings and startup,
-                            local_daily=fetch,
+                        collect, index_ok = (
+                            _startup_intake(engine, settings, current) if filings and startup
+                            else (True, False)
                         )
+                        if collect:
+                            intake(
+                                engine.feed,
+                                settings,
+                                at,
+                                home=home,
+                                archive=archive,
+                                reader=reader,
+                                filings=filings and startup and index_ok,
+                                local_daily=fetch,
+                            )
                         engine.settle_received(stamp())
-                        preview(engine, settings, stamp())
-                        preview_pending = False
+                        refresh_preview()
                         runtime.update(refreshed_at=at)
                         startup, rebuild = False, True
                         last_selection = settings
@@ -485,8 +549,7 @@ def serve(
                         if fresh:
                             engine.settle_received(stamp())
                             if not fresh["interrupted"]:
-                                preview(engine, settings, stamp())
-                                preview_pending = False
+                                refresh_preview()
                         close_check = request_close(
                             prices, book, settings, engine.dates[day.isoformat()], stamp(), close_check
                         )
@@ -507,11 +570,14 @@ def serve(
                     )
                     if collector and not session_open and 20 <= current.hour < 23 and not stop.is_set():
                         collector.tick(book, settings, clock=stamp)
-                    published = courier.tick(book, stamp(), session_open=session_open)
-                    preview_pending = preview_pending or published
+                    checked = stamp()
+                    published = courier.tick(book, checked, session_open=session_open)
+                    # Only coalesce the Courier wake-up. Prices, inbox changes,
+                    # explicit refreshes and work owed from a live session stay independent.
+                    if published and preview_key(checked, courier.marker) != previewed:
+                        preview_pending = True
                     if preview_pending and not session_open:
-                        preview(engine, settings, stamp())
-                        preview_pending = False
+                        refresh_preview()
                     if rebuild:
                         selected = book.conn.execute(
                             "SELECT min(at) FROM messages WHERE topic='selection'"
@@ -571,6 +637,8 @@ def serve(
                             shadow.prepare_history(engine, queue[0], now())
                     # Wake at the scheduled instant if a normal poll would sleep
                     # through it. The engine still uses its actual arrival clock.
+                    if research_cycle and not stop.is_set():
+                        research_cycle.tick(book, settings, now(), queue, session_open, runtime)
                     notify.wait(_wait_for_job(queue, now(), shadow))
                 except Exception as exc:
                     code = type(exc).__name__

@@ -604,6 +604,29 @@ class _Flow:
                 self.set(role, state, when, version, message,
                          waiting=message if state in ("review", "waiting") else None)
 
+        research = owner.get("public_research") or {}
+        state = edition("public_cycle", research.get("version"))
+        if state and state["status"] == research["status"] and date_at(state["at"]) == self.day:
+            handoff = edition("direction_handoff", state.get("handoff"))
+            check_row = edition("public_source_check", handoff.get("review"))
+            used = edition("public_consumed", state.get("consumed"))
+            if (handoff and handoff.get("actor") == "communicate"
+                    and handoff.get("batch") == check_row.get("batch") == state["batch"]
+                    and handoff.get("proposal") == check_row.get("proposal") == state.get("proposal")
+                    and check_row.get("passed") is True):
+                event("agent1", "delivered", handoff["at"], handoff["version"], "公开需求依据已核，方向自动交接")
+                if (used and used.get("actor") == "agent2" and used.get("handoff") == handoff["version"]
+                        and used.get("proposal") == handoff["proposal"]
+                        and used.get("census") == state.get("census") and state["status"] == "ready"):
+                    self.link("agent1", "agent2", used["at"], handoff["version"])
+                    count, pending = research.get("matched"), research.get("pending_count")
+                    detail = (f"已核同版目录，可选 {count} 家，关系待核 {pending} 家（可重叠）"
+                              if count is not None and pending is not None else "已核同版目录，匹配资格待查")
+                    event("agent2", "delivered", used["at"], used["census"], detail)
+            if state["status"] == "blocked":
+                event("agent2" if handoff else "agent1", "blocked", state["at"],
+                      state["version"], state["reason"])
+
         night = owner.get("last_night") or {}
         if (night.get("status") == "ROSTER_SETTINGS_REQUIRED"
                 and night.get("roster") == owner.get("roster")
@@ -622,10 +645,18 @@ class _Flow:
         notice = self.read("desk_notice", key)
         if notice.get("subject") != key or notice.get("channel") != "desk":
             return
-        choice = edition("direction_choice", owner.get("choice"))
+        automatic = owner.get("automatic") is True
+        choice = edition("direction_handoff" if automatic else "direction_choice", owner.get("choice"))
         if choice.get("proposal") != key:
-            event("agent1", "waiting", notice["at"], key, "已通知，等本人选择方向")
+            event("agent1", "waiting", notice["at"], key, "方向等待复核与版本核对")
             return
+        if automatic:
+            receipt = self.read("desk_notice", choice["version"])
+            if (choice.get("actor") != "communicate" or owner.get("handoff") != choice["version"]
+                    or receipt.get("subject") != choice["version"] or receipt.get("channel") != "desk"
+                    or receipt.get("status") != "handed-to-agent2"):
+                return
+            event("agent1", "delivered", choice["at"], choice["version"], "方向复核通过，已自动交给 Agent 2")
         census = edition("company_census", owner.get("census"))
         if census.get("choice") != choice["version"]:
             return

@@ -315,6 +315,43 @@ class Daily(TestCase):
                     )
         return engine
 
+    def test_live_poll_skips_historical_detail_but_keeps_selection_and_agent_inputs(self):
+        from trading_system.runtime import desk, research_market, research_visible
+
+        now = et(FRI, "23:00")
+        engine = self.prepared_engine(lambda: now)
+        service.preview(engine, CFG, now.isoformat())
+        self.b.once("sources", now.isoformat(), lambda: self.b.send(
+            "discovery_sources", "sample", dict(weeks=CFG["weeks"], coverage={}, news=[{"ref": "lead"}])
+        ))
+        trial = dict(companies=[dict(symbol=CFG["symbol"], category="test", scores={})],
+                     as_of=AT, valid_until=et(FRI, "23:59").isoformat())
+
+        def show(live=False):
+            return desk.display(
+                self.home, {"view": ["current"]}, self.home, lambda: now, "local", live_panel=live
+            )
+
+        with (
+            patch.object(desk, "_company_preview", return_value=trial),
+            patch.object(research_visible, "history", return_value={"changes": []}) as history,
+            patch.object(research_market, "observation_inputs", wraps=research_market.observation_inputs) as observation,
+        ):
+            fast = show(True)
+            history.assert_not_called()
+            observation.assert_not_called()
+            self.assertEqual(fast["research"]["archive"], trial)
+            self.assertNotIn("news", fast["owner_flow"])
+            self.assertNotIn("news", fast["research"])
+            full = show()
+            self.assertEqual(history.call_count, 2)
+            observation.assert_called_once()
+            self.assertEqual(full["owner_flow"].pop("news"), [{"ref": "lead"}])
+            self.assertEqual(fast.pop("panel"), "live")
+            for key in ("history", "old_changes", "comparisons", "observation_inputs", "news"):
+                full["research"].pop(key)
+            self.assertEqual(fast, full)
+
     def test_day_hold_removes_prepared_and_trial_from_both_views(self):
         from trading_system.runtime import guard, desk
 

@@ -13,6 +13,21 @@ test("intraday holds distinguish a ten-bar warmup, a missing value and historic 
   assert.match(ctx.shadowGaps(["R02_MISSING_OR_WARMUP"]),/252.*20 日/);
 });
 
+test("slot coverage cannot borrow counts from a later close or the daily model",()=>{
+  const ctx={tr:code=>"other "+code};
+  vm.runInNewContext(code.slice(code.indexOf("function incidentReason("),code.indexOf("function recoveryPanel(")),ctx);
+  const code18="T18_DAILY_MISSING",alert={part:"PART2",at:"2026-11-27T13:01:00-05:00"};
+  const q={session_date:"2026-11-27",expected:102,missing:102,would_alert:true};
+  const safety={at:alert.at,day:q.session_date,parts:{PART2:{T18:q}}};
+  const render=()=>ctx.incidentReason({safety},alert,code18);
+  assert.match(render(),/盘中.*102 格中有 102 格缺资料或未核对/);
+  assert.equal(ctx.incidentReason({safety},{...alert,part:"PART1"},code18),"other "+code18);
+  assert.equal(ctx.incidentReason({safety},alert,"OTHER"),"other OTHER");
+  q.missing=103;assert.doesNotMatch(render(),/102|103/);
+  q.missing=4;safety.at="2026-11-30T16:01:00-05:00";assert.doesNotMatch(render(),/102/);
+  safety.at=alert.at;q.session_date="2026-11-30";assert.doesNotMatch(render(),/102/);
+});
+
 function boot(){
   let time=10000,requests=0;
   const context={
@@ -581,8 +596,8 @@ test("daily sample must bind to the same stock, date and issue with both denomin
   assert(ctx.dayReviewOK({...v,point:null,day_review:null}));
 });
 
-async function loadLanding(hash,support,overrides={},fail=false){
-  const requests=[],shown=[],nodes={},token="8".repeat(64);
+async function loadLanding(hash,support,overrides={},fail=false,switchedTo=null){
+  const requests=[],panels=[],shown=[],nodes={},token="8".repeat(64);
   const info={service:"trading-research",workspace:"unit",mode:"local",token};
   const current=support===true;
   if(support!==undefined)info.current_view=support;
@@ -594,16 +609,29 @@ async function loadLanding(hash,support,overrides={},fail=false){
     $:k=>nodes[k]??={replaceChildren(){},open:false},screen(){},box(){},empty(){},button(){},
     resetPast(){},forgetPoint(){},retryDay(){},currentTrial(){},refreshTrial(){},syncStudyAddress(){},
     message(){},dayFresh(){return true},render(){shown.push(ctx.state)},armNextSlot(){},console:{warn(){}},
-    fetch:async q=>{
+    fetch:async (q,options)=>{
       requests.push(q);
       if(q==="/api/status")return {ok:true,json:async()=>info};
+      panels.push(options?.headers?.["X-Desk-Panel"]);
+      if(switchedTo)ctx.location.hash=switchedTo;
       return {ok:!fail,json:async()=>record};
     }
   });
   vm.runInContext(code.slice(code.indexOf("async function soleStudy("),code.indexOf('window.addEventListener("popstate"')),ctx);
   await ctx.reload();
-  return {requests,shown};
+  return {requests,shown,panels};
 }
+test("only current live reads omit research detail, never a tab switch or a legacy response",async()=>{
+  for(const hash of ["","#live","#log","#research","#day","#report"]){
+    for(const support of [true,undefined]){
+      const {panels}=await loadLanding(hash,support);
+      assert.deepEqual(panels,[hash==="#live"&&support?"live":undefined]);
+    }
+  }
+  assert.equal((await loadLanding("#live",true,{panel:"live"})).shown.length,1);
+  assert.equal((await loadLanding("#research",true,{panel:"live"})).shown.length,0);
+  assert.equal((await loadLanding("#live",true,{panel:"live"},false,"#day")).shown.length,0);
+});
 test("new assets open a running legacy worker and omit its archive only on the landing views",async()=>{
   for(const support of [true,undefined]){
     for(const hash of ["","#live","#log","#research"]){
@@ -1608,6 +1636,25 @@ test("a ready service cannot acknowledge a pending preview or a different stock"
   ctx.progressRefresh({...d,selection_revision:"r3",selection:{symbol:"CCC"}});
   assert.equal(nodes.refresh.disabled,false);
   assert.equal(calls.length,2);
+});
+
+test("a successful fetch of old bars still reports a missing close",()=>{
+  const notes=[],ctx={page:"day",mode:"", $:()=>({}),message:x=>notes.push(x),
+    updateTimer:0,reload(){},clearTimeout(){}};
+  vm.runInNewContext(code.slice(code.indexOf("let awaitingRefresh="),code.indexOf("function priceStudyLine(")),ctx);
+  const at="2026-11-27T16:00:19-05:00",service={automatic_daily:true,status:"ready",refreshed_at:at};
+  const market={last_close:"2026-11-27",complete:0,instruments:[{state:"late",as_of:"2026-11-25"}]};
+  function show(current=market){
+    ctx.trackRefresh({requested_at:at},"");
+    ctx.progressRefresh({service,market:current,daily_refresh:{gaps:[]}});
+    return notes.at(-1);
+  }
+  assert.match(show(null),/缺少日线核对结果/);
+  assert.match(show({...market,complete:undefined}),/缺少日线核对结果/);
+  assert.match(show({...market,complete:2}),/缺少日线核对结果/);
+  assert.match(show(),/尚缺 2026-11-27 的可用日线/);
+  market.complete=1;market.instruments[0].state="current";
+  assert.match(show(),/核对完成/);
 });
 
 test("the day view separates a covered event window from a missing receipt and rejects stale scope",()=>{

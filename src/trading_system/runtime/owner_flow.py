@@ -1,4 +1,4 @@
-"""Two deliberate, versioned desk decisions. No inference from a ticker, rank or reviewer.
+"""Reviewed directions go to Agent 2. Only the owner can freeze a company roster.
 
 Only Communicate writes these messages. The current proposal can expire or be
 replaced without ever replacing the last explicitly chosen company roster.
@@ -40,15 +40,39 @@ def _due(at, weeks):
     return (instant(at).astimezone(ET) + timedelta(weeks=weeks)).isoformat()
 
 
+def _pinned(book, topic, at):
+    row = book.latest(topic, at) or {}
+    if topic == "direction_handoff" and row.get("lane"):
+        # A public shortlist must never mask a separately approved company mandate.
+        row = next((r for _, r, _ in book.rows(topic, at, descending=True) if not r.get("lane")), {})
+    version = row.get("version")
+    if (version and version == ref([topic, {k: v for k, v in row.items() if k != "version"}])
+            and row == book.read(topic, version)):
+        return row
+    return {}
+
+
 def _context(book, settings, at):
     restart = (book.latest("direction_restart", at) or {}).get("version")
-    proposal = book.latest("direction_proposal", at) or {}
+    proposal = _pinned(book, "direction_proposal", at)
     if proposal.get("restart") != restart or proposal.get("weeks") != settings["weeks"]:
         proposal = {}
-    choice = book.latest("direction_choice", at) or {}
-    if not proposal or choice.get("proposal") != proposal["version"]:
-        choice = {}
-    census = book.latest("company_census", at) or {}
+    # Earlier signed subsets stay authoritative for their original edition.
+    # The compatibility field 'choice' can also carry a system handoff pin.
+    choice = {}
+    if proposal:
+        historic = _pinned(book, "direction_choice", at)
+        handoff = _pinned(book, "direction_handoff", at)
+        refs = sorted(t["ref"] for t in proposal["directions"])
+        if (historic.get("proposal") == proposal["version"] and historic.get("directions")
+                and set(historic["directions"]) <= set(refs)):
+            choice = historic
+        elif (handoff.get("proposal") == proposal["version"] and refs
+              and handoff.get("actor") == "communicate" and handoff.get("directions") == refs
+              and instant(proposal["at"]) <= instant(handoff["at"])
+              and not _expired(proposal, handoff["at"])):
+            choice = handoff
+    census = _pinned(book, "company_census", at)
     if not choice or census.get("choice") != choice["version"]:
         census = {}
     roster = book.latest("company_roster", at) or {}
@@ -90,14 +114,17 @@ def _known(book, at, settings, *, publish=False):
 
 
 def _current(proposal, known):
-    if not proposal:
+    if not proposal or not proposal.get("directions"):
         return False
-    _, evidence, _, jobs = known
-    # The edition and the exact independently reviewed assessment must still exist.
-    # Additional hypotheses do not take a pending ballot out from under its owner.
-    assessed = {r["ref"] for r in jobs["trend"]} | {r["ref"] for r in known[0]}
+    # A reviewed source job alone may still fail cross-checking or be too old.
+    # Recheck the substantive fields, ignoring only the current display rank/clock.
+    def content(row):
+        return {k: v for k, v in row.items() if k not in {"rank", "assessed_at"}}
+
+    trends, evidence, _, _ = known
+    assessed = {r["ref"]: content(r) for r in trends}
     return all(
-        t["ref"] in assessed and set(t["article_refs"]) <= evidence.keys()
+        assessed.get(t["ref"]) == content(t) and set(t["article_refs"]) <= evidence.keys()
         for t in proposal["directions"]
     )
 
@@ -225,9 +252,22 @@ def _later_decision(book, at):
     return book.conn.execute(
         """SELECT 1 FROM messages WHERE at>? AND topic IN (
             'direction_restart','direction_proposal','direction_withdrawal',
-            'direction_choice','company_census','company_roster','owner_receipt'
+            'direction_choice','direction_handoff','company_census','company_roster','owner_receipt',
+            'public_preference','public_cycle'
         ) LIMIT 1""", (instant(at).isoformat(timespec="microseconds"),),
     ).fetchone() is not None
+
+
+def _handoff(book, settings, at, proposal, known):
+    """One atomic, system-authored handoff and first census per reviewed edition."""
+    check(_current(proposal, known) and not _expired(proposal, at)
+          and not _retired(book, proposal, at), "DIRECTION_CHANGED")
+    row = _send(book, "direction_handoff", dict(
+        at=at, actor="communicate", proposal=proposal["version"], weights=settings["weights"],
+        directions=sorted(t["ref"] for t in proposal["directions"]),
+    ))
+    _notice(book, at, "handed-to-agent2", row["version"])
+    _census(book, settings, at, proposal, row, known, {})
 
 
 def advance(book, settings, at):
@@ -246,24 +286,30 @@ def advance(book, settings, at):
         if _current(proposal, known):
             if choice:
                 _census(book, settings, at, proposal, choice, known, census)
+            elif proposal["status"] == "awaiting-owner-selection":
+                # An old, still open proposal needs a fresh check on a writer run.
+                # Reading the page or an old choice receipt never initiates work.
+                _handoff(book, settings, at, proposal, known)
             return
         _send(book, "direction_withdrawal", dict(at=at, proposal=proposal["version"]))
-    if restart:
-        # A request for a new round is not permission to recycle the old ballot.
-        since = instant(book.read("direction_restart", restart)["at"])
-        known = _after_restart(book, known, since, at)
+    cutoffs = [instant(book.read("direction_restart", restart)["at"])] if restart else []
+    if _expired(proposal, at):
+        cutoffs.append(instant(proposal["expires_at"]))
+    if cutoffs:
+        known = _after_restart(book, known, max(cutoffs), at)
     if not known[0]:
         return
-    ends = _due(at, settings["weeks"])
     row = _send(book, "direction_proposal", dict(
-        at=at, restart=restart, weeks=settings["weeks"], expires_at=ends,
-        directions=known[0], status="awaiting-owner-selection",
+        at=at, restart=restart, weeks=settings["weeks"], expires_at=_due(at, settings["weeks"]),
+        directions=known[0], status="reviewed",
     ))
     _notice(book, at, row["status"], row["version"])
+    _handoff(book, settings, at, row, known)
 
 
 def _search_due(book, at, weeks, restart, proposal):
-    # A failed search and a reservation alone never advance the three-week clock.
+    # Cooldown for the subscription provider only. PublicCycle never uses
+    # draft notes to postpone discovery or to claim a successful handoff.
     threshold = (book.latest("direction_restart", at) or {}).get("at") if restart else None
     if proposal and not _expired(proposal, at) and not _retired(book, proposal, at):
         return False, proposal["expires_at"]
@@ -294,10 +340,9 @@ def _view(book, settings, at):
         status = "awaiting-directory"
     elif census:
         status = census["status"]
-    elif proposal:
-        status = proposal["status"]
     else:
         status = "awaiting-evidence"
+    automatic = choice.get("actor") == "communicate"
     revision = ref([restart, *(x.get("version") for x in (proposal, choice, census, roster)),
                     settings["weeks"], status])
     return dict(
@@ -305,6 +350,7 @@ def _view(book, settings, at):
         proposal=proposal.get("version"), proposed_at=proposal.get("at"),
         expires_at=proposal.get("expires_at"), directions=proposal.get("directions", []),
         choice=choice.get("version"), selected=choice.get("directions", []),
+        automatic=automatic, handoff=choice.get("version") if automatic else None,
         census=census.get("version"), groups=census.get("groups", []),
         eligible=census.get("eligible", []) if status == "awaiting-company-selection" else [],
         needed=census.get("needed", []) if not closed else [],
@@ -386,7 +432,7 @@ def _pending(book, at, weeks, handoff):
             trends=[dict(draft["proposal"], sources=list(range(len(matches))))],
             items=[dict(
                 title=m["title"], publisher=m["publisher"], url=m["reference"]["url"],
-                date=s["published"], finding=" ".join(m["facts"]), limitation="尚未获准用于方向选择",
+                date=s["published"], finding=" ".join(m["facts"]), limitation="尚未获准交接给公司研究",
                 opinions=m["opinions"], first_seen=m["first_seen"], body_seen=m["body_seen"],
                 original_publisher=m.get("original_publisher"), source_event=m.get("source_event"),
                 edition=s["edition"],
@@ -472,17 +518,9 @@ def _confirm(book, settings, body, at):
     if "restart" in body:
         check(body["restart"] == view["revision"], "CHOICE_CHANGED")
         return _send(book, "direction_restart", dict(at=at, previous=view["revision"]))
-    first = "directions" in body
-    expected = "awaiting-owner-selection" if first else "awaiting-company-selection"
-    check(view["status"] == expected, "CHOICE_CHANGED")
+    check(view["status"] == "awaiting-company-selection", "CHOICE_CHANGED")
     known = _known(book, at, settings)
     check(_current(proposal, known), "CHOICE_CHANGED")
-    if first:
-        check(body["proposal"] == proposal["version"], "CHOICE_CHANGED")
-        check(set(body["directions"]) <= {t["ref"] for t in proposal["directions"]}, "DIRECTION")
-        choice = _send(book, "direction_choice", dict(at=at, weights=settings["weights"], **body))
-        _census(book, settings, at, proposal, choice, known, {})
-        return choice
     check(body["census"] == census["version"], "CHOICE_CHANGED")
     current = _census(book, settings, at, proposal, choice, known, census)
     check(current == census, "CHOICE_CHANGED")
@@ -524,6 +562,9 @@ def decide(book, body, clock, expected):
     check(book.mode in ("local", "fixture") and type(body) is dict, "OWNER_MODE")
     if set(body) == {"restart"}:
         key, items = "restart", None
+    elif set(body) == {"public_census", "previous", "symbols"}:
+        key, items = "public_census", "symbols"
+        check(body["previous"] is None or _version(body["previous"]), "OWNER_VERSION")
     elif set(body) == {"proposal", "directions"}:
         key, items = "proposal", "directions"
     else:
@@ -540,27 +581,44 @@ def decide(book, body, clock, expected):
             profiles = body.get("profiles", {})
             check(type(profiles) is dict and profiles.keys() <= set(values)
                   and all(_version(v) for v in profiles.values()), "OWNER_PROFILES")
-            if not profiles:
+            if not profiles and key == "census":
                 body = dict(census=body["census"], symbols=values)
         body = dict(body, **{items: sorted(values)})
     request = ref(body)
     job = "owner/" + request
+    if items == "directions":
+        # Old retries may retrieve their own receipt. Never manufacture a new one.
+        receipt = book.read("owner_receipt", request)
+        check(book.has(job) and receipt and receipt.get("action") == "proposal", "OWNER_REQUEST")
+        return receipt
 
     def save():
         at = clock().astimezone(ET).isoformat()
         check(not _later_decision(book, at), "CHOICE_CHANGED")
         book.advance(at)
         check(expected == book.selection_revision() == book.selection_revision(at), "CHOICE_CHANGED")
-        receipt = _confirm(book, book.latest("selection", at) or discovery_settings(), body, at)
+        confirm = _confirm
+        if key == "public_census":
+            from .public_research import preference as confirm
+        receipt = confirm(book, book.latest("selection", at) or discovery_settings(), body, at)
         book.send("owner_receipt", request, dict(
             at=at, request=request, version=receipt["version"], action=key,
             effective=receipt.get("effective", "research"),
         ))
 
+    written = False
     if not book.has(job):
         try:
-            book.once(job, clock().astimezone(ET).isoformat(), save)
+            written = book.once(job, clock().astimezone(ET).isoformat(), save)
         except ValueError as exc:
             if str(exc) != "JOB_CLOCK_CONFLICT" or not book.has(job):
                 raise
-    return book.read("owner_receipt", request)
+    receipt = book.read("owner_receipt", request)
+    if key == "public_census" and not written:
+        from .public_research import current_preference
+
+        at = clock().astimezone(ET).isoformat()
+        check(not _later_decision(book, at) and expected == book.selection_revision() == book.selection_revision(at),
+              "CHOICE_CHANGED")
+        return current_preference(book, book.latest("selection", at) or discovery_settings(), body, at, receipt)
+    return receipt
