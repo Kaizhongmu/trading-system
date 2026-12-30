@@ -605,6 +605,7 @@ class _Flow:
                          waiting=message if state in ("review", "waiting") else None)
 
         research = owner.get("public_research") or {}
+        research = research.get("refresh") or research
         state = edition("public_cycle", research.get("version"))
         if state and state["status"] == research["status"] and date_at(state["at"]) == self.day:
             handoff = edition("direction_handoff", state.get("handoff"))
@@ -623,6 +624,13 @@ class _Flow:
                     detail = (f"已核同版目录，可选 {count} 家，关系待核 {pending} 家（可重叠）"
                               if count is not None and pending is not None else "已核同版目录，匹配资格待查")
                     event("agent2", "delivered", used["at"], used["census"], detail)
+                elif state.get("checked") and state["status"] == "blocked":
+                    checked = edition("public_news_checked", state["checked"])
+                    if (checked.get("actor") == "agent2" and checked.get("handoff") == handoff["version"]
+                            and checked.get("proposal") == handoff["proposal"] and checked.get("news_review")
+                            and instant(handoff["at"]) <= instant(checked["at"]) <= instant(state["at"])):
+                        # The lookup consumed this proposal even when no companies qualified.
+                        self.link("agent1", "agent2", checked["at"], handoff["version"])
             if state["status"] == "blocked":
                 event("agent2" if handoff else "agent1", "blocked", state["at"],
                       state["version"], state["reason"])

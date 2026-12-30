@@ -77,7 +77,7 @@ def _options():
     parser.add_argument("--require-active", action="store_true", help="所选启动开关未生效时返回失败，不自动替换运行中的实例")
     parser.add_argument("--fetch-daily", action="store_true", help="启用免费匿名日线请求")
     parser.add_argument("--no-public-research", action="store_true",
-                        help="本次启动停用匿名公开新闻索引、采购和交易所目录研究")
+                        help="本次启动停用公开新闻索引、政府新闻原文、采购和交易所目录研究")
     parser.add_argument("--subscription", action="store_true", help="夜间使用已登录的 ChatGPT 订阅研究公开资料，含所选证券代码")
     parser.add_argument(
         "--public-filings", action="store_true", help="从私有 sources.json 读取获准的 SEC 和公司公告地址"

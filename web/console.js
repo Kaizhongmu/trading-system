@@ -1421,10 +1421,12 @@ function frontVersion(d){
     d.approved?.live?.expires_at,d.approved?.daily?.valid_until,d.selection_revision]);
   if(page==="log")return JSON.stringify([dayVersion(d),d.briefs?.papers,d.training?.model_ref]);
   if(page!=="research")return dayVersion(d);
-  const f=d.owner_flow;
+  const f=d.owner_flow,r=f?.public_research,at=Date.parse(d.as_of);
   return JSON.stringify([dayVersion(d),d.token,d.selection_revision,d.research?.version,d.research?.updates_pending,
-    f?.public_research?.version,f?.public_research?.status,f?.public_research?.preference?.version,
-    f?.public_research?.next_at,f?.public_research?.reason,f?.coverage?.apple,f?.coverage?.web,f?.pending,f?.gaps,f?.saved_drafts,f?.news?.map(a=>[a.ref,a.latest,a.usable,a.in_window,a.status]),
+    r?.version,r?.status,r?.preference?.version,r?.next_at,r?.reason,r?.active_since,
+    r?.refresh_at,r?.refresh_due,r?.refresh_error,r?.refresh,
+    at>=Date.parse(r?.refresh_at),at>=Date.parse(r?.refresh?.retry_at),
+    f?.coverage?.apple,f?.coverage?.web,f?.pending,f?.gaps,f?.saved_drafts,f?.news?.map(a=>[a.ref,a.latest,a.usable,a.in_window,a.status]),
     d.web_index,d.financial_intake,d.briefs?.rows,d.briefs?.linked,d.briefs?.papers,d.financials?.map(x=>[x.version,x.latest,x.usage]),d.material_receipts?.[0],d.notes?.map(x=>x.at)]);
 }
 function refreshTrial(now=Date.now()){
@@ -1441,8 +1443,12 @@ function checkClock(){
   const now=Date.now(),rollback=now<lastSeen;
   const expired=state?.mode==="local"&&!mode&&["day","live"].includes(page)&&state.live?.valid&&
     [state.live.prediction?.expires_at,state.live.quality?.cost_receipt?.valid_until].some(t=>lastSeen<Date.parse(t)&&Date.parse(t)<=now);
+  const research=state?.owner_flow?.public_research;
+  const end=Date.parse(research?.next_at);
+  const withdrawn=!mode&&state?.mode==="local"&&research?.status==="ready"&&lastSeen<end&&end<=now;
+  if(withdrawn)ownerNotice(null);
   const changed=refreshTrial(now);
-  if(state&&(changed||expired||rollback||["day","research","live"].includes(page)&&!mode&&!dayFresh(state,now))){
+  if(state&&(changed||expired||rollback||withdrawn&&page==="research"||["day","research","live"].includes(page)&&!mode&&!dayFresh(state,now))){
     resetPast();forgetPoint();
     const sameSession=expired&&!changed&&!rollback&&state.chart&&!state.chart.error&&dayFresh(state,now);
     if(sameSession){
@@ -1802,6 +1808,8 @@ function render(poll=false){
   clearTimeout(expiryTimer);
   const deadlines=[["day","research","live"].includes(page)&&!mode?d.market?.refresh_at:null,["live","day"].includes(page)&&d.live?.valid?d.live.prediction.expires_at:null,
     d.owner_flow?.expires_at,d.owner_flow?.census_expires_at,
+    page==="research"&&!mode&&d.mode==="local"&&d.owner_flow?.public_research?.status==="ready"?
+      d.owner_flow.public_research.next_at:null,
     ...(d.prior_drafts||[]).map(x=>x.valid_until),
     d.research.archive?.valid_until,...(d.research.old_changes||[]).map(x=>x.valid_until),
     page==="live"?d.approved?.live?.expires_at:null,
@@ -1811,8 +1819,9 @@ function render(poll=false){
   const deadline=deadlines.filter(t=>Date.parse(t)>Date.now()).sort((a,b)=>Date.parse(a)-Date.parse(b))[0];
   if(deadline&&Date.parse(deadline)>Date.now()){
     expiryTimer=setTimeout(()=>{
+      if(page==="research"&&deadline===d.owner_flow?.public_research?.next_at)ownerNotice(null);
       refreshTrial();if($("settings").open)trial();
-      if(!mode&&d.mode==="local"&&d===state&&d.live?.valid&&
+      if(page!=="research"&&!mode&&d.mode==="local"&&d===state&&d.live?.valid&&
         [d.live.prediction?.expires_at,d.live.quality?.cost_receipt?.valid_until].includes(deadline)&&dayFresh(d,Date.now())){
         showBoard(d);
         if(page==="live")body.replaceChildren(empty("正在核对当前时格…"));
@@ -1923,7 +1932,9 @@ async function reload(quietDay=false){
       retryDay(id,1000);
       return;
     }
-    const unchanged=quietDay===true&&["day","research"].includes(page)&&state&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&frontVersion(state)===frontVersion(d);
+    const research=state?.owner_flow?.public_research;
+    const stale=page==="research"&&state?.mode==="local"&&research?.status==="ready"&&Date.parse(research.next_at)<=Date.now();
+    const unchanged=!stale&&quietDay===true&&["day","research"].includes(page)&&state&&$("health").textContent===(tr(d.service.status)||"已连接")&&dayFresh(state,Date.now())&&frontVersion(state)===frontVersion(d);
     if(globalThis.AgentFlow){
       if(location.hash==="#report"||(!mode&&location.hash==="#live"&&d.mode==="local"&&sampleLocation(location.search)))AgentFlow.begin(true);
       else AgentFlow.show(d,!d.run&&!params.has("day")&&!params.has("slot"));

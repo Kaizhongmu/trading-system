@@ -110,7 +110,7 @@ def _transaction(row, receipt, start, end):
     return dict(data, ref=ref([row, receipt["sha256"]])), amount
 
 
-def _build(home, started, weeks, receipts, at):
+def _build(home, started, weeks, receipts, at, buyer_receipts=None):
     check(type(weeks) is int and 1 <= weeks <= 52, "FREQUENCY")
     start = direction_start(started, weeks).date().isoformat()
     end = instant(started).astimezone(ET).date().isoformat()
@@ -189,10 +189,17 @@ def _build(home, started, weeks, receipts, at):
                     reductions=sum(map(len, cuts.values())), observed_groups=len(groups))
     result = dict(at=at, started_at=started, weeks=weeks, receipts=receipts,
                   directions=directions, gaps=gaps, coverage=coverage)
+    if buyer_receipts is not None:
+        from . import buyer_news
+
+        summary, observations = buyer_news.rebuild(home, buyer_receipts, started, weeks, at,
+                                                   receipts[-1]["observed_at"])
+        result.update(buyer_receipts=buyer_receipts, buyer_news=summary)
+        directions.extend(observations)  # Separate evidence, never a second federal buyer.
     return dict(result, version=ref(result))
 
 
-def collect(home, *, weeks=3, clock=_now, fetch=_fetch):
+def collect(home, *, weeks=3, clock=_now, fetch=_fetch, buyer_fetch=None):
     """Persist source bytes before extraction. Caller owns scheduling and handoff."""
     check(type(weeks) is int and 1 <= weeks <= 52, "FREQUENCY")
     home = Path(home)
@@ -214,12 +221,17 @@ def collect(home, *, weeks=3, clock=_now, fetch=_fetch):
             continue
         receipts.append(dict(order=order, observed_at=observed, query=query,
                              sha256=_save(home, raw), has_next=more))
-    result = _build(home, started, weeks, receipts, clock())
+    buyer_receipts = None
+    if buyer_fetch is not None:
+        from . import buyer_news
+
+        buyer_receipts = buyer_news.collect(home, started, weeks, clock, buyer_fetch)
+    result = _build(home, started, weeks, receipts, clock(), buyer_receipts)
     _save(home, canonical(result))
     return result
 
 
-def verify(home, proposal):
+def verify(home, proposal, *, empty=False):
     """Check exact local receipts and transformation, not a human or editorial signature."""
     try:
         version = proposal["version"]
@@ -227,7 +239,7 @@ def verify(home, proposal):
         check((Path(home) / (ref(proposal) + ".json")).read_bytes() == canonical(proposal),
               "PROPOSAL_CHANGED")
         rebuilt = _build(Path(home), proposal["started_at"], proposal["weeks"],
-                         proposal["receipts"], proposal["at"])
-        return rebuilt == proposal and bool(rebuilt["directions"])
-    except (KeyError, TypeError, OSError, ValueError, OverflowError):
+                         proposal["receipts"], proposal["at"], proposal.get("buyer_receipts"))
+        return rebuilt == proposal and bool(rebuilt["directions"]) != empty
+    except (KeyError, TypeError, OSError, ValueError, OverflowError, AttributeError):
         return False
