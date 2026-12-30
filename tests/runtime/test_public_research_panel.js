@@ -5,7 +5,7 @@ const consoleScript=read("console");
 const at="2026-01-05T14:00:00Z",ref=i=>String(i).repeat(64);
 function boot(){
   const env={window:{},ResearchRank:require("../../web/rank.js"),document:{createElement(tag){
-    return {tag,isConnected:true,textContent:"",children:[],
+    return {tag,dataset:{},isConnected:true,textContent:"",children:[],
       append(...rows){this.children.push(...rows)},setAttribute(k,v){this[k]=v},addEventListener(k,f){this[k]=f},
       get all(){return [this,...this.children.flatMap(x=>x.all)]},
       get text(){return this.all.map(x=>x.textContent).join(" ")},
@@ -21,7 +21,7 @@ function boot(){
     handoff:{at,version:ref(3),proposal:ref(1)},census:{at,version:ref(4),proposal:ref(1),companies:[
       {symbol:"EX",name:"示例",directions:[ref(2)],scores:{growth:0},
         evidence:[{...e,direction:ref(2),match:"supplier_name",parent:null,supplier:"示例"}]}]}};
-  return {d:{as_of:at,mode:"fixture",owner_flow:{public_research:r}},r,panel:env.window.PublicResearch.panel};
+  return {env,d:{as_of:at,mode:"fixture",owner_flow:{public_research:r}},r,panel:env.window.PublicResearch.panel};
 }
 function toggle(input){input.checked=!input.checked;input.onchange();}
 function pending(symbol="PX"){
@@ -205,4 +205,79 @@ test("a news-only lookup with one failed federal read shows the source gap, rece
   assert.match(page.text,/由低到高抽样未收齐/);
   assert.doesNotMatch(page.text,/未达到两个独立采购机关/);
   assert.equal(page.inputs.length,0);
+});
+test("early collection leaves the current census, unsaved selection and original deadline intact",async()=>{
+  const {panel,r,d}=boot(),calls=[],submit=x=>calls.push(x);
+  Object.assign(r,{version:ref(5),at,refresh_at:"2026-01-06T14:00:00Z"});
+  const page=panel(d,submit);
+  assert.match(page.text,/当前版有效至 .*26.*提前收件最早/);
+  assert.doesNotMatch(page.text,/等待空闲|正在检索/);
+  toggle(page.inputs[0]);
+  d.as_of=r.refresh_at;
+  assert.match(panel(d,submit).text,/已到时间，等待空闲时段/);
+  const f=r.refresh={version:ref(7),at:d.as_of,status:"running-agent1"};
+  assert.match(panel(d,submit).text,/新一轮 777777777777.*等待实际启动回执/);
+  f.active_since=r.next_at;
+  assert.doesNotMatch(panel(d,submit).text,/正在检索/);
+  f.active_since=f.at;
+  assert.match(panel(d,submit).text,/Agent 1 正在检索/);
+  f.status="waiting";
+  assert.doesNotMatch(panel(d,submit).text,/正在检索/);
+  f.status="running-agent2";
+  f.news={version:ref(8),observed_at:r.next_at,opened:1,accepted:1};
+  assert.doesNotMatch(panel(d,submit).text,/本轮 GOV.UK 核对/);
+  f.news.observed_at=f.at;
+  const next=panel(d,submit);
+  assert.match(next.text,/Agent 2 正在核对.*本轮 GOV.UK 核对.*读取正文 1 篇，采纳 1 项，未用于当前版.*可选 1 家/);
+  assert.equal(next.inputs[0].checked,true);
+  await next.save.click();
+  assert.equal(calls[0].public_census,r.census.version);
+  d.as_of=r.next_at;
+  assert.equal(panel(d,submit).inputs.length,0);
+});
+test("the log and research page distinguish a failed later attempt from the original result",()=>{
+  const {env,panel,r,d}=boot();
+  Object.assign(r,{at,version:ref(5),refresh_at:at,refresh:{version:ref(6),at,status:"blocked",
+    reason:"目录样例未取得",retry_at:"2026-01-06T14:00:00Z"}});
+  const root=env.document.createElement("div");
+  root.replaceChildren=(...rows)=>{root.children=rows};
+  Object.assign(env,{navigator:{onLine:true},Date:class extends Date{static now(){return Date.parse(at)}},
+    setTimeout(){},clearTimeout(){}});
+  Object.assign(env.window,{location:{hash:"#log"},addEventListener(){}});
+  Object.assign(env.document,{getElementById:()=>root,addEventListener(){},
+    createDocumentFragment:()=>env.document.createElement("fragment")});
+  Object.assign(d,{mode:"local",service:{public_research:true},agent_flow:{mode:"local",symbol:null,
+    version:"agent-flow/1",as_of:at,current:true,selection_revision:null,run:null,events:[],edges:[],
+    nodes:[{id:"agent1",scope:"全局",state:"waiting"}]}});
+  vm.runInNewContext(read("agent-flow"),env);
+  env.window.AgentFlow.show(d,true);
+  assert.match(root.text,/当前版 1 家公司候选.*当前版有效至.*提前收件 · 本轮启动.*新一轮.*受阻.*目录样例未取得.*最早重试/);
+  assert.match(panel(d).text,/新一轮.*受阻.*目录样例未取得.*最早重试.*可选 1 家/);
+  delete r.refresh.retry_at;
+  assert.doesNotMatch(panel(d).text,/重试|提前收件最早|等待空闲/);
+  r.refresh.at=r.next_at;
+  assert.doesNotMatch(panel(d).text,/目录样例未取得/);
+  r.refresh.at=at;r.refresh.version=r.version;
+  assert.match(panel(d).text,/新一轮回执待核.*可选 1 家/);
+});
+test("initial buyer catchup has no invented time; refresh failure locks old and new controls",async()=>{
+  const {d,r,panel}=boot(),calls=[],submit=x=>calls.push(x);
+  r.refresh_due=true;
+  const page=panel(d,submit);
+  assert.match(page.text,/等待首次空闲时段补收/);
+  assert.doesNotMatch(page.text,/提前收件最早|正在检索/);
+  toggle(page.inputs[0]);
+  r.refresh_error=true;
+  const locked=panel(d,submit);
+  assert.match(locked.text,/暂停保存研究意向.*可选 1 家/);
+  assert.ok(locked.inputs[0].checked&&locked.inputs[0].disabled&&locked.save.disabled);
+  await page.save.click();await locked.save.click();
+  assert.equal(calls.length,0);
+  delete r.refresh_error;
+  const resumed=panel(d,submit);
+  assert.equal(resumed.inputs[0].checked,true);
+  assert.equal(resumed.save.disabled,false);
+  r.census.version=ref(9);
+  assert.equal(panel(d,submit).inputs[0].checked,false);
+  await resumed.save.click();assert.equal(calls.length,0);
 });

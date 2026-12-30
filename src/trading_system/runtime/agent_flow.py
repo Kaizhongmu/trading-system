@@ -605,6 +605,7 @@ class _Flow:
                          waiting=message if state in ("review", "waiting") else None)
 
         research = owner.get("public_research") or {}
+        research = research.get("refresh") or research
         state = edition("public_cycle", research.get("version"))
         if state and state["status"] == research["status"] and date_at(state["at"]) == self.day:
             handoff = edition("direction_handoff", state.get("handoff"))

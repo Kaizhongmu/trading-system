@@ -81,8 +81,9 @@ window.AgentFlow = (() => {
     }
     if(s.public_research){
       const r=d.owner_flow?.public_research;
+      const note=window.PublicResearch?.refreshNote?.(d)||"";
       research+=" 免费公开研究已开启。"+(r?.status==="ready"?
-        "本轮 "+r.matched+" 家公司候选，仅供研究。":r?.reason||"到期后错开行情与定时任务执行。");
+        "当前版 "+r.matched+" 家公司候选，仅供研究。"+note:r?.reason||"到期后错开行情与定时任务执行。");
     }
     return {title, route:pending ? job[1] : "", research, log:window.location.hash === "#log"};
   }

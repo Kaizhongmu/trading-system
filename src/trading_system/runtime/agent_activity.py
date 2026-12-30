@@ -188,6 +188,7 @@ def _augment(book, value, runtime):
     scope = bind(["agent-activity/1", revision, settings])
     events = []
     public = (value.get("owner_flow") or {}).get("public_research") or {}
+    public = public.get("refresh") or public
     since = public.get("active_since")
     role = {"running-agent1": "agent1", "running-agent2": "agent2"}.get(public.get("status"))
     if since and role and date_at(since) == flow["day"] and (

@@ -157,9 +157,10 @@
     const saved=new Set((pref?.symbols||[]).filter(s=>eligible.has(s)));
     if(draft?.key!==key)draft={key,picks:new Set(saved)};
     const edit=draft, inputs=[],list=box("public-companies"), message=p("");
+    edit.readOnly=!!r.refresh_error;
     message.setAttribute("role","status");
     const send=button("保存研究意向",async()=>{
-      if(draft!==edit||!send.isConnected||send.disabled||edit.busy||edit.done)return;
+      if(draft!==edit||edit.readOnly||!send.isConnected||send.disabled||edit.busy||edit.done)return;
       if(!fresh(d,r)){message.textContent="本轮已过期，请读取新一批候选。";send.disabled=true;return;}
       const symbols=[...edit.picks].sort();
       if(!symbols.length||symbols.length>50||!symbols.every(s=>eligible.has(s)))return;
@@ -170,7 +171,7 @@
     });
     send.className="primary";
     function sync(){
-      const locked=edit.busy||edit.done||typeof submit!=="function";
+      const locked=edit.readOnly||edit.busy||edit.done||typeof submit!=="function";
       const n=edit.picks.size, unchanged=n===saved.size&&[...saved].every(x=>edit.picks.has(x));
       for(const input of inputs)input.disabled=!!locked||(!input.checked&&n>=50);
       send.disabled=!!locked||!n||n>50||unchanged;
@@ -182,7 +183,7 @@
       const check=node("input"),label=node("label");
       check.type="checkbox";check.checked=edit.picks.has(row.symbol);
       check.onchange=()=>{
-        if(draft!==edit||edit.busy||edit.done)return;
+        if(draft!==edit||edit.readOnly||edit.busy||edit.done)return;
         if(check.checked&&edit.picks.size<50)edit.picks.add(row.symbol);
         else{check.checked=false;edit.picks.delete(row.symbol);}
         sync();
@@ -236,11 +237,44 @@
       row.evidence.every(e=>visible(e)&&row.directions.includes(e.direction)&&
         e.match==="supplier_name"&&e.parent===null));
   }
+  function statusText(r,at){
+    if(["running-agent1","running-agent2"].includes(r.status)&&
+       !(Date.parse(r.at)<=Date.parse(r.active_since)&&Date.parse(r.active_since)<=Date.parse(at)))
+      return "等待实际启动回执";
+    return statuses[r.status]||"状态待核";
+  }
+  function refreshNote(d){
+    const r=d.owner_flow?.public_research;
+    if(r?.status!=="ready"||!fresh(d,r)||(!r.refresh&&!r.refresh_at&&!r.refresh_due&&!r.refresh_error))return "";
+    const at=Date.parse(d.as_of),due=Date.parse(r.refresh_at),f=r.refresh;
+    const lines=["当前版有效至 "+time(r.next_at)];
+    if(r.refresh_error)return lines.concat("提前收件状态异常，当前版仅供查看，暂停保存研究意向。").join(" · ");
+    if(!f){
+      if(Number.isFinite(due))lines.push("提前收件最早 "+time(r.refresh_at));
+      if(r.refresh_due)lines.push("当前版未覆盖需求方新闻，等待首次空闲时段补收。");
+      else if(due<=at)lines.push("已到时间，等待空闲时段");
+    }else if(!valid(f.version)||f.version===r.version||
+             !(Date.parse(r.at)<=Date.parse(f.at)&&Date.parse(f.at)<=at)||
+             !["running-agent1","running-agent2","blocked","waiting"].includes(f.status)){
+      lines.push("新一轮回执待核");
+    }else{
+      if(due<=at)lines.push("提前收件 · 本轮启动 "+time(r.refresh_at));
+      lines.push("新一轮 "+short(f.version)+" · "+time(f.at)+" · "+statusText(f,d.as_of));
+      const n=f.news,observed=Date.parse(n?.observed_at);
+      if(n&&valid(n.version)&&due<=observed&&observed<=Date.parse(f.at)&&
+         [n.opened,n.accepted].every(x=>Number.isInteger(x)&&x>=0))
+        lines.push("本轮 GOV.UK 核对 "+time(n.observed_at)+"，读取正文 "+n.opened+" 篇，采纳 "+n.accepted+" 项，未用于当前版");
+      if(f.reason)lines.push(f.reason);
+      const retry=Date.parse(f.retry_at);
+      if(Number.isFinite(retry))lines.push(retry<=at?"已到重试时间，等待空闲时段":"最早重试 "+time(f.retry_at));
+    }
+    return lines.join(" · ");
+  }
   function panel(d,submit){
     const r=d?.owner_flow?.public_research;
     if(!r||!["local","fixture"].includes(d.mode)||"run" in d){draft=null;return null;}
     const {proposal:a,handoff:h,census:c}=r;
-    const out=box("public-research",node("h4",(r.buyer_news?"公开需求":"公开采购")+" · "+(statuses[r.status]||"状态待核")));
+    const out=box("public-research",node("h4",(r.buyer_news?"公开需求":"公开采购")+" · "+statusText(r,d.as_of)));
     if(r.reason)out.append(p(r.reason,"warn"));
     if(r.buyer_news)out.append(newsCoverage(r.buyer_news,d.as_of));
     if(r.headlines){
@@ -262,6 +296,8 @@
     if(!linked(d,r)){
       draft=null;return p("公开采购研究已过期或版本无法对应，请重新读取。","warn");
     }
+    const note=refreshNote(d);
+    if(note)out.append(p(note,r.refresh_error?"warn":"note"));
     const pending=retry(r);
     if(pending)out.append(pending);
     const byRef=new Map(a.directions.map(t=>[t.ref,t]));
@@ -284,9 +320,9 @@
         "下次公开检索最早时间 · "+time(r.next_at)));
     out.append(node("h4","方向依据与反证"),...a.directions.map(t=>trend(t,r)),
       p("方向版 "+short(a.version)+" · 交接版 "+short(h?.version)+" · 公司版 "+short(c?.version)+
-        (r.status==="ready"?" · 有效至 "+time(r.next_at):"")),
+        (r.status==="ready"&&!note?" · 有效至 "+time(r.next_at):"")),
       coverage(a,c));
     return out;
   }
-  window.PublicResearch=Object.freeze({panel});
+  window.PublicResearch=Object.freeze({panel,refreshNote});
 })();
