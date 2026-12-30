@@ -23,6 +23,8 @@ _BLOCKED = {
     "directory_unavailable": "交易所目录不完整、过期或版本不一致。",
     "no_match": "目录中未找到能够核对的承约方或母公司，不能据此判为未上市。",
     "no_direct": "本轮仅匹配到待核关系，没有可直接对应的承约方，未发布新名单。",
+    "buyer_unavailable": "补收的需求方新闻未取齐且没有合格观察，未发布新名单。",
+    "buyer_empty": "补收未发现有需求方依据的新方向，未用联邦采购重复出刊。",
     "company": "公司材料与交接版本无法核对，暂停展示。",
     "interrupted": "上次研究中断，保留原记录。等待重新取件。",
 }
@@ -77,12 +79,11 @@ def _state(book, state, at, status, **fields):
     body = {key: state[key] for key in ("scope", "batch", "started_at", "headlines", "proposal",
                                         "handoff", "buyer_news", "refresh_of", "refresh_until")
             if key in state}
-    if status == "blocked" and body.get("refresh_of") and instant(at) < instant(body["refresh_until"]):
+    if (status == "blocked" and body.get("refresh_of") and not fields.get("retry_directory")
+            and instant(at) < instant(body["refresh_until"])):
         # A supplement is one bounded scan. A directory retry reuses its own
         # handoff; an empty or failed search must not schedule repeated scans.
-        until = body["refresh_until"]
-        fields["next_at"] = (min(fields["next_at"], until, key=instant)
-                             if fields.get("retry_directory") else until)
+        fields["next_at"] = body["refresh_until"]
     return _send(book, "public_cycle", dict(body, at=at, status=status, **fields))
 
 
@@ -179,12 +180,21 @@ def _deliver(book, state, at, result):
         passed = verified and data["weeks"] == state["scope"]["weeks"] and bool(data["directions"])
         if verified and "buyer_news" in data:
             state = dict(state, buyer_news=data["buyer_news"])
+        # A one-off check of an additional source cannot renew the previous
+        # federal sample merely because its contracts were returned again.
+        supplement_empty = bool(state.get("refresh_of") and verified and not (
+            state.get("buyer_news", {}).get("accepted")
+            and any(d.get("origin") == "buyer_news" for d in data["directions"])))
+        passed = passed and not supplement_empty
         review = _send(book, "public_source_check", dict(
             at=at, batch=state["batch"], proposal=data["version"], passed=passed, kind="machine",
             coverage=data["coverage"], gaps=data["gaps"], method=_METHOD,
             **({"buyer_news": state["buyer_news"]} if "buyer_news" in state else {}),
         ))
         if not passed:
+            if supplement_empty:
+                failed = any("error" in r for r in data.get("buyer_receipts", ()))
+                return _block(book, state, at, "buyer_unavailable" if failed else "buyer_empty")
             if not data["directions"] and "buyer_news" in state:
                 return _block(book, state, at, "no_demand")
             empty = not data["directions"] and not any(r.get("error") for r in data["receipts"])
@@ -199,7 +209,26 @@ def _deliver(book, state, at, result):
     proposal, handoff = _proposal(book, state, at)
     if data.get("proposal") != proposal["version"]:
         return _block(book, state, at, "company")
-    if verified and data.get("status") == "no_match" and data.get("news_review") and not data["companies"]:
+    unmatched_news = False
+    if state.get("refresh_of") and verified and data.get("status") == "research_candidates":
+        from .public_company import choice_rows
+
+        try:
+            eligible, _ = choice_rows(proposal, data)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return _block(book, state, at, "company")
+        if not eligible:
+            return _block(book, state, at, "no_direct")
+        if not data.get("news_review"):
+            return _block(book, state, at, "company")
+        matches = {(r["direction"], symbol) for r in data["news_review"] for symbol in r["matched"]}
+        unmatched_news = not any(e.get("origin") == "buyer_news" and (e["direction"], c["symbol"]) in matches
+                                 for c in eligible for e in c["evidence"])
+        if unmatched_news and matches:
+            return _block(book, state, at, "company")
+    if verified and data.get("news_review") and (
+        unmatched_news or data.get("status") == "no_match" and not data["companies"]
+    ):
         # A complete empty lookup is a real Agent 2 receipt, not a company delivery.
         # A failed scan must still get the existing six-hour source retry.
         checked = _send(book, "public_news_checked", dict(
@@ -209,7 +238,9 @@ def _deliver(book, state, at, result):
         missing = any("error" in r for r in proposal["receipts"] + proposal["buyer_receipts"])
         reason = "Agent 2 已核对本版，未找到可唯一匹配的同名证券。未具名项目不推定受益公司。"
         next_at = _due(proposal["at"], proposal["weeks"])
-        if missing:
+        if unmatched_news:
+            reason = "Agent 2 未匹配到补收新闻中的具名公司，联邦采购结果不替换当前版。"
+        if missing and not state.get("refresh_of"):
             reason += "部分来源未收齐，等待空闲时段重新检索。"
             retry = (instant(at).astimezone(ET) + timedelta(hours=6)).isoformat()
             next_at = min(next_at, retry, key=instant)
@@ -219,15 +250,6 @@ def _deliver(book, state, at, result):
         err = data.get("status")
         return _block(book, state, at, err if err in ("directory_unavailable", "no_match") else "company",
                       rejected=data if verified and err == "directory_unavailable" else None)
-    if state.get("refresh_of"):
-        from .public_company import choice_rows
-
-        try:
-            eligible, _ = choice_rows(proposal, data)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return _block(book, state, at, "company")
-        if not eligible:
-            return _block(book, state, at, "no_direct")
     book.send("public_companies", data["version"], data)
     used = _send(book, "public_consumed", dict(
         at=at, actor="agent2", handoff=handoff["version"], census=data["version"], proposal=data["proposal"],
@@ -303,10 +325,16 @@ class PublicCycle:
         scope = _scope(book, settings, at)
         state = _pinned(book, "public_cycle", at)
         check(state == (book.latest("public_cycle", at) or {}), "PUBLIC_STATE")
+        # A restart can leave the start receipt but no in-process result. Do
+        # not spend a second news request under the first attempt's identity.
+        if (state.get("refresh_of") and state["scope"] == scope and state["status"] in _RUNNING
+                and (self.job is None or self.pin != state["version"])):
+            book.once("public/interrupt/" + state["version"], at, lambda: _block(book, state, at, "interrupted"))
+            return
         if self.job is not None:
             job, self.job = self.job, None
             if state.get("version") == self.pin and state["scope"] == scope:
-                output = job.result() if job.exception() is None else (None, False, None)
+                output = job.result() if not job.cancelled() and job.exception() is None else (None, False, None)
                 book.once("public/deliver/" + self.pin, at, lambda: _deliver(book, state, at, output))
                 state = _pinned(book, "public_cycle", at)
         refresh = {}

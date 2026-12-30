@@ -164,6 +164,33 @@ test("research refresh reacts to newly captured evidence and draft review",()=>{
   data.briefs.rows.push({status:"rejected"});assert.notEqual(received,ctx.frontVersion(data));
 });
 
+test("research polling tracks early attempts separately and withdraws the displayed batch at its own deadline",()=>{
+  const t=x=>new Date(x).toISOString();
+  const r={status:"ready",version:"current",next_at:t(20000)};
+  const d={mode:"local",owner_flow:{public_research:r},as_of:t(10000)};
+  let now=10000,cleared=0,reloaded=0,notices=0;
+  const ctx=vm.createContext({page:"research",mode:"",state:d,reading:0,lastSeen:now,
+    Date:class extends Date{static now(){return now;}},
+    refreshTrial(){ctx.lastSeen=now;return false;},resetPast(){},forgetPoint(){},
+    ownerNotice(x){assert.equal(x,null);notices++;},screen(){cleared++;},empty(){},reload(){reloaded++;}});
+  vm.runInContext(clockFns+code.slice(code.indexOf("function checkClock("),code.indexOf("function companySelection(")),ctx);
+  const change=fn=>{const before=ctx.frontVersion(d);fn();assert.notEqual(ctx.frontVersion(d),before)};
+  change(()=>r.refresh_due=true);
+  change(()=>r.refresh_at=t(12000));
+  change(()=>d.as_of=t(12000));
+  change(()=>r.refresh={status:"waiting",version:"new"});
+  change(()=>r.refresh.status="running-agent1");
+  change(()=>r.refresh.active_since=t(12000));
+  change(()=>r.refresh.version="later");
+  change(()=>r.refresh.retry_at=t(14000));
+  change(()=>d.as_of=t(14000));
+  change(()=>r.refresh_error=true);
+  const last=ctx.frontVersion(d);d.as_of=t(15000);assert.equal(ctx.frontVersion(d),last);
+  now=19999;assert.equal(ctx.checkClock(),false);
+  now++;assert.equal(ctx.checkClock(),true);
+  assert.deepEqual([cleared,reloaded,notices],[1,1,1]);
+});
+
 test("completion of a price refresh and an older date settling each refresh the open day",()=>{
   const ctx=vm.createContext({page:"day"});
   vm.runInContext(code.slice(code.indexOf("function dayVersion("),code.indexOf("function refreshTrial(")),ctx);
@@ -1678,30 +1705,4 @@ test("the day view separates a covered event window from a missing receipt and r
   const mixed=lines({state:"uncovered",routes:[{stage:"symbol",channel:"Web Search"}]});
   assert.match(mixed,/覆盖不足.*Web Search 没有关联到本股的已核正文/);
   assert.doesNotMatch(mixed,/无已知事件/);
-});
-test("research polling tracks early attempts separately and withdraws the displayed batch at its own deadline",()=>{
-  const t=x=>new Date(x).toISOString();
-  const r={status:"ready",version:"current",next_at:t(20000)};
-  const d={mode:"local",owner_flow:{public_research:r},as_of:t(10000)};
-  let now=10000,cleared=0,reloaded=0,notices=0;
-  const ctx=vm.createContext({page:"research",mode:"",state:d,reading:0,lastSeen:now,
-    Date:class extends Date{static now(){return now;}},
-    refreshTrial(){ctx.lastSeen=now;return false;},resetPast(){},forgetPoint(){},
-    ownerNotice(x){assert.equal(x,null);notices++;},screen(){cleared++;},empty(){},reload(){reloaded++;}});
-  vm.runInContext(clockFns+code.slice(code.indexOf("function checkClock("),code.indexOf("function companySelection(")),ctx);
-  const change=fn=>{const before=ctx.frontVersion(d);fn();assert.notEqual(ctx.frontVersion(d),before)};
-  change(()=>r.refresh_due=true);
-  change(()=>r.refresh_at=t(12000));
-  change(()=>d.as_of=t(12000));
-  change(()=>r.refresh={status:"waiting",version:"new"});
-  change(()=>r.refresh.status="running-agent1");
-  change(()=>r.refresh.active_since=t(12000));
-  change(()=>r.refresh.version="later");
-  change(()=>r.refresh.retry_at=t(14000));
-  change(()=>d.as_of=t(14000));
-  change(()=>r.refresh_error=true);
-  const last=ctx.frontVersion(d);d.as_of=t(15000);assert.equal(ctx.frontVersion(d),last);
-  now=19999;assert.equal(ctx.checkClock(),false);
-  now++;assert.equal(ctx.checkClock(),true);
-  assert.deepEqual([cleared,reloaded,notices],[1,1,1]);
 });

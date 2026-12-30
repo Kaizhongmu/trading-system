@@ -48,19 +48,30 @@ class PublicSupplement(TestCase):
         self.assertEqual(len(f.pending), 3)
         return state
 
-    def advance(self, *, sale=news._SALE, federal=False):
+    def advance(self, *, sale=news._SALE, federal=False, outage=False):
         f = self.f
         self.start()
-        files = news.pages([news.release(sale)] if sale else [])
+        with patch.object(news, "_DATE", f.at):
+            files = news.pages([news.release(sale)] if sale else [])
+
+        def fetch(url):
+            if outage:
+                raise OSError("synthetic outage")
+            return files[url]
+
         rows = f.source.rows if federal else []
         with patch.object(buyer_news.time, "sleep"):
             proposal = public_discovery.collect(
-                f.source.home, clock=lambda: f.at, buyer_fetch=files.__getitem__,
+                f.source.home, clock=lambda: f.at, buyer_fetch=fetch,
                 fetch=lambda q: canonical(dict(results=rows if q["order"] == "desc" else [],
                                                 page_metadata=dict(page=1, hasNext=False))))
         self.assertTrue(public_discovery.verify(f.source.home, proposal))
         f.pending[2][0].set_result((proposal, True, None))
         state = f.tick()
+        if outage or not sale:
+            self.assertEqual(state["status"], "blocked")
+            self.assertEqual(len(f.pending), 3)
+            return state
         self.assertEqual(state["status"], "running-agent2")
         self.assertEqual(f.pending[3][1], proposal)
         return state
@@ -171,10 +182,54 @@ class PublicSupplement(TestCase):
         self.assertNotIn("census", self.report())
 
     def test_parent_only_directory_does_not_replace_direct_choices(self):
-        self.advance(federal=True, sale=None)
+        self.advance(federal=True, sale=news._USE)
         result = self.finish(parent_only=True)
         self.assertEqual(result["status"], "blocked")
         self.assertIn("待核关系", self.previous()["refresh"]["reason"])
+
+    def test_restart_with_only_a_start_receipt_never_recollects_agent1(self):
+        work = self.start()
+        f = self.f
+        f.runtime.pop("_public_work", None)
+        f.now += timedelta(seconds=60)
+        f.worker = research.PublicCycle(f.root)
+        interrupted = f.tick()
+        self.assertEqual(interrupted["batch"], work["batch"])
+        self.assertEqual(self.previous()["refresh"]["status"], "blocked")
+        f.now += timedelta(hours=7)
+        self.assertEqual(f.tick(), interrupted)
+        self.assertEqual(len(f.pending), 3)
+
+    def test_empty_buyer_source_does_not_republish_federal_contracts(self):
+        self.advance(federal=True, sale=None)
+        self.assertIn("未发现", self.previous()["refresh"]["reason"])
+
+    def test_failed_buyer_source_does_not_republish_federal_contracts(self):
+        self.advance(federal=True, outage=True)
+        self.assertIn("未取齐", self.previous()["refresh"]["reason"])
+
+    def test_unnamed_news_cannot_borrow_a_federal_match(self):
+        self.advance(federal=True, sale=news._USE)
+        checked = self.finish()
+        self.assertEqual(checked["status"], "blocked")
+        self.assertIn("具名公司", self.previous()["refresh"]["reason"])
+        self.assertEqual(self.f.book.read("public_news_checked", checked["checked"])["proposal"],
+                         checked["proposal"])
+
+    def test_expiry_does_not_accelerate_the_new_directory_retry(self):
+        f = self.f
+        expiry = instant(self.old["next_at"]).astimezone(ET)
+        f.now = expiry - timedelta(minutes=10)
+        follow = self.advance()
+        retry = self.finish(missing=True)
+        self.assertEqual(instant(retry["next_at"]), f.now + timedelta(hours=1))
+        self.assertEqual(self.previous()["refresh"]["retry_at"], retry["next_at"])
+        f.now = expiry
+        self.assertEqual(f.tick(), retry)
+        self.assertNotIn("census", self.report())
+        f.now += timedelta(minutes=50)
+        self.assertEqual(f.tick()["handoff"], follow["handoff"])
+        self.assertEqual(len(f.pending), 5)
 
     def test_retry_uses_its_own_handoff_and_never_mutates_the_old_one(self):
         follow = self.advance()
