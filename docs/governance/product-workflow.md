@@ -1,6 +1,6 @@
 # 产品角色与工作流检查表
 
-本页对应安装版 [LIVE-01.56-research.1](https://github.com/Kaizhongmu/trading-system/tree/bd3e54a6df78acece79d5c287561eed67e104afc)。用 `./trade status` 核对 `schedule_build` 和已开启的来源，再到[运行记录](http://127.0.0.1:8769/#log)核对当次回执。页脚的 LIVE-01.56 无法区分同系列补丁。旧版要求本人先点选方向，新版仅在确认最终跟踪公司时需要本人操作。
+本页对应安装版 [LIVE-01.56-research.2](https://github.com/Kaizhongmu/trading-system/tree/19c3082ea828a6eb06237b1c516546ff0bd76cc0)。用 `./trade status` 核对 `schedule_build` 和已开启的来源，再到[运行记录](http://127.0.0.1:8769/#log)核对当次回执。页脚的 LIVE-01.56 无法区分同系列补丁。旧版要求本人先点选方向，新版仅在确认最终跟踪公司时需要本人操作。
 
 产品进程负责调度和消息交接。`.codex/agents` 是开发与审查配置，Skill 文件说明执行方法。只凭这些文件无法确认产品已经执行。[13 个角色的通知清单](slack-approval.md)列出各自的安装与验收步骤。通知开发版的配置和测试回执不能计为常驻版已入群、已发送。
 
@@ -31,11 +31,13 @@
 
 ### 免费公开研究
 
-[方向与公司](http://127.0.0.1:8769/#research) 的“公开采购”由 [PublicCycle](https://github.com/Kaizhongmu/trading-system/blob/bd3e54a6df78acece79d5c287561eed67e104afc/src/trading_system/runtime/public_research.py) 调用。标准启动默认启用这条只读路径，`--no-public-research` 可单独关闭。服务启动一分钟后，在非交易时段且距下一项任务至少三分钟时检查。默认周期三周。订阅检索有独立开关。
+[方向与公司](http://127.0.0.1:8769/#research) 的“公开需求”或“公开采购”由 [PublicCycle](https://github.com/Kaizhongmu/trading-system/blob/19c3082ea828a6eb06237b1c516546ff0bd76cc0/src/trading_system/runtime/public_research.py) 调用。标准启动默认启用这条只读路径，`--no-public-research` 可单独关闭。服务启动一分钟后，在非交易时段且距下一项任务至少三分钟时检查。默认周期三周。订阅检索有独立开关。
 
-1. Agent 1 按日期抽样公开联邦采购，不用行业或选股作种子。新闻索引只有标题时只计线索。检查 `public_source_check` 的来源、时点、覆盖和缺项。通过时，`public_proposal.version` 要与 `direction_handoff.proposal` 一致，且交接人是 `communicate`。这里是程序核对采购记录，不能代替七刊原文或独立业务复核。
-2. Agent 2 按交接核对交易所目录和承约方。两份目录须同版，在实收当天生成且不超过两小时。缺失、过期或生成时刻不同会阻断公司匹配。一小时后在可用空档重取目录。有效期内应沿用原交接。以 `public_cycle` 的状态和同版公司回执判断，勿将重试时间误作研究到期时间。
-3. 只有 `public_consumed` 的 `proposal`、`handoff`、`census` 分别对上该次提案、交接和 `public_companies` 版本，且页面显示同版候选，才可确认交付。未匹配、多股类或其他交易场所可能遗漏，未核交易资格与四季度材料不得当作完整排名。页面保存的 `public_preference` 仅为研究意向。
+1. Agent 1 不用行业或选股作种子。美国联邦采购按日期抽样。GOV.UK 线索按日期和部门广搜，限量读取具名需求方的原文。核对发布、修订和实收时刻，转载按事件去重。单项目观察单列，意向与试点不证明交付。新闻索引只计标题，不计七刊覆盖。详见[公开来源范围](https://github.com/Kaizhongmu/trading-system/blob/19c3082ea828a6eb06237b1c516546ff0bd76cc0/docs/runtime-briefs.md)。
+2. 核对 `public_source_check` 的来源、时点、覆盖和缺项。合格方向以 `public_proposal.version` 对应 `direction_handoff.proposal`，由 `communicate` 自动交给 Agent 2。按同版采购记录或新闻中的具名供应商核对证券目录。两份目录须同版，在实收当天生成且不超过两小时。阻断时查看文件级原因和 `retry_at`，在有效期内沿用同一次交接。`next_at` 表示页面上的下次研究时间。
+3. 以 `public_consumed` 的 `proposal`、`handoff`、`census` 和同版公司页核对交付。若只有新闻核对回执且无可选公司，查看 `public_news_checked` 及未匹配原因。仅有上级单位字段的线索另列待核区，不计分、不再提交。已存意向仍可回看。旧批次不补新闻。程序核对同名无法证明发行人身份、交易资格、行业覆盖或四季度评分，`public_preference` 仅代表研究意向。
+
+**安装与实际产出的区别**　已有采购批次可以核对方向、交接、公司和待核分组。新闻带动的方向须等实际有正文的新批次，按发布和实收时间、方向引用、同版本供应商核对回执及页面共同确认。安装更新不会提前启动下一轮。
 
 ### 完整公司普查和夜间跟踪
 
@@ -44,7 +46,7 @@
 | 环节 | 入口、产物与消费者 | 已运行与依赖 |
 | --- | --- | --- |
 | 按来源发现 | `service._dispatch` 在启用订阅且额度可核时于 20:00–23:00 检查到期。Agent 1 默认三周，空选股亦可执行。Skill1 把原文、时点、事实与观点交给 Skill2。后者列大方向、细分、需求方阶段、时间窗、反证与缺口。 | 公开小样本已到原件和送审稿，含人工辅助取证。实际七刊覆盖、自动订阅与独立业务复核逐项查回执。Web Search 宿主回调另行授权，未接通时没有自动扩查。 |
-| 自动交接方向 | [owner_flow.advance](https://github.com/Kaizhongmu/trading-system/blob/bd3e54a6df78acece79d5c287561eed67e104afc/src/trading_system/runtime/owner_flow.py) 保存合格的 `direction_proposal` 和 `direction_handoff`。新普查的 `company_census.choice` 必须对应本批交接版本。 | 旧版已签的 `direction_choice` 仅对原批次有效。不接受采购线索或收藏作为正式普查授权。缺独立复核时等待。 |
+| 自动交接方向 | [owner_flow.advance](https://github.com/Kaizhongmu/trading-system/blob/19c3082ea828a6eb06237b1c516546ff0bd76cc0/src/trading_system/runtime/owner_flow.py) 保存合格的 `direction_proposal` 和 `direction_handoff`。新普查的 `company_census.choice` 必须对应本批交接版本。 | 旧版已签的 `direction_choice` 仅对原批次有效。不接受采购线索或收藏作为正式普查授权。缺独立复核时等待。 |
 | 公司普查 | `company_census.build` 核对两份同批证券目录、发行人、产品或申报依据、纳入和排除理由、交易资格。Skill3 对照四个财季、机构披露与媒体原件，保留缺项，按 25/15/15/15/20/10 试排六项。交易资格变化跨研究批次生效，手动评分不移入本批。 | `test_company_census` 使用合成数据。真实目录原件的技术读取不证明逐发行人主题覆盖。机构和媒体资料也须逐件核验。没有受审目录或无法验证范围时不开放名单确认。 |
 | 本人定公司 | 本人按 `company_census` 版选择公司，同一公司有多份适用评分时亲选版本。保存 `company_roster`，调权只变显示次序。 | `test_owner_flow` 覆盖自动交接、本人终选、重复提交和重启。新提案不替换旧名单。真实名单仍须本人确认。 |
 | Agent 3 与日卡 | 07:10、23:50 按已启用来源收件。23:59 的 `agent3` 在同刻的日卡准备之前运行。范围从目标交易日前一个交易日 07:00 到本次截止，正常周末为周五 07:00 至周日 23:59，遇休市按交易日历延续。公司观察和事件增量分开，程序核对冻结范围与评分，经 `roster_review → roster_handoff → roster_gate` 交总控。Part 1 另记 `roster_consumed`。 | 隔离用例已验按名单处理、拒收、重启和 v2 继承。缺名单记等待，缺单股与基准不交卡。跨方向可跟踪，但量化同类组仍需合格。事件的独立审核与实人盲评不由程序代签。 |
